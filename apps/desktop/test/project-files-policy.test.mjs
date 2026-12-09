@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -133,5 +133,59 @@ test('目录列举仍过滤受保护目录，直接列出受保护目录被拒�
     const listing = await files.listFiles({ projectDir: dir, dir: '.' });
     assert.deepEqual(listing.entries.map(entry => entry.name), ['src']);
     await assert.rejects(files.listFiles({ projectDir: dir, dir: '.git' }), /受保护目录/);
+  });
+});
+
+const backupDirOf = saveId => join(tmpdir(), 'xingzhou', 'manual', saveId);
+const exists = async path => stat(path).then(() => true, () => false);
+
+test('撤销成功后回收这次保存的备份目录', async () => {
+  await withProject(async ({ dir, files }) => {
+    const path = 'src/app.txt';
+    const opened = await files.readFile({ projectDir: dir, path });
+    const saved = await files.saveFile({ projectDir: dir, path, text: 'changed\n', baseHash: opened.hash });
+    assert.equal(await exists(backupDirOf(saved.saveId)), true, '保存后应有改前内容备份');
+
+    const undone = await files.undoFileSave({ projectDir: dir, saveId: saved.saveId });
+    assert.equal(undone.undone, true);
+    assert.equal(await exists(backupDirOf(saved.saveId)), false, '撤销后备份目录应被回收');
+    assert.equal((await files.previewFileUndo({ projectDir: dir, saveId: saved.saveId })).kind, 'unavailable');
+  });
+});
+
+test('撤销遇冲突时保留记录与备份，可再次尝试', async () => {
+  await withProject(async ({ dir, files }) => {
+    const path = 'src/app.txt';
+    const opened = await files.readFile({ projectDir: dir, path });
+    const saved = await files.saveFile({ projectDir: dir, path, text: 'changed\n', baseHash: opened.hash });
+    await writeFile(join(dir, path), 'manual\n', 'utf8');
+
+    const blocked = await files.undoFileSave({ projectDir: dir, saveId: saved.saveId });
+    assert.equal(blocked.undone, false);
+    assert.equal(await readFile(join(dir, path), 'utf8'), 'manual\n');
+    assert.equal(await exists(backupDirOf(saved.saveId)), true, '冲突时不应回收备份');
+  });
+});
+
+test('保存记录有上限：超过 20 条后最旧的记录与备份一起淘汰', async () => {
+  await withProject(async ({ dir, files }) => {
+    const path = 'src/app.txt';
+    let baseHash = (await files.readFile({ projectDir: dir, path })).hash;
+    const ids = [];
+    for (let i = 0; i < 21; i += 1) {
+      const saved = await files.saveFile({ projectDir: dir, path, text: `v${i}\n`, baseHash });
+      ids.push(saved.saveId);
+      baseHash = saved.hash;
+    }
+
+    const oldest = ids[0];
+    assert.equal((await files.previewFileUndo({ projectDir: dir, saveId: oldest })).kind, 'unavailable');
+    assert.equal(await exists(backupDirOf(oldest)), false, '被淘汰的记录应回收备份目录');
+    // 第二条没被淘汰（记录还在），只是文件之后又被改过，所以撤销预览是冲突而不是 ready。
+    assert.equal((await files.previewFileUndo({ projectDir: dir, saveId: ids[1] })).kind, 'conflict');
+    assert.equal(await exists(backupDirOf(ids[1])), true);
+    const latest = ids.at(-1);
+    assert.equal((await files.previewFileUndo({ projectDir: dir, saveId: latest })).kind, 'ready');
+    assert.equal(await readFile(join(dir, path), 'utf8'), 'v20\n');
   });
 });

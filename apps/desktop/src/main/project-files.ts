@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readdir, realpath, stat } from 'node:fs/promises';
+import { readdir, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { DEFAULT_LIMITS, EngineError, FileJournal, SKIP_DIRECTORIES, Workspace, diffFromJournal, sha256 } from '@xingzhou/engine';
@@ -20,6 +20,12 @@ type Snapshot =
   | { kind: 'unreadable'; reason: string };
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+/** 手动保存记录的上限：超出后按先后顺序淘汰最旧的，并回收它的备份目录。 */
+const MAX_SAVES = 20;
+
+/** 一次手动保存的改前内容备份目录（每条记录一个，撤销或淘汰后删除）。 */
+const manualBackupDir = (saveId: string) => join(tmpdir(), 'xingzhou', 'manual', saveId);
 
 /** Node 文件系统错误码；非 errno 错误返回空串。 */
 const errnoCode = (error: unknown): string => {
@@ -65,6 +71,12 @@ function protectedReason(rel: string): string | null {
  */
 export function createProjectFiles(isBound: (dir: string) => boolean): ProjectFiles {
   const saves = new Map<string, Save>();
+
+  /** 丢弃一条保存记录并回收它的备份目录；清理失败不影响内存状态。 */
+  async function dropSave(save: Save): Promise<void> {
+    saves.delete(save.saveId);
+    await rm(manualBackupDir(save.saveId), { recursive: true, force: true }).catch(() => {});
+  }
 
   async function workspaceFor(projectDir: string) {
     if (typeof projectDir !== 'string' || !isBound(projectDir)) throw new Error('请先在左侧绑定这个项目目录，再浏览或编辑文件。');
@@ -201,7 +213,7 @@ export function createProjectFiles(isBound: (dir: string) => boolean): ProjectFi
       if (conflict) throw new Error(conflict);
       if (current.kind !== 'file') throw new Error('文件状态已变化，请重新载入。');
       const saveId = randomUUID();
-      const journal = new FileJournal(join(tmpdir(), 'xingzhou', 'manual', saveId));
+      const journal = new FileJournal(manualBackupDir(saveId));
       const entry = await journal.prepare({ rel, before: current.text, after: request.text });
       let failure: unknown;
       try {
@@ -211,18 +223,27 @@ export function createProjectFiles(isBound: (dir: string) => boolean): ProjectFi
       }
       const settled = await journal.settle(workspace, entry, failure);
       if (settled.state !== 'applied') {
+        // 没落盘的保存不留记录也不留备份目录。
+        await rm(manualBackupDir(saveId), { recursive: true, force: true }).catch(() => {});
         throw new Error(failure !== undefined
           ? `保存失败：${message(failure)}`
           : '保存没有落到文件上，已放弃这次修改。');
       }
-      saves.set(saveId, { saveId, projectDir: request.projectDir, rel, before: current.text, after: request.text, journal });
+      const save: Save = { saveId, projectDir: request.projectDir, rel, before: current.text, after: request.text, journal };
+      saves.set(saveId, save);
+      // 只保留最近 MAX_SAVES 条：更早的记录与备份一起回收。
+      while (saves.size > MAX_SAVES) {
+        const oldest = saves.values().next().value;
+        if (!oldest) break;
+        await dropSave(oldest);
+      }
       return { saveId, path: rel, hash: sha256(request.text), bytes };
     },
 
     async previewFileUndo(request: FileUndoRequest): Promise<UndoPreview> {
       const save = saves.get(request.saveId);
       if (!save || save.projectDir !== request.projectDir) {
-        return { kind: 'unavailable', reason: '这次保存的记录已经失效（已撤销，或桌面端重启过）。' };
+        return { kind: 'unavailable', reason: '这次保存的记录已经失效（已撤销、已超过保留上限，或桌面端重启过）。' };
       }
       const workspace = await workspaceFor(request.projectDir);
       const blocked = protectedReason(save.rel) ?? writeDenied(workspace, save.rel);
@@ -252,7 +273,7 @@ export function createProjectFiles(isBound: (dir: string) => boolean): ProjectFi
       if (blocked) throw new Error(blocked);
       const report = await save.journal.undoDetailed(workspace);
       if (report.conflicts.length > 0) return { saveId: save.saveId, undone: false, restored: report.restored };
-      saves.delete(save.saveId);
+      await dropSave(save);
       return { saveId: save.saveId, undone: true, restored: report.restored };
     },
   };

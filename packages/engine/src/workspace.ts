@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { EngineError } from "./errors.js";
@@ -63,6 +65,10 @@ export class Workspace {
    * 任何情况下都不用未解析的路径兜底：无法确认真实位置时一律拒绝。
    */
   async assertRealContained(abs: string, displayPath: string): Promise<void> {
+    await this.resolveRealContained(abs, displayPath);
+  }
+
+  private async resolveRealContained(abs: string, displayPath: string): Promise<string> {
     // 词法上必须先落在项目内，否则向上查找的循环没有合法的终点。
     this.assertContained(abs, displayPath);
 
@@ -74,7 +80,7 @@ export class Workspace {
         await this.assertSegmentsAbsent(realAncestor, missing, displayPath, abs);
         const real = path.join(realAncestor, ...missing);
         this.assertContained(real, displayPath);
-        return;
+        return real;
       } catch (error) {
         if (error instanceof EngineError) throw error;
         const code = (error as NodeJS.ErrnoException)?.code;
@@ -175,14 +181,50 @@ export class Workspace {
 
   async writeText(rel: string, text: string, maxBytes: number): Promise<{ abs: string; bytes: number }> {
     this.assertWritable(rel);
-    const { abs } = await this.resolve(rel);
-    await this.assertRealContained(abs, rel);
+    const { abs, rel: normalized } = await this.resolve(rel);
+    this.assertWritable(normalized);
+    const target = await this.resolveRealContained(abs, rel);
+    this.assertWritable(path.relative(this.root, target).split(path.sep).join("/"));
     const bytes = Buffer.byteLength(text, "utf8");
     if (bytes > maxBytes) {
       throw new EngineError("file_too_large", `写入内容超过上限 ${maxBytes} 字节：${rel}`, { path: rel, bytes });
     }
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    await fs.writeFile(abs, text, "utf8");
+
+    const parent = path.dirname(target);
+    const existing = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (existing) {
+      if (!existing.isFile()) throw new EngineError("not_a_file", `不是普通文件：${rel}`, { path: rel });
+      // rename 只检查目录的写权限，额外检查现有文件的写权限。
+      await fs.access(target, constants.W_OK);
+    } else {
+      await fs.mkdir(parent, { recursive: true });
+    }
+
+    const temporary = path.join(parent, `.xingzhou-write-${randomUUID()}.tmp`);
+    const handle = await fs.open(temporary, "wx", existing ? 0o600 : 0o666);
+    try {
+      try {
+        await handle.writeFile(text, "utf8");
+        // 只复制普通权限位。原子替换会为目标路径创建一个新 inode。
+        if (existing) await handle.chmod(existing.mode & 0o777);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await fs.rename(temporary, target);
+    } catch (error) {
+      try {
+        await fs.unlink(temporary);
+      } catch (cleanupError) {
+        if ((cleanupError as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw new AggregateError([error, cleanupError], `写入失败，且无法清理暂存文件：${temporary}`);
+        }
+      }
+      throw error;
+    }
     return { abs, bytes };
   }
 

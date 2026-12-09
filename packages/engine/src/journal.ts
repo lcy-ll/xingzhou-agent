@@ -228,6 +228,7 @@ export class FileJournal {
     let checked = 0;
     let skipped = 0;
 
+    /** 记录一条冲突；任何冲突都阻断同文件更早的记录，统一在这里维护，避免各调用点漏加。 */
     const recordConflict = (entry: JournalEntry, reason: string, actualHash: string | null) => {
       const conflict: UndoConflict = {
         path: entry.path,
@@ -244,6 +245,7 @@ export class FileJournal {
         entry.state = "conflict";
         entry.blockReason = reason;
       }
+      blockedPaths.add(entry.path);
     };
 
     const block = (entry: JournalEntry, reason: string) => {
@@ -315,7 +317,6 @@ export class FileJournal {
       const current = dryRun ? trace.current : await observe();
       if (current.kind === "unreadable") {
         recordConflict(entry, `无法读取当前文件，未撤销：${current.reason ?? "读取失败"}`, null);
-        blockedPaths.add(entry.path);
         continue;
       }
 
@@ -327,7 +328,6 @@ export class FileJournal {
               ? "文件在任务结束后被删除，保留现状未撤销"
               : "文件在任务结束后被手动修改，保留你的内容未撤销";
         recordConflict(entry, reason, current.hash);
-        blockedPaths.add(entry.path);
         continue;
       }
 
@@ -339,7 +339,6 @@ export class FileJournal {
             if (current.kind === "file") await workspace.removeFile(entry.path);
           } catch (error) {
             recordConflict(entry, `恢复失败，保留当前内容：${errorMessage(error)}`, current.hash);
-            blockedPaths.add(entry.path);
             continue;
           }
         }
@@ -347,7 +346,6 @@ export class FileJournal {
         const backup = await this.loadBackup(entry);
         if (!backup.ok) {
           recordConflict(entry, `恢复失败，保留当前内容：${backup.reason}`, current.hash);
-          blockedPaths.add(entry.path);
           continue;
         }
         restoredText = backup.before;
@@ -355,7 +353,6 @@ export class FileJournal {
           const failure = await this.writeRestored(workspace, entry, backup.before);
           if (failure !== null) {
             recordConflict(entry, `恢复失败，保留当前内容：${failure}`, current.hash);
-            blockedPaths.add(entry.path);
             continue;
           }
         }

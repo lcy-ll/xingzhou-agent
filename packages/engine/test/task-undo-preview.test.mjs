@@ -396,3 +396,52 @@ test("未落地的记录不算可回退改动：无改动与已撤销不会混�
     await cleanup(dir, artifacts);
   }
 });
+
+test("中断留下的 unknown 记录：同文件更早的记录一并阻断，预览与实际撤销都不回滚", async () => {
+  const dir = await makeProject({ "doc.txt": "A\n", "other.txt": "o0\n" });
+  const { context, artifacts } = await makeContext(dir);
+  try {
+    const editFile = (await import("../dist/index.js"))
+      .createTools()
+      .find((tool) => tool.name === "edit_file");
+
+    // 第一条记录 A → B：已应用
+    await editFile.execute({ path: "doc.txt", oldString: "A", newString: "B" }, context);
+    // 第二条记录 B → C：写入前把文件改成 X（既不是 B 也不是 C），settle 只能定案为 unknown
+    const interrupted = await context.journal.prepare({ rel: "doc.txt", before: "B\n", after: "C\n" });
+    await fs.writeFile(path.join(dir, "doc.txt"), "X\n", "utf8");
+    await context.journal.settle(context.workspace, interrupted);
+    assert.equal(interrupted.state, "unknown");
+    // 用户随后把文件恢复成 B
+    await fs.writeFile(path.join(dir, "doc.txt"), "B\n", "utf8");
+    // 同一任务里另一个无关文件
+    await editFile.execute({ path: "other.txt", oldString: "o0", newString: "o1" }, context);
+
+    const before = await diskState(dir, artifacts);
+    const preview = await context.journal.previewUndo(context.workspace);
+    assert.equal(preview.checked, 3);
+    assert.equal(preview.status, "conflicts");
+    assert.deepEqual(preview.conflicts.map((conflict) => conflict.path), ["doc.txt"]);
+    assert.equal(preview.conflicts[0].blockedEntries, 1, "unknown 记录同样阻断同文件更早的记录");
+    const doc = preview.files.find((file) => file.path === "doc.txt");
+    assert.equal(doc.change, "none", "不预报把 B 回滚成 A");
+    assert.equal(doc.before, "B\n");
+    assert.equal(doc.after, "B\n");
+    assert.equal(doc.diff, "");
+    assert.match(doc.conflict.reason, /无法确认/);
+    assert.deepEqual(await diskState(dir, artifacts), before, "预览不改动文件与记录");
+    assert.equal(context.journal.lastUndo, null);
+
+    const report = await context.journal.undoDetailed(context.workspace);
+    assert.deepEqual(report.restored, ["other.txt"]);
+    assert.deepEqual(report.conflicts.map((conflict) => conflict.path), ["doc.txt"]);
+    assert.equal(report.conflicts[0].blockedEntries, 1);
+    assert.equal(await read(dir, "doc.txt"), "B\n", "unknown 记录保留用户内容，旧记录不跨过冲突回滚");
+    assert.equal(await read(dir, "other.txt"), "o0\n", "同任务无关文件照常撤销");
+    const [first, second] = context.journal.entries.filter((entry) => entry.path === "doc.txt");
+    assert.equal(first.state, "blocked");
+    assert.equal(second.state, "conflict");
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});

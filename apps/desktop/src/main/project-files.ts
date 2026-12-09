@@ -21,6 +21,32 @@ type Snapshot =
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+/** Node 文件系统错误码；非 errno 错误返回空串。 */
+const errnoCode = (error: unknown): string => {
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  return typeof code === 'string' ? code : '';
+};
+
+/**
+ * 读取失败要报错而不是假装“空”：界面据此显示错误。
+ * EACCES/EPERM 这类权限问题给出明确原因，其余错误带上 errno 码与原始信息。
+ */
+function readFailure(what: string, rel: string, error: unknown): Error {
+  const code = errnoCode(error);
+  const reason = code === 'EACCES' || code === 'EPERM' ? '权限不足' : code ? `读取失败 ${code}` : '读取失败';
+  return new Error(`无法读取${what}：${rel}（${reason}）。${message(error)}`);
+}
+
+/** 列举目录：只有“目录在列举期间消失”（ENOENT）算可接受，按空目录返回；其余读取失败一律抛错。 */
+async function readDirectory(abs: string, rel: string) {
+  try {
+    return await readdir(abs, { withFileTypes: true });
+  } catch (error) {
+    if (errnoCode(error) === 'ENOENT') return [];
+    throw readFailure('目录内容', rel, error);
+  }
+}
+
 /** 规范化相对路径中任一段落在 SKIP_DIRECTORIES（如 .git、node_modules）即受保护。 */
 function protectedReason(rel: string): string | null {
   for (const segment of rel.split('/')) {
@@ -112,10 +138,14 @@ export function createProjectFiles(isBound: (dir: string) => boolean): ProjectFi
       const denied = protectedReason(rel);
       if (denied) throw new EngineError('write_denied', denied, { path: rel });
       await workspace.assertRealContained(abs, rel);
-      const info = await stat(abs).catch(() => null);
+      // stat 失败只有 ENOENT 才是“目录不存在”；权限等其它失败同样要报清楚。
+      const info = await stat(abs).catch(error => {
+        if (errnoCode(error) === 'ENOENT') return null;
+        throw readFailure('目录', rel, error);
+      });
       if (!info) throw new Error(`目录不存在：${rel}`);
       if (!info.isDirectory()) throw new Error(`不是目录：${rel}`);
-      const found = await readdir(abs, { withFileTypes: true }).catch(() => []);
+      const found = await readDirectory(abs, rel);
       const entries: FileEntry[] = [];
       for (const entry of found) {
         if (SKIP_DIRECTORIES.has(entry.name)) continue;

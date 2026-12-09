@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
 import { OpenAICompatibleModelAdapter, startTask, Workspace, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
 import type { DiffFile, TaskEvent, TaskEventData, TaskRecord } from '@xingzhou/protocol';
 import { demoProjects, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks, type UndoPreview } from '../shared/desktop';
@@ -58,7 +58,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   const checkFile = env.XINGZHOU_DESKTOP_CHECK_JS?.trim();
   const projects = new Map<string, Project>();
   const tasks = new Map<string, Entry>();
-  const occupied = new Map<string, string>();
+  const occupied = new Map<string, Project>();
   const projectsFile = options.projectsFile;
   let closing = false;
 
@@ -196,16 +196,38 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     }
   }
 
-  function directoryBusy({ dir, directoryKey }: Project) {
-    return occupied.has(directoryKey) || [...occupied.values()].includes(dir);
+  function sameDirectory(left: Project, right: Project) {
+    return left.directoryKey === right.directoryKey || left.dir === right.dir;
+  }
+
+  function containsDirectory(parent: string, child: string) {
+    const path = relative(parent, child);
+    return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+  }
+
+  function directoriesOverlap(left: Project, right: Project) {
+    return sameDirectory(left, right) || containsDirectory(left.dir, right.dir) || containsDirectory(right.dir, left.dir);
+  }
+
+  function directoryBusy(project: Project, conflicts = directoriesOverlap) {
+    for (const active of occupied.values()) {
+      if (conflicts(project, active)) return true;
+    }
+    return false;
   }
 
   function dispatch() {
     if (!model || closing) return;
+    const waiting: Project[] = [];
     for (const task of tasks.values()) {
       if (occupied.size >= concurrency) break;
-      if (task.record.status !== 'queued' || directoryBusy(task.project)) continue;
-      occupied.set(task.project.directoryKey, task.project.dir);
+      if (task.record.status !== 'queued') continue;
+      // 已经排队的任务优先于后到的重叠任务，避免父目录一直被新子任务占住。
+      if (directoryBusy(task.project) || waiting.some(project => directoriesOverlap(project, task.project))) {
+        waiting.push(task.project);
+        continue;
+      }
+      occupied.set(task.project.directoryKey, task.project);
       setStatus(task, 'running');
       task.done = execute(task, model);
     }
@@ -296,14 +318,19 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     },
     async previewUndo({ taskId }) {
       const task = find(taskId);
-      if (directoryBusy(task.project)) return unavailable('该项目正在运行任务或执行撤销，请稍后重试。');
+      if (directoryBusy(task.project, sameDirectory)) return unavailable('该项目正在运行任务或执行撤销，请稍后重试。');
       return preview(task);
     },
     async undoTask({ taskId }) {
       const task = find(taskId);
       if (closing || !task.undo || directoryBusy(task.project)) return { taskId, undone: false };
-      const { dir, directoryKey } = task.project;
-      occupied.set(directoryKey, dir);
+      for (const queued of tasks.values()) {
+        if (queued.record.status === 'queued' && directoriesOverlap(queued.project, task.project)) {
+          return { taskId, undone: false };
+        }
+      }
+      const { directoryKey } = task.project;
+      occupied.set(directoryKey, task.project);
       const pending = applyUndo(task);
       task.done = pending;
       try {
@@ -332,7 +359,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       if (!project) throw new Error('这个项目没有绑定。');
       const busy = [...tasks.values()].some(task => task.project.dir === dir && isActive(task.record.status));
       if (busy) throw new Error('该项目还有任务在执行，请先停止任务再解绑。');
-      if (directoryBusy(project)) throw new Error('该项目正在执行撤销，请稍后再解绑。');
+      if (directoryBusy(project, sameDirectory)) throw new Error('该项目正在执行撤销，请稍后再解绑。');
       projects.delete(dir);
       await persistProjects();
       return [...projects.values()].map(({ name, dir: projectDir }) => ({ name, dir: projectDir }));

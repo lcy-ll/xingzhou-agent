@@ -30,6 +30,16 @@ function invoke(method, request) {
   return script(`window.desktopTasks[${JSON.stringify(method)}](${JSON.stringify(request) ?? ''})`);
 }
 
+const start = async (projectDir, prompt) => (await invoke('startTask', { projectDir, prompt })).task;
+const previewUndo = taskId => invoke('previewUndo', { taskId });
+const undoTask = taskId => invoke('undoTask', { taskId });
+const events = (taskId, afterSeq = 0) => invoke('getEvents', { taskId, afterSeq });
+const cancel = async taskId => (await invoke('cancelTask', { taskId })).task;
+const terminal = taskId => until(`terminal ${taskId}`, async () => {
+  const history = await events(taskId);
+  return history.events.find(event => event.type === 'terminal');
+});
+
 function click(label, container = 'body') {
   return script(`(() => {
     const button = [...document.querySelectorAll(${JSON.stringify(`${container} button`)})]
@@ -62,11 +72,11 @@ function model(request, response) {
       send({ content: '已落盘，等待取消。' }, null);
       return;
     }
-    if (prompt === 'hold-for-undo') {
+    if (prompt.startsWith('hold-')) {
       send({ content: '保持任务运行。' }, null);
       return;
     }
-    if (hasToolResult || prompt === 'next-in-a' || prompt === 'next-after-undo') {
+    if (hasToolResult || prompt.startsWith('next-')) {
       send({ content: '确定性模型已完成。' }, 'stop');
     } else {
       const paths = prompt === 'partial-undo' ? ['target.mjs', 'secondary.mjs'] : ['target.mjs'];
@@ -97,16 +107,6 @@ async function verifyEngine() {
   await until('second project shown in sidebar', () => script(`document.querySelector('.brand span').textContent === ${JSON.stringify(b)}`));
   assert.equal((await invoke('getSettings')).projects.length, 2);
   await until('switch to project A', () => click('project-a', '.projects'));
-
-  const start = async (projectDir, prompt) => (await invoke('startTask', { projectDir, prompt })).task;
-  const previewUndo = taskId => invoke('previewUndo', { taskId });
-  const undoTask = taskId => invoke('undoTask', { taskId });
-  const events = (taskId, afterSeq = 0) => invoke('getEvents', { taskId, afterSeq });
-  const cancel = async taskId => (await invoke('cancelTask', { taskId })).task;
-  const terminal = taskId => until(`terminal ${taskId}`, async () => {
-    const history = await events(taskId);
-    return history.events.find(event => event.type === 'terminal');
-  });
 
   await script(`(() => {
     const input = document.querySelector('#prompt');
@@ -336,6 +336,82 @@ async function verifyEngine() {
   assert.deepEqual(await undoTask(invalid.id), { taskId: invalid.id, undone: false });
 }
 
+async function verifyNestedScheduling() {
+  const parent = join(await realpath(root), 'project-parent');
+  const child = join(parent, '..child');
+  const sibling = join(parent, '..child-extra');
+  const prefixSibling = join(parent, '..', 'project-parent-extra');
+  const dirs = [parent, child, sibling, prefixSibling];
+  for (const dir of dirs) {
+    await mkdir(dir);
+    await writeFile(join(dir, 'target.mjs'), seed);
+    selections.push(dir);
+    const { token } = await invoke('chooseProject');
+    assert.equal((await invoke('addProject', { token })).dir, dir);
+  }
+  const { projects } = await invoke('getSettings');
+  assert(dirs.every(dir => projects.some(project => project.dir === dir)), 'parent and children can all be bound');
+
+  const waitForModel = task => until(`SSE request for ${task.prompt}`, () => seen.some(item => item.prompt === task.prompt));
+  const assertQueued = async task => {
+    const { events: history } = await events(task.id);
+    assert.deepEqual(history.map(event => event.data.status), ['queued'], task.prompt);
+    assert(!seen.some(item => item.prompt === task.prompt), task.prompt);
+  };
+
+  const parentFirst = await start(parent, 'hold-parent-first');
+  await waitForModel(parentFirst);
+  const childNext = await start(child, 'next-nested-child');
+  const prefixParallel = await start(prefixSibling, 'next-prefix-sibling');
+  assert.equal(prefixParallel.status, 'running', 'a shared name prefix does not overlap the running parent');
+  assert.equal((await terminal(prefixParallel.id)).data.status, 'completed');
+  await assertQueued(childNext);
+  await cancel(parentFirst.id);
+  assert.equal((await terminal(parentFirst.id)).data.status, 'cancelled');
+  assert.equal((await terminal(childNext.id)).data.status, 'completed');
+
+  const childFirst = await start(child, 'hold-child-first');
+  await waitForModel(childFirst);
+  const siblingEdit = await start(sibling, 'edit-nested-sibling');
+  assert.equal(siblingEdit.status, 'running', 'siblings with a shared name prefix can run together');
+  assert.equal((await terminal(siblingEdit.id)).data.status, 'completed');
+  const parentNext = await start(parent, 'hold-nested-parent-next');
+  const youngerSibling = await start(sibling, 'next-nested-sibling');
+  await assertQueued(parentNext);
+  await assertQueued(youngerSibling);
+  assert.deepEqual(await undoTask(siblingEdit.id), { taskId: siblingEdit.id, undone: false },
+    'a later undo cannot overtake the queued parent');
+  assert.equal(await readFile(join(sibling, 'target.mjs'), 'utf8'), changed);
+  await cancel(childFirst.id);
+  assert.equal((await terminal(childFirst.id)).data.status, 'cancelled');
+  await waitForModel(parentNext);
+  await assertQueued(youngerSibling);
+  await cancel(parentNext.id);
+  assert.equal((await terminal(parentNext.id)).data.status, 'cancelled');
+  assert.equal((await terminal(youngerSibling.id)).data.status, 'completed');
+
+  for (const [editedDir, overlappingDir, direction] of [[parent, child, 'parent'], [child, parent, 'child']]) {
+    const edit = await start(editedDir, `edit-nested-${direction}`);
+    assert.equal((await terminal(edit.id)).data.status, 'completed');
+    const held = await start(overlappingDir, `hold-nested-undo-${direction}`);
+    await waitForModel(held);
+    assert.equal((await previewUndo(edit.id)).kind, 'ready', 'nested tasks do not block read-only preview');
+    assert.deepEqual(await undoTask(edit.id), { taskId: edit.id, undone: false });
+    assert.equal(await readFile(join(editedDir, 'target.mjs'), 'utf8'), changed);
+    await cancel(held.id);
+    assert.equal((await terminal(held.id)).data.status, 'cancelled');
+
+    const [undo, duringUndo] = await script(`Promise.all([
+      window.desktopTasks.undoTask({ taskId: ${JSON.stringify(edit.id)} }),
+      window.desktopTasks.startTask({ projectDir: ${JSON.stringify(overlappingDir)}, prompt: 'next-after-nested-undo-${direction}' }),
+    ])`);
+    assert.deepEqual(undo, { taskId: edit.id, undone: true });
+    assert.equal(duringUndo.task.status, 'queued', `overlapping task waits for ${direction} undo`);
+    assert.equal(await readFile(join(editedDir, 'target.mjs'), 'utf8'), seed);
+    assert.equal((await terminal(duringUndo.task.id)).data.status, 'completed');
+  }
+}
+
 async function verifyDemo() {
   const settings = await invoke('getSettings');
   assert.equal(settings.concurrency, 3);
@@ -386,8 +462,12 @@ async function main() {
     throw new Error('隐藏窗口模式失效：测试窗口被显示出来。');
   }
   await until('isolated renderer bridge', () => script('Boolean(window.desktopTasks)'));
-  if (scenario === 'engine') await verifyEngine();
-  else await verifyDemo();
+  if (scenario === 'engine') {
+    await verifyEngine();
+    await verifyNestedScheduling();
+  } else {
+    await verifyDemo();
+  }
   server?.closeAllConnections();
   server?.close();
   console.log(`Verified Electron ${scenario}`);

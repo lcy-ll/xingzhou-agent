@@ -12,7 +12,11 @@ type ProjectFiles = Pick<DesktopBridge,
   'listFiles' | 'readFile' | 'previewSave' | 'saveFile' | 'previewFileUndo' | 'undoFileSave'
 >;
 
-type Save = { saveId: string; projectDir: string; rel: string; before: string; after: string; journal: FileJournal };
+type Save = {
+  saveId: string; projectDir: string; rel: string; before: string; after: string; journal: FileJournal;
+  /** 保存时项目目录的 dev:ino：撤销只作用于保存时的那个目录。 */
+  directoryKey: string;
+};
 
 type Snapshot =
   | { kind: 'file'; text: string; hash: string }
@@ -53,6 +57,12 @@ async function readDirectory(abs: string, rel: string) {
   }
 }
 
+/** 目录身份：所在设备与 inode。 */
+async function directoryKeyOf(root: string): Promise<string> {
+  const info = await stat(root, { bigint: true });
+  return `${info.dev}:${info.ino}`;
+}
+
 /** 规范化相对路径中任一段落在 SKIP_DIRECTORIES（如 .git、node_modules）即受保护。 */
 function protectedReason(rel: string): string | null {
   for (const segment of rel.split('/')) {
@@ -64,12 +74,14 @@ function protectedReason(rel: string): string | null {
 /**
  * 项目内文件浏览、编辑保存与撤销。
  *
- * 只接受已绑定的真实项目目录；所有路径都经 Workspace 解析与越界校验。
+ * 只接受已绑定的真实项目目录；每次操作都经 openWorkspace 复核目录身份
+ * （规范化路径 + dev:ino 与绑定记录一致），已解绑、目录失效或原路径被替换时拒绝。
+ * 所有路径都经 Workspace 解析与越界校验。
  * 每次保存都新建一份 FileJournal：先备份改前内容并落清单，再写项目文件，
  * 写完按磁盘实际内容定案。撤销同样先比对改后指纹，被手动改过就报冲突、不覆盖。
  * 备份放在系统临时目录，不污染项目；因此撤销只在本次会话内有效。
  */
-export function createProjectFiles(isBound: (dir: string) => boolean): ProjectFiles {
+export function createProjectFiles(isBound: (dir: string) => boolean, openWorkspace: (dir: string) => Promise<Workspace>): ProjectFiles {
   const saves = new Map<string, Save>();
 
   /** 丢弃一条保存记录并回收它的备份目录；清理失败不影响内存状态。 */
@@ -80,7 +92,8 @@ export function createProjectFiles(isBound: (dir: string) => boolean): ProjectFi
 
   async function workspaceFor(projectDir: string) {
     if (typeof projectDir !== 'string' || !isBound(projectDir)) throw new Error('请先在左侧绑定这个项目目录，再浏览或编辑文件。');
-    return Workspace.open(projectDir);
+    // 不在这里直接 Workspace.open：统一走受校验入口，复核目录仍是绑定的那一个。
+    return openWorkspace(projectDir);
   }
 
   /**
@@ -229,7 +242,10 @@ export function createProjectFiles(isBound: (dir: string) => boolean): ProjectFi
           ? `保存失败：${message(failure)}`
           : '保存没有落到文件上，已放弃这次修改。');
       }
-      const save: Save = { saveId, projectDir: request.projectDir, rel, before: current.text, after: request.text, journal };
+      const save: Save = {
+        saveId, projectDir: request.projectDir, rel, before: current.text, after: request.text, journal,
+        directoryKey: await directoryKeyOf(workspace.root),
+      };
       saves.set(saveId, save);
       // 只保留最近 MAX_SAVES 条：更早的记录与备份一起回收。
       while (saves.size > MAX_SAVES) {
@@ -246,6 +262,7 @@ export function createProjectFiles(isBound: (dir: string) => boolean): ProjectFi
         return { kind: 'unavailable', reason: '这次保存的记录已经失效（已撤销、已超过保留上限，或桌面端重启过）。' };
       }
       const workspace = await workspaceFor(request.projectDir);
+      if (await directoryKeyOf(workspace.root) !== save.directoryKey) throw new Error('项目目录已更换，请重新选择项目目录。');
       const blocked = protectedReason(save.rel) ?? writeDenied(workspace, save.rel);
       if (blocked) {
         const files = diffFromJournal([{ path: save.rel, before: save.after, after: save.before }]);
@@ -269,6 +286,7 @@ export function createProjectFiles(isBound: (dir: string) => boolean): ProjectFi
       const save = saves.get(request.saveId);
       if (!save || save.projectDir !== request.projectDir) throw new Error('这次保存的记录已经失效，无法撤销。');
       const workspace = await workspaceFor(request.projectDir);
+      if (await directoryKeyOf(workspace.root) !== save.directoryKey) throw new Error('项目目录已更换，请重新选择项目目录。');
       const blocked = protectedReason(save.rel) ?? writeDenied(workspace, save.rel);
       if (blocked) throw new Error(blocked);
       const report = await save.journal.undoDetailed(workspace);

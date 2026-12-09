@@ -33,6 +33,14 @@ async function identifyDirectory(dir: string) {
   return { workspace, directoryKey: `${info.dev}:${info.ino}` };
 }
 
+async function openProject({ dir, directoryKey }: Project) {
+  const current = await identifyDirectory(dir);
+  if (current.directoryKey !== directoryKey || current.workspace.root !== dir) {
+    throw new Error('项目目录已更换，请重新选择项目目录。');
+  }
+  return current.workspace;
+}
+
 export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFile?: string } = {}) {
   const name = env.XINGZHOU_MODEL_NAME?.trim();
   const apiKey = env.XINGZHOU_MODEL_API_KEY?.trim();
@@ -270,6 +278,22 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       projects.delete(dir);
       await persistProjects();
       return [...projects.values()].map(({ name, dir: projectDir }) => ({ name, dir: projectDir }));
+    },
+    /**
+     * 受校验的项目 workspace 入口：文件浏览、编辑、保存与撤销都只从这里取得 Workspace。
+     * 以绑定记录的规范化路径和 dev:ino 复核目录身份；已解绑、目录失效或原路径已换成
+     * 另一个目录时拒绝，并提示重新选择。
+     */
+    async projectWorkspace(dir: string): Promise<Workspace> {
+      const project = projects.get(dir);
+      if (!project) throw new Error('请先在左侧绑定这个项目目录，再浏览或编辑文件。');
+      try {
+        return await openProject(project);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        if (reason.includes('请重新选择项目目录')) throw error;
+        throw new Error(`项目目录已失效，请重新选择项目目录。（${reason}）`);
+      }
     },
     hasProject(dir: string) {
       return projects.has(dir);

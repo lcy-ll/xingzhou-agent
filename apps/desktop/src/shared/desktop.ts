@@ -35,10 +35,13 @@ export type ReadFileRequest = { projectDir: string; path: string };
 export type SaveFileRequest = { projectDir: string; path: string; text: string; baseHash: string };
 export type FileUndoRequest = { projectDir: string; saveId: string };
 export type RemoveProjectRequest = { dir: string };
+export type AddProjectRequest = { path: string };
 
 export type DesktopBridge = DesktopTasks & {
   getSettings(): Promise<{ concurrency: number; modelIssue: string | null; projects: DesktopProject[] }>;
-  chooseProject(): Promise<DesktopProject | null>;
+  /** 只弹选择框并解析真实路径，不绑定、不落盘；绑定要另外调用 addProject。 */
+  chooseProject(): Promise<{ path: string; dir: string } | null>;
+  addProject(request: AddProjectRequest): Promise<DesktopProject>;
   removeProject(request: RemoveProjectRequest): Promise<{ projects: DesktopProject[] }>;
   listFiles(request: ListFilesRequest): Promise<FileListing>;
   readFile(request: ReadFileRequest): Promise<FileContent>;
@@ -59,6 +62,7 @@ export const channels = {
   undoTask: 'tasks:undo',
   getSettings: 'desktop:settings',
   chooseProject: 'desktop:choose-project',
+  addProject: 'desktop:add-project',
   removeProject: 'desktop:remove-project',
   listFiles: 'files:list',
   readFile: 'files:read',

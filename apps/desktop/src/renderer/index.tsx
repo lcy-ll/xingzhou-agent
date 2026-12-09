@@ -357,11 +357,16 @@ function App() {
           <Icon name="folder" />{item.name}
         </button>)}
         {!demo && <button className="bind" disabled={busy || !settings} onClick={() => void run(async () => {
-          const chosen = await api.chooseProject();
-          if (!chosen) return;
-          setSettings(previous => !previous || previous.projects.some(item => item.dir === chosen.dir) ? previous
-            : { ...previous, projects: [...previous.projects, chosen] });
-          keepFileDraft(draftMessages.project, () => switchProject(chosen));
+          const candidate = await api.chooseProject();
+          if (!candidate) return;
+          // 选目录本身不绑定：点了「继续编辑」就什么都不发生，确认放弃后才绑定、落盘并切换过去。
+          const bind = () => void run(async () => {
+            const chosen = await api.addProject({ path: candidate.path });
+            setSettings(previous => !previous || previous.projects.some(item => item.dir === chosen.dir) ? previous
+              : { ...previous, projects: [...previous.projects, chosen] });
+            switchProject(chosen);
+          });
+          keepFileDraft(draftMessages.project, bind);
         })}><Icon name="folderPlus" />＋ 选择项目目录</button>}
         {!demo && project && <button className="unbind" disabled={busy} title={project.dir} onClick={() => keepFileDraft(draftMessages.unbind, () => void run(async () => {
           const { projects: remaining } = await api.removeProject({ dir: project.dir });

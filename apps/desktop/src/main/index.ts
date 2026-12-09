@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { channels, demoProjects, type DesktopBridge } from '../shared/desktop';
 import { createEngineTasks } from './engine-tasks';
@@ -20,7 +21,11 @@ const adapter: DesktopBridge = {
     if (!window) throw new Error('窗口已关闭。');
     const result = await dialog.showOpenDialog(window, { title: '选择真实项目目录', properties: ['openDirectory'] });
     if (result.canceled || !result.filePaths[0]) return null;
-    return real.addProject(result.filePaths[0]);
+    // 只选出候选目录：绑定会落盘，要等用户确认放弃草稿之后才做（见渲染层）。
+    return { path: result.filePaths[0], dir: await realpath(result.filePaths[0]) };
+  },
+  async addProject(request) {
+    return real.addProject(request.path);
   },
   async removeProject(request) {
     return { projects: await real.removeProject(request.dir) };

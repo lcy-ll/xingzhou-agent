@@ -79,7 +79,11 @@ async function main() {
   const b = await realpath(join(root, 'project-b'));
   await writeFile(join(root, 'userData', 'projects.json'), `${JSON.stringify({ version: 1, projects: [a, b] })}\n`);
   // 任何意外的系统选择框都直接当作失败：本用例不需要选择目录。
-  dialog.showOpenDialog = async () => { throw new Error('unexpected directory chooser'); };
+  let selection = null;
+  dialog.showOpenDialog = async () => {
+    if (!selection) throw new Error('unexpected directory chooser');
+    return { canceled: false, filePaths: [selection] };
+  };
 
   const created = once(app, 'browser-window-created');
   require('../dist/main.cjs');
@@ -179,6 +183,34 @@ async function main() {
   await until('project A unbound', async () => (await invoke('getSettings')).projects.length === 1);
   await until('project B becomes current after unbinding', () => script(`document.querySelector('.brand span')?.textContent === ${JSON.stringify(b)}`));
   assert(!(await invoke('getSettings')).projects.some(item => item.dir === a));
+  // 6. 「＋ 选择项目目录」：选目录只是选出候选，确认放弃草稿后才绑定并落盘。
+  await openEditor();
+  await setDraft(edited);
+  selection = a;
+  const bound = async () => (await invoke('getSettings')).projects.map(item => item.dir);
+  const chooser = () => until('choose project directory', () => text('.projects button', '＋ 选择项目目录'));
+  const chooserReady = () => until('directory chooser enabled again', () => script(
+    `[...document.querySelectorAll('.projects button')].find(item => item.textContent.trim() === '＋ 选择项目目录')?.disabled === false`));
+  await chooser(); await chooserReady();
+  await discardBar();
+  await clickButton('继续编辑', '.sidebar > .files-discard button');
+  await barGone();
+  assert.deepEqual(await bound(), [b], '继续编辑 must not bind the chosen directory');
+  assert.equal(JSON.parse(await readFile(join(root, 'userData', 'projects.json'), 'utf8')).projects.length, 1, 'and must not persist it');
+  assert.equal(await draft(), edited);
+  assert.equal(await script(`document.querySelector('.brand span').textContent`), b);
+  await chooser(); await chooserReady();
+  await discardBar();
+  await clickButton('放弃修改', '.sidebar > .files-discard button');
+  await until('chosen directory is bound and current', async () => JSON.stringify(await bound()) === JSON.stringify([b, a])
+    && await script(`document.querySelector('.brand span')?.textContent === ${JSON.stringify(a)}`));
+  assert.equal(JSON.parse(await readFile(join(root, 'userData', 'projects.json'), 'utf8')).projects.length, 2);
+  assert.equal(await script(`document.querySelector('.projects button[aria-pressed="true"]').textContent.trim()`), 'project-a');
+  // 没有草稿时照旧直接绑定并切换。
+  selection = b;
+  await chooser(); await chooserReady();
+  await until('already bound directory becomes current without a prompt', () => script(
+    `document.querySelector('.brand span')?.textContent === ${JSON.stringify(b)} && !document.querySelector('.files-discard')`));
   assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), original, 'nothing was written to disk');
   assert.equal(window.isVisible(), false, 'test window still hidden at the end');
   console.log('Verified file-draft guard');

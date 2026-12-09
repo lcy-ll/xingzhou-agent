@@ -4,6 +4,7 @@ import { channels, type DesktopBridge } from '../shared/desktop';
 const tasks: DesktopBridge = {
   getSettings: () => ipcRenderer.invoke(channels.getSettings),
   chooseProject: () => ipcRenderer.invoke(channels.chooseProject),
+  addProject: request => ipcRenderer.invoke(channels.addProject, request),
   removeProject: request => ipcRenderer.invoke(channels.removeProject, request),
   startTask: request => ipcRenderer.invoke(channels.startTask, request),
   listTasks: request => ipcRenderer.invoke(channels.listTasks, request),

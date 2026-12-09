@@ -11,6 +11,7 @@ export type TaskBoardProps = {
   busy?: boolean;
   onOpen: (taskId: string) => void;
   onStop?: (taskId: string) => void;
+  onNew?: () => void;
 };
 
 const columns = [
@@ -41,7 +42,7 @@ const isActive = (status: TaskStatus) => status === 'queued' || status === 'runn
 const shortDir = (dir: string) => dir.split('/').filter(Boolean).at(-1) ?? dir;
 const clock = (at: string) => new Date(at).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
 
-export function TaskBoard({ tasks, projects = [], demo = false, busy = false, onOpen, onStop }: TaskBoardProps) {
+export function TaskBoard({ tasks, projects = [], demo = false, busy = false, onOpen, onStop, onNew }: TaskBoardProps) {
   const [filter, setFilter] = useState<string>('all');
   const names = useMemo(() => new Map(projects.map(item => [item.dir, item.name])), [projects]);
   const dirs = useMemo(() => [...new Set(tasks.map(task => task.projectDir))], [tasks]);
@@ -57,7 +58,10 @@ export function TaskBoard({ tasks, projects = [], demo = false, busy = false, on
 
   return <section className="board" aria-label="任务看板">
     <header className="board-head">
-      <h2>任务看板</h2>
+      <div className="board-title">
+        <h2>任务看板</h2>
+        {onNew && <button type="button" className="board-new" disabled={busy} onClick={onNew} aria-label="新建任务">＋ 新任务</button>}
+      </div>
       <div className="board-filters" role="group" aria-label="按项目筛选">
         <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
           全部项目<small>{tasks.length}</small>

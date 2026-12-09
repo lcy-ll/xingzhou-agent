@@ -143,6 +143,8 @@ function Review({ events, files }: { events: TaskEvent[]; files: DiffFile[] }) {
 
 function App() {
   const promptInput = useRef<HTMLTextAreaElement>(null);
+  const focusRequest = useRef(false);
+  const [focusTick, setFocusTick] = useState(0);
   const [mode, setMode] = useState<'real' | 'demo'>('real');
   const [realDir, setRealDir] = useState('');
   const [demoDir, setDemoDir] = useState(demoProjects[0].dir);
@@ -233,8 +235,19 @@ function App() {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [id]);
 
+  // 看板和文件视图里输入框还没挂载，所以「新任务」的焦点请求要等这次渲染提交之后再落。
   // 草稿在提问期间被保存或撤销掉了，问题也就不存在了。
   useEffect(() => { if (!fileDraftDirty) setFileDraftPrompt(undefined); }, [fileDraftDirty]);
+
+  useEffect(() => {
+    if (!focusRequest.current) return;
+    focusRequest.current = false;
+    const input = promptInput.current;
+    if (!input || input.disabled) return;
+    input.focus();
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  }, [focusTick]);
 
   async function run(operation: () => Promise<void>) {
     setBusy(true);
@@ -277,6 +290,23 @@ function App() {
   function changeMode(next: 'real' | 'demo') {
     if (mode === next) return;
     keepFileDraft(draftMessages.mode, () => { setMode(next); select(undefined); setPrompt(''); });
+  }
+
+  // 新任务：清掉当前选中、切回对话视图，等输入框挂载后把光标放到末尾，可以直接打字。
+  function startNewTask() {
+    keepFileDraft(draftMessages.task, () => {
+      select(null);
+      setView('chat');
+      focusRequest.current = true;
+      setFocusTick(tick => tick + 1);
+    });
+  }
+
+  function startNewTaskUnchecked() {
+    select(null);
+    setView('chat');
+    focusRequest.current = true;
+    setFocusTick(tick => tick + 1);
   }
 
   // 侧栏「最近」与看板都列全部项目的任务：跨项目时先把当前项目切过去，再回到对话视图看详情。
@@ -345,8 +375,7 @@ function App() {
         onChange={event => setQuery(event.target.value)}
         onKeyDown={event => { if (event.key === 'Escape') { setSearching(false); setQuery(''); } }} />}
       <nav className="nav-primary">
-        <button className="nav-item" disabled={busy} onClick={() => keepFileDraft(draftMessages.task, () => {
-          select(null); setView('chat'); promptInput.current?.focus(); })}>
+        <button className="nav-item" disabled={busy} onClick={startNewTask}>
           <Icon name="new" />新任务
         </button>
       </nav>
@@ -409,7 +438,7 @@ function App() {
     {view === 'files' ? <main className="files-pane" aria-label="项目文件">
       <ProjectFiles project={project} demo={demo} onDirtyChange={setFileDraftDirty} />
     </main> : view === 'board' ? <main className="board-pane" aria-label="任务看板">
-      <TaskBoard key={mode} tasks={modeTasks} projects={projects} demo={demo} busy={busy} onOpen={openTask} onStop={stopFromBoard} />
+      <TaskBoard key={mode} tasks={modeTasks} projects={projects} demo={demo} busy={busy} onOpen={openTask} onStop={stopFromBoard} onNew={startNewTaskUnchecked} />
       {(listError || settingsError || error) && <p role="alert" className="bubble error board-error">{listError || settingsError || error}</p>}
     </main> : <>
     <main className="center" aria-label="指令与进度">

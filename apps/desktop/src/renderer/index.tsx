@@ -160,6 +160,7 @@ function App() {
   const [listError, setListError] = useState('');
   const [detailError, setDetailError] = useState('');
   const [preview, setPreview] = useState<{ id: string; value: UndoPreview }>();
+  const [lastUndone, setLastUndone] = useState<string>();
   const [view, setView] = useState<'chat' | 'board' | 'files'>('chat');
   const [fileDraftDirty, setFileDraftDirty] = useState(false);
   const [fileDraftPrompt, setFileDraftPrompt] = useState<{ message: string; action: () => void }>();
@@ -482,10 +483,11 @@ function App() {
       {selected ? <>
         <header className="review-head">
           <h2>结果</h2>
-          {selected.status === 'completed' && files.length > 0 && <button className="ghost" disabled={busy} onClick={() => void run(async () => {
+          {(demo ? selected.status === 'completed' && files.length > 0 : !isActive(selected.status)) && <button className="ghost" disabled={busy} onClick={() => void run(async () => {
             setPreview({ id: selected.id, value: await api.previewUndo({ taskId: selected.id }) });
-          })}>{demo ? '撤销改动' : '撤销说明'}</button>}
+          })}>撤销改动</button>}
         </header>
+        {!demo && lastUndone === selected.id && <p role="status" className="empty">已撤销此任务的改动。</p>}
         {detailError && <p role="alert" className="bubble error">{detailError}</p>}
         <Review key={id} events={events} files={files} />
       </> : <p className="empty">选择任务后，这里显示改动、检查和日志。</p>}
@@ -495,8 +497,11 @@ function App() {
     {preview && <UndoDialog preview={preview.value} busy={busy} error={error} close={() => { setPreview(undefined); setError(''); }}
       confirm={() => void run(async () => {
         const result = await api.undoTask({ taskId: preview.id });
-        if (!result.undone) throw new Error('撤销条件已变化，请关闭预览后重试。');
-        setDetail(previous => previous?.id === preview.id ? { ...previous, files: [] } : previous);
+        if (!result.undone) {
+          setPreview({ id: preview.id, value: await api.previewUndo({ taskId: preview.id }) });
+          throw new Error('撤销未全部完成，请查看当前撤销状态。');
+        }
+        setLastUndone(preview.id);
         setPreview(undefined);
       })} />}
   </div>;

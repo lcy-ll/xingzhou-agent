@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
-import { OpenAICompatibleModelAdapter, startTask, Workspace, type TaskSession } from '@xingzhou/engine';
+import { OpenAICompatibleModelAdapter, startTask, Workspace, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
 import type { DiffFile, TaskEvent, TaskEventData, TaskRecord } from '@xingzhou/protocol';
-import { demoProjects, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks } from '../shared/desktop';
+import { demoProjects, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks, type UndoPreview } from '../shared/desktop';
 
 type Project = DesktopProject & { directoryKey: string };
 type Terminal = TaskEventData['terminal'];
@@ -14,10 +14,12 @@ type Entry = {
   files: DiffFile[];
   stopRequested?: boolean;
   session?: TaskSession;
-  done?: Promise<void>;
+  done?: Promise<unknown>;
+  undo?: Pick<RunTaskResult, 'previewUndo' | 'undoDetailed'>;
+  undoOutcome?: UndoPreview;
 };
 
-const undoIssue = '真实任务暂不支持撤销预览。引擎只能执行撤销，无法在修改文件前预览冲突。';
+const unavailable = (reason: string): UndoPreview => ({ kind: 'unavailable', reason });
 
 /**
  * 首次启动（还没有 projects.json）时默认绑定的项目目录。
@@ -31,6 +33,14 @@ async function identifyDirectory(dir: string) {
   const info = await stat(workspace.root, { bigint: true });
   if (!info.isDirectory()) throw new Error('项目路径已不是目录。');
   return { workspace, directoryKey: `${info.dev}:${info.ino}` };
+}
+
+async function openProject({ dir, directoryKey }: Project) {
+  const current = await identifyDirectory(dir);
+  if (current.directoryKey !== directoryKey || current.workspace.root !== dir) {
+    throw new Error('项目目录已更换，请重新选择项目目录。');
+  }
+  return current.workspace;
 }
 
 export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFile?: string } = {}) {
@@ -48,7 +58,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   const checkFile = env.XINGZHOU_DESKTOP_CHECK_JS?.trim();
   const projects = new Map<string, Project>();
   const tasks = new Map<string, Entry>();
-  const occupied = new Set<string>();
+  const occupied = new Map<string, string>();
   const projectsFile = options.projectsFile;
   let closing = false;
 
@@ -145,15 +155,12 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   async function execute(task: Entry, activeModel: OpenAICompatibleModelAdapter) {
     const { dir, directoryKey } = task.project;
     try {
-      const current = await identifyDirectory(dir);
-      if (current.directoryKey !== directoryKey || current.workspace.root !== dir) {
-        throw new Error('项目目录已更换，请重新选择项目目录。');
-      }
+      const workspace = await openProject(task.project);
       let checks;
       if (checkFile) {
-        const { rel, abs } = await current.workspace.resolve(checkFile);
+        const { rel, abs } = await workspace.resolve(checkFile);
         if (!/\.(?:js|cjs|mjs)$/i.test(rel)) throw new Error('XINGZHOU_DESKTOP_CHECK_JS 必须指向项目内的 JavaScript 文件。');
-        await current.workspace.assertRealContained(abs, rel);
+        await workspace.assertRealContained(abs, rel);
         checks = [{ name: `JavaScript 语法检查 · ${rel}`, command: 'node', args: ['--check', '--', rel] }];
       }
       if (task.stopRequested) {
@@ -175,6 +182,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       });
       const result = await task.session.done;
       task.files = result.diff;
+      task.undo = { previewUndo: result.previewUndo, undoDetailed: result.undoDetailed };
       finish(task, terminal ?? { status: 'failed', error: '引擎没有返回任务结束事件。' });
     } catch (error) {
       finish(task, task.stopRequested ? { status: 'cancelled' } : {
@@ -188,13 +196,16 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     }
   }
 
+  function directoryBusy({ dir, directoryKey }: Project) {
+    return occupied.has(directoryKey) || [...occupied.values()].includes(dir);
+  }
+
   function dispatch() {
     if (!model || closing) return;
     for (const task of tasks.values()) {
       if (occupied.size >= concurrency) break;
-      const { directoryKey } = task.project;
-      if (task.record.status !== 'queued' || occupied.has(directoryKey)) continue;
-      occupied.add(directoryKey);
+      if (task.record.status !== 'queued' || directoryBusy(task.project)) continue;
+      occupied.set(task.project.directoryKey, task.project.dir);
       setStatus(task, 'running');
       task.done = execute(task, model);
     }
@@ -206,6 +217,47 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       task.stopRequested = true;
       task.session?.cancel();
     }
+  }
+
+  async function undoProjectIssue(project: Project): Promise<string | undefined> {
+    const isBound = () => projects.has(project.dir);
+    if (!isBound()) return '项目已解绑，无法撤销。';
+    try {
+      await openProject(project);
+      if (!isBound()) return '项目已解绑，无法撤销。';
+      if (projects.get(project.dir)?.directoryKey !== project.directoryKey) return '项目目录已更换，无法撤销。';
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  async function preview(task: Entry): Promise<UndoPreview> {
+    if (!task.undo) return task.undoOutcome ?? unavailable(isActive(task.record.status)
+      ? '任务尚未结束，无法撤销。' : '此任务没有可撤销的改动。');
+    const issue = await undoProjectIssue(task.project);
+    if (issue) return unavailable(issue);
+    const result = await task.undo.previewUndo();
+    const files = result.files.filter(file => file.diff).map(({ path, diff }) => ({ path, diff }));
+    if (result.status === 'conflicts') return {
+      kind: 'conflict', files, conflicts: result.conflicts.map(({ path, reason }) => ({ path, reason })),
+    };
+    if (result.status === 'ready' && files.length) return { kind: 'ready', files };
+    return unavailable(result.status === 'already_undone' ? '此任务的改动已撤销。' : '此任务没有可撤销的改动。');
+  }
+
+  async function applyUndo(task: Entry) {
+    const undo = task.undo;
+    if (!undo || (await preview(task)).kind !== 'ready') return false;
+    // 预览期间目录可能被移动或替换，写入前再次核验目录身份。
+    if (await undoProjectIssue(task.project)) return false;
+    const report = await undo.undoDetailed();
+    const undone = report.restored.length > 0 && report.conflicts.length === 0;
+    task.files = undone ? [] : task.files.filter(file => !report.restored.includes(file.path));
+    task.undoOutcome = report.conflicts.length
+      ? { kind: 'conflict', files: [], conflicts: report.conflicts.map(({ path, reason }) => ({ path, reason })) }
+      : unavailable(undone ? '此任务的改动已撤销。' : '没有文件被撤销。');
+    task.undo = undefined;
+    return undone;
   }
 
   const operations: DesktopTasks = {
@@ -243,12 +295,24 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       throw new Error('真实引擎暂不支持任务中途答复。请在新任务中补充指令。');
     },
     async previewUndo({ taskId }) {
-      find(taskId);
-      return { kind: 'unavailable', reason: undoIssue };
+      const task = find(taskId);
+      if (directoryBusy(task.project)) return unavailable('该项目正在运行任务或执行撤销，请稍后重试。');
+      return preview(task);
     },
     async undoTask({ taskId }) {
-      find(taskId);
-      throw new Error(undoIssue);
+      const task = find(taskId);
+      if (closing || !task.undo || directoryBusy(task.project)) return { taskId, undone: false };
+      const { dir, directoryKey } = task.project;
+      occupied.set(directoryKey, dir);
+      const pending = applyUndo(task);
+      task.done = pending;
+      try {
+        return { taskId, undone: await pending };
+      } finally {
+        task.done = undefined;
+        occupied.delete(directoryKey);
+        dispatch();
+      }
     },
   };
 
@@ -264,9 +328,11 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     },
     /** 只解绑，不动磁盘上的任何文件；有任务还在执行时拒绝。 */
     async removeProject(dir: string): Promise<DesktopProject[]> {
-      if (!projects.has(dir)) throw new Error('这个项目没有绑定。');
+      const project = projects.get(dir);
+      if (!project) throw new Error('这个项目没有绑定。');
       const busy = [...tasks.values()].some(task => task.project.dir === dir && isActive(task.record.status));
       if (busy) throw new Error('该项目还有任务在执行，请先停止任务再解绑。');
+      if (directoryBusy(project)) throw new Error('该项目正在执行撤销，请稍后再解绑。');
       projects.delete(dir);
       await persistProjects();
       return [...projects.values()].map(({ name, dir: projectDir }) => ({ name, dir: projectDir }));
@@ -278,7 +344,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     async shutdown() {
       closing = true;
       for (const task of tasks.values()) cancel(task);
-      await Promise.all([...tasks.values()].map(task => task.done));
+      await Promise.allSettled([...tasks.values()].map(task => task.done));
     },
   };
 }

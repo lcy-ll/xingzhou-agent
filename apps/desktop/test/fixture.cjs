@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
-const { mkdir, writeFile, readFile, realpath, symlink } = require('node:fs/promises');
+const { chmod, mkdir, writeFile, readFile, realpath, rename, symlink } = require('node:fs/promises');
 const { createServer } = require('node:http');
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -62,12 +62,17 @@ function model(request, response) {
       send({ content: '已落盘，等待取消。' }, null);
       return;
     }
-    if (hasToolResult || prompt === 'next-in-a') {
+    if (prompt === 'hold-for-undo') {
+      send({ content: '保持任务运行。' }, null);
+      return;
+    }
+    if (hasToolResult || prompt === 'next-in-a' || prompt === 'next-after-undo') {
       send({ content: '确定性模型已完成。' }, 'stop');
     } else {
-      send({ tool_calls: [{ index: 0, id: 'edit', function: { name: 'edit_file', arguments: JSON.stringify({
-        path: 'target.mjs', oldString: seed.trim(), newString: prompt === 'invalid-js' ? 'export const seed = ;' : changed.trim(),
-      }) } }] }, 'tool_calls');
+      const paths = prompt === 'partial-undo' ? ['target.mjs', 'secondary.mjs'] : ['target.mjs'];
+      send({ tool_calls: paths.map((path, index) => ({ index, id: `edit-${index}`, function: { name: 'edit_file', arguments: JSON.stringify({
+        path, oldString: seed.trim(), newString: prompt === 'invalid-js' ? 'export const seed = ;' : changed.trim(),
+      }) } })) }, 'tool_calls');
     }
     response.end('data: [DONE]\n\n');
   })().catch(error => {
@@ -94,6 +99,8 @@ async function verifyEngine() {
   await until('switch to project A', () => click('project-a', '.projects'));
 
   const start = async (projectDir, prompt) => (await invoke('startTask', { projectDir, prompt })).task;
+  const previewUndo = taskId => invoke('previewUndo', { taskId });
+  const undoTask = taskId => invoke('undoTask', { taskId });
   const events = (taskId, afterSeq = 0) => invoke('getEvents', { taskId, afterSeq });
   const cancel = async taskId => (await invoke('cancelTask', { taskId })).task;
   const terminal = taskId => until(`terminal ${taskId}`, async () => {
@@ -147,8 +154,16 @@ async function verifyEngine() {
   assert(!seen.some(item => item.prompt === obsolete.prompt));
 
   await assert.rejects(invoke('replyToTask', { taskId: parallel.id, message: '继续' }), /中途答复/);
-  assert.equal((await invoke('previewUndo', { taskId: parallel.id })).kind, 'unavailable');
-  await assert.rejects(invoke('undoTask', { taskId: parallel.id }), /撤销预览/);
+  assert.match((await previewUndo(next.id)).reason, /没有可撤销/);
+  assert.equal((await previewUndo(first.id)).kind, 'ready', 'cancelled tasks can retain edits');
+  const held = await start(b, 'hold-for-undo');
+  await until('same-project task holds its directory', () => seen.some(item => item.prompt === held.prompt));
+  assert.match((await previewUndo(parallel.id)).reason, /正在运行任务/);
+  assert.deepEqual(await undoTask(parallel.id), { taskId: parallel.id, undone: false });
+  assert.equal(await readFile(join(b, 'target.mjs'), 'utf8'), changed);
+  await cancel(held.id);
+  assert.equal((await terminal(held.id)).data.status, 'cancelled');
+
   assert(await script(`(() => {
     document.querySelector('[aria-label="视图"] button:nth-child(2)').click();
     return true;
@@ -162,7 +177,33 @@ async function verifyEngine() {
   })()`));
   await until('real check renders', () => script("document.querySelector('.checks')?.textContent.includes('语法检查')"));
 
-  await writeFile(join(b, 'target.mjs'), seed);
+  await until('open real undo preview', () => click('撤销改动', '.review'));
+  await until('real preview shows the reverse diff', () => script(`(() => {
+    const diff = document.querySelector('dialog[open] .diff')?.textContent;
+    return diff?.includes('-export const seed = 42;') && diff.includes('+export const seed = 0;');
+  })()`));
+  assert.equal(await readFile(join(b, 'target.mjs'), 'utf8'), changed, 'task undo preview is read-only');
+  await until('dismiss task undo preview', () => click('关闭', 'dialog'));
+  assert.equal(await readFile(join(b, 'target.mjs'), 'utf8'), changed);
+  await until('reopen real undo preview', () => click('撤销改动', '.review'));
+  await until('confirm is available', () => script("!!document.querySelector('dialog[open] .primary:not(:disabled)')"));
+  const [duplicate, duringUndo] = await script(`(() => {
+    document.querySelector('dialog[open] .primary').click();
+    return Promise.all([
+      window.desktopTasks.undoTask({ taskId: ${JSON.stringify(parallel.id)} }),
+      window.desktopTasks.startTask({ projectDir: ${JSON.stringify(b)}, prompt: 'next-after-undo' }),
+    ]);
+  })()`);
+  assert.deepEqual(duplicate, { taskId: parallel.id, undone: false });
+  assert.equal(duringUndo.task.status, 'queued', 'same-project starts wait for undo to release the directory');
+  await until('successful undo is shown', () => script("document.querySelector('.review [role=status]')?.textContent.includes('已撤销')"));
+  assert.equal(await readFile(join(b, 'target.mjs'), 'utf8'), seed);
+  assert.deepEqual((await invoke('getDiff', { taskId: parallel.id })).files, []);
+  assert.equal((await terminal(duringUndo.task.id)).data.status, 'completed');
+  await until('review shows zero changes', () => script("document.querySelector('.tabs button')?.textContent === '改动0'"));
+  assert.deepEqual(await undoTask(parallel.id), { taskId: parallel.id, undone: false });
+  assert.match((await previewUndo(parallel.id)).reason, /已撤销/);
+
   const invalid = await start(b, 'invalid-js');
   const rejected = await start(b, 'provider-error');
   assert.equal((await terminal(invalid.id)).data.status, 'failed');
@@ -171,6 +212,60 @@ async function verifyEngine() {
   assert.equal(failure.status, 'failed');
   assert.match(failure.error, /HTTP 401/);
   assert(!JSON.stringify(await events(rejected.id)).includes(key));
+
+  await script(`document.querySelector('[aria-label="视图"] button:nth-child(2)').click()`);
+  await until('board opens the failed task with edits', () => click('invalid-js', '.board'));
+  await until('open the failed task undo preview', () => click('撤销改动', '.review'));
+  await until('failed task edits are undoable', () => script("!!document.querySelector('dialog[open] .primary:not(:disabled)')"));
+  const manual = Buffer.from('export const seed = 19; // 手改\r\n');
+  await writeFile(join(b, 'target.mjs'), manual);
+  await until('confirm the now-stale preview', () => click('确认撤销', 'dialog'));
+  await until('refreshed conflict shows the path, reason, and disabled confirm', () => script(`(() => {
+    const dialog = document.querySelector('dialog[open]');
+    const conflict = dialog?.querySelector('.conflicts li')?.textContent;
+    return conflict?.includes('target.mjs') && conflict.includes('手动修改')
+      && dialog.querySelector('.primary').disabled && dialog.querySelector('[role=alert]')?.textContent.includes('撤销未全部完成');
+  })()`));
+  assert.deepEqual(await readFile(join(b, 'target.mjs')), manual);
+  assert.equal((await previewUndo(invalid.id)).kind, 'conflict');
+  assert.deepEqual(await undoTask(invalid.id), { taskId: invalid.id, undone: false });
+  await until('dismiss task conflict', () => click('关闭', 'dialog'));
+  const moved = join(root, 'moved-b');
+  await rename(b, moved);
+  assert.match((await previewUndo(invalid.id)).reason, /目录不存在/);
+  assert.deepEqual(await undoTask(invalid.id), { taskId: invalid.id, undone: false });
+  await mkdir(b);
+  await writeFile(join(b, 'target.mjs'), 'export const seed = ;\n');
+  assert.match((await previewUndo(invalid.id)).reason, /目录已更换/);
+  assert.deepEqual(await undoTask(invalid.id), { taskId: invalid.id, undone: false });
+  assert.equal(await readFile(join(b, 'target.mjs'), 'utf8'), 'export const seed = ;\n');
+  assert.deepEqual(await readFile(join(moved, 'target.mjs')), manual);
+  await rename(b, join(root, 'replacement-b'));
+  await rename(moved, b);
+
+  // Root can write through read-only mode bits. Exercise a real write failure as a normal user.
+  if (process.getuid?.() !== 0) {
+    const secondary = join(b, 'secondary.mjs');
+    await writeFile(join(b, 'target.mjs'), seed);
+    await writeFile(secondary, seed);
+    const partial = await start(b, 'partial-undo');
+    assert.equal((await terminal(partial.id)).data.status, 'completed');
+    await chmod(secondary, 0o444);
+    try {
+      assert.equal((await previewUndo(partial.id)).kind, 'ready', 'preview does not attempt a write');
+      assert.deepEqual(await undoTask(partial.id), { taskId: partial.id, undone: false });
+      assert.equal(await readFile(join(b, 'target.mjs'), 'utf8'), seed);
+      assert.equal(await readFile(secondary, 'utf8'), changed);
+      const outcome = await previewUndo(partial.id);
+      assert.equal(outcome.kind, 'conflict');
+      assert.deepEqual(outcome.conflicts.map(item => item.path), ['secondary.mjs']);
+      assert.match(outcome.conflicts[0].reason, /恢复失败/);
+      assert.deepEqual((await invoke('getDiff', { taskId: partial.id })).files.map(file => file.path), ['secondary.mjs']);
+    } finally {
+      await chmod(secondary, 0o644);
+    }
+    assert.deepEqual(await undoTask(partial.id), { taskId: partial.id, undone: false });
+  }
 
   // ---------- 项目绑定与文件编辑 ----------
   await assert.rejects(invoke('listFiles', { projectDir: join(root, 'unbound'), dir: '.' }), /绑定/);
@@ -237,6 +332,8 @@ async function verifyEngine() {
   assert.deepEqual(unbound.projects.map(item => item.dir), [a]);
   assert.deepEqual(JSON.parse(await readFile(join(root, 'userData', 'projects.json'), 'utf8')).projects, [a]);
   await assert.rejects(invoke('listFiles', { projectDir: b, dir: '.' }), /绑定/);
+  assert.match((await previewUndo(invalid.id)).reason, /已解绑/);
+  assert.deepEqual(await undoTask(invalid.id), { taskId: invalid.id, undone: false });
 }
 
 async function verifyDemo() {

@@ -54,6 +54,11 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  // 保存已落盘但回读失败：撤销入口照常可用，编辑器里的指纹已经对不上磁盘，再次保存会按冲突处理。
+  const [unverified, setUnverified] = useState(false);
+  const listFailed = useRef(false);
+  const listedKey = useRef('');
+  const seenTasks = useRef(new Map<string, { status: string; seq: number }>());
 
   const projectDir = project?.dir;
   const dirty = !!open && draft !== open.text;
@@ -67,17 +72,61 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
   useEffect(() => {
     setDir('.'); setListing(undefined); setOpen(undefined); setDraft(''); setSave(undefined);
     setPreview(undefined); setUndo(undefined); setDiscard(null); setError(''); setNotice('');
+    setUnverified(false);
   }, [projectDir, demo]);
 
   useEffect(() => {
     if (demo || !projectDir) return;
     let cancelled = false;
-    setListing(undefined);
+    // 换目录或换项目才清空目录树；任务改过磁盘后的刷新直接替换，免得树一直闪。
+    const key = `${projectDir}|${dir}`;
+    if (listedKey.current !== key) { listedKey.current = key; setListing(undefined); }
     api.listFiles({ projectDir, dir })
-      .then(result => { if (!cancelled) { setListing(result); setError(''); } })
-      .catch(error => { if (!cancelled) setError(errorText(error)); });
+      .then(result => {
+        if (cancelled) return;
+        setListing(result);
+        // 只清掉列举自己留下的报错，别把保存或读取的报错顺手抹了。
+        if (listFailed.current) { listFailed.current = false; setError(''); }
+      })
+      .catch(error => { if (!cancelled) { listFailed.current = true; setError(errorText(error)); } });
     return () => { cancelled = true; };
   }, [projectDir, dir, demo, revision]);
+
+  // 任务改过磁盘就重列目录：轮询本项目的任务，任务状态变化或出现 file_changed / 结束事件时刷新一次。
+  useEffect(() => {
+    if (demo || !projectDir) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ended = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+    seenTasks.current.clear();
+    async function watch() {
+      try {
+        const { tasks } = await api.listTasks({ projectDir });
+        const alive = new Set(tasks.map(task => task.id));
+        for (const id of [...seenTasks.current.keys()]) if (!alive.has(id)) seenTasks.current.delete(id);
+        let changed = false;
+        for (const task of tasks) {
+          const before = seenTasks.current.get(task.id);
+          if (!before) {
+            // 第一次见到：只记状态；已结束的任务不再拉历史，活跃任务从事件开头拉一次以对齐序号。
+            seenTasks.current.set(task.id, { status: task.status, seq: ended.has(task.status) ? Number.MAX_SAFE_INTEGER : 0 });
+            continue;
+          }
+          if (before.status !== task.status) changed = true;
+          if (ended.has(task.status)) { seenTasks.current.set(task.id, { status: task.status, seq: before.seq }); continue; }
+          const { events, nextSeq } = await api.getEvents({ taskId: task.id, afterSeq: before.seq });
+          if (events.some(event => event.type === 'file_changed' || event.type === 'terminal')) changed = true;
+          seenTasks.current.set(task.id, { status: task.status, seq: nextSeq });
+        }
+        if (changed && !cancelled) setRevision(value => value + 1);
+      } catch {
+        // 轮询失败不打扰用户，下一轮再试。
+      }
+      if (!cancelled) timer = setTimeout(watch, 1000);
+    }
+    void watch();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [projectDir, demo]);
 
   async function run(operation: () => Promise<void>) {
     setBusy(true);
@@ -102,6 +151,7 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
       setOpen(content);
       setDraft(content.text);
       setSave(undefined);
+      setUnverified(false);
       setNotice('');
     }));
   }
@@ -113,6 +163,7 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
       setOpen(content);
       setDraft(content.text);
       setPreview(undefined);
+      setUnverified(false);
       setNotice('已重新载入磁盘上的内容。');
     });
   }
@@ -130,13 +181,22 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
     if (!projectDir || !open) return;
     void run(async () => {
       const result = await api.saveFile({ projectDir, path: open.path, text: draft, baseHash: open.hash });
-      const content = await api.readFile({ projectDir, path: result.path });
-      setOpen(content);
-      setDraft(content.text);
+      // 写入已经落盘，撤销入口必须立刻可用；后面回读失败也不能把它一起吞掉。
       setSave(result);
       setPreview(undefined);
       setNotice('已保存到磁盘。');
       setRevision(value => value + 1);
+      try {
+        const content = await api.readFile({ projectDir, path: result.path });
+        setOpen(content);
+        setDraft(content.text);
+        setUnverified(false);
+      } catch (error) {
+        // 文件被删、被换权限或被占用了：内容已经写进去过，编辑器里的指纹对不上磁盘，
+        // 不强行恢复（那是撤销该做的事），只把状态说清楚。
+        setUnverified(true);
+        setError(`已保存到磁盘，但重新读取失败：${errorText(error)}。可以用「撤销上次保存」退回保存前的内容。`);
+      }
     });
   }
 
@@ -155,6 +215,7 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
       setDraft(content.text);
       setSave(undefined);
       setUndo(undefined);
+      setUnverified(false);
       setNotice('已撤销上次保存。');
       setRevision(value => value + 1);
     });
@@ -193,7 +254,7 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
         <header className="files-editor-head">
           <div>
             <h2>{open.path}</h2>
-            <p>{bytesText(open.bytes)}{dirty && ' · 有未保存的修改'}</p>
+            <p>{bytesText(open.bytes)}{dirty && ' · 有未保存的修改'}{unverified && ' · 磁盘内容未能重新读取，再次保存会按冲突处理'}</p>
           </div>
           <div className="actions">
             <button className="ghost" onClick={reload} disabled={busy}>重新载入</button>

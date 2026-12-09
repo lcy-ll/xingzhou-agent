@@ -322,6 +322,38 @@ test("真实路径校验：软链祖先 + 多级不存在的新目录不能越�
   }
 });
 
+test("真实路径校验：叶子是指向项目外的悬空软链时拒绝，不落盘", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "xingzhou-dangling-"));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), "xingzhou-outside-"));
+  try {
+    await symlink(path.join(outside, "pwn.txt"), path.join(dir, "broken"));
+    if (!(await fs.lstat(path.join(dir, "broken")).catch(() => null))?.isSymbolicLink()) return; // 平台不允许建软链
+    const workspace = await Workspace.open(dir);
+    for (const rel of ["broken", "broken/child.txt", "broken/a/b.txt"]) {
+      const { abs } = await workspace.resolve(rel);
+      await assert.rejects(workspace.assertRealContained(abs, rel), (error) => error.code === "path_escape");
+    }
+    const { context } = await makeContext(dir);
+    const write = toolOf("create_file");
+    const blocked = await expectToolError(write.execute({ path: "broken", content: "PWNED" }, context), "write_failed");
+    assert.match(blocked.message, /路径越出项目目录|失效的符号链接/);
+    await assert.rejects(
+      write.execute({ path: "broken/a/b.txt", content: "PWNED" }, context),
+      (error) => error.code === "write_failed" || error.code === "path_escape",
+    );
+    assert.deepEqual(await fs.readdir(outside), []);
+    // 悬空软链夹在中间：new/broken 指向项目外，new/broken/x.txt 也不能新建。
+    await fs.mkdir(path.join(dir, "new"));
+    await symlink(path.join(outside, "deep", "pwn.txt"), path.join(dir, "new", "broken"));
+    const mid = await workspace.resolve("new/broken/x.txt");
+    await assert.rejects(workspace.assertRealContained(mid.abs, "new/broken/x.txt"), (error) => error.code === "path_escape");
+    assert.deepEqual(await fs.readdir(outside), []);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(outside, { recursive: true, force: true });
+  }
+});
+
 test("真实路径校验：项目内的纯新目录与多级新目录可以新建", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "xingzhou-new-"));
   try {

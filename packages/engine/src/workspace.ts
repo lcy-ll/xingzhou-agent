@@ -58,6 +58,8 @@ export class Workspace {
    *
    * 目标或其中间目录尚不存在时，从目标逐级向上找到第一个真实存在的祖先，
    * 对它做 realpath，再把剩余的未创建段原样接回去做包含性校验。
+   * 接回去之前逐段 lstat，确认每个「缺失段」确实不存在：realpath 失败并不等于
+   * 路径不存在，悬空软链同样返回 ENOENT，而 writeFile 会穿透它写到项目外。
    * 任何情况下都不用未解析的路径兜底：无法确认真实位置时一律拒绝。
    */
   async assertRealContained(abs: string, displayPath: string): Promise<void> {
@@ -69,6 +71,7 @@ export class Workspace {
     for (;;) {
       try {
         const realAncestor = await fs.realpath(existing);
+        await this.assertSegmentsAbsent(realAncestor, missing, displayPath, abs);
         const real = path.join(realAncestor, ...missing);
         this.assertContained(real, displayPath);
         return;
@@ -96,6 +99,44 @@ export class Workspace {
       }
       missing.unshift(path.basename(existing));
       existing = parent;
+    }
+  }
+
+  /**
+   * 逐级确认 missing 各段在磁盘上确实不存在。必须累加着拼（祖先 + 已查过的段 + 当前段），
+   * 不能只看最后一段，否则中间夹着的悬空软链会被漏掉。
+   */
+  private async assertSegmentsAbsent(
+    realAncestor: string,
+    missing: string[],
+    displayPath: string,
+    abs: string,
+  ): Promise<void> {
+    let current = realAncestor;
+    for (const segment of missing) {
+      current = path.join(current, segment);
+      let stat: Awaited<ReturnType<typeof fs.lstat>>;
+      try {
+        stat = await fs.lstat(current);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === "ENOENT") continue; // 这一段真的不存在，可以新建
+        throw new EngineError("path_escape", `无法确认路径的真实位置，已拒绝访问：${displayPath}`, {
+          path: displayPath,
+          abs,
+        });
+      }
+      // 走到这里说明 realpath 对它失败但它又在磁盘上：悬空软链或成环软链。
+      if (stat.isSymbolicLink()) {
+        throw new EngineError("path_escape", `路径经过失效的符号链接，已拒绝访问：${displayPath}`, {
+          path: displayPath,
+          abs,
+        });
+      }
+      throw new EngineError("not_a_directory", `路径的某一段不是目录：${displayPath}`, {
+        path: displayPath,
+        abs,
+      });
     }
   }
 

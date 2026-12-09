@@ -287,3 +287,76 @@ test("中断后内容既非改前也非改后：记录标记待核验，撤销�
     await cleanup(dir, artifacts);
   }
 });
+
+async function symlink(target, linkPath) {
+  try {
+    await fs.symlink(target, linkPath, "dir");
+  } catch (error) {
+    if (error.code !== "EPERM" && error.code !== "EACCES") throw error;
+  }
+}
+
+test("真实路径校验：软链祖先 + 多级不存在的新目录不能越界", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "xingzhou-link-"));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), "xingzhou-outside-"));
+  try {
+    await symlink(outside, path.join(dir, "link"));
+    if (!(await exists(dir, "link"))) return; // 当前平台不允许建软链，跳过
+    const workspace = await Workspace.open(dir);
+    for (const rel of ["link/escape.txt", "link/newsub/escape.txt", "link/a/b/c/escape.txt"]) {
+      const { abs } = await workspace.resolve(rel);
+      await assert.rejects(workspace.assertRealContained(abs, rel), (error) => error.code === "path_escape");
+    }
+    // 真正的写入入口同样被拦，且外部目录保持干净。
+    const { context } = await makeContext(dir);
+    const write = toolOf("create_file");
+    const blocked = await expectToolError(
+      write.execute({ path: "link/newsub/escape.txt", content: "x" }, context),
+      "write_failed",
+    );
+    assert.match(blocked.message, /路径越出项目目录/);
+    assert.deepEqual(await fs.readdir(outside), []);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("真实路径校验：项目内的纯新目录与多级新目录可以新建", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "xingzhou-new-"));
+  try {
+    const workspace = await Workspace.open(dir);
+    for (const rel of ["brand-new.txt", "new/a/b/c.txt", "中文 目录/新文件.txt"]) {
+      const { abs } = await workspace.resolve(rel);
+      await workspace.assertRealContained(abs, rel);
+    }
+    const { context } = await makeContext(dir);
+    const write = toolOf("create_file");
+    const created = await write.execute({ path: "new/a/b/c.txt", content: "hello" }, context);
+    assert.equal(created.state, "applied");
+    assert.equal(created.change, "added");
+    assert.equal(await read(dir, "new/a/b/c.txt"), "hello");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("真实路径校验：正常新建与软链后读回", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "xingzhou-ok-"));
+  try {
+    const workspace = await Workspace.open(dir);
+    const { abs } = await workspace.resolve("src/app.txt");
+    await workspace.assertRealContained(abs, "src/app.txt");
+    await fs.mkdir(path.join(dir, "src"), { recursive: true });
+    await fs.writeFile(abs, "v1", "utf8");
+    await workspace.assertRealContained(abs, "src/app.txt");
+    // 指向项目内目录的软链保持可用。
+    await symlink(path.join(dir, "src"), path.join(dir, "alias"));
+    if (await exists(dir, "alias")) {
+      const linked = await workspace.resolve("alias/nested/app.txt");
+      await workspace.assertRealContained(linked.abs, "alias/nested/app.txt");
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

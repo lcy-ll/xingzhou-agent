@@ -53,19 +53,50 @@ export class Workspace {
     }
   }
 
-  /** 校验真实路径（解引用符号链接后）仍在项目内。 */
+  /**
+   * 校验真实路径（解引用符号链接后）仍在项目内。
+   *
+   * 目标或其中间目录尚不存在时，从目标逐级向上找到第一个真实存在的祖先，
+   * 对它做 realpath，再把剩余的未创建段原样接回去做包含性校验。
+   * 任何情况下都不用未解析的路径兜底：无法确认真实位置时一律拒绝。
+   */
   async assertRealContained(abs: string, displayPath: string): Promise<void> {
-    let real: string;
-    try {
-      real = await fs.realpath(abs);
-    } catch {
-      // 目标尚不存在时退回校验父目录
-      const parent = path.dirname(abs);
-      const parentReal = await fs.realpath(parent).catch(() => parent);
-      this.assertContained(parentReal, displayPath);
-      return;
+    // 词法上必须先落在项目内，否则向上查找的循环没有合法的终点。
+    this.assertContained(abs, displayPath);
+
+    let existing = abs;
+    const missing: string[] = [];
+    for (;;) {
+      try {
+        const realAncestor = await fs.realpath(existing);
+        const real = path.join(realAncestor, ...missing);
+        this.assertContained(real, displayPath);
+        return;
+      } catch (error) {
+        if (error instanceof EngineError) throw error;
+        const code = (error as NodeJS.ErrnoException)?.code;
+        // 只有「这一段不存在」才允许继续向上；权限不足等未知情况不能当成可新建。
+        if (code !== "ENOENT" && code !== "ENOTDIR") {
+          throw new EngineError("path_escape", `无法确认路径的真实位置，已拒绝访问：${displayPath}`, {
+            path: displayPath,
+            abs,
+          });
+        }
+      }
+      if (existing === this.root) {
+        // 连项目根都无法解析：没有任何可依据的真实路径，直接拒绝。
+        throw new EngineError("path_escape", `无法确认路径的真实位置，已拒绝访问：${displayPath}`, {
+          path: displayPath,
+          abs,
+        });
+      }
+      const parent = path.dirname(existing);
+      if (parent === existing) {
+        throw new EngineError("path_escape", `路径越出项目目录：${displayPath}`, { path: displayPath, abs });
+      }
+      missing.unshift(path.basename(existing));
+      existing = parent;
     }
-    this.assertContained(real, displayPath);
   }
 
   assertWritable(rel: string): void {

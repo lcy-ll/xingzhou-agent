@@ -35,12 +35,13 @@ export type ReadFileRequest = { projectDir: string; path: string };
 export type SaveFileRequest = { projectDir: string; path: string; text: string; baseHash: string };
 export type FileUndoRequest = { projectDir: string; saveId: string };
 export type RemoveProjectRequest = { dir: string };
-export type AddProjectRequest = { path: string };
+export type AddProjectRequest = { token: string };
 
 export type DesktopBridge = DesktopTasks & {
   getSettings(): Promise<{ concurrency: number; modelIssue: string | null; projects: DesktopProject[] }>;
-  /** 只弹选择框并解析真实路径，不绑定、不落盘；绑定要另外调用 addProject。 */
-  chooseProject(): Promise<{ path: string; dir: string } | null>;
+  /** 只弹选择框，不绑定、不落盘。返回一次性令牌，路径留在主进程，不交给渲染层。 */
+  chooseProject(): Promise<{ token: string; dir: string } | null>;
+  /** 只接受 chooseProject 刚发出的令牌，用一次即作废；令牌对应的目录才会被绑定并落盘。 */
   addProject(request: AddProjectRequest): Promise<DesktopProject>;
   removeProject(request: RemoveProjectRequest): Promise<{ projects: DesktopProject[] }>;
   listFiles(request: ListFilesRequest): Promise<FileListing>;

@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import { realpath } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { channels, demoProjects, type DesktopBridge } from '../shared/desktop';
 import { createEngineTasks } from './engine-tasks';
@@ -8,6 +9,9 @@ import { createProjectFiles } from './project-files';
 
 const demo = createMockTasks();
 const real = createEngineTasks(process.env, { projectsFile: join(app.getPath('userData'), 'projects.json') });
+// 最近一次选中的目录只能通过它的一次性令牌被绑定；用掉或重新选择后旧令牌失效。
+let chosenDirectory: { token: string; path: string } | undefined;
+
 const files = createProjectFiles(dir => real.hasProject(dir));
 delete process.env.XINGZHOU_MODEL_API_KEY;
 let window: BrowserWindow | null = null;
@@ -22,10 +26,19 @@ const adapter: DesktopBridge = {
     const result = await dialog.showOpenDialog(window, { title: '选择真实项目目录', properties: ['openDirectory'] });
     if (result.canceled || !result.filePaths[0]) return null;
     // 只选出候选目录：绑定会落盘，要等用户确认放弃草稿之后才做（见渲染层）。
-    return { path: result.filePaths[0], dir: await realpath(result.filePaths[0]) };
+    // 路径留在主进程，渲染层只拿到令牌，不能拿它绑定任意目录。
+    const path = result.filePaths[0];
+    const token = randomUUID();
+    chosenDirectory = { token, path };
+    return { token, dir: await realpath(path) };
   },
   async addProject(request) {
-    return real.addProject(request.path);
+    if (!chosenDirectory || !request || chosenDirectory.token !== request.token) {
+      throw new Error('这次选择的项目目录已失效，请重新选择。');
+    }
+    const path = chosenDirectory.path;
+    chosenDirectory = undefined;
+    return real.addProject(path);
   },
   async removeProject(request) {
     return { projects: await real.removeProject(request.dir) };

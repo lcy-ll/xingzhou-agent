@@ -3,7 +3,7 @@ const { once } = require('node:events');
 const { mkdir, readFile, writeFile, realpath } = require('node:fs/promises');
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { app, dialog } = require('electron');
+const { app, dialog, ipcMain } = require('electron');
 
 // 文件编辑器未保存草稿：离开或重置编辑器的入口都要先问「放弃修改 / 继续编辑」。
 // 真实链路（main → preload → renderer），隐藏窗口，不读写被测目录以外的任何项目。
@@ -206,9 +206,32 @@ async function main() {
     && await script(`document.querySelector('.brand span')?.textContent === ${JSON.stringify(a)}`));
   assert.equal(JSON.parse(await readFile(join(root, 'userData', 'projects.json'), 'utf8')).projects.length, 2);
   assert.equal(await script(`document.querySelector('.projects button[aria-pressed="true"]').textContent.trim()`), 'project-a');
-  // 没有草稿时照旧直接绑定并切换。
+  // 令牌不能伪造：渲染层拿不出路径，随便一个令牌绑定不了任何目录。
+  await assert.rejects(invoke('addProject', { token: 'not-a-real-token' }), /失效/);
+  await assert.rejects(invoke('addProject', { path: root }), /失效/);
+  assert.deepEqual(await bound(), [b, a], 'forged tokens bind nothing');
+
+  // 没有草稿时照旧直接绑定并切换，并且要等绑定完成才放开侧栏入口。
   selection = b;
-  await chooser(); await chooserReady();
+  // 把绑定通道包一层闸门：进入后先不放行，用来观察绑定进行中侧栏的状态。
+  const channel = 'desktop:add-project';
+  const handlers = ipcMain._invokeHandlers;
+  let release;
+  let entered;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const addHandler = handlers.get(channel);
+  handlers.set(channel, async (event, request) => { entered(); await gate; return addHandler(event, request); });
+  await chooser();
+  await started;
+  await until('sidebar entries stay disabled while binding', () => script(`(() => {
+    const menu = [...document.querySelectorAll('.brand-menu button')];
+    const nav = [...document.querySelectorAll('.nav-primary button, .projects button, .recent .task-list button')];
+    return menu.length + nav.length >= 7 && [...menu, ...nav].every(item => item.disabled);
+  })()`));
+  assert.equal(await script(`document.querySelector('.brand-name').getAttribute('aria-expanded')`), 'false');
+  release();
+  handlers.set(channel, addHandler);
   await until('already bound directory becomes current without a prompt', () => script(
     `document.querySelector('.brand span')?.textContent === ${JSON.stringify(b)} && !document.querySelector('.files-discard')`));
   assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), original, 'nothing was written to disk');

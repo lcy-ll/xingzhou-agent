@@ -1,0 +1,188 @@
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { mkdir, readFile, writeFile, realpath } = require('node:fs/promises');
+const { join } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const { app, dialog } = require('electron');
+
+// 文件编辑器未保存草稿：离开或重置编辑器的入口都要先问「放弃修改 / 继续编辑」。
+// 真实链路（main → preload → renderer），隐藏窗口，不读写被测目录以外的任何项目。
+const root = process.argv.slice(-1)[0];
+const original = 'export const note = 1;\n';
+const edited = 'export const note = 2;\n';
+let window;
+
+async function until(description, predicate) {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const result = await predicate();
+    if (result) return result;
+    await delay(40);
+  }
+  const state = window ? await script(`JSON.stringify({ brand: document.querySelector('.brand span')?.textContent, files: !!document.querySelector('.files-area'),
+    prompt: document.querySelector('.sidebar > .files-discard')?.textContent ?? null, body: document.body.innerText.slice(0, 300) })`).catch(error => String(error)) : 'no window';
+  throw new Error(`Timed out: ${description} :: ${state}`);
+}
+
+function script(source) { return window.webContents.executeJavaScript(source); }
+function invoke(method, request) {
+  return script(`window.desktopTasks[${JSON.stringify(method)}](${JSON.stringify(request) ?? ''})`);
+}
+const text = (selector, label) => script(`(() => {
+  const node = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => item.textContent.trim() === ${JSON.stringify(label)});
+  if (!node || node.disabled) return false;
+  node.click();
+  return true;
+})()`);
+const clickButton = (label, selector) => until(`click ${label}`, () => text(selector, label));
+/** 侧栏底部三个视图按钮：1 对话、2 看板、3 文件（看板按钮的文字里带任务数）。 */
+const clickView = index => until(`switch to view ${index}`, () => script(
+  `(() => { const button = document.querySelectorAll('.views button')[${index - 1}]; if (!button || button.disabled) return false; button.click(); return true; })()`));
+const discardBar = () => until('discard prompt shown in sidebar', () => script(
+  `document.querySelector('.sidebar > .files-discard')?.textContent.includes('未保存的修改') === true`));
+const barGone = () => until('discard prompt closed', () => script(`!document.querySelector('.sidebar > .files-discard')`));
+const inFiles = () => script(`!!document.querySelector('.files-pane') && !document.querySelector('.files-layout.single')`);
+const draft = () => script(`document.querySelector('.files-area')?.value ?? null`);
+
+async function setDraft(value) {
+  await script(`(() => {
+    const input = document.querySelector('.files-area');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until('editor reports unsaved changes', () => script(
+    `document.querySelector('.files-editor-head p')?.textContent.includes('有未保存的修改') === true`));
+  await until('app learns about the draft', () => delay(60).then(() => true));
+}
+
+/** 从对话视图回到文件视图并打开 target.mjs。 */
+async function openEditor() {
+  if (!(await inFiles())) {
+    await clickView(3);
+    await until('files view', inFiles);
+  }
+  await clickButton('target.mjs', '.files-tree button');
+  await until('editor shows the file on disk', async () => (await draft()) !== null && (await draft()) !== '');
+}
+
+async function main() {
+  for (const name of ['userData', 'sessionData', 'logs', 'crashDumps']) {
+    await mkdir(join(root, name));
+    app.setPath(name, join(root, name));
+  }
+  app.commandLine.appendSwitch('use-mock-keychain');
+  for (const name of ['project-a', 'project-b']) {
+    await mkdir(join(root, name));
+    await writeFile(join(root, name, 'target.mjs'), original);
+  }
+  const a = await realpath(join(root, 'project-a'));
+  const b = await realpath(join(root, 'project-b'));
+  await writeFile(join(root, 'userData', 'projects.json'), `${JSON.stringify({ version: 1, projects: [a, b] })}\n`);
+  // 任何意外的系统选择框都直接当作失败：本用例不需要选择目录。
+  dialog.showOpenDialog = async () => { throw new Error('unexpected directory chooser'); };
+
+  const created = once(app, 'browser-window-created');
+  require('../dist/main.cjs');
+  [, window] = await created;
+  assert.equal(process.env.XINGZHOU_TEST_HIDDEN, '1', 'must run with XINGZHOU_TEST_HIDDEN=1');
+  assert.equal(window.isVisible(), false, 'test window stays hidden');
+  await until('isolated renderer bridge', () => script('Boolean(window.desktopTasks)'));
+  await until('project A active', () => script(`document.querySelector('.brand span')?.textContent === ${JSON.stringify(a)}`));
+  await script(`document.querySelector('[aria-label="视图"] button:nth-child(1)').click()`);
+
+  // 没有草稿：离开不打扰。
+  await openEditor();
+  assert.equal(await draft(), original);
+  await clickView(2);
+  await until('board without prompt', () => script(`!!document.querySelector('.board') && !document.querySelector('.files-discard')`));
+
+  // 1. 切换视图：继续编辑留在原地，放弃修改才离开，且回来后草稿确实没了。
+  await openEditor();
+  await setDraft(edited);
+  await clickView(2);
+  await discardBar();
+  assert(await inFiles(), 'view must not change before the user decides');
+  await clickButton('继续编辑', '.sidebar > .files-discard button');
+  await barGone();
+  assert.equal(await draft(), edited, '继续编辑 keeps the draft');
+  assert(await inFiles());
+  await clickView(1);
+  await discardBar();
+  await clickButton('放弃修改', '.sidebar > .files-discard button');
+  await until('chat view after discarding', () => script(`!!document.querySelector('#prompt') && !document.querySelector('.files-area')`));
+  await openEditor();
+  assert.equal(await draft(), original, 'discarded draft does not come back');
+  await barGone();
+
+  // 2. 侧栏「新任务」。
+  await setDraft(edited);
+  await clickButton('新任务', '.nav-primary button');
+  await discardBar();
+  await clickButton('继续编辑', '.sidebar > .files-discard button');
+  await barGone();
+  assert.equal(await draft(), edited);
+  await clickButton('新任务', '.nav-primary button');
+  await discardBar();
+  await clickButton('放弃修改', '.sidebar > .files-discard button');
+  await until('chat view after discarding from new task', () => script(
+    `!!document.querySelector('#prompt') && !document.querySelector('.files-area')`));
+
+  // 3. 切换项目。
+  await openEditor();
+  await setDraft(edited);
+  await clickButton('project-b', '.projects button');
+  await discardBar();
+  await clickButton('继续编辑', '.sidebar > .files-discard button');
+  await barGone();
+  assert.equal(await script(`document.querySelector('.brand span').textContent`), a, 'project unchanged');
+  await clickButton('project-b', '.projects button');
+  await discardBar();
+  await clickButton('放弃修改', '.sidebar > .files-discard button');
+  await until('project B active', () => script(`document.querySelector('.brand span')?.textContent === ${JSON.stringify(b)}`));
+  await clickButton('project-a', '.projects button');
+  await until('project A active again', () => script(`document.querySelector('.brand span')?.textContent === ${JSON.stringify(a)}`));
+
+  // 4. 真实 / 演示模式。
+  await openEditor();
+  await setDraft(edited);
+  const chooseMode = async label => {
+    await until('brand menu', () => script(`(() => { const b = document.querySelector('.brand-name'); if (document.querySelector('.brand-menu') && !document.querySelector('.brand-menu').hidden) return true; b.click(); return false; })()`));
+    await clickButton(label, '.brand-menu button');
+  };
+  await chooseMode('演示模式');
+  await discardBar();
+  await clickButton('继续编辑', '.sidebar > .files-discard button');
+  await barGone();
+  assert.equal(await script(`document.querySelector('.brand-menu [role="menuitemradio"]').getAttribute('aria-checked')`), 'true', 'still real mode');
+  assert.equal(await draft(), edited);
+  await chooseMode('演示模式');
+  await discardBar();
+  await clickButton('放弃修改', '.sidebar > .files-discard button');
+  await until('demo mode active', () => script(`document.querySelector('.brand-menu [role="menuitemradio"]:nth-child(2)').getAttribute('aria-checked') === 'true'`));
+  assert(await script(`!!document.querySelector('.files-layout.single')`), 'demo has no real editor');
+  await script(`document.querySelector('.brand-name').focus(); document.querySelector('.brand-name').blur()`);
+  await chooseMode('真实执行');
+  await until('back to real mode', () => script(`document.querySelector('.brand span')?.textContent === ${JSON.stringify(a)} && !document.querySelector('.files-discard')`));
+
+  // 5. 解绑当前项目。
+  await openEditor();
+  await setDraft(edited);
+  await clickButton('解绑当前项目', '.projects button');
+  await discardBar();
+  await clickButton('继续编辑', '.sidebar > .files-discard button');
+  await barGone();
+  assert.equal((await invoke('getSettings')).projects.length, 2, 'project still bound');
+  assert.equal(await draft(), edited);
+  await clickButton('解绑当前项目', '.projects button');
+  await discardBar();
+  await clickButton('放弃修改', '.sidebar > .files-discard button');
+  await until('project A unbound', async () => (await invoke('getSettings')).projects.length === 1);
+  await until('project B becomes current after unbinding', () => script(`document.querySelector('.brand span')?.textContent === ${JSON.stringify(b)}`));
+  assert(!(await invoke('getSettings')).projects.some(item => item.dir === a));
+  assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), original, 'nothing was written to disk');
+  assert.equal(window.isVisible(), false, 'test window still hidden at the end');
+  console.log('Verified file-draft guard');
+  app.quit();
+}
+
+main().catch(error => { console.error(error); app.exit(1); });

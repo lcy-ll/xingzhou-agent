@@ -8,7 +8,8 @@
     "build": "npm run typecheck && node scripts/build.mjs",
     "start": "electron .",
     "test:e2e": "node --test test/electron.test.mjs",
-    "test:e2e:persistence": "node --test test/project-persistence.test.mjs"
+    "test:e2e:persistence": "node --test test/project-persistence.test.mjs",
+    "test:e2e:file-draft": "node --test test/file-draft.test.mjs"
   },
   "dependencies": {
     "@xingzhou/engine": "0.1.0",

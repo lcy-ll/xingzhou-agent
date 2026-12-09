@@ -5,7 +5,7 @@ import { demoConcurrency, demoProjects, isActive, type DesktopBridge, type Deskt
 import { TaskBoard } from './board/TaskBoard';
 import { ProjectFiles } from './files/ProjectFiles';
 import { clip, errorText, time } from './format';
-import { Diff, UndoDialog } from './ui';
+import { Diff, DiscardPrompt, UndoDialog } from './ui';
 import './style.css';
 
 declare global { interface Window { desktopTasks: DesktopBridge } }
@@ -159,6 +159,8 @@ function App() {
   const [detailError, setDetailError] = useState('');
   const [preview, setPreview] = useState<{ id: string; value: UndoPreview }>();
   const [view, setView] = useState<'chat' | 'board' | 'files'>('chat');
+  const [fileDraftDirty, setFileDraftDirty] = useState(false);
+  const [fileDraftPrompt, setFileDraftPrompt] = useState<{ message: string; action: () => void }>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
@@ -231,6 +233,9 @@ function App() {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [id]);
 
+  // 草稿在提问期间被保存或撤销掉了，问题也就不存在了。
+  useEffect(() => { if (!fileDraftDirty) setFileDraftPrompt(undefined); }, [fileDraftDirty]);
+
   async function run(operation: () => Promise<void>) {
     setBusy(true);
     setError('');
@@ -248,6 +253,20 @@ function App() {
     setError('');
   }
 
+  // 文件编辑器只在「文件」视图里挂着：离开视图、换项目、换模式、解绑都会丢掉没保存的草稿。
+  // 这些入口一律先经过这里：有草稿就先问，点了「放弃修改」才执行原来的动作。
+  const draftMessages = {
+    view: '当前文件有未保存的修改，离开文件视图后会丢失。',
+    task: '当前文件有未保存的修改，回到对话后会丢失。',
+    project: '当前文件有未保存的修改，切换项目后会丢失。',
+    mode: '当前文件有未保存的修改，切换模式后会丢失。',
+    unbind: '当前文件有未保存的修改，解绑当前项目后会丢失。',
+  };
+  function keepFileDraft(message: string, action: () => void) {
+    if (view === 'files' && fileDraftDirty) setFileDraftPrompt({ message, action });
+    else action();
+  }
+
   function switchProject(item: DesktopProject) {
     if (demo) setDemoDir(item.dir);
     else setRealDir(item.dir);
@@ -257,9 +276,7 @@ function App() {
 
   function changeMode(next: 'real' | 'demo') {
     if (mode === next) return;
-    setMode(next);
-    select(undefined);
-    setPrompt('');
+    keepFileDraft(draftMessages.mode, () => { setMode(next); select(undefined); setPrompt(''); });
   }
 
   // 侧栏「最近」与看板都列全部项目的任务：跨项目时先把当前项目切过去，再回到对话视图看详情。
@@ -267,9 +284,12 @@ function App() {
     const task = modeTasks.find(item => item.id === taskId);
     if (!task) return;
     const owner = projects.find(item => item.dir === task.projectDir);
-    if (owner && owner.dir !== project?.dir) switchProject(owner);
-    select(taskId);
-    setView('chat');
+    const show = () => {
+      if (owner && owner.dir !== project?.dir) switchProject(owner);
+      select(taskId);
+      setView('chat');
+    };
+    keepFileDraft(draftMessages.task, show);
   }
 
   function stopFromBoard(taskId: string) {
@@ -325,14 +345,15 @@ function App() {
         onChange={event => setQuery(event.target.value)}
         onKeyDown={event => { if (event.key === 'Escape') { setSearching(false); setQuery(''); } }} />}
       <nav className="nav-primary">
-        <button className="nav-item" disabled={busy} onClick={() => { select(null); setView('chat'); promptInput.current?.focus(); }}>
+        <button className="nav-item" disabled={busy} onClick={() => keepFileDraft(draftMessages.task, () => {
+          select(null); setView('chat'); promptInput.current?.focus(); })}>
           <Icon name="new" />新任务
         </button>
       </nav>
       <nav className="projects" aria-label="项目">
         <h2>项目</h2>
         {projects.map(item => <button key={item.dir} title={item.dir} disabled={busy} className={project?.dir === item.dir ? 'chosen' : ''}
-          aria-pressed={project?.dir === item.dir} onClick={() => switchProject(item)}>
+          aria-pressed={project?.dir === item.dir} onClick={() => keepFileDraft(draftMessages.project, () => switchProject(item))}>
           <Icon name="folder" />{item.name}
         </button>)}
         {!demo && <button className="bind" disabled={busy || !settings} onClick={() => void run(async () => {
@@ -340,15 +361,15 @@ function App() {
           if (!chosen) return;
           setSettings(previous => !previous || previous.projects.some(item => item.dir === chosen.dir) ? previous
             : { ...previous, projects: [...previous.projects, chosen] });
-          switchProject(chosen);
+          keepFileDraft(draftMessages.project, () => switchProject(chosen));
         })}><Icon name="folderPlus" />＋ 选择项目目录</button>}
-        {!demo && project && <button className="unbind" disabled={busy} title={project.dir} onClick={() => void run(async () => {
+        {!demo && project && <button className="unbind" disabled={busy} title={project.dir} onClick={() => keepFileDraft(draftMessages.unbind, () => void run(async () => {
           const { projects: remaining } = await api.removeProject({ dir: project.dir });
           setSettings(previous => previous ? { ...previous, projects: remaining } : previous);
           select(undefined);
           setPrompt('');
           setRealDir(remaining[0]?.dir ?? '');
-        })}>解绑当前项目</button>}
+        }))}>解绑当前项目</button>}
       </nav>
       <section className="recent">
         <h2>最近</h2>
@@ -364,8 +385,9 @@ function App() {
       </section>
       <footer className="sidebar-foot">
         <div className="views" role="group" aria-label="视图">
-          <button className={view === 'chat' ? 'chosen' : ''} aria-pressed={view === 'chat'} onClick={() => setView('chat')}>对话</button>
-          <button className={view === 'board' ? 'chosen' : ''} aria-pressed={view === 'board'} onClick={() => setView('board')}>
+          <button className={view === 'chat' ? 'chosen' : ''} aria-pressed={view === 'chat'} onClick={() => (view === 'files' ? keepFileDraft(draftMessages.view, () => setView('chat')) : setView('chat'))}>对话</button>
+          <button className={view === 'board' ? 'chosen' : ''} aria-pressed={view === 'board'}
+            onClick={() => (view === 'files' ? keepFileDraft(draftMessages.view, () => setView('board')) : setView('board'))}>
             看板<small>{modeTasks.length}</small>
           </button>
           <button className={view === 'files' ? 'chosen' : ''} aria-pressed={view === 'files'} onClick={() => setView('files')}>文件</button>
@@ -373,10 +395,12 @@ function App() {
         <div className="foot-stat"><span>执行 {running} / {demo ? demoConcurrency : settings?.concurrency ?? '—'}</span>{queued > 0 && <span>排队 {queued}</span>}</div>
       </footer>
       {view === 'files' && (error || settingsError) && <p role="alert" className="bubble error sidebar-error">{error || settingsError}</p>}
+      {fileDraftPrompt && <DiscardPrompt message={fileDraftPrompt.message} stay={() => setFileDraftPrompt(undefined)}
+        discard={() => { const { action } = fileDraftPrompt; setFileDraftPrompt(undefined); action(); }} />}
     </aside>
 
     {view === 'files' ? <main className="files-pane" aria-label="项目文件">
-      <ProjectFiles project={project} demo={demo} />
+      <ProjectFiles project={project} demo={demo} onDirtyChange={setFileDraftDirty} />
     </main> : view === 'board' ? <main className="board-pane" aria-label="任务看板">
       <TaskBoard key={mode} tasks={modeTasks} projects={projects} demo={demo} busy={busy} onOpen={openTask} onStop={stopFromBoard} />
       {(listError || settingsError || error) && <p role="alert" className="bubble error board-error">{listError || settingsError || error}</p>}

@@ -38,6 +38,20 @@ export function Diff({ files, empty = '没有文件改动。' }: { files: DiffFi
   </>;
 }
 
+/**
+ * 未保存确认：文件编辑器内部（切换文件/目录）与离开或重置编辑器的入口共用同一套按钮和文案。
+ * 两个按钮都只做一件事：放弃 = 执行被拦下的动作；继续编辑 = 只关掉提示，什么都不改。
+ */
+export function DiscardPrompt({ message = '当前文件有未保存的修改。', discard, stay }: {
+  message?: string; discard: () => void; stay: () => void;
+}) {
+  return <div className="files-discard" role="alert">
+    <span>{message}</span>
+    <button className="ghost danger" onClick={discard}>放弃修改</button>
+    <button className="ghost" onClick={stay}>继续编辑</button>
+  </div>;
+}
+
 /** 撤销确认框：任务撤销与文件保存撤销共用。 */
 export function UndoDialog({ preview, busy, error, close, confirm, title = '撤销这次改动' }: {
   preview: UndoPreview; busy: boolean; error: string; close: () => void; confirm: () => void; title?: string;

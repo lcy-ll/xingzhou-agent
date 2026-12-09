@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DesktopProject, FileListing, FileSave, SavePreview, UndoPreview } from '../../shared/desktop';
 import { bytesText, errorText } from '../format';
-import { Diff, UndoDialog } from '../ui';
+import { DiscardPrompt, Diff, UndoDialog } from '../ui';
 import './files.css';
 
 const api = window.desktopTasks;
@@ -35,8 +35,13 @@ function SaveDialog({ preview, busy, error, close, confirm, reload }: {
 /**
  * 项目文件视图：浏览目录、打开文件、编辑保存、保存前预览、保存后撤销。
  * 所有读写都走主进程并限定在已绑定的项目目录内；这里只负责界面与冲突提示。
+ *
+ * 组件内部的离开（切换文件、进入目录）在这里确认；会卸载或重置本组件的入口
+ * （切换视图、项目、模式，解绑项目）在 index.tsx 里确认，它靠 onDirtyChange 得知有没有草稿。
  */
-export function ProjectFiles({ project, demo }: { project?: DesktopProject; demo: boolean }) {
+export function ProjectFiles({ project, demo, onDirtyChange }: {
+  project?: DesktopProject; demo: boolean; onDirtyChange?: (dirty: boolean) => void;
+}) {
   const [dir, setDir] = useState('.');
   const [revision, setRevision] = useState(0);
   const [listing, setListing] = useState<FileListing>();
@@ -53,6 +58,12 @@ export function ProjectFiles({ project, demo }: { project?: DesktopProject; demo
   const projectDir = project?.dir;
   const dirty = !!open && draft !== open.text;
 
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
+  // 卸载即没有草稿了，别让外层还以为有未保存的修改。
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+
+  // 兜底：项目目录或模式变了，旧目录的内容不能再留在编辑器里。
+  // 带草稿时的切换已在 index.tsx 里先确认过，走到这里说明没有未保存的修改。
   useEffect(() => {
     setDir('.'); setListing(undefined); setOpen(undefined); setDraft(''); setSave(undefined);
     setPreview(undefined); setUndo(undefined); setDiscard(null); setError(''); setNotice('');
@@ -196,11 +207,8 @@ export function ProjectFiles({ project, demo }: { project?: DesktopProject; demo
             if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') { event.preventDefault(); requestSave(); }
           }} />
       </> : <p className="empty">从左侧打开一个文件就可以直接编辑。保存前会先给你看改动，保存后可以撤销。</p>}
-      {discard && <div className="files-discard" role="alert">
-        <span>当前文件有未保存的修改。</span>
-        <button className="ghost danger" onClick={() => { const action = discard; setDiscard(null); action(); }}>放弃修改</button>
-        <button className="ghost" onClick={() => setDiscard(null)}>继续编辑</button>
-      </div>}
+      {discard && <DiscardPrompt stay={() => setDiscard(null)}
+        discard={() => { const action = discard; setDiscard(null); action(); }} />}
       {notice && <p className="files-notice">{notice}</p>}
       {error && <p role="alert" className="bubble error">{error}</p>}
     </section>

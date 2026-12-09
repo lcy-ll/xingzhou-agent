@@ -376,6 +376,7 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
     backupDir,
     undo: () => journal.undo(workspace),
     undoDetailed: () => journal.undoDetailed(workspace),
+    previewUndo: () => journal.previewUndo(workspace),
     get lastUndo() {
       return journal.lastUndo;
     },

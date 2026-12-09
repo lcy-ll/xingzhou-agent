@@ -2,8 +2,17 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { EngineError, errorMessage } from "./errors.js";
+import { createUnifiedDiff } from "./diff.js";
 import { decodeUtf8Lossless } from "./text.js";
-import type { JournalEntry, JournalState, UndoConflict, UndoReport } from "./types.js";
+import type {
+  JournalEntry,
+  JournalState,
+  UndoConflict,
+  UndoPreview,
+  UndoPreviewChange,
+  UndoPreviewStatus,
+  UndoReport,
+} from "./types.js";
 import type { Workspace } from "./workspace.js";
 
 export function sha256(text: string): string {
@@ -24,6 +33,22 @@ interface FileSnapshot {
   text: string | null;
   hash: string | null;
   reason?: string;
+}
+
+/** 已经撤销过（或撤销时被阻断）的记录状态；此时再撤销是空操作。 */
+const UNDONE_STATES = new Set<JournalState>(["undone", "conflict", "blocked"]);
+
+/** 一个文件在一趟撤销扫描中的轨迹：磁盘现状、模拟或实际回退后的内容。 */
+interface UndoPathTrace {
+  rel: string;
+  initial: FileSnapshot;
+  current: FileSnapshot;
+  conflict: UndoConflict | null;
+}
+
+interface UndoPass {
+  report: UndoReport;
+  traces: Map<string, UndoPathTrace>;
 }
 
 function changeOf(input: JournalInput): JournalEntry["change"] {
@@ -49,6 +74,7 @@ function backupLeafName(rel: string): string {
  *    写入抛错但内容已是新值时同样定案为 `applied`，因此中断不会丢记录、也不会误判。
  * 3. `undo` 按记录倒序逐条校验当前文件的改后指纹；指纹不符（手工编辑、删除、重建）就报冲突并
  *    保留用户状态，同一文件更早的历史一并阻断，不跨过冲突覆盖；其余文件照常恢复。
+ * 4. `previewUndo` 用同一套校验做只读预演，给出每个文件撤销后的反向 diff 与冲突，不改动任何文件。
  */
 export class FileJournal {
   readonly entries: JournalEntry[] = [];
@@ -146,26 +172,63 @@ export class FileJournal {
    * - 同一文件一旦冲突，其更早的历史记录一并阻断，不跨过冲突覆盖；
    * - 冲突之外的文件继续恢复。
    * 重复调用不会二次回滚：已 undone / conflict / blocked 的记录直接跳过。
+   * 每次调用都重新读取磁盘上的文件与备份，不信任此前预览的结论。
    */
   async undoDetailed(workspace: Workspace): Promise<UndoReport> {
+    const pass = await this.undoPass(workspace, false);
+    this.lastReport = pass.report;
+    await this.persistManifestQuiet();
+    return pass.report;
+  }
+
+  /**
+   * 只读的撤销预览：与 `undoDetailed` 走同一套核验（改后指纹、备份回读与指纹比对），
+   * 在内存里按记录倒序模拟回退，不写项目文件、不备份、不改记录状态、不更新 `journal.json`
+   * 与 `lastUndo`。同一文件多次修改时逐条倒序模拟：中间若有人工修改，停在该处并报冲突。
+   *
+   * 每个文件的 `diff` 是「当前磁盘内容 → 实际撤销后会得到的内容」的反向 diff；
+   * 有冲突的文件同样给出撤销后仍会保留 / 部分回退到的内容。当前文件无法读取时
+   * `before` 为 null、`diff` 为空字符串、`change` 为 `none`。
+   */
+  async previewUndo(workspace: Workspace): Promise<UndoPreview> {
+    const pass = await this.undoPass(workspace, true);
+    let status: UndoPreviewStatus;
+    if (pass.traces.size === 0) {
+      status = this.entries.some((entry) => UNDONE_STATES.has(entry.state))
+        ? "already_undone"
+        : "no_changes";
+    } else {
+      status = pass.report.conflicts.length > 0 ? "conflicts" : "ready";
+    }
+    return {
+      status,
+      files: [...pass.traces.values()].map(({ rel: filePath, initial, current, conflict }) => {
+        const before = initial.kind === "file" ? initial.text : null;
+        const after = current.kind === "file" ? current.text : null;
+        const diff = initial.kind === "unreadable" ? "" : createUnifiedDiff(filePath, before, after);
+        const change: UndoPreviewChange =
+          diff.length === 0 ? "none" : after === null ? "delete" : before === null ? "create" : "restore";
+        return { path: filePath, change, before, after, diff, conflict };
+      }),
+      conflicts: pass.report.conflicts,
+      checked: pass.report.checked,
+    };
+  }
+
+  /**
+   * 撤销的单趟扫描，实际撤销与只读预览共用：逐条核验当前文件与改前备份，按文件汇总
+   * 「撤销前 / 撤销后」的内容。`dryRun` 为 true 时只模拟，不产生任何写入与状态变更。
+   */
+  private async undoPass(workspace: Workspace, dryRun: boolean): Promise<UndoPass> {
     const restored: string[] = [];
     const conflicts: UndoConflict[] = [];
     const conflictByPath = new Map<string, UndoConflict>();
     const blockedPaths = new Set<string>();
+    const traces = new Map<string, UndoPathTrace>();
     let checked = 0;
     let skipped = 0;
 
-    const block = (entry: JournalEntry, reason: string) => {
-      entry.state = "blocked";
-      entry.blockReason = reason;
-      const conflict = conflictByPath.get(entry.path);
-      if (conflict) conflict.blockedEntries += 1;
-    };
-
     const recordConflict = (entry: JournalEntry, reason: string, actualHash: string | null) => {
-      entry.state = "conflict";
-      entry.blockReason = reason;
-      blockedPaths.add(entry.path);
       const conflict: UndoConflict = {
         path: entry.path,
         reason,
@@ -175,18 +238,59 @@ export class FileJournal {
       };
       conflicts.push(conflict);
       conflictByPath.set(entry.path, conflict);
+      const trace = traces.get(entry.path);
+      if (trace) trace.conflict = conflict;
+      if (!dryRun) {
+        entry.state = "conflict";
+        entry.blockReason = reason;
+      }
+    };
+
+    const block = (entry: JournalEntry, reason: string) => {
+      if (!dryRun) {
+        entry.state = "blocked";
+        entry.blockReason = reason;
+      }
+      const conflict = conflictByPath.get(entry.path);
+      if (conflict) conflict.blockedEntries += 1;
+    };
+
+    /** 取某个文件在本趟扫描中的轨迹；首次遇到时记下磁盘上的当前内容。 */
+    const traceFor = async (rel: string, observe: () => Promise<FileSnapshot>): Promise<UndoPathTrace> => {
+      let trace = traces.get(rel);
+      if (trace === undefined) {
+        const observed = await observe();
+        trace = { rel, initial: observed, current: observed, conflict: null };
+        traces.set(rel, trace);
+      }
+      return trace;
     };
 
     for (const entry of [...this.entries].reverse()) {
       checked += 1;
 
-      // 中断留下的 pending 记录：先按当前文件核验到底有没有落地
-      if (entry.state === "pending") {
-        await this.settle(workspace, entry);
+      let actual: FileSnapshot | null = null;
+      const observe = async (): Promise<FileSnapshot> => {
+        actual ??= await this.snapshot(workspace, entry.path);
+        return actual;
+      };
+
+      // 中断留下的 pending 记录：先按当前文件核验到底有没有落地；预览只在内存里判定
+      let state = entry.state;
+      if (state === "pending") {
+        const observed = await observe();
+        if (dryRun) {
+          state = this.classify(entry, observed);
+        } else {
+          await this.settle(workspace, entry);
+          state = entry.state;
+        }
       }
 
-      if (entry.state === "unknown") {
-        const observed = await this.snapshot(workspace, entry.path);
+      if (state === "unknown") {
+        // 无法确认是否落地的记录：预览也要把这个文件列出来
+        await traceFor(entry.path, observe);
+        const observed = await observe();
         recordConflict(
           entry,
           `无法确认这次写入是否落到文件（${entry.error ?? "未记录原因"}），为避免覆盖用户内容未撤销`,
@@ -195,54 +299,83 @@ export class FileJournal {
         continue;
       }
 
-      if (entry.state !== "applied") {
+      if (state !== "applied") {
         skipped += 1;
         continue;
       }
 
+      const trace = await traceFor(entry.path, observe);
       if (blockedPaths.has(entry.path)) {
         block(entry, "同文件更晚的记录发生冲突，不再跨过冲突回滚");
         skipped += 1;
         continue;
       }
 
-      const actual = await this.snapshot(workspace, entry.path);
-      if (actual.kind === "unreadable") {
-        recordConflict(entry, `无法读取当前文件，未撤销：${actual.reason ?? "读取失败"}`, null);
+      // 预览没有真的写回，同文件更早的记录要接着看模拟出来的内容
+      const current = dryRun ? trace.current : await observe();
+      if (current.kind === "unreadable") {
+        recordConflict(entry, `无法读取当前文件，未撤销：${current.reason ?? "读取失败"}`, null);
+        blockedPaths.add(entry.path);
         continue;
       }
 
-      if (actual.hash !== entry.afterHash) {
+      if (current.hash !== entry.afterHash) {
         const reason =
-          entry.afterHash === null && actual.kind === "file"
+          entry.afterHash === null && current.kind === "file"
             ? "文件在任务结束后被重新创建，保留当前内容未撤销"
-            : actual.kind === "absent"
+            : current.kind === "absent"
               ? "文件在任务结束后被删除，保留现状未撤销"
               : "文件在任务结束后被手动修改，保留你的内容未撤销";
-        recordConflict(entry, reason, actual.hash);
+        recordConflict(entry, reason, current.hash);
+        blockedPaths.add(entry.path);
         continue;
       }
 
-      const failure = await this.restore(workspace, entry, actual);
-      if (failure !== null) {
-        recordConflict(entry, `恢复失败，保留当前内容：${failure}`, actual.hash);
-        continue;
+      // 新增文件：改前不存在，删除即恢复
+      let restoredText: string | null = null;
+      if (entry.beforeHash === null) {
+        if (!dryRun) {
+          try {
+            if (current.kind === "file") await workspace.removeFile(entry.path);
+          } catch (error) {
+            recordConflict(entry, `恢复失败，保留当前内容：${errorMessage(error)}`, current.hash);
+            blockedPaths.add(entry.path);
+            continue;
+          }
+        }
+      } else {
+        const backup = await this.loadBackup(entry);
+        if (!backup.ok) {
+          recordConflict(entry, `恢复失败，保留当前内容：${backup.reason}`, current.hash);
+          blockedPaths.add(entry.path);
+          continue;
+        }
+        restoredText = backup.before;
+        if (!dryRun) {
+          const failure = await this.writeRestored(workspace, entry, backup.before);
+          if (failure !== null) {
+            recordConflict(entry, `恢复失败，保留当前内容：${failure}`, current.hash);
+            blockedPaths.add(entry.path);
+            continue;
+          }
+        }
       }
 
-      entry.state = "undone";
-      entry.undoneAt = new Date().toISOString();
+      if (!dryRun) {
+        entry.state = "undone";
+        entry.undoneAt = new Date().toISOString();
+      }
+      trace.current =
+        entry.beforeHash === null
+          ? { kind: "absent", text: null, hash: null }
+          : { kind: "file", text: restoredText, hash: entry.beforeHash };
       restored.push(entry.path);
     }
 
-    const report: UndoReport = {
-      restored: [...new Set(restored)],
-      conflicts,
-      checked,
-      skipped,
+    return {
+      report: { restored: [...new Set(restored)], conflicts, checked, skipped },
+      traces,
     };
-    this.lastReport = report;
-    await this.persistManifestQuiet();
-    return report;
   }
 
   paths(): string[] {
@@ -261,33 +394,27 @@ export class FileJournal {
     }));
   }
 
-  /** 恢复单条记录；成功返回 null，失败返回原因。调用前已校验改后指纹。 */
-  private async restore(
-    workspace: Workspace,
-    entry: JournalEntry,
-    actual: FileSnapshot,
-  ): Promise<string | null> {
+  /** 回读并核验改前备份；实际撤销与只读预览共用。 */
+  private async loadBackup(entry: JournalEntry): Promise<{ ok: true; before: string } | { ok: false; reason: string }> {
+    if (entry.backupPath === null) return { ok: false, reason: "缺少改前内容备份，无法恢复" };
     try {
-      if (entry.beforeHash === null) {
-        // 新增文件：改前不存在，删除即恢复
-        if (actual.kind === "file") await workspace.removeFile(entry.path);
-        return null;
+      const backupBytes = await fs.readFile(entry.backupPath);
+      const decoded = decodeUtf8Lossless(backupBytes);
+      if (decoded === null) {
+        return { ok: false, reason: "改前备份不是可无损解码的 UTF-8 文本，拒绝覆盖当前文件" };
       }
-      if (entry.backupPath === null) return "缺少改前内容备份，无法恢复";
-      let before: string;
-      try {
-        const backupBytes = await fs.readFile(entry.backupPath);
-        const decoded = decodeUtf8Lossless(backupBytes);
-        if (decoded === null) {
-          return "改前备份不是可无损解码的 UTF-8 文本，拒绝覆盖当前文件";
-        }
-        before = decoded;
-      } catch (error) {
-        return `改前备份不可读：${errorMessage(error)}`;
+      if (sha256(decoded) !== entry.beforeHash) {
+        return { ok: false, reason: "备份内容与记录的改前指纹不符，拒绝覆盖当前文件" };
       }
-      if (sha256(before) !== entry.beforeHash) {
-        return "备份内容与记录的改前指纹不符，拒绝覆盖当前文件";
-      }
+      return { ok: true, before: decoded };
+    } catch (error) {
+      return { ok: false, reason: `改前备份不可读：${errorMessage(error)}` };
+    }
+  }
+
+  /** 把核验过的改前内容写回；成功返回 null，失败返回原因。调用前已校验改后指纹与备份。 */
+  private async writeRestored(workspace: Workspace, entry: JournalEntry, before: string): Promise<string | null> {
+    try {
       await workspace.writeText(entry.path, before, Number.MAX_SAFE_INTEGER);
       return null;
     } catch (error) {

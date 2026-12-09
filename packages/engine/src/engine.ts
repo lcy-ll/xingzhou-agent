@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DiffFile, TaskEvent, TaskStatus } from "@xingzhou/protocol";
 import { runTask, type RunTaskOptions } from "./agent.js";
 import { EngineError } from "./errors.js";
-import type { RunTaskResult, UndoReport } from "./types.js";
+import type { RunTaskResult, UndoPreview, UndoReport } from "./types.js";
 
 export interface TaskSessionOptions extends Omit<RunTaskOptions, "taskId" | "signal" | "onEvent"> {
   taskId?: string;
@@ -79,6 +79,17 @@ export class TaskSession {
       throw new EngineError("unsupported", "任务尚未结束，无法撤销");
     }
     return this.result.undoDetailed();
+  }
+
+  /**
+   * 只读预览撤销：返回每个文件撤销后的反向 diff 与冲突，不改动任何文件与记录。
+   * 任务尚未结束时返回 `status: "not_finished"`。
+   */
+  async previewUndo(): Promise<UndoPreview> {
+    if (!this.result) {
+      return { status: "not_finished", files: [], conflicts: [], checked: 0 };
+    }
+    return this.result.previewUndo();
   }
 
   /** 最近一次撤销的报告（含冲突文件）；未撤销前为 null。 */

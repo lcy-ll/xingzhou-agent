@@ -95,6 +95,54 @@ export interface UndoReport {
   skipped: number;
 }
 
+/** 撤销预览的整体状态。 */
+export type UndoPreviewStatus =
+  /** 有可回退的改动，且没有冲突 */
+  | "ready"
+  /** 部分文件与磁盘现状不符，不能无损回退；其余文件仍可回退 */
+  | "conflicts"
+  /** 没有已落地的改动可撤销 */
+  | "no_changes"
+  /** 改动已经撤销过（或上次撤销已给出冲突结论），再次撤销是空操作 */
+  | "already_undone"
+  /** 任务尚未结束，无法预览 */
+  | "not_finished";
+
+/** 预览中单个文件撤销后将发生的变化。 */
+export type UndoPreviewChange =
+  /** 把文件写回改前内容 */
+  | "restore"
+  /** 删除任务新增的文件 */
+  | "delete"
+  /** 重建任务删除的文件 */
+  | "create"
+  /** 撤销不会改变这个文件（通常是冲突文件，或当前文件无法读取） */
+  | "none";
+
+/** 撤销预览里的单个文件。 */
+export interface UndoPreviewFile {
+  path: string;
+  change: UndoPreviewChange;
+  /** 撤销前（当前磁盘）的内容；null 表示文件不存在或无法读取 */
+  before: string | null;
+  /** 实际撤销后会得到的内容；null 表示文件将不存在 */
+  after: string | null;
+  /** 反向 diff：当前内容 → 撤销后的内容；无变化时为空字符串 */
+  diff: string;
+  /** 该文件不能无损回退的原因；可完整回退时为 null */
+  conflict: UndoConflict | null;
+}
+
+/** 只读撤销预览：不改动项目文件、备份与改动记录。 */
+export interface UndoPreview {
+  status: UndoPreviewStatus;
+  /** 会参与撤销的文件，按最近一次改动的倒序排列 */
+  files: UndoPreviewFile[];
+  conflicts: UndoConflict[];
+  /** 本次检查过的记录条数 */
+  checked: number;
+}
+
 /** 引擎内置检查项：受控命令 + 通过判据。 */
 export interface CheckSpec {
   name: string;
@@ -154,6 +202,8 @@ export interface RunTaskResult {
   undoDetailed(): Promise<UndoReport>;
   /** 最近一次撤销的报告；未撤销前为 null */
   readonly lastUndo: UndoReport | null;
+  /** 只读预览撤销会回退的内容与冲突；不改动任何文件与记录 */
+  previewUndo(): Promise<UndoPreview>;
 }
 
 export interface AttemptRecord {

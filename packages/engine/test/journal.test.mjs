@@ -89,6 +89,42 @@ test("备份目录不可用时拒绝写入，原件保持不变", async () => {
   }
 });
 
+test("深路径改前备份不会因文件名过长失败，且仍可撤销", async () => {
+  // 序号 + 可读名超过 255 字节：旧实现会 ENAMETOOLONG
+  const deep = `${Array.from({ length: 14 }, (_, i) => `segment-${String(i).padStart(2, "0")}-abcdefgh`).join("/")}/deep.txt`;
+  const dir = await makeProject({ [deep]: "alpha\n" });
+  const { context, artifacts } = await makeContext(dir);
+  try {
+    const result = await toolOf("edit_file").execute({ path: deep, oldString: "alpha", newString: "ALPHA" }, context);
+    assert.equal(result.state, "applied");
+    assert.equal(await read(dir, deep), "ALPHA\n");
+
+    const entry = context.journal.entries.at(-1);
+    const backupName = path.basename(entry.backupPath);
+    assert.ok(Buffer.byteLength(backupName, "utf8") <= 255, `备份文件名应在 255 字节内：${backupName.length}`);
+    assert.match(backupName, /^\d{3}-[0-9a-f]{16}-deep\.txt$/);
+    assert.equal(await read(path.dirname(entry.backupPath), backupName), "alpha\n");
+
+    const report = await context.journal.undoDetailed(context.workspace);
+    assert.deepEqual(report.restored, [deep]);
+    assert.deepEqual(report.conflicts, []);
+    assert.equal(await read(dir, deep), "alpha\n");
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("普通路径仍用可读备份名", async () => {
+  const dir = await makeProject({ "src/a.txt": "alpha\n" });
+  const { context, artifacts } = await makeContext(dir);
+  try {
+    await context.journal.prepare({ rel: "src/a.txt", before: "alpha\n", after: "ALPHA\n" });
+    assert.equal(await read(artifacts, "backup/001-src__a.txt"), "alpha\n");
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
 test("新增文件记录原本不存在，撤销时删除该文件", async () => {
   const dir = await makeProject({});
   const { context, artifacts } = await makeContext(dir);

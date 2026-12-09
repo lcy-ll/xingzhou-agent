@@ -31,6 +31,13 @@ function changeOf(input: JournalInput): JournalEntry["change"] {
   return input.after === null ? "deleted" : "modified";
 }
 
+/** 备份文件名的短尾段：取 basename，非 ASCII 安全字符换成下划线，最多 64 个字符。 */
+function backupLeafName(rel: string): string {
+  const leaf = rel.split(/[\\/]/).pop() ?? "";
+  const safe = leaf.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64);
+  return safe.length > 0 ? safe : "file";
+}
+
 /**
  * 文件改动记录。
  *
@@ -315,8 +322,15 @@ export class FileJournal {
 
   /** 备份改前内容：写入后 fsync 并回读校验，确保中断后仍可核验。 */
   private async writeBackup(rel: string, before: string): Promise<string> {
+    const sequence = String(this.entries.length + 1).padStart(3, "0");
     const safeName = rel.replace(/[\\/]/g, "__");
-    const fileName = `${String(this.entries.length + 1).padStart(3, "0")}-${safeName}`;
+    const readable = `${sequence}-${safeName}`;
+    // 文件名上限 255 字节：普通路径保留可读名；过长的换成「序号 + 路径指纹 + 短文件名」，
+    // 指纹保证不同路径不会撞名，短文件名只取 basename 并限制在 64 个字符内。
+    const fileName =
+      Buffer.byteLength(readable, "utf8") <= 240
+        ? readable
+        : `${sequence}-${sha256(rel).slice(0, 16)}-${backupLeafName(rel)}`;
     const target = path.join(this.backupDir, fileName);
     await fs.mkdir(this.backupDir, { recursive: true });
     const handle = await fs.open(target, "w");

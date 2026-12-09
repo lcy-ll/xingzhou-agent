@@ -1,0 +1,159 @@
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+import { EngineError } from "./errors.js";
+import { decodeUtf8Lossless } from "./text.js";
+
+/** 这些目录既不允许写入，也不参与目录遍历与搜索。 */
+export const SKIP_DIRECTORIES = new Set([".git", "node_modules", ".xingzhou", "coverage"]);
+
+/** 写保护：仓库元数据与依赖目录永远不通过工具修改。 */
+export const WRITE_DENY_SEGMENTS = new Set([".git", "node_modules"]);
+
+/**
+ * 工作区：统一把工具参数里的相对路径解析为项目根内的绝对路径，
+ * 并阻断绝对路径、`..` 越界以及指向根外的符号链接。
+ */
+export class Workspace {
+  private constructor(readonly root: string) {}
+
+  static async open(rootDir: string): Promise<Workspace> {
+    const abs = path.resolve(rootDir);
+    const stat = await fs.stat(abs).catch(() => null);
+    if (!stat || !stat.isDirectory()) {
+      throw new EngineError("not_a_directory", `项目目录不存在或不是目录：${rootDir}`);
+    }
+    return new Workspace(await fs.realpath(abs));
+  }
+
+  /** 解析并校验项目内相对路径。默认拒绝项目根（目录操作需显式 allowRoot）。 */
+  async resolve(relative: string, options: { allowRoot?: boolean } = {}): Promise<{ abs: string; rel: string }> {
+    if (typeof relative !== "string" || relative.includes("\0")) {
+      throw new EngineError("invalid_path", "路径必须是非空字符串且不能包含空字符");
+    }
+    const normalizedInput = relative.replace(/\\/g, "/").trim();
+    if (normalizedInput.length === 0) {
+      throw new EngineError("invalid_path", "路径不能为空");
+    }
+    if (path.isAbsolute(normalizedInput) || /^[A-Za-z]:\//.test(normalizedInput)) {
+      throw new EngineError("path_escape", `只接受项目内相对路径：${relative}`, { path: relative });
+    }
+    const abs = path.resolve(this.root, normalizedInput);
+    const rel = path.relative(this.root, abs);
+    if (rel === "" && !options.allowRoot) {
+      throw new EngineError("invalid_path", `需要文件路径而不是项目根：${relative}`, { path: relative });
+    }
+    this.assertContained(abs, relative);
+    return { abs, rel: rel === "" ? "." : rel.split(path.sep).join("/") };
+  }
+
+  assertContained(abs: string, displayPath: string): void {
+    if (abs === this.root) return;
+    if (!abs.startsWith(this.root + path.sep)) {
+      throw new EngineError("path_escape", `路径越出项目目录：${displayPath}`, { path: displayPath, abs });
+    }
+  }
+
+  /** 校验真实路径（解引用符号链接后）仍在项目内。 */
+  async assertRealContained(abs: string, displayPath: string): Promise<void> {
+    let real: string;
+    try {
+      real = await fs.realpath(abs);
+    } catch {
+      // 目标尚不存在时退回校验父目录
+      const parent = path.dirname(abs);
+      const parentReal = await fs.realpath(parent).catch(() => parent);
+      this.assertContained(parentReal, displayPath);
+      return;
+    }
+    this.assertContained(real, displayPath);
+  }
+
+  assertWritable(rel: string): void {
+    const segments = rel.split("/");
+    for (const segment of segments) {
+      if (WRITE_DENY_SEGMENTS.has(segment)) {
+        throw new EngineError("write_denied", `该路径受保护，工具不允许修改：${rel}`, { path: rel });
+      }
+    }
+  }
+
+  async readText(rel: string, maxBytes: number): Promise<{ text: string; bytes: number; abs: string }> {
+    const { abs } = await this.resolve(rel);
+    await this.assertRealContained(abs, rel);
+    const stat = await fs.stat(abs).catch(() => null);
+    if (!stat) throw new EngineError("not_found", `文件不存在：${rel}`, { path: rel });
+    if (!stat.isFile()) throw new EngineError("not_a_file", `不是普通文件：${rel}`, { path: rel });
+    if (stat.size > maxBytes) {
+      throw new EngineError("file_too_large", `文件超过可读上限 ${maxBytes} 字节：${rel}`, {
+        path: rel,
+        size: stat.size,
+      });
+    }
+    const bytes = await fs.readFile(abs);
+    const text = decodeUtf8Lossless(bytes);
+    if (text === null) {
+      throw new EngineError(
+        "invalid_utf8",
+        `文件包含无法无损解码的 UTF-8 字节，拒绝按文本处理：${rel}`,
+        { path: rel, bytes: stat.size },
+      );
+    }
+    return { text, bytes: stat.size, abs };
+  }
+
+  async writeText(rel: string, text: string, maxBytes: number): Promise<{ abs: string; bytes: number }> {
+    this.assertWritable(rel);
+    const { abs } = await this.resolve(rel);
+    await this.assertRealContained(abs, rel);
+    const bytes = Buffer.byteLength(text, "utf8");
+    if (bytes > maxBytes) {
+      throw new EngineError("file_too_large", `写入内容超过上限 ${maxBytes} 字节：${rel}`, { path: rel, bytes });
+    }
+    await fs.mkdir(path.dirname(abs), { recursive: true });
+    await fs.writeFile(abs, text, "utf8");
+    return { abs, bytes };
+  }
+
+  async removeFile(rel: string): Promise<void> {
+    this.assertWritable(rel);
+    const { abs } = await this.resolve(rel);
+    await this.assertRealContained(abs, rel);
+    await fs.rm(abs, { force: false });
+  }
+
+  async exists(rel: string): Promise<boolean> {
+    try {
+      const { abs } = await this.resolve(rel);
+      await fs.stat(abs);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 列出项目内文件（相对路径、`/` 分隔），跳过 SKIP_DIRECTORIES。 */
+  async walkFiles(startRel: string, limit = 5_000): Promise<string[]> {
+    const { abs: startAbs, rel: startRelNorm } = await this.resolve(startRel, { allowRoot: true });
+    const stat = await fs.stat(startAbs).catch(() => null);
+    if (!stat) throw new EngineError("not_found", `目录不存在：${startRel}`, { path: startRel });
+    if (!stat.isDirectory()) throw new EngineError("not_a_directory", `不是目录：${startRel}`, { path: startRel });
+
+    const files: string[] = [];
+    const queue: string[] = [startAbs];
+    while (queue.length > 0 && files.length < limit) {
+      const current = queue.shift() as string;
+      const entries = await fs.readdir(current, { withFileTypes: true }).catch(() => []);
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        const childAbs = path.join(current, entry.name);
+        if (entry.isDirectory()) {
+          if (!SKIP_DIRECTORIES.has(entry.name)) queue.push(childAbs);
+        } else if (entry.isFile()) {
+          files.push(path.relative(this.root, childAbs).split(path.sep).join("/"));
+          if (files.length >= limit) break;
+        }
+      }
+    }
+    return files;
+  }
+}

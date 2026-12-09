@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { access, mkdir, mkdtemp, realpath, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+import { hiddenWindowEnv, visibleUi } from './visible-ui-guard.mjs';
+
+/**
+ * 项目绑定持久化回归：每次「重启」都是一次真实的 Electron 启动
+ * （dist/main.cjs 主进程 → preload.cjs → 渲染层），共用同一个 userData 目录。
+ * 这些测试只依赖已暴露给渲染层的桌面桥，不改产品接口。
+ */
+const run = promisify(execFile);
+const fixture = fileURLToPath(new URL('./project-persistence-fixture.cjs', import.meta.url));
+const electronDir = dirname(createRequire(import.meta.url).resolve('electron/package.json'));
+const electron = await (async () => {
+  try {
+    const name = await readFile(join(electronDir, 'path.txt'), 'utf8');
+    const path = join(process.env.ELECTRON_OVERRIDE_DIST_PATH || join(electronDir, 'dist'), name.trim());
+    await access(path);
+    return path;
+  } catch (error) {
+    throw new Error('请先安装 Electron 二进制，再运行桌面端测试。', { cause: error });
+  }
+})();
+
+const projectsFile = root => join(root, 'userData', 'projects.json');
+
+/** 启动一次桌面端；step 和 payload 决定这次启动里做什么检查。 */
+async function launch(root, step, payload = {}) {
+  const env = { ...process.env, HOME: root, TMPDIR: root, TEMP: root, TMP: root };
+  for (const name of Object.keys(env)) {
+    if (name.startsWith('XINGZHOU_') || name === 'ELECTRON_RUN_AS_NODE') delete env[name];
+  }
+  Object.assign(env, hiddenWindowEnv);
+  try {
+    const { stdout } = await run(electron, [fixture, step, root, JSON.stringify(payload)], { cwd: root, env, timeout: 60_000 });
+    assert(stdout.includes(`Verified project-persistence ${step}`));
+  } catch (error) {
+    throw new Error(`${step}: ${error.message}`);
+  }
+}
+
+async function withRoot(work) {
+  const root = await mkdtemp(join(tmpdir(), 'xingzhou-project-persistence-'));
+  try {
+    return await work(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+/** 预置「没有绑定任何项目」的持久化文件，避免落到首次启动的默认绑定逻辑。 */
+async function seedEmpty(root) {
+  await mkdir(dirname(projectsFile(root)), { recursive: true });
+  await writeFile(projectsFile(root), '{"version": 1, "projects": []}\n');
+}
+
+async function makeProject(root, name) {
+  const dir = join(root, name);
+  await mkdir(dir);
+  return realpath(dir);
+}
+
+async function persisted(root) {
+  return JSON.parse(await readFile(projectsFile(root), 'utf8'));
+}
+
+test(`绑定项目目录后重启仍恢复（含符号链接去重） [${visibleUi ? 'visible' : 'hidden'} window]`, async () => withRoot(async root => {
+  const a = await makeProject(root, 'project-a');
+  const b = await makeProject(root, 'project-b');
+  await seedEmpty(root);
+  const alias = join(root, 'alias-b');
+  await symlink(b, alias, 'dir');
+
+  await launch(root, 'bind', { expected: [], after: [a], selections: [a] });
+  let saved = await persisted(root);
+  assert.equal(saved.version, 1);
+  assert.deepEqual(saved.projects, [a]);
+
+  // 第二次启动：绑定 B 的符号链接，再绑定 A（已绑定，不应重复）。
+  await launch(root, 'bind', { expected: [a], after: [a, b], selections: [alias, a] });
+  assert.deepEqual((await persisted(root)).projects, [a, b], '符号链接按真实目录去重，重复绑定不新增条目');
+
+  // 第三次启动：不做任何操作，两个项目都从磁盘恢复并在侧栏可见。
+  await launch(root, 'restore', { expected: [a, b] });
+  assert.deepEqual((await persisted(root)).projects, [a, b], '只恢复不改写持久化文件');
+}));
+
+test(`解绑项目后重启不再恢复 [${visibleUi ? 'visible' : 'hidden'} window]`, async () => withRoot(async root => {
+  const a = await makeProject(root, 'project-a');
+  const b = await makeProject(root, 'project-b');
+  await seedEmpty(root);
+  await launch(root, 'bind', { expected: [], after: [a, b], selections: [a, b] });
+
+  await launch(root, 'unbind', { expected: [a, b] });
+  assert.deepEqual((await persisted(root)).projects, [b]);
+
+  await launch(root, 'restore', { expected: [b] });
+  // 再解绑最后一个项目。
+  await launch(root, 'unbind', { expected: [b] });
+  assert.deepEqual((await persisted(root)).projects, []);
+  await launch(root, 'restore', { expected: [] });
+}));
+
+test(`首次启动（无持久化文件）绑定默认项目并落盘，重启后恢复 [${visibleUi ? 'visible' : 'hidden'} window]`, async () => withRoot(async root => {
+  await launch(root, 'restore-default', {});
+  const saved = await persisted(root);
+  assert.equal(saved.version, 1);
+  assert(Array.isArray(saved.projects) && saved.projects.length > 0, '首次启动写入了默认项目');
+  await launch(root, 'restore', { expected: saved.projects });
+  assert.deepEqual(await persisted(root), saved, '重启只恢复，不改写');
+}));
+
+test(`持久化文件含失效或重复目录时启动安全处理 [${visibleUi ? 'visible' : 'hidden'} window]`, async () => withRoot(async root => {
+  const a = await makeProject(root, 'project-a');
+  const b = await makeProject(root, 'project-b');
+  const alias = join(root, 'alias-a');
+  await symlink(a, alias, 'dir');
+  const dangling = join(root, 'dangling');
+  await symlink(join(root, 'gone'), dangling, 'dir');
+  const plainFile = join(root, 'plain-file');
+  await writeFile(plainFile, 'not a directory');
+  await mkdir(dirname(projectsFile(root)), { recursive: true });
+  await writeFile(projectsFile(root), `${JSON.stringify({ version: 1, projects: [
+    join(root, 'deleted-project'), dangling, plainFile, a, alias, a, '/demo/xingzhou-agent',
+  ] }, null, 2)}\n`);
+  // 上次落盘中断遗留的临时文件不应影响启动。
+  await writeFile(`${projectsFile(root)}.tmp`, '{"version":1,"projects":["/stale');
+
+  await launch(root, 'restore', { expected: [a] });
+  // 恢复阶段只跳过坏条目，不改写文件；直到下一次绑定才整体重写。
+  assert.equal((await persisted(root)).projects.length, 7, '启动恢复不改写持久化文件');
+
+  await launch(root, 'bind', { expected: [a], after: [a, b], selections: [b] });
+  const saved = await persisted(root);
+  assert.deepEqual(saved.projects, [a, b], '失效、重复和演示保留目录在下次落盘时被清理');
+  await assert.rejects(access(`${projectsFile(root)}.tmp`), '临时文件已被原子替换');
+  await launch(root, 'restore', { expected: [a, b] });
+}));
+
+test(`持久化 JSON 损坏或结构错误时桌面仍可启动 [${visibleUi ? 'visible' : 'hidden'} window]`, async t => {
+  const cases = {
+    '截断的 JSON': '{"version": 1, "projects": ["/tmp/pro',
+    '非 JSON 文本': '\u0000\u0000 not json at all',
+    '顶层不是对象': '["/tmp/project-a"]',
+    'projects 不是数组': '{"version": 1, "projects": {"/tmp/project-a": true}}',
+    'projects 含非字符串': '{"version": 1, "projects": [null, 7, "", {"dir": "/tmp/project-a"}]}',
+    '空文件': '',
+  };
+  for (const [name, content] of Object.entries(cases)) {
+    await t.test(name, async () => withRoot(async root => {
+      const a = await makeProject(root, 'project-a');
+      await mkdir(dirname(projectsFile(root)), { recursive: true });
+      await writeFile(projectsFile(root), content);
+      // 启动不崩溃：主进程、preload 和渲染层都就绪，项目列表为空。
+      await launch(root, 'corrupt', { expected: [] });
+      assert.equal(await readFile(projectsFile(root), 'utf8'), content, '损坏的文件在恢复阶段保持原样');
+      // 桌面仍可用：可以重新绑定项目，并覆盖为合法的持久化文件。
+      await launch(root, 'bind', { expected: [], after: [a], selections: [a] });
+      assert.deepEqual(await persisted(root), { version: 1, projects: [a] });
+      await launch(root, 'restore', { expected: [a] });
+    }));
+  }
+});

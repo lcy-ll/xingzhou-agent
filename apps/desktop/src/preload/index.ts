@@ -1,0 +1,23 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import { channels, type DesktopBridge } from '../shared/desktop';
+
+const tasks: DesktopBridge = {
+  getSettings: () => ipcRenderer.invoke(channels.getSettings),
+  chooseProject: () => ipcRenderer.invoke(channels.chooseProject),
+  removeProject: request => ipcRenderer.invoke(channels.removeProject, request),
+  startTask: request => ipcRenderer.invoke(channels.startTask, request),
+  listTasks: request => ipcRenderer.invoke(channels.listTasks, request),
+  getEvents: request => ipcRenderer.invoke(channels.getEvents, request),
+  getDiff: request => ipcRenderer.invoke(channels.getDiff, request),
+  cancelTask: request => ipcRenderer.invoke(channels.cancelTask, request),
+  replyToTask: request => ipcRenderer.invoke(channels.replyToTask, request),
+  previewUndo: request => ipcRenderer.invoke(channels.previewUndo, request),
+  undoTask: request => ipcRenderer.invoke(channels.undoTask, request),
+  listFiles: request => ipcRenderer.invoke(channels.listFiles, request),
+  readFile: request => ipcRenderer.invoke(channels.readFile, request),
+  previewSave: request => ipcRenderer.invoke(channels.previewSave, request),
+  saveFile: request => ipcRenderer.invoke(channels.saveFile, request),
+  previewFileUndo: request => ipcRenderer.invoke(channels.previewFileUndo, request),
+  undoFileSave: request => ipcRenderer.invoke(channels.undoFileSave, request),
+};
+contextBridge.exposeInMainWorld('desktopTasks', tasks);

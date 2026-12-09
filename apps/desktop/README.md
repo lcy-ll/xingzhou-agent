@@ -1,0 +1,75 @@
+# 行舟桌面端
+
+桌面端采用 Electron、React 和 TypeScript。左栏切换项目和任务，中栏发送指令或停止任务，右栏查看引擎产生的统一 diff、检查结果和事件。看板汇总当前模式下的所有项目，点击任务可回到对应项目的对话。「文件」视图直接浏览、编辑和保存已绑定项目里的文件。绑定的项目列表会落盘，重启后自动恢复；任务记录只在应用运行期间保留。
+
+## 构建和启动
+
+在有图形桌面会话的机器上，从仓库根目录执行以下命令。验收环境使用 Node.js 26.14.0、npm 11.21.3 和 Electron 45.5.0。
+
+```sh
+npm ci --registry=https://registry.npmjs.org
+npm run build --workspace @xingzhou/protocol
+npm run build --workspace @xingzhou/engine
+npm run build --workspace @xingzhou/desktop
+npm start --workspace @xingzhou/desktop
+```
+
+桌面端的 `build` 先做 TypeScript 检查，再生成 `apps/desktop/dist/`。首次启动会按需安装当前平台的 Electron 二进制，也可提前运行 `npm exec --workspace @xingzhou/desktop -- install-electron`。
+
+## 真实执行
+
+从启动桌面端的同一个终端传入与 CLI 一致的模型配置。
+
+```sh
+export XINGZHOU_MODEL_NAME=your-model
+export XINGZHOU_MODEL_BASE_URL=https://your-provider.example/v1
+# 在启动环境中通过密钥管理器设置 XINGZHOU_MODEL_API_KEY
+npm start --workspace @xingzhou/desktop
+```
+
+`XINGZHOU_MODEL_BASE_URL` 可省略，引擎默认使用 `https://api.openai.com/v1`。模型密钥由 Electron 主进程中的模型适配器持有。缺少模型配置时，真实任务输入区会显示配置提示，左栏可以切换到「演示模式」。
+
+- 点击「选择项目目录」登记实际目录，之后可在左栏切换。任务会直接修改所选目录里的文件，新任务始终归属到当前选中的项目。
+- 绑定关系保存在 Electron `userData/projects.json`（`{"version":1,"projects":[目录…]}`，原子替换写入），下次启动自动恢复；已失效、已不是目录或保留给演示的条目会被跳过，文件损坏时桌面照常启动并以空列表开始。「解绑当前项目」只把目录从左栏移除，不删除磁盘上的任何文件；该项目还有任务在执行时不允许解绑。
+- 真实任务默认同时运行三个。可用正整数环境变量 `XINGZHOU_DESKTOP_CONCURRENCY` 调整，重启后生效。同一个规范化目录的任务按入队顺序执行，符号链接别名也共享队列。停止排队任务会移出队列，运行中的任务要等引擎结算才释放目录。
+- 可选环境变量 `XINGZHOU_DESKTOP_CHECK_JS` 指定每个真实项目中的一个相对 `.js`、`.cjs` 或 `.mjs` 文件。引擎在任务收尾时运行固定的 `node --check`，需要启动环境的 `PATH` 中有 Node.js。检查只解析语法，失败会反映在任务状态和「检查」标签页。不设置时，标签页显示没有运行检查。模型工具没有宿主命令授权。
+- 真实任务暂不支持中途答复。可在新任务中补充指令。引擎的撤销 API 会实际写文件，桌面目前只提供撤销限制说明，等待引擎提供只读预览。
+
+## 项目文件
+
+「文件」视图只对已绑定的真实项目开放，演示模式不读写真实文件。
+
+1. 左栏切到「文件」，左侧是项目目录树（跳过 `.git`、`node_modules`、`.xingzhou`、`coverage`，目录软链不列出），可以逐级进入和用面包屑回到上级。
+2. 点文件名在右侧打开编辑，支持 `Cmd/Ctrl+S`。有未保存修改时切换文件或目录会先提示「放弃修改 / 继续编辑」。
+3. 点「保存」先弹出改动预览（统一 diff 和将写入的字节数），确认后才写盘。预览和保存都会比对打开时的内容指纹：文件在打开之后被别的程序改过或已被删除时拒绝保存，并提供「重新载入」。
+4. 保存成功后可以点「撤销上次保存」，同样先看恢复预览再确认。文件在保存之后又被改过时，撤销会报冲突并停用确认按钮，不会覆盖你的改动。
+
+文件读写全部在主进程里经引擎的 `Workspace` 做越界校验，超过 2 MB 或不是合法 UTF-8 的文件不能打开。每次保存的备份放在系统临时目录，不写进项目目录，因此撤销只在本次运行内有效，重启后「撤销上次保存」不可用。
+
+## 演示模式窗口回归
+
+1. 切换到「演示模式」，打开「行舟演示」。示例任务「为任务队列添加位置反馈」已完成。点击右栏中的两个文件分别查看模拟 diff，切换「检查」和「日志」。
+2. 打开示例任务的「撤销预览」。预览显示反向 diff、冲突文件和原因，「确认撤销」不可用。
+3. 在中栏输入指令并点击「发送任务」。观察「排队中 → 运行中 → 等待答复」。等待期间可看文件差异，发送「继续检查」后，任务会回到「运行中」再进入「已完成」。此任务的撤销预览可确认，确认后文件差异清空。
+4. 再发一条任务。运行时切换到列表中的其他任务，再切回并点击「停止任务」，确认显示「已停止」。等待答复或排队时也可停止。连续发送四条任务可观察三个执行席位占满后的排队，等待答复仍占用席位。
+5. 切换到「航线工具」，确认项目任务隔离，然后切回「行舟演示」。
+
+## 进程与接口
+
+- `src/main/` 创建隔离窗口、校验 IPC 来源、持有真实引擎和模拟适配器，并负责真实任务调度。
+- `src/preload/` 通过 `contextBridge` 暴露固定操作，renderer 用 `window.desktopTasks` 按 `afterSeq` 读取新增事件。
+- `src/renderer/` 使用共享协议类型显示状态、文件和检查结果。演示任务标有「模拟结果」，保留原来的回复和撤销预览行为。
+
+## 自动验收
+
+UI 回归默认在隐藏窗口里跑，不会在桌面弹窗：Electron 仍创建真实的 `BrowserWindow`，走完整的 main → preload → renderer 链路，只是 `show: false` 并隐藏 Dock 图标（`src/main/index.ts`）。
+
+```sh
+npm run check:no-ui                                   # 类型检查、构建、纯 Node 测试，不启动 Electron
+npm run test:e2e --workspace @xingzhou/desktop          # 隐藏窗口
+npm run test:e2e:persistence --workspace @xingzhou/desktop
+```
+
+用例名结尾会标出 `[hidden window]` 或 `[visible window]`，方便确认当前模式。确需人工观察界面时才用 `XINGZHOU_VISIBLE_UI=1 npm run test:e2e --workspace @xingzhou/desktop`，这会真的打开「行舟」窗口，先征得用户同意。隐藏模式下测试夹具会断言窗口 `isVisible() === false`，一旦隐藏失效会立即关窗并报错。
+
+Electron 测试启动实际 main、隔离 preload 与 renderer，用固定回复的本机 SSE 服务和临时项目验证真实修改、diff、检查、排队、并行、停止、失败和看板返回。目录选择器由测试夹具提供选定路径。引擎场景还通过真实点击验证文件视图：打开文件、编辑、保存前预览不落盘、确认保存后磁盘内容变化、撤销后恢复，以及文件被外部改写后保存和撤销都拒绝覆盖；并检查未绑定目录和越界路径被拒绝、`projects.json` 的落盘与解绑。第二个场景验证未配置模型时仍可进入演示并打开撤销预览。测试会在临时目录中创建项目和 Electron 配置。

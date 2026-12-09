@@ -1,0 +1,300 @@
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { mkdir, writeFile, readFile, realpath, symlink } = require('node:fs/promises');
+const { createServer } = require('node:http');
+const { join } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const { app, dialog } = require('electron');
+
+const [scenario, root] = process.argv.slice(-2);
+const key = 'desktop-fixture-token';
+const seen = [];
+const selections = [];
+const seed = 'export const seed = 0;\n';
+const changed = 'export const seed = 42;\n';
+let server;
+let window;
+
+async function until(description, predicate) {
+  const deadline = Date.now() + 12_000;
+  while (Date.now() < deadline) {
+    const result = await predicate();
+    if (result) return result;
+    await delay(40);
+  }
+  throw new Error(`Timed out: ${description}`);
+}
+
+function script(source) { return window.webContents.executeJavaScript(source); }
+function invoke(method, request) {
+  return script(`window.desktopTasks[${JSON.stringify(method)}](${JSON.stringify(request) ?? ''})`);
+}
+
+function click(label, container = 'body') {
+  return script(`(() => {
+    const button = [...document.querySelectorAll(${JSON.stringify(`${container} button`)})]
+      .find(item => item.textContent.trim() === ${JSON.stringify(label)});
+    if (!button || button.disabled) return false;
+    button.click();
+    return true;
+  })()`);
+}
+
+function model(request, response) {
+  void (async () => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    assert.equal(request.url, '/v1/chat/completions');
+    assert.equal(request.headers.authorization, `Bearer ${key}`);
+    const { model, messages, stream } = JSON.parse(body);
+    assert.equal(model, 'desktop-seed');
+    assert.equal(stream, true);
+    const prompt = messages.find(message => message.role === 'user').content;
+    const hasToolResult = messages.some(message => message.role === 'tool');
+    seen.push({ prompt, hasToolResult });
+    if (prompt === 'provider-error') {
+      response.writeHead(401).end(`Rejected bearer ${key}`);
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    const send = (delta, finish_reason) => response.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`);
+    if (prompt === 'stop-running' && hasToolResult) {
+      send({ content: '已落盘，等待取消。' }, null);
+      return;
+    }
+    if (hasToolResult || prompt === 'next-in-a') {
+      send({ content: '确定性模型已完成。' }, 'stop');
+    } else {
+      send({ tool_calls: [{ index: 0, id: 'edit', function: { name: 'edit_file', arguments: JSON.stringify({
+        path: 'target.mjs', oldString: seed.trim(), newString: prompt === 'invalid-js' ? 'export const seed = ;' : changed.trim(),
+      }) } }] }, 'tool_calls');
+    }
+    response.end('data: [DONE]\n\n');
+  })().catch(error => {
+    console.error(error);
+    response.destroy();
+    app.exit(1);
+  });
+}
+
+async function verifyEngine() {
+  const a = await realpath(join(root, 'project-a'));
+  const b = await realpath(join(root, 'project-b'));
+  const settings = await invoke('getSettings');
+  assert.deepEqual(settings, { concurrency: 2, modelIssue: null, projects: [] });
+  assert.equal(await script('typeof window.require'), 'undefined');
+  await assert.rejects(invoke('startTask', { projectDir: a, prompt: 'unauthorized-directory' }), /选择项目目录/);
+
+  await until('native chooser button', () => click('＋ 选择项目目录'));
+  await until('real project shown in sidebar', () => script(`document.querySelector('.brand span').textContent === ${JSON.stringify(a)}`));
+  assert.equal((await invoke('chooseProject')).dir, a, 'symlink resolves to the selected project');
+  await until('choose second project through the sidebar', () => click('＋ 选择项目目录'));
+  await until('second project shown in sidebar', () => script(`document.querySelector('.brand span').textContent === ${JSON.stringify(b)}`));
+  assert.equal((await invoke('getSettings')).projects.length, 2);
+  await until('switch to project A', () => click('project-a', '.projects'));
+
+  const start = async (projectDir, prompt) => (await invoke('startTask', { projectDir, prompt })).task;
+  const events = (taskId, afterSeq = 0) => invoke('getEvents', { taskId, afterSeq });
+  const cancel = async taskId => (await invoke('cancelTask', { taskId })).task;
+  const terminal = taskId => until(`terminal ${taskId}`, async () => {
+    const history = await events(taskId);
+    return history.events.find(event => event.type === 'terminal');
+  });
+
+  await script(`(() => {
+    const input = document.querySelector('#prompt');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'stop-running');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until('submit through the composer', () => click('发送', '.composer'));
+  const first = await until('first task submitted', async () => (await invoke('listTasks', { projectDir: a })).tasks[0]);
+  assert.equal(first.prompt, 'stop-running');
+  await until('first task edited and streaming', () => seen.some(item => item.prompt === first.prompt && item.hasToolResult));
+  const cursor = await events(first.id);
+  assert.equal(cursor.events[0].data.status, 'queued');
+  assert(cursor.events.some(event => event.type === 'file_changed'));
+  assert.deepEqual((await events(first.id, cursor.nextSeq)).events.filter(event => event.seq <= cursor.nextSeq), []);
+  assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), changed);
+
+  const next = await start(a, 'next-in-a');
+  const obsolete = await start(a, 'stop-queued');
+  const parallel = await start(b, 'parallel-b');
+  assert.equal(next.status, 'queued');
+  assert.equal(obsolete.status, 'queued');
+  assert.equal(parallel.status, 'running');
+  assert.equal((await cancel(obsolete.id)).status, 'cancelled');
+  assert.equal((await terminal(obsolete.id)).data.status, 'cancelled');
+  assert.equal((await terminal(parallel.id)).data.status, 'completed');
+  assert(!seen.some(item => item.prompt === next.prompt || item.prompt === obsolete.prompt));
+  assert.equal((await invoke('listTasks', { projectDir: a })).tasks.length, 3);
+  assert.equal(await readFile(join(b, 'target.mjs'), 'utf8'), changed);
+  const diff = (await invoke('getDiff', { taskId: parallel.id })).files;
+  assert.equal(diff[0].path, 'target.mjs');
+  assert.match(diff[0].diff, /\+export const seed = 42;/);
+  const check = (await events(parallel.id)).events.find(event => event.type === 'check_result');
+  assert.equal(check.data.passed, true);
+  assert.match(check.data.name, /语法检查/);
+
+  await cancel(first.id);
+  assert.equal((await terminal(first.id)).data.status, 'cancelled');
+  assert.equal((await terminal(next.id)).data.status, 'completed');
+  const remaining = await events(first.id, cursor.nextSeq);
+  assert(remaining.events.every(event => event.seq > cursor.nextSeq));
+  const history = (await events(first.id)).events;
+  assert.deepEqual(history.map(event => event.seq), history.map((_, i) => i + 1));
+  assert.equal(history.filter(event => event.type === 'terminal').length, 1);
+  assert.equal((await invoke('getDiff', { taskId: first.id })).files.length, 1);
+  assert(!seen.some(item => item.prompt === obsolete.prompt));
+
+  await assert.rejects(invoke('replyToTask', { taskId: parallel.id, message: '继续' }), /中途答复/);
+  assert.equal((await invoke('previewUndo', { taskId: parallel.id })).kind, 'unavailable');
+  await assert.rejects(invoke('undoTask', { taskId: parallel.id }), /撤销预览/);
+  assert(await script(`(() => {
+    document.querySelector('[aria-label="视图"] button:nth-child(2)').click();
+    return true;
+  })()`));
+  await until('cross-project board shows the completed project B task', () => click('parallel-b', '.board'));
+  await until('board card opens project B chat and actual diff', () => script(`document.querySelector('.brand span').textContent === ${JSON.stringify(b)} && !!document.querySelector('.diff')`));
+  await until('checks tab', () => script(`(() => {
+    const button = [...document.querySelectorAll('.tabs button')].find(item => item.textContent === '检查1');
+    button?.click();
+    return !!button;
+  })()`));
+  await until('real check renders', () => script("document.querySelector('.checks')?.textContent.includes('语法检查')"));
+
+  await writeFile(join(b, 'target.mjs'), seed);
+  const invalid = await start(b, 'invalid-js');
+  const rejected = await start(b, 'provider-error');
+  assert.equal((await terminal(invalid.id)).data.status, 'failed');
+  assert.equal((await events(invalid.id)).events.find(event => event.type === 'check_result').data.passed, false);
+  const failure = (await terminal(rejected.id)).data;
+  assert.equal(failure.status, 'failed');
+  assert.match(failure.error, /HTTP 401/);
+  assert(!JSON.stringify(await events(rejected.id)).includes(key));
+
+  // ---------- 项目绑定与文件编辑 ----------
+  await assert.rejects(invoke('listFiles', { projectDir: join(root, 'unbound'), dir: '.' }), /绑定/);
+  await assert.rejects(invoke('readFile', { projectDir: a, path: '../project-b/target.mjs' }));
+  assert(await script(`[...document.querySelectorAll('.projects button')].some(item => item.textContent.trim() === '解绑当前项目')`));
+
+  await until('switch back to project A', () => click('project-a', '.projects'));
+  await until('files view opens', () => click('文件', '.views'));
+  await until('project tree lists target.mjs', () => script(
+    `[...document.querySelectorAll('.files-tree button')].some(item => item.textContent.trim() === 'target.mjs')`));
+  await until('open target.mjs', () => click('target.mjs', '.files-tree'));
+  await until('editor shows the file on disk', () => script(
+    `document.querySelector('.files-area')?.value.includes('seed = 42') === true`));
+
+  const setDraft = text => script(`(() => {
+    const input = document.querySelector('.files-area');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(text)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+
+  const edited = `${changed}export const added = true;\n`;
+  await setDraft(edited);
+  await until('save opens the diff preview', () => click('保存', '.files-editor'));
+  await until('preview shows the added line', () => script(
+    `document.querySelector('dialog[open] .diff')?.textContent.includes('+export const added = true;') === true`));
+  assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), changed, 'preview must not write anything');
+  await until('confirm save', () => click('确认保存', 'dialog'));
+  await until('file written to disk', async () => (await readFile(join(a, 'target.mjs'), 'utf8')) === edited);
+
+  await until('undo preview opens', () => click('撤销上次保存', '.files-editor'));
+  await until('undo preview shows the removed line', () => script(
+    `document.querySelector('dialog[open] .diff')?.textContent.includes('-export const added = true;') === true`));
+  await until('confirm undo', () => click('确认撤销', 'dialog'));
+  await until('file restored on disk', async () => (await readFile(join(a, 'target.mjs'), 'utf8')) === changed);
+
+  const second = `${changed}export const second = 1;\n`;
+  await setDraft(second);
+  await until('second save preview', () => click('保存', '.files-editor'));
+  await until('second confirm save', () => click('确认保存', 'dialog'));
+  await until('second write on disk', async () => (await readFile(join(a, 'target.mjs'), 'utf8')) === second);
+
+  const outside = 'export const seed = 99;\n';
+  await writeFile(join(a, 'target.mjs'), outside);
+  await until('undo preview after an outside edit', () => click('撤销上次保存', '.files-editor'));
+  await until('undo refuses to overwrite the outside edit', () => script(`(() => {
+    const dialog = document.querySelector('dialog[open]');
+    if (!dialog?.querySelector('.conflicts')) return false;
+    const button = [...dialog.querySelectorAll('button')].find(item => item.textContent.trim() === '确认撤销');
+    return !!button && button.disabled;
+  })()`));
+  await until('close the conflict dialog', () => click('关闭', 'dialog'));
+  assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), outside);
+
+  await setDraft(`${outside}export const third = 1;\n`);
+  await until('save preview after an outside edit', () => click('保存', '.files-editor'));
+  await until('save refuses to overwrite the outside edit', () => script(
+    `document.querySelector('dialog[open] .conflicts')?.textContent.includes('磁盘上的文件已经变了') === true`));
+  await until('cancel the save dialog', () => click('取消', 'dialog'));
+  assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), outside);
+
+  const stored = JSON.parse(await readFile(join(root, 'userData', 'projects.json'), 'utf8'));
+  assert.deepEqual(stored.projects.slice().sort(), [a, b].sort(), 'bound projects persist');
+  const unbound = await invoke('removeProject', { dir: b });
+  assert.deepEqual(unbound.projects.map(item => item.dir), [a]);
+  assert.deepEqual(JSON.parse(await readFile(join(root, 'userData', 'projects.json'), 'utf8')).projects, [a]);
+  await assert.rejects(invoke('listFiles', { projectDir: b, dir: '.' }), /绑定/);
+}
+
+async function verifyDemo() {
+  const settings = await invoke('getSettings');
+  assert.equal(settings.concurrency, 3);
+  assert.match(settings.modelIssue, /XINGZHOU_MODEL_API_KEY/);
+  await until('configuration notice rendered', () => script("document.querySelector('.composer-foot').textContent.includes('XINGZHOU_MODEL_NAME')"));
+  assert.equal(await script("document.querySelector('.composer .primary').disabled"), true);
+  await assert.rejects(invoke('startTask', { projectDir: root, prompt: 'unconfigured' }), /XINGZHOU_MODEL_NAME/);
+  await until('demo mode button', () => click('演示模式'));
+  await until('sample conversation and simulated diff render', () => script("document.querySelector('.task-head-bar')?.textContent.includes('模拟结果') && !!document.querySelector('.diff')"));
+  await until('demo undo preview', () => click('撤销改动'));
+  await until('demo undo conflict renders', () => script("document.querySelector('dialog[open] .conflicts')?.textContent.includes('冲突')"));
+}
+
+async function main() {
+  for (const name of ['userData', 'sessionData', 'logs', 'crashDumps']) {
+    await mkdir(join(root, name));
+    app.setPath(name, join(root, name));
+  }
+  app.commandLine.appendSwitch('use-mock-keychain');
+  // 显式写入空的绑定配置：既不恢复其他运行留下的项目，也不触发首次启动的默认项目绑定。
+  await writeFile(join(root, 'userData', 'projects.json'), `${JSON.stringify({ version: 1, projects: [] })}\n`);
+  if (scenario === 'engine') {
+    for (const name of ['project-a', 'project-b']) {
+      const dir = join(root, name);
+      await mkdir(dir);
+      await writeFile(join(dir, 'target.mjs'), seed);
+    }
+    const alias = join(root, 'alias-a');
+    await symlink(join(root, 'project-a'), alias, process.platform === 'win32' ? 'junction' : 'dir');
+    selections.push(join(root, 'project-a'), alias, join(root, 'project-b'));
+    dialog.showOpenDialog = async () => ({ canceled: !selections.length, filePaths: selections.splice(0, 1) });
+    server = createServer(model).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    Object.assign(process.env, {
+      XINGZHOU_MODEL_NAME: 'desktop-seed',
+      XINGZHOU_MODEL_API_KEY: key,
+      XINGZHOU_MODEL_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`,
+      XINGZHOU_DESKTOP_CONCURRENCY: '2',
+      XINGZHOU_DESKTOP_CHECK_JS: 'target.mjs',
+    });
+  }
+  const created = once(app, 'browser-window-created');
+  require('../dist/main.cjs');
+  assert.equal(process.env.XINGZHOU_MODEL_API_KEY, undefined);
+  [, window] = await created;
+  if (process.env.XINGZHOU_TEST_HIDDEN === '1' && window.isVisible()) {
+    window.hide();
+    throw new Error('隐藏窗口模式失效：测试窗口被显示出来。');
+  }
+  await until('isolated renderer bridge', () => script('Boolean(window.desktopTasks)'));
+  if (scenario === 'engine') await verifyEngine();
+  else await verifyDemo();
+  server?.closeAllConnections();
+  server?.close();
+  console.log(`Verified Electron ${scenario}`);
+  app.quit();
+}
+
+main().catch(error => { console.error(error); app.exit(1); });

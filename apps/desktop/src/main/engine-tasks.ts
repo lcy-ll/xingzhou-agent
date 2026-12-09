@@ -1,0 +1,284 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
+import { OpenAICompatibleModelAdapter, startTask, Workspace, type TaskSession } from '@xingzhou/engine';
+import type { DiffFile, TaskEvent, TaskEventData, TaskRecord } from '@xingzhou/protocol';
+import { demoProjects, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks } from '../shared/desktop';
+
+type Project = DesktopProject & { directoryKey: string };
+type Terminal = TaskEventData['terminal'];
+type Entry = {
+  project: Project;
+  record: TaskRecord;
+  events: TaskEvent[];
+  files: DiffFile[];
+  stopRequested?: boolean;
+  session?: TaskSession;
+  done?: Promise<void>;
+};
+
+const undoIssue = '真实任务暂不支持撤销预览。引擎只能执行撤销，无法在修改文件前预览冲突。';
+
+/**
+ * 首次启动（还没有 projects.json）时默认绑定的项目目录。
+ * 只在这个目录仍然有效时才绑定；用户一旦有过绑定记录（包括把项目全部解绑得到的空列表），
+ * 就以 projects.json 为准，不再自动补回默认目录。
+ */
+const defaultProjectDir = '/Users/lcy/code/xingzhou-agent';
+
+async function identifyDirectory(dir: string) {
+  const workspace = await Workspace.open(dir);
+  const info = await stat(workspace.root, { bigint: true });
+  if (!info.isDirectory()) throw new Error('项目路径已不是目录。');
+  return { workspace, directoryKey: `${info.dev}:${info.ino}` };
+}
+
+export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFile?: string } = {}) {
+  const name = env.XINGZHOU_MODEL_NAME?.trim();
+  const apiKey = env.XINGZHOU_MODEL_API_KEY?.trim();
+  const baseUrl = env.XINGZHOU_MODEL_BASE_URL?.trim() || undefined;
+  const url = baseUrl ? URL.parse(baseUrl) : undefined;
+  const modelIssue = !name || !apiKey
+    ? '请在启动桌面端的环境中设置 XINGZHOU_MODEL_NAME 和 XINGZHOU_MODEL_API_KEY。也可以打开演示模式。'
+    : baseUrl && (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+      ? 'XINGZHOU_MODEL_BASE_URL 必须是有效的 HTTP(S) 接口地址。也可以打开演示模式。' : null;
+  const model = name && apiKey && !modelIssue ? new OpenAICompatibleModelAdapter({ model: name, apiKey, baseUrl }) : null;
+  const configured = Number(env.XINGZHOU_DESKTOP_CONCURRENCY);
+  const concurrency = Number.isSafeInteger(configured) && configured > 0 ? configured : 3;
+  const checkFile = env.XINGZHOU_DESKTOP_CHECK_JS?.trim();
+  const projects = new Map<string, Project>();
+  const tasks = new Map<string, Entry>();
+  const occupied = new Set<string>();
+  const projectsFile = options.projectsFile;
+  let closing = false;
+
+  async function register(path: string): Promise<DesktopProject> {
+    const { workspace, directoryKey } = await identifyDirectory(path);
+    const dir = workspace.root;
+    if (demoProjects.some(project => project.dir === dir)) throw new Error('此目录路径保留给演示，请选择其他项目目录。');
+    const name = basename(dir) || dir;
+    projects.set(dir, { dir, name, directoryKey });
+    return { name, dir };
+  }
+
+  /** 绑定列表落盘（原子替换）；失败只影响下次启动，不影响本次会话。 */
+  async function persistProjects() {
+    if (!projectsFile) return;
+    try {
+      await mkdir(dirname(projectsFile), { recursive: true });
+      const temporary = `${projectsFile}.tmp`;
+      await writeFile(temporary, `${JSON.stringify({ version: 1, projects: [...projects.keys()] }, null, 2)}\n`, 'utf8');
+      await rename(temporary, projectsFile);
+    } catch {
+      // 绑定关系在内存里仍然有效，这里不打断当前操作。
+    }
+  }
+
+  /**
+   * 启动时恢复上次绑定的项目；已不存在、已不是目录或保留给演示的条目直接跳过。
+   * 仅在持久化文件不存在（真正的首次启动）时补绑默认项目目录。
+   */
+  async function loadProjects() {
+    if (!projectsFile) return;
+    let text: string;
+    try {
+      text = await readFile(projectsFile, 'utf8');
+    } catch (error) {
+      // 文件不存在 = 首次启动；其他读取失败（权限等）按不可用处理，不猜用户意图。
+      if ((error as { code?: unknown }).code === 'ENOENT') await bindDefaultProject();
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return;
+    }
+    // 结构不符合约定（不是对象、projects 不是数组）同样按损坏处理：以空列表启动，不写盘。
+    const listed = (parsed as { projects?: unknown } | null)?.projects;
+    if (!Array.isArray(listed)) return;
+    for (const dir of listed) {
+      if (typeof dir !== 'string' || !dir) continue;
+      try {
+        await register(dir);
+      } catch {
+        // 目录已失效：跳过这一条，其余照常恢复。
+      }
+    }
+  }
+
+  /** 首次启动补绑默认项目目录；目录失效或保留给演示时静默跳过，也不落盘空配置。 */
+  async function bindDefaultProject() {
+    if (projects.size > 0 || projects.has(defaultProjectDir)) return;
+    try {
+      await register(defaultProjectDir);
+    } catch {
+      return;
+    }
+    await persistProjects();
+  }
+
+  function find(taskId: string) {
+    const task = tasks.get(taskId);
+    if (!task) throw new Error('任务不存在。');
+    return task;
+  }
+
+  function emit<K extends keyof TaskEventData>(task: Entry, type: K, data: TaskEventData[K]) {
+    const at = new Date().toISOString();
+    task.events.push({ taskId: task.record.id, seq: task.events.length + 1, at, type, data } as TaskEvent);
+    task.record.updatedAt = at;
+  }
+
+  function setStatus(task: Entry, status: TaskRecord['status']) {
+    task.record.status = status;
+    emit(task, 'status', { status });
+  }
+
+  function finish(task: Entry, terminal: Terminal) {
+    setStatus(task, terminal.status);
+    // The model service may echo credentials in an HTTP error body.
+    const error = terminal.error && apiKey ? terminal.error.replaceAll(apiKey, '[已隐藏]') : terminal.error;
+    emit(task, 'terminal', { status: terminal.status, ...(error && { error }) });
+  }
+
+  async function execute(task: Entry, activeModel: OpenAICompatibleModelAdapter) {
+    const { dir, directoryKey } = task.project;
+    try {
+      const current = await identifyDirectory(dir);
+      if (current.directoryKey !== directoryKey || current.workspace.root !== dir) {
+        throw new Error('项目目录已更换，请重新选择项目目录。');
+      }
+      let checks;
+      if (checkFile) {
+        const { rel, abs } = await current.workspace.resolve(checkFile);
+        if (!/\.(?:js|cjs|mjs)$/i.test(rel)) throw new Error('XINGZHOU_DESKTOP_CHECK_JS 必须指向项目内的 JavaScript 文件。');
+        await current.workspace.assertRealContained(abs, rel);
+        checks = [{ name: `JavaScript 语法检查 · ${rel}`, command: 'node', args: ['--check', '--', rel] }];
+      }
+      if (task.stopRequested) {
+        finish(task, { status: 'cancelled' });
+        return;
+      }
+
+      let terminal: Terminal | undefined;
+      task.session = startTask({
+        taskId: task.record.id,
+        projectDir: dir,
+        prompt: task.record.prompt,
+        model: activeModel,
+        checks,
+        onEvent(event) {
+          if (event.type === 'terminal') terminal = event.data;
+          else if (event.type !== 'status') emit(task, event.type, event.data);
+        },
+      });
+      const result = await task.session.done;
+      task.files = result.diff;
+      finish(task, terminal ?? { status: 'failed', error: '引擎没有返回任务结束事件。' });
+    } catch (error) {
+      finish(task, task.stopRequested ? { status: 'cancelled' } : {
+        status: 'failed', error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      task.session = undefined;
+      task.done = undefined;
+      occupied.delete(directoryKey);
+      dispatch();
+    }
+  }
+
+  function dispatch() {
+    if (!model || closing) return;
+    for (const task of tasks.values()) {
+      if (occupied.size >= concurrency) break;
+      const { directoryKey } = task.project;
+      if (task.record.status !== 'queued' || occupied.has(directoryKey)) continue;
+      occupied.add(directoryKey);
+      setStatus(task, 'running');
+      task.done = execute(task, model);
+    }
+  }
+
+  function cancel(task: Entry) {
+    if (task.record.status === 'queued') finish(task, { status: 'cancelled' });
+    if (task.record.status === 'running' && !task.stopRequested) {
+      task.stopRequested = true;
+      task.session?.cancel();
+    }
+  }
+
+  const operations: DesktopTasks = {
+    async startTask({ projectDir, prompt }) {
+      if (closing) throw new Error('桌面端正在退出。');
+      if (!model) throw new Error(modelIssue ?? '模型未配置。');
+      const project = projects.get(projectDir);
+      if (!project || typeof prompt !== 'string' || !prompt.trim()) throw new Error('请先选择项目目录并填写指令。');
+      const id = `task_${randomUUID()}`;
+      const now = new Date().toISOString();
+      const record: TaskRecord = { id, projectDir, prompt: prompt.trim(), status: 'queued', workspaceDir: projectDir, createdAt: now, updatedAt: now };
+      const task: Entry = { project, record, events: [], files: [] };
+      tasks.set(id, task);
+      setStatus(task, 'queued');
+      dispatch();
+      return { task: record };
+    },
+    async listTasks({ projectDir }) {
+      return { tasks: [...tasks.values()].map(task => task.record).filter(task => projectDir === undefined || task.projectDir === projectDir).reverse() };
+    },
+    async getEvents({ taskId, afterSeq }) {
+      if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw new Error('事件序号必须为非负整数。');
+      const { events } = find(taskId);
+      return { events: events.slice(afterSeq), nextSeq: events.length };
+    },
+    async getDiff({ taskId }) { return { files: find(taskId).files }; },
+    async cancelTask({ taskId }) {
+      const task = find(taskId);
+      cancel(task);
+      dispatch();
+      return { task: task.record };
+    },
+    async replyToTask({ taskId }) {
+      find(taskId);
+      throw new Error('真实引擎暂不支持任务中途答复。请在新任务中补充指令。');
+    },
+    async previewUndo({ taskId }) {
+      find(taskId);
+      return { kind: 'unavailable', reason: undoIssue };
+    },
+    async undoTask({ taskId }) {
+      find(taskId);
+      throw new Error(undoIssue);
+    },
+  };
+
+  return {
+    operations,
+    async getSettings(): ReturnType<DesktopBridge['getSettings']> {
+      return { concurrency, modelIssue, projects: [...projects.values()].map(({ name, dir }) => ({ name, dir })) };
+    },
+    async addProject(path: string): Promise<DesktopProject> {
+      const project = await register(path);
+      await persistProjects();
+      return project;
+    },
+    /** 只解绑，不动磁盘上的任何文件；有任务还在执行时拒绝。 */
+    async removeProject(dir: string): Promise<DesktopProject[]> {
+      if (!projects.has(dir)) throw new Error('这个项目没有绑定。');
+      const busy = [...tasks.values()].some(task => task.project.dir === dir && isActive(task.record.status));
+      if (busy) throw new Error('该项目还有任务在执行，请先停止任务再解绑。');
+      projects.delete(dir);
+      await persistProjects();
+      return [...projects.values()].map(({ name, dir: projectDir }) => ({ name, dir: projectDir }));
+    },
+    hasProject(dir: string) {
+      return projects.has(dir);
+    },
+    loadProjects,
+    async shutdown() {
+      closing = true;
+      for (const task of tasks.values()) cancel(task);
+      await Promise.all([...tasks.values()].map(task => task.done));
+    },
+  };
+}

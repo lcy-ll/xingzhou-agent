@@ -1,0 +1,79 @@
+import type { DiffFile, TaskProtocol, TaskStatus, UndoTaskRequest } from '@xingzhou/protocol';
+
+export type UndoPreview =
+  | { kind: 'ready'; files: DiffFile[] }
+  | { kind: 'conflict'; files: DiffFile[]; conflicts: { path: string; reason: string }[] }
+  | { kind: 'unavailable'; reason: string };
+
+export type DesktopTasks = Pick<TaskProtocol,
+  'startTask' | 'listTasks' | 'getEvents' | 'getDiff' | 'cancelTask' | 'replyToTask' | 'undoTask'
+> & {
+  previewUndo(request: UndoTaskRequest): Promise<UndoPreview>;
+};
+
+export type DesktopProject = { name: string; dir: string };
+
+/* ---------- 项目绑定与文件编辑 ---------- */
+
+export type FileEntry = { name: string; path: string; kind: 'directory' | 'file'; bytes: number };
+
+/** 一次目录列举：`dir` 为项目内相对路径，根目录用 `.`。 */
+export type FileListing = { dir: string; entries: FileEntry[]; truncated: boolean };
+
+/** 打开文件的结果：`hash` 是打开那一刻磁盘内容的指纹，保存与撤销都拿它做冲突校验。 */
+export type FileContent = { path: string; text: string; bytes: number; hash: string };
+
+export type SavePreview =
+  | { kind: 'unchanged'; path: string }
+  | { kind: 'ready'; path: string; files: DiffFile[]; bytes: number }
+  | { kind: 'conflict'; path: string; reason: string };
+
+export type FileSave = { saveId: string; path: string; hash: string; bytes: number };
+
+export type ListFilesRequest = { projectDir: string; dir: string };
+export type ReadFileRequest = { projectDir: string; path: string };
+export type SaveFileRequest = { projectDir: string; path: string; text: string; baseHash: string };
+export type FileUndoRequest = { projectDir: string; saveId: string };
+export type RemoveProjectRequest = { dir: string };
+
+export type DesktopBridge = DesktopTasks & {
+  getSettings(): Promise<{ concurrency: number; modelIssue: string | null; projects: DesktopProject[] }>;
+  chooseProject(): Promise<DesktopProject | null>;
+  removeProject(request: RemoveProjectRequest): Promise<{ projects: DesktopProject[] }>;
+  listFiles(request: ListFilesRequest): Promise<FileListing>;
+  readFile(request: ReadFileRequest): Promise<FileContent>;
+  previewSave(request: SaveFileRequest): Promise<SavePreview>;
+  saveFile(request: SaveFileRequest): Promise<FileSave>;
+  previewFileUndo(request: FileUndoRequest): Promise<UndoPreview>;
+  undoFileSave(request: FileUndoRequest): Promise<{ saveId: string; undone: boolean; restored: string[] }>;
+};
+
+export const channels = {
+  startTask: 'tasks:start',
+  listTasks: 'tasks:list',
+  getEvents: 'tasks:events',
+  getDiff: 'tasks:diff',
+  cancelTask: 'tasks:cancel',
+  replyToTask: 'tasks:reply',
+  previewUndo: 'tasks:preview-undo',
+  undoTask: 'tasks:undo',
+  getSettings: 'desktop:settings',
+  chooseProject: 'desktop:choose-project',
+  removeProject: 'desktop:remove-project',
+  listFiles: 'files:list',
+  readFile: 'files:read',
+  previewSave: 'files:preview-save',
+  saveFile: 'files:save',
+  previewFileUndo: 'files:preview-undo',
+  undoFileSave: 'files:undo',
+} as const satisfies Record<keyof DesktopBridge, string>;
+
+export const demoProjects: DesktopProject[] = [
+  { name: '行舟演示', dir: '/demo/xingzhou-agent' },
+  { name: '航线工具', dir: '/demo/route-tools' },
+];
+export const demoConcurrency = 3;
+
+export function isActive(status: TaskStatus) {
+  return status === 'queued' || status === 'running' || status === 'waiting_input';
+}

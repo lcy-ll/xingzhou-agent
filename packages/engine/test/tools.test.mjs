@@ -1,0 +1,217 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { cleanup, expectToolError, makeContext, makeProject, read } from "./helpers.mjs";
+
+test("edit_file 唯一匹配成功，并保存原内容与前后状态", async () => {
+  const dir = await makeProject({ "src/a.txt": "alpha\nbeta\ngamma\n" });
+  const { context, changes, artifacts, tool } = await makeContext(dir);
+  try {
+    const result = await tool("edit_file").execute(
+      { path: "src/a.txt", oldString: "beta", newString: "BETA" },
+      context,
+    );
+    assert.equal(result.replacements, 1);
+    assert.equal(await read(dir, "src/a.txt"), "alpha\nBETA\ngamma\n");
+    assert.equal(context.journal.entries.length, 1);
+    const entry = context.journal.entries[0];
+    assert.equal(entry.change, "modified");
+    assert.equal(entry.beforeBytes, 17);
+    assert.match(entry.beforeHash, /^[0-9a-f]{64}$/);
+    assert.notEqual(entry.beforeHash, entry.afterHash);
+    assert.equal(await read(artifacts, "backup/001-src__a.txt"), "alpha\nbeta\ngamma\n");
+    assert.deepEqual(changes, [{ path: "src/a.txt", change: "modified" }]);
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("edit_file 匹配不唯一时拒绝写入", async () => {
+  const dir = await makeProject({ "a.txt": "foo foo foo\n" });
+  const { context, artifacts, tool } = await makeContext(dir);
+  try {
+    const error = await expectToolError(
+      tool("edit_file").execute({ path: "a.txt", oldString: "foo", newString: "bar" }, context),
+      "edit_not_unique",
+    );
+    assert.match(error.message, /匹配到 3 处/);
+    assert.equal(await read(dir, "a.txt"), "foo foo foo\n");
+    assert.equal(context.journal.entries.length, 0);
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("edit_file 唯一匹配失败时报告 edit_no_match", async () => {
+  const dir = await makeProject({ "a.txt": "hello\n" });
+  const { context, artifacts, tool } = await makeContext(dir);
+  try {
+    await expectToolError(
+      tool("edit_file").execute({ path: "a.txt", oldString: "absent", newString: "x" }, context),
+      "edit_no_match",
+    );
+    assert.equal(await read(dir, "a.txt"), "hello\n");
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("create_file 默认拒绝覆盖已有文件", async () => {
+  const dir = await makeProject({ "a.txt": "keep\n" });
+  const { context, artifacts, tool } = await makeContext(dir);
+  try {
+    await expectToolError(
+      tool("create_file").execute({ path: "a.txt", content: "clobber\n" }, context),
+      "invalid_argument",
+    );
+    assert.equal(await read(dir, "a.txt"), "keep\n");
+    const created = await tool("create_file").execute({ path: "nested/new.txt", content: "hi\n" }, context);
+    assert.equal(created.change, "added");
+    assert.equal(await read(dir, "nested/new.txt"), "hi\n");
+    const entry = context.journal.entries.at(-1);
+    assert.equal(entry.change, "added");
+    assert.equal(entry.beforeHash, null);
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("路径越界与受保护目录被拒绝", async () => {
+  const dir = await makeProject({ "a.txt": "x\n" });
+  const { context, artifacts, tool } = await makeContext(dir);
+  try {
+    await expectToolError(
+      tool("edit_file").execute({ path: "../outside.txt", oldString: "x", newString: "y" }, context),
+      "path_escape",
+    );
+    await expectToolError(tool("read_lines").execute({ path: "/etc/passwd" }, context), "path_escape");
+    await expectToolError(
+      tool("create_file").execute({ path: ".git/config", content: "" }, context),
+      "write_denied",
+    );
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("未授权时 run_command 一律拒绝", async () => {
+  const dir = await makeProject({ "a.txt": "x\n" });
+  const { context, artifacts, tool } = await makeContext(dir);
+  try {
+    const error = await expectToolError(
+      tool("run_command").execute({ command: "node", args: ["-v"] }, context),
+      "command_not_authorized",
+    );
+    assert.match(error.message, /未授权/);
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("授权列表与禁止规则都会拦截命令", async () => {
+  const dir = await makeProject({ "a.txt": "x\n" });
+  const { context, artifacts, tool } = await makeContext(dir, {
+    authorization: { allowedCommands: ["node"] },
+  });
+  try {
+    await expectToolError(
+      tool("run_command").execute({ command: "git", args: ["status"] }, context),
+      "command_denied",
+    );
+    const error = await expectToolError(
+      tool("run_command").execute({ command: "node", args: ["-e", "1"] }, context),
+      "command_denied",
+    );
+    assert.match(error.message, /禁止规则/);
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("run_command 成功时返回摘要与退出码", async () => {
+  const dir = await makeProject({ "hello.mjs": "console.log('hi from demo');\n" });
+  const { context, artifacts, tool } = await makeContext(dir, {
+    authorization: { allowedCommands: ["node"] },
+  });
+  try {
+    const result = await tool("run_command").execute(
+      { command: "node", args: ["hello.mjs"], purpose: "冒烟" },
+      context,
+    );
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.cwd, ".");
+    assert.match(result.stdout, /hi from demo/);
+    assert.match(result.summary, /退出码 0/);
+    assert.equal(result.timedOut, false);
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("run_command 超时会终止子进程并标记 timedOut", async () => {
+  const dir = await makeProject({ "sleep.mjs": "setTimeout(() => {}, 5000);\n" });
+  const { context, artifacts, tool } = await makeContext(dir, {
+    authorization: { allowedCommands: ["node"] },
+  });
+  try {
+    const result = await tool("run_command").execute(
+      { command: "node", args: ["sleep.mjs"], timeoutMs: 200 },
+      context,
+    );
+    assert.equal(result.timedOut, true);
+    assert.equal(result.exitCode, null);
+    assert.ok(result.durationMs < 4000, `耗时 ${result.durationMs}ms 应远小于脚本运行时间`);
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("run_command 可被取消", async () => {
+  const dir = await makeProject({ "sleep.mjs": "setTimeout(() => {}, 5000);\n" });
+  const { context, artifacts, controller, tool } = await makeContext(dir, {
+    authorization: { allowedCommands: ["node"] },
+  });
+  try {
+    setTimeout(() => controller.abort(), 100);
+    const result = await tool("run_command").execute(
+      { command: "node", args: ["sleep.mjs"] },
+      context,
+    );
+    assert.equal(result.cancelled, true);
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("list_dir 跳过 node_modules 与 .git", async () => {
+  const dir = await makeProject({
+    "src/a.js": "1\n",
+    "node_modules/pkg/index.js": "1\n",
+    ".git/config": "1\n",
+  });
+  const { context, artifacts, tool } = await makeContext(dir);
+  try {
+    const output = await tool("list_dir").execute({ path: ".", depth: 3 }, context);
+    const paths = output.entries.map((entry) => entry.path);
+    assert.ok(paths.includes("src/a.js"));
+    assert.ok(!paths.some((item) => item.startsWith("node_modules")));
+    assert.ok(!paths.some((item) => item.startsWith(".git")));
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("FileJournal 记录同一文件的净改动", async () => {
+  const dir = await makeProject({ "a.txt": "one\n" });
+  const { context, artifacts } = await makeContext(dir);
+  try {
+    await context.journal.record({ rel: "a.txt", before: "one\n", after: "two\n" });
+    await context.journal.record({ rel: "a.txt", before: "two\n", after: "three\n" });
+    assert.deepEqual(context.journal.diffInputs(), [
+      { path: "a.txt", before: "one\n", after: "three\n" },
+    ]);
+    assert.equal(context.journal.entries.length, 2);
+    assert.equal(context.journal.entries[0].change, "modified");
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});

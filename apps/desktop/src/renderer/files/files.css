@@ -1,0 +1,36 @@
+/* 项目文件视图：左侧目录树、右侧编辑器。配色沿用全局深色变量，不引入新色板。 */
+.files-layout { display: grid; grid-template-columns: 268px minmax(0, 1fr); min-width: 0; min-height: 0; height: 100%; }
+.files-layout.single { display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+
+.files-tree { display: flex; flex-direction: column; min-height: 0; overflow: auto; padding: 10px 8px 14px; background: var(--panel); border-right: 1px solid var(--line); }
+.files-crumbs { display: flex; flex-wrap: wrap; gap: 2px; padding: 0 2px 8px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+.files-crumbs button { padding: 3px 6px; border-radius: 5px; color: var(--dimmer); font: 11px var(--mono); }
+.files-crumbs button:hover:not(:disabled) { background: var(--raised); color: var(--text); }
+.files-crumbs button:disabled { opacity: 1; color: var(--text); }
+.files-crumbs button + button::before { content: '/'; margin-right: 6px; color: var(--dimmer); }
+
+.files-entry { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 5px 8px; border-radius: 6px; text-align: left; font: 11.5px var(--mono); color: var(--dim); }
+.files-entry:hover { background: var(--raised); color: var(--text); }
+.files-entry.chosen { background: var(--raised); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
+.files-entry.directory { color: var(--text); }
+.files-entry.directory::before { content: '▸'; margin-right: 6px; color: var(--dimmer); font-size: 10px; }
+/* 大小用伪元素显示，节点文本只有文件名，便于按名字精确定位。 */
+.files-entry.file::after { content: attr(data-size); color: var(--dimmer); font-size: 10.5px; }
+
+.files-editor { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.files-editor-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 14px 18px 10px; border-bottom: 1px solid var(--line); }
+.files-editor-head h2 { font: 12.5px var(--mono); font-weight: 600; overflow-wrap: anywhere; }
+.files-editor-head p { margin-top: 3px; color: var(--dimmer); font-size: 11px; }
+.files-editor > .empty { padding: 18px; }
+.files-area { flex: 1; min-height: 0; width: 100%; border: 0; border-radius: 0; background: var(--bg); padding: 12px 16px; font: 12px/1.6 var(--mono); resize: none; tab-size: 2; white-space: pre; overflow: auto; }
+.files-area:focus-visible { outline: none; }
+.files-area:disabled { opacity: 1; color: var(--dim); }
+
+.files-discard { flex: none; display: flex; align-items: center; gap: 10px; margin: 0 18px 10px; padding: 9px 12px; border: 1px solid #4a3f22; background: #1c1a13; border-radius: 9px; font-size: 12px; color: var(--amber); }
+.files-discard span { flex: 1; }
+.files-notice { flex: none; margin: 0 18px 10px; color: var(--dim); font-size: 12px; }
+.files-editor > .bubble.error { flex: none; margin: 0 18px 12px; }
+
+@media (max-width: 1180px) {
+  .files-layout { grid-template-columns: 208px minmax(0, 1fr); }
+}

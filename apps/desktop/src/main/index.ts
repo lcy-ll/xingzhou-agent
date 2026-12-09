@@ -1,0 +1,99 @@
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { join } from 'node:path';
+import { channels, demoProjects, type DesktopBridge } from '../shared/desktop';
+import { createEngineTasks } from './engine-tasks';
+import { createMockTasks } from './mock';
+import { createProjectFiles } from './project-files';
+
+const demo = createMockTasks();
+const real = createEngineTasks(process.env, { projectsFile: join(app.getPath('userData'), 'projects.json') });
+const files = createProjectFiles(dir => real.hasProject(dir));
+delete process.env.XINGZHOU_MODEL_API_KEY;
+let window: BrowserWindow | null = null;
+let quitState: 'open' | 'closing' | 'ready' = 'open';
+
+const isDemoProject = (dir: string) => demoProjects.some(project => project.dir === dir);
+const taskAdapter = (id: string) => typeof id === 'string' && id.startsWith('XZ-') ? demo : real.operations;
+const adapter: DesktopBridge = {
+  getSettings: real.getSettings,
+  async chooseProject() {
+    if (!window) throw new Error('窗口已关闭。');
+    const result = await dialog.showOpenDialog(window, { title: '选择真实项目目录', properties: ['openDirectory'] });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return real.addProject(result.filePaths[0]);
+  },
+  async removeProject(request) {
+    return { projects: await real.removeProject(request.dir) };
+  },
+  listFiles: request => files.listFiles(request),
+  readFile: request => files.readFile(request),
+  previewSave: request => files.previewSave(request),
+  saveFile: request => files.saveFile(request),
+  previewFileUndo: request => files.previewFileUndo(request),
+  undoFileSave: request => files.undoFileSave(request),
+  startTask: request => (isDemoProject(request.projectDir) ? demo : real.operations).startTask(request),
+  async listTasks(request) {
+    if (request.projectDir !== undefined) return (isDemoProject(request.projectDir) ? demo : real.operations).listTasks(request);
+    const [actual, examples] = await Promise.all([real.operations.listTasks(request), demo.listTasks(request)]);
+    return { tasks: [...actual.tasks, ...examples.tasks] };
+  },
+  getEvents: request => taskAdapter(request.taskId).getEvents(request),
+  getDiff: request => taskAdapter(request.taskId).getDiff(request),
+  cancelTask: request => taskAdapter(request.taskId).cancelTask(request),
+  replyToTask: request => taskAdapter(request.taskId).replyToTask(request),
+  previewUndo: request => taskAdapter(request.taskId).previewUndo(request),
+  undoTask: request => taskAdapter(request.taskId).undoTask(request),
+};
+
+function handle<K extends keyof DesktopBridge>(key: K) {
+  const operation = adapter[key] as (request: Parameters<DesktopBridge[K]>[0]) => Promise<unknown>;
+  ipcMain.handle(channels[key], (event, request: Parameters<DesktopBridge[K]>[0]) => {
+    const frame = event.senderFrame;
+    if (!window || event.sender !== window.webContents || !frame || frame !== window.webContents.mainFrame) {
+      throw new Error('请求来源无效。');
+    }
+    return operation(request);
+  });
+}
+
+// 自动化回归可以在隐藏窗口里跑：Electron 仍创建真实 BrowserWindow 和完整的
+// main/preload/renderer 链路，但不显示窗口、不占 Dock，避免在用户桌面弹窗。
+// 仅当测试夹具显式设置 XINGZHOU_TEST_HIDDEN=1 时生效，正常启动不受影响。
+const hiddenTestWindow = process.env.XINGZHOU_TEST_HIDDEN === '1';
+
+function openWindow() {
+  window = new BrowserWindow({
+    title: '行舟',
+    width: 1440, height: 900, minWidth: 980, minHeight: 650,
+    backgroundColor: '#0f1115',
+    show: !hiddenTestWindow,
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.on('closed', () => { window = null; });
+  void window.loadFile(join(__dirname, 'index.html'));
+}
+
+void app.whenReady().then(async () => {
+  if (hiddenTestWindow) app.dock?.hide();
+  await real.loadProjects();
+  (Object.keys(channels) as (keyof DesktopBridge)[]).forEach(handle);
+  openWindow();
+  app.on('activate', () => { if (!window) openWindow(); });
+});
+
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('before-quit', event => {
+  if (quitState === 'ready') return;
+  event.preventDefault();
+  if (quitState === 'closing') return;
+  quitState = 'closing';
+  void real.shutdown().then(() => { quitState = 'ready'; app.quit(); });
+});

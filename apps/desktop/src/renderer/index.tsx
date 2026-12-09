@@ -1,0 +1,445 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { DiffFile, TaskEvent, TaskRecord, TaskStatus } from '@xingzhou/protocol';
+import { demoConcurrency, demoProjects, isActive, type DesktopBridge, type DesktopProject, type UndoPreview } from '../shared/desktop';
+import { TaskBoard } from './board/TaskBoard';
+import { ProjectFiles } from './files/ProjectFiles';
+import { clip, errorText, time } from './format';
+import { Diff, UndoDialog } from './ui';
+import './style.css';
+
+declare global { interface Window { desktopTasks: DesktopBridge } }
+
+const api = window.desktopTasks;
+
+const labels: Record<TaskStatus, string> = {
+  queued: '排队', running: '运行', waiting_input: '待答复',
+  completed: '完成', failed: '失败', cancelled: '已停止', interrupted: '中断',
+};
+
+function Status({ status }: { status: TaskStatus }) {
+  return <span className={`status ${status}`}><i />{labels[status]}</span>;
+}
+
+const icons = {
+  new: <><rect x="3" y="3" width="14" height="14" rx="4" /><path d="M7.6 12.4l4.3-4.3a1.4 1.4 0 0 1 2 2l-4.3 4.3-2.3.5z" /></>,
+  chevron: <path d="M6 8l4 4 4-4" />,
+  filter: <path d="M3.5 6h13M3.5 10h9M3.5 14h5" />,
+  search: <><circle cx="9" cy="9" r="5.2" /><path d="M13 13l3.6 3.6" /></>,
+  folder: <path d="M2.8 6a2 2 0 0 1 2-2h2.7l1.7 1.9h6a2 2 0 0 1 2 2v6.1a2 2 0 0 1-2 2H4.8a2 2 0 0 1-2-2z" />,
+  folderPlus: <><path d="M2.8 6a2 2 0 0 1 2-2h2.7l1.7 1.9h6a2 2 0 0 1 2 2v6.1a2 2 0 0 1-2 2H4.8a2 2 0 0 1-2-2z" /><path d="M10 8.6v4.4M7.8 10.8h4.4" /></>,
+};
+
+function Icon({ name }: { name: keyof typeof icons }) {
+  return <svg className="ico" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor"
+    strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{icons[name]}</svg>;
+}
+
+type Step = { key: number; tool?: string; text: string; state?: 'ok' | 'bad' };
+type Block =
+  | { kind: 'text'; key: number; text: string }
+  | { kind: 'steps'; key: number; steps: Step[] }
+  | { kind: 'error'; key: number; text: string };
+
+function buildBlocks(events: TaskEvent[]): Block[] {
+  const blocks: Block[] = [];
+  const toolSteps = new Map<string, Step>();
+  for (const event of events) {
+    const last = blocks.at(-1);
+    if (event.type === 'text_delta') {
+      if (last?.kind === 'text') last.text += event.data.text;
+      else blocks.push({ kind: 'text', key: event.seq, text: event.data.text });
+      continue;
+    }
+    if (event.type === 'terminal') {
+      if (event.data.error) blocks.push({ kind: 'error', key: event.seq, text: event.data.error });
+      continue;
+    }
+    if (event.type === 'status') continue;
+    let current = blocks.at(-1);
+    if (current?.kind !== 'steps') {
+      current = { kind: 'steps', key: event.seq, steps: [] };
+      blocks.push(current);
+    }
+    const list = current.steps;
+    if (event.type === 'tool_started') {
+      const input = event.data.input === undefined ? '' : clip(JSON.stringify(event.data.input), 90);
+      const step: Step = { key: event.seq, tool: event.data.tool, text: input };
+      toolSteps.set(event.data.toolCallId, step);
+      list.push(step);
+    } else if (event.type === 'tool_result') {
+      const step = toolSteps.get(event.data.toolCallId);
+      const output = event.data.error ?? (event.data.output === undefined ? '' : clip(JSON.stringify(event.data.output), 90));
+      if (step) { step.state = event.data.error ? 'bad' : 'ok'; step.text = output || step.text; }
+      else list.push({ key: event.seq, text: output || '工具执行完成', state: event.data.error ? 'bad' : 'ok' });
+    } else if (event.type === 'file_changed') {
+      list.push({ key: event.seq, tool: { added: '新增', modified: '修改', deleted: '删除' }[event.data.change], text: event.data.path });
+    } else if (event.type === 'check_result') {
+      list.push({ key: event.seq, tool: event.data.name, text: event.data.detail ?? (event.data.passed ? '通过' : '失败'), state: event.data.passed ? 'ok' : 'bad' });
+    } else if (event.type === 'usage') {
+      const tokens = (event.data.inputTokens ?? 0) + (event.data.outputTokens ?? 0);
+      list.push({ key: event.seq, tool: '用量', text: `${tokens} tokens${event.data.costUsd ? ` · $${event.data.costUsd.toFixed(4)}` : ''}` });
+    }
+  }
+  return blocks;
+}
+
+function Steps({ steps }: { steps: Step[] }) {
+  const failed = steps.filter(step => step.state === 'bad').length;
+  return <details className="steps">
+    <summary><span>工具过程</span><small>{steps.length} 步{failed > 0 && ` · ${failed} 处失败`}</small></summary>
+    <ol>
+      {steps.map(step => <li key={step.key} className={step.state ?? ''}>
+        <i aria-hidden="true">{step.state === 'ok' ? '✓' : step.state === 'bad' ? '✕' : '·'}</i>
+        {step.tool && <code>{step.tool}</code>}
+        <span>{step.text}</span>
+      </li>)}
+    </ol>
+  </details>;
+}
+
+function Conversation({ task, events }: { task: TaskRecord; events: TaskEvent[] }) {
+  const end = useRef<HTMLDivElement>(null);
+  const blocks = useMemo(() => buildBlocks(events), [events]);
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [blocks.length, task.id]);
+  return <div className="thread">
+    <div className="bubble user">{task.prompt}</div>
+    {blocks.map(block => block.kind === 'text'
+      ? <p key={block.key} className="bubble assistant">{block.text}</p>
+      : block.kind === 'error'
+        ? <p key={block.key} className="bubble error" role="alert">{block.text}</p>
+        : <Steps key={block.key} steps={block.steps} />)}
+    {task.status === 'completed' && <p className="bubble assistant done">已完成。结果见右侧。</p>}
+    <div ref={end} />
+  </div>;
+}
+
+const tabs = ['改动', '检查', '日志'] as const;
+
+function Review({ events, files }: { events: TaskEvent[]; files: DiffFile[] }) {
+  const [tab, setTab] = useState<typeof tabs[number]>('改动');
+  const checks = events.filter(event => event.type === 'check_result');
+  const counts = { 改动: files.length, 检查: checks.length, 日志: events.length };
+  return <>
+    <div className="tabs" aria-label="结果视图">
+      {tabs.map(label => <button key={label} aria-pressed={label === tab} onClick={() => setTab(label)}>
+        {label}<small>{counts[label]}</small>
+      </button>)}
+    </div>
+    <div className="tab-body">
+      {tab === '改动' && <Diff files={files} empty="这个任务没有文件改动。" />}
+      {tab === '检查' && (checks.length ? <ul className="checks">{checks.map(event =>
+        <li key={event.seq}><i className={event.data.passed ? 'ok' : 'bad'} aria-hidden="true">{event.data.passed ? '✓' : '✕'}</i>
+          <div><strong>{event.data.name}</strong><span>{event.data.passed ? '通过' : '失败'}</span>
+            {event.data.detail && <p>{event.data.detail}</p>}</div></li>
+      )}</ul> : <p className="empty">这个任务没有运行检查。</p>)}
+      {tab === '日志' && (events.length ? <ol className="log">{events.map(event =>
+        <li key={event.seq}><time dateTime={event.at}>{time(event.at)}</time><code>{event.type}</code>
+          <span>{clip(JSON.stringify(event.data), 160)}</span></li>
+      )}</ol> : <p className="empty">暂无事件。</p>)}
+    </div>
+  </>;
+}
+
+function App() {
+  const promptInput = useRef<HTMLTextAreaElement>(null);
+  const [mode, setMode] = useState<'real' | 'demo'>('real');
+  const [realDir, setRealDir] = useState('');
+  const [demoDir, setDemoDir] = useState(demoProjects[0].dir);
+  const [settings, setSettings] = useState<Awaited<ReturnType<DesktopBridge['getSettings']>>>();
+  const [settingsError, setSettingsError] = useState('');
+  const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [selection, setSelection] = useState<string | null | undefined>(undefined);
+  const [detail, setDetail] = useState<{ id: string; events: TaskEvent[]; files: DiffFile[] }>();
+  const [prompt, setPrompt] = useState('');
+  const [reply, setReply] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [listError, setListError] = useState('');
+  const [detailError, setDetailError] = useState('');
+  const [preview, setPreview] = useState<{ id: string; value: UndoPreview }>();
+  const [view, setView] = useState<'chat' | 'board' | 'files'>('chat');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState('');
+  const [onlyActive, setOnlyActive] = useState(false);
+  const demo = mode === 'demo';
+  const projects = demo ? demoProjects : settings?.projects ?? [];
+  const project = projects.find(item => item.dir === (demo ? demoDir : realDir));
+  const modeTasks = tasks.filter(task => demoProjects.some(item => item.dir === task.projectDir) === demo);
+  const visibleTasks = modeTasks.filter(task => task.projectDir === project?.dir);
+  const keyword = query.trim().toLowerCase();
+  const recentTasks = modeTasks.filter(task => (!onlyActive || isActive(task.status))
+    && (!keyword || task.prompt.toLowerCase().includes(keyword)));
+  const selected = selection === undefined ? visibleTasks[0] : modeTasks.find(task => task.id === selection);
+  const id = selected?.id;
+  const current = detail?.id === id ? detail : undefined;
+  const events = current?.events ?? [];
+  const files = current?.files ?? [];
+  const running = modeTasks.filter(task => task.status === 'running' || task.status === 'waiting_input').length;
+  const queued = modeTasks.filter(task => task.status === 'queued').length;
+  const canSend = !!project && (demo || settings?.modelIssue === null);
+
+  useEffect(() => {
+    void api.getSettings().then(response => {
+      setSettings(response);
+      setRealDir(response.projects[0]?.dir ?? '');
+    }).catch(error => setSettingsError(errorText(error)));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const response = await api.listTasks({});
+        if (!cancelled) { setTasks(response.tasks); setListError(''); }
+      } catch (error) {
+        if (!cancelled) setListError(errorText(error));
+      }
+      if (!cancelled) timer = setTimeout(refresh, 350);
+    }
+    void refresh();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, []);
+
+  useEffect(() => {
+    setDetailError('');
+    if (!id) return;
+    const taskId = id;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let afterSeq = 0;
+    async function refresh() {
+      try {
+        const [history, changes] = await Promise.all([api.getEvents({ taskId, afterSeq }), api.getDiff({ taskId })]);
+        if (!cancelled) {
+          const reset = afterSeq === 0;
+          afterSeq = history.nextSeq;
+          setDetail(previous => ({ id: taskId,
+            events: previous?.id === taskId && !reset ? [...previous.events, ...history.events] : history.events,
+            files: changes.files,
+          }));
+          setDetailError('');
+        }
+      } catch (error) {
+        if (!cancelled) setDetailError(errorText(error));
+      }
+      if (!cancelled) timer = setTimeout(refresh, 350);
+    }
+    void refresh();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [id]);
+
+  async function run(operation: () => Promise<void>) {
+    setBusy(true);
+    setError('');
+    try { await operation(); } catch (error) { setError(errorText(error)); } finally { setBusy(false); }
+  }
+
+  function updateTask(task: TaskRecord) {
+    setTasks(previous => previous.some(item => item.id === task.id)
+      ? previous.map(item => item.id === task.id ? task : item) : [task, ...previous]);
+  }
+
+  function select(taskId: string | null | undefined) {
+    setSelection(taskId);
+    setReply('');
+    setError('');
+  }
+
+  function switchProject(item: DesktopProject) {
+    if (demo) setDemoDir(item.dir);
+    else setRealDir(item.dir);
+    select(undefined);
+    setPrompt('');
+  }
+
+  function changeMode(next: 'real' | 'demo') {
+    if (mode === next) return;
+    setMode(next);
+    select(undefined);
+    setPrompt('');
+  }
+
+  // 侧栏「最近」与看板都列全部项目的任务：跨项目时先把当前项目切过去，再回到对话视图看详情。
+  function openTask(taskId: string) {
+    const task = modeTasks.find(item => item.id === taskId);
+    if (!task) return;
+    const owner = projects.find(item => item.dir === task.projectDir);
+    if (owner && owner.dir !== project?.dir) switchProject(owner);
+    select(taskId);
+    setView('chat');
+  }
+
+  function stopFromBoard(taskId: string) {
+    void run(async () => {
+      const { task } = await api.cancelTask({ taskId });
+      updateTask(task);
+    });
+  }
+
+  function submit(event?: FormEvent) {
+    event?.preventDefault();
+    if (busy || !project || !canSend || !prompt.trim()) return;
+    void run(async () => {
+      const { task } = await api.startTask({ projectDir: project.dir, prompt });
+      updateTask(task);
+      select(task.id);
+      setPrompt('');
+    });
+  }
+
+  function sendReply(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !id || !reply.trim()) return;
+    const taskId = id;
+    void run(async () => {
+      const { task } = await api.replyToTask({ taskId, message: reply });
+      updateTask(task);
+      setReply('');
+    });
+  }
+
+  return <div className={`shell ${view === 'board' ? 'board-view' : view === 'files' ? 'files-view' : ''}`}>
+    <aside className="sidebar" aria-label="项目与任务">
+      <div className="brand" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setMenuOpen(false); }}>
+        <span className="brand-dir">{project?.dir ?? '尚未选择真实目录'}</span>
+        <button className="brand-name" aria-haspopup="menu" aria-expanded={menuOpen} title={project?.dir ?? '尚未选择真实目录'}
+          onClick={() => setMenuOpen(open => !open)}>行舟<Icon name="chevron" /></button>
+        <div className="brand-tools">
+          <button className="icon" aria-pressed={onlyActive} onClick={() => setOnlyActive(value => !value)}
+            aria-label="只看未结束的任务" title="只看未结束的任务"><Icon name="filter" /></button>
+          <button className="icon" aria-pressed={searching} onClick={() => { setSearching(value => !value); setQuery(''); }}
+            aria-label="搜索任务" title="搜索任务"><Icon name="search" /></button>
+        </div>
+        <div className="brand-menu" role="menu" hidden={!menuOpen}>
+          <button role="menuitemradio" aria-checked={!demo} className={!demo ? 'chosen' : ''} disabled={busy}
+            onClick={() => { changeMode('real'); setMenuOpen(false); }}>真实执行</button>
+          <button role="menuitemradio" aria-checked={demo} className={demo ? 'chosen' : ''} disabled={busy}
+            onClick={() => { changeMode('demo'); setMenuOpen(false); }}>演示模式</button>
+          <p>{project?.dir ?? '尚未选择真实目录'}</p>
+        </div>
+      </div>
+      {searching && <input className="side-search" value={query} autoFocus aria-label="搜索任务标题" placeholder="搜索任务标题"
+        onChange={event => setQuery(event.target.value)}
+        onKeyDown={event => { if (event.key === 'Escape') { setSearching(false); setQuery(''); } }} />}
+      <nav className="nav-primary">
+        <button className="nav-item" disabled={busy} onClick={() => { select(null); setView('chat'); promptInput.current?.focus(); }}>
+          <Icon name="new" />新任务
+        </button>
+      </nav>
+      <nav className="projects" aria-label="项目">
+        <h2>项目</h2>
+        {projects.map(item => <button key={item.dir} title={item.dir} disabled={busy} className={project?.dir === item.dir ? 'chosen' : ''}
+          aria-pressed={project?.dir === item.dir} onClick={() => switchProject(item)}>
+          <Icon name="folder" />{item.name}
+        </button>)}
+        {!demo && <button className="bind" disabled={busy || !settings} onClick={() => void run(async () => {
+          const chosen = await api.chooseProject();
+          if (!chosen) return;
+          setSettings(previous => !previous || previous.projects.some(item => item.dir === chosen.dir) ? previous
+            : { ...previous, projects: [...previous.projects, chosen] });
+          switchProject(chosen);
+        })}><Icon name="folderPlus" />＋ 选择项目目录</button>}
+        {!demo && project && <button className="unbind" disabled={busy} title={project.dir} onClick={() => void run(async () => {
+          const { projects: remaining } = await api.removeProject({ dir: project.dir });
+          setSettings(previous => previous ? { ...previous, projects: remaining } : previous);
+          select(undefined);
+          setPrompt('');
+          setRealDir(remaining[0]?.dir ?? '');
+        })}>解绑当前项目</button>}
+      </nav>
+      <section className="recent">
+        <h2>最近</h2>
+        <div className="task-list">
+          {recentTasks.map(task => <button key={task.id} className={id === task.id ? 'chosen' : ''} title={`${task.prompt}\n${task.projectDir}`}
+            aria-pressed={id === task.id} disabled={busy} onClick={() => openTask(task.id)}>
+            <span className="task-title">{task.prompt}</span>
+            {(task.status === 'running' || task.status === 'waiting_input' || task.status === 'queued')
+              && <i className={`dot ${task.status}`} aria-hidden="true" />}
+          </button>)}
+          {recentTasks.length === 0 && <p className="empty">{modeTasks.length ? '没有匹配的任务' : '还没有任务'}</p>}
+        </div>
+      </section>
+      <footer className="sidebar-foot">
+        <div className="views" role="group" aria-label="视图">
+          <button className={view === 'chat' ? 'chosen' : ''} aria-pressed={view === 'chat'} onClick={() => setView('chat')}>对话</button>
+          <button className={view === 'board' ? 'chosen' : ''} aria-pressed={view === 'board'} onClick={() => setView('board')}>
+            看板<small>{modeTasks.length}</small>
+          </button>
+          <button className={view === 'files' ? 'chosen' : ''} aria-pressed={view === 'files'} onClick={() => setView('files')}>文件</button>
+        </div>
+        <div className="foot-stat"><span>执行 {running} / {demo ? demoConcurrency : settings?.concurrency ?? '—'}</span>{queued > 0 && <span>排队 {queued}</span>}</div>
+      </footer>
+      {view === 'files' && (error || settingsError) && <p role="alert" className="bubble error sidebar-error">{error || settingsError}</p>}
+    </aside>
+
+    {view === 'files' ? <main className="files-pane" aria-label="项目文件">
+      <ProjectFiles project={project} demo={demo} />
+    </main> : view === 'board' ? <main className="board-pane" aria-label="任务看板">
+      <TaskBoard key={mode} tasks={modeTasks} projects={projects} demo={demo} busy={busy} onOpen={openTask} onStop={stopFromBoard} />
+      {(listError || settingsError || error) && <p role="alert" className="bubble error board-error">{listError || settingsError || error}</p>}
+    </main> : <>
+    <main className="center" aria-label="指令与进度">
+      {selected ? <>
+        <header className="task-head-bar">
+          <div><h1>{selected.prompt}</h1><p>{demo ? '模拟结果 · ' : ''}{selected.id} · {selected.workspaceDir}</p></div>
+          <div className="actions">
+            <Status status={selected.status} />
+            {isActive(selected.status) && <button className="ghost danger" disabled={busy} onClick={() => void run(async () => {
+              const { task } = await api.cancelTask({ taskId: selected.id });
+              updateTask(task);
+            })}>停止</button>}
+          </div>
+        </header>
+        <Conversation task={selected} events={events} />
+        {selected.status === 'waiting_input' && <form className="reply" onSubmit={sendReply}>
+          <label htmlFor="reply">任务在等你答复</label>
+          <div><input id="reply" value={reply} disabled={busy} onChange={event => setReply(event.target.value)} placeholder="输入答复后回车" />
+            <button className="primary" disabled={busy || !reply.trim()}>发送</button></div>
+        </form>}
+      </> : <div className="blank">
+        <h1>交代一件事</h1>
+        <p>{demo ? '体验模拟任务、答复和检查结果。' : project ? `新任务会归属到「${project.name}」，并在这个目录里直接修改文件。` : '请从左侧选择要操作的项目目录。'}</p>
+      </div>}
+      <form className="composer" onSubmit={submit}>
+        <textarea ref={promptInput} id="prompt" rows={2} value={prompt} disabled={busy || !canSend}
+          onChange={event => setPrompt(event.target.value)}
+          onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); } }}
+          placeholder="例如：给任务队列加上排队位置提示，并跑一下相关测试" />
+        <div className="composer-foot">
+          <span>{!demo && settings?.modelIssue ? settings.modelIssue : canSend
+            ? demo ? 'Enter 发送 · Shift+Enter 换行' : 'Enter 发送 · Shift+Enter 换行 · 真实任务暂不支持中途答复'
+            : '请选择真实项目目录。'}</span>
+          <button className="primary" disabled={busy || !canSend || !prompt.trim()}>发送</button>
+        </div>
+      </form>
+      {(listError || settingsError || (error && !preview)) && <p role="alert" className="bubble error">{listError || settingsError || error}</p>}
+    </main>
+
+    <aside className="review" aria-label="执行结果">
+      {selected ? <>
+        <header className="review-head">
+          <h2>结果</h2>
+          {selected.status === 'completed' && files.length > 0 && <button className="ghost" disabled={busy} onClick={() => void run(async () => {
+            setPreview({ id: selected.id, value: await api.previewUndo({ taskId: selected.id }) });
+          })}>{demo ? '撤销改动' : '撤销说明'}</button>}
+        </header>
+        {detailError && <p role="alert" className="bubble error">{detailError}</p>}
+        <Review key={id} events={events} files={files} />
+      </> : <p className="empty">选择任务后，这里显示改动、检查和日志。</p>}
+    </aside>
+    </>}
+
+    {preview && <UndoDialog preview={preview.value} busy={busy} error={error} close={() => { setPreview(undefined); setError(''); }}
+      confirm={() => void run(async () => {
+        const result = await api.undoTask({ taskId: preview.id });
+        if (!result.undone) throw new Error('撤销条件已变化，请关闭预览后重试。');
+        setDetail(previous => previous?.id === preview.id ? { ...previous, files: [] } : previous);
+        setPreview(undefined);
+      })} />}
+  </div>;
+}
+
+createRoot(document.getElementById('root')!).render(<App />);

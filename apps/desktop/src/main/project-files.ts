@@ -83,7 +83,7 @@ export function createProjectFiles(isBound: (dir: string) => boolean): ProjectFi
     await workspace.assertRealContained(abs, rel);
     const real = await realpath(abs).catch(() => realpath(dirname(abs)).catch(() => null));
     if (real) {
-      const viaLink = protectedReason(relative(workspace.root, real));
+      const viaLink = protectedReason(relative(workspace.root, real).split('\\').join('/'));
       if (viaLink) return { rel, denied: `${viaLink}（经符号链接到达）` };
     }
     return { rel, denied: null };
@@ -114,8 +114,10 @@ export function createProjectFiles(isBound: (dir: string) => boolean): ProjectFi
     const workspace = await workspaceFor(request.projectDir);
     if (typeof request.text !== 'string') throw new Error('保存内容必须是文本。');
     const { rel, denied } = await resolveFile(workspace, request.path);
-    const protectedPath = denied ?? writeDenied(workspace, rel);
-    const current = await snapshot(workspace, rel);
+    // 写保护无条件检查；受保护路径不读盘，直接以占位结果返回，由调用方报冲突或失败。
+    const writeBlocked = writeDenied(workspace, rel);
+    const protectedPath = denied ?? writeBlocked;
+    const current: Snapshot = protectedPath ? { kind: 'absent' } : await snapshot(workspace, rel);
     const conflict = current.kind === 'absent'
       ? '文件已在磁盘上被删除，请重新载入或放弃这次编辑。'
       : current.kind === 'unreadable'

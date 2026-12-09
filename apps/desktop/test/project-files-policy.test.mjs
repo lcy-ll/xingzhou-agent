@@ -35,6 +35,7 @@ async function makeProject() {
   await writeFile(join(dir, '.xingzhou', 'state.json'), '{}\n');
   await writeFile(join(dir, 'coverage', 'report.txt'), 'coverage\n');
   await writeFile(join(dir, 'src', 'app.txt'), 'hello\n');
+  await writeFile(join(dir, '.git', 'big.bin'), Buffer.alloc(64 * 1024 * 1024, 1));
   return dir;
 }
 
@@ -81,6 +82,20 @@ test('previewSave 把受保护路径作为 conflict 返回，saveFile 失败且�
       await assert.rejects(files.saveFile(request), /受保护目录/);
     }
     assert.equal(await readFile(join(dir, '.git', 'config'), 'utf8'), '[core]\n\trepositoryformatversion = 0\n');
+  });
+});
+
+test('受保护路径的预览与保存不读盘（64 MB 文件仍在毫秒级返回）', async () => {
+  await withProject(async ({ dir, files }) => {
+    for (const path of ['.git/config', '.git/big.bin']) {
+      const request = { projectDir: dir, path, text: 'x', baseHash: '0'.repeat(64) };
+      const started = performance.now();
+      const preview = await files.previewSave(request);
+      await assert.rejects(files.saveFile(request), /受保护/);
+      const elapsed = performance.now() - started;
+      assert.equal(preview.kind, 'conflict', path);
+      assert.ok(elapsed < 50, `${path} 用时 ${elapsed.toFixed(1)} ms`);
+    }
   });
 });
 

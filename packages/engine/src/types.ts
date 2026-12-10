@@ -18,9 +18,15 @@ export interface Limits {
   maxSteps: number;
   /** 回填给模型的单条工具结果最大字符数 */
   maxToolResultChars: number;
+  /** 模型请求中 messages 与 tools 的 JSON UTF-8 字节上限，默认 65,536 */
+  maxContextBytes?: number;
+  /** 每次任务累计模型输入和输出 token 上限，默认 512,000 */
+  maxTaskTokens?: number;
+  /** 压缩时完整保留最近几轮工具调用，默认 2，最少 1 */
+  recentToolTurns?: number;
 }
 
-export const DEFAULT_LIMITS: Limits = {
+export const DEFAULT_LIMITS = {
   maxReadLines: 400,
   maxSearchResults: 50,
   maxListEntries: 200,
@@ -29,7 +35,10 @@ export const DEFAULT_LIMITS: Limits = {
   commandTimeoutMs: 20_000,
   maxSteps: 16,
   maxToolResultChars: 6_000,
-};
+  maxContextBytes: 64 * 1024,
+  maxTaskTokens: 512_000,
+  recentToolTurns: 2,
+} satisfies Limits;
 
 /**
  * 改动记录的生命周期：
@@ -191,9 +200,12 @@ export interface RunTaskResult {
   diff: DiffFile[];
   journal: JournalEntry[];
   checks: CheckResult[];
-  /** 模型最终文本（各步拼接） */
+  /** 模型输出（各步拼接），或预算停机时的进度报告。 */
   text: string;
+  /** 模型已报告的用量；缺失项由 budgetUsage 单独计入。 */
   usage: { inputTokens: number; outputTokens: number };
+  /** 停机计数：供应商用量加缺失项估算；每个计数在 MAX_SAFE_INTEGER 饱和。 */
+  budgetUsage?: { inputTokens: number; outputTokens: number };
   artifactsDir: string;
   backupDir: string;
   /** 撤销本任务改动；SQLite 持久化接入前的临时入口。返回实际回滚的路径。 */

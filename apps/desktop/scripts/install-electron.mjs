@@ -1,6 +1,6 @@
 // 确保当前平台的 Electron 二进制已经安装（node_modules/electron/path.txt + dist/）。
 // electron 的 npm 包没有 postinstall：二进制由 electron 包在第一次被 require 时按需下载，
-// 测试夹具直接读 path.txt，不会触发那次下载，所以启动和 Electron 测试前先显式跑一次。
+// 测试夹具现已改为 require('electron')（会触发那次下载）；这里在启动和 Electron 测试前再显式跑一次，作为冗余保险。
 // install.js 在已安装时直接退出，重复调用不联网。
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';

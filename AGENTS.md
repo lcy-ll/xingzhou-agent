@@ -4,7 +4,7 @@
 
 - 类型检查、构建和纯 Node 测试：`npm run check:no-ui`（= 根 `typecheck`、engine/desktop 构建、engine 与 cli 的 `node --test`），不会启动 Electron。
 - 单独入口：`npm run typecheck`、`npm run build --workspace …`、`npm test --workspace @xingzhou/engine|@xingzhou/cli`。
-- `npm install` / `npm ci` 之后，桌面端的 `start` 和 `test:e2e*` 会先自动补装 Electron 二进制。如果仍报「请先安装 Electron 二进制」（直接用 `node --test` 跑了读 `path.txt` 的测试，或自动补装失败），在仓库根运行 `npm run install-electron --workspace @xingzhou/desktop` 后重试，不需要手工运行 `node node_modules/electron/install.js`，也不要改 electron 版本或 lock 文件。
+- `npm install` / `npm ci` 之后，桌面端的 `start` 和 `test:e2e*` 会先自动补装 Electron 二进制。直接用 `node --test` 跑 `apps/desktop/test/` 下的 Electron 测试也可以：夹具通过 `require('electron')` 取可执行文件，缺二进制时会自动补装（`electron.test.mjs` 的命令场景要执行 `tsc`，直接跑时需保证 `PATH` 里有 `node_modules/.bin`，例如 `PATH="$PWD/node_modules/.bin:$PATH" node --test test/electron.test.mjs`；用 `npm run test:e2e*` 则不用管）。如果仍报「Electron 二进制自动补装失败」，在仓库根运行 `npm run install-electron --workspace @xingzhou/desktop` 后重试，再检查网络与 npm 的 electron 镜像配置；不需要手工运行 `node node_modules/electron/install.js`，也不要改 electron 版本或 lock 文件。
 
 ## UI 回归：默认隐藏窗口，不弹窗
 
@@ -15,6 +15,11 @@
 - 用例名带 `[hidden window]` 表示当前是隐藏模式；夹具会断言 `window.isVisible() === false`，隐藏失效时立即关窗并报错。
 - 只有需要人工看界面时才用 `XINGZHOU_VISIBLE_UI=1`，这会真的弹窗，必须先征得用户同意；不要为了“确认一下”反复打开。
 - 不要用 `npm start --workspace @xingzhou/desktop` 做自动化验证；它只用于用户主动要求查看界面，用完即关。
+
+## 依赖与 node_modules：两条硬规则
+
+- **不要绕过 `require` 直接读 `node_modules` 内部文件**（例如 electron 的 `path.txt`、`dist/`）。包自己维护的不变量（按需补装二进制、路径解析、`ELECTRON_OVERRIDE_DIST_PATH` 等环境变量）只有走包的入口才会生效；直接读文件会让这些 invariant 失效（已踩过：夹具直读 electron 的 `path.txt`，二进制缺失时永远不触发自动补装）。
+- **禁止在主工作树 `/Users/lcy/code/xingzhou-agent` 跑 `npm install` / `npm ci`**：它的 `node_modules` 被全部 worktree 共享，一次 install 会连带影响所有 worktree（已踩过：主工作树 install 后 electron 的 `path.txt` 与 `dist/` 被删，e2e 与 `npm start` 全部起不来）。需要重装依赖时，在自己的任务 worktree 里做（`npm ci`，或 `npm install --no-audit --no-fund --prefer-offline`）。
 
 ## 提交约定
 

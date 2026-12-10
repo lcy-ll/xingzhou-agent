@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -16,15 +16,17 @@ import { hiddenWindowEnv, visibleUi } from './visible-ui-guard.mjs';
  */
 const run = promisify(execFile);
 const fixture = fileURLToPath(new URL('./file-draft-fixture.cjs', import.meta.url));
-const electronDir = dirname(createRequire(import.meta.url).resolve('electron/package.json'));
-const electron = await (async () => {
+// 必须通过 require('electron') 取可执行文件路径：缺二进制时 electron 包会在此时自动补装，
+// 不要绕过它直接读 node_modules/electron/path.txt。ELECTRON_OVERRIDE_DIST_PATH 语义由 electron 包保留。
+const electron = (() => {
   try {
-    const name = await readFile(join(electronDir, 'path.txt'), 'utf8');
-    const path = join(process.env.ELECTRON_OVERRIDE_DIST_PATH || join(electronDir, 'dist'), name.trim());
-    await access(path);
-    return path;
+    return createRequire(import.meta.url)('electron');
   } catch (error) {
-    throw new Error('请先安装 Electron 二进制，再运行桌面端测试。', { cause: error });
+    throw new Error(
+      'Electron 二进制自动补装失败，无法运行桌面端测试。请在仓库根运行 npm run install-electron --workspace @xingzhou/desktop 后重试；'
+      + '仍失败时检查网络，或按 Electron 官方文档配置 npm 的 electron 镜像（electron_mirror）后重试。',
+      { cause: error },
+    );
   }
 })();
 

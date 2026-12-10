@@ -11,7 +11,7 @@
 
 ### 实际边界
 
-- **模型配置只来自启动环境变量**，当前没有模型设置界面。缺少配置时真实任务不可用，可切换到演示模式；通过界面配置模型是另一个尚未合并的任务。
+- **真实任务需要模型连接**。可在桌面端「模型连接」中配置 OpenAI 兼容服务；没有可用配置时可切换到「演示模式」。
 - **跨重启不能继续任务，也不能撤销文件**。项目绑定、已结算任务、事件和 diff 会从磁盘恢复；重启时未结算的任务显示「中断」且不会自动重跑，文件撤销与手动保存撤销都只在本次运行内有效。
 - **命令默认授权受限**。桌面端默认只允许 `node`、`npm`、`git`、`tsc`，单条命令 20 秒超时，`git push`、`npm publish` 等危险调用始终拒绝；模型只能改绑定项目内的文件，仍需人工核对结果。
 - **预算使用引擎默认值**：单任务累计 512,000 tokens、单次请求的上下文载荷不超过 64 KiB、最多 16 步。超限时任务失败并说明已落地的进度，已写入的文件仍可查看 diff 和撤销；桌面端暂不提供预算设置入口。
@@ -41,7 +41,9 @@ npm run build --workspace @xingzhou/desktop
 npm start --workspace @xingzhou/desktop
 ```
 
-真实任务从启动桌面端的同一个终端读取模型配置：
+双击打开「行舟.app」或从终端启动桌面端后，在左栏底部点「模型连接」，填写模型名称、Base URL 和 API Key 后保存。Base URL 留空时使用 `https://api.openai.com/v1`。桌面端通过系统加密服务存储密钥；真实任务在提交时固定连接配置。
+
+启动时若没有 `userData/model-settings.json`，桌面端可从当前进程读取环境变量。应用内保存或清除后，整套应用配置优先，重启后依然生效。清除、配置文件损坏或无法读取、密钥无法解密都会暂停新真实任务。要恢复环境变量配置，可退出桌面端，移走该文件，再从设有以下变量的终端启动：
 
 ```sh
 export XINGZHOU_MODEL_NAME=your-model
@@ -50,7 +52,7 @@ export XINGZHOU_MODEL_BASE_URL=https://your-provider.example/v1   # 可省略，
 npm start --workspace @xingzhou/desktop
 ```
 
-没有模型配置时，真实任务输入区会提示补充环境变量，左栏仍可切到「演示模式」。桌面端默认并行 3 个任务，可用 `XINGZHOU_DESKTOP_CONCURRENCY` 调整；同一目录及父子目录的任务按入队顺序互斥。
+真实任务输入区会提示缺失或无效的模型配置，仍可从左上角「行舟」菜单切到「演示模式」。桌面端默认并行 3 个任务，可用 `XINGZHOU_DESKTOP_CONCURRENCY` 调整；同一目录及父子目录的任务按入队顺序互斥。
 
 任务记录保存在 `userData/tasks.sqlite`（macOS 为 `~/Library/Application Support/@xingzhou/desktop/tasks.sqlite`），默认保留最近 100 条已结算任务、每个任务 500 条事件，可用 `XINGZHOU_DESKTOP_TASK_HISTORY_LIMIT`、`XINGZHOU_DESKTOP_TASK_EVENT_LIMIT` 调整。桌面端当前每个任务只支持配置一项 JavaScript 语法检查（`XINGZHOU_DESKTOP_CHECK_JS`）。
 
@@ -62,9 +64,11 @@ export XINGZHOU_DESKTOP_ALLOWED_COMMANDS=node,npm,git,tsc,pwd
 
 ## CLI
 
-先构建引擎和 CLI，然后运行：
+在仓库根目录安装依赖，再依次构建协议、引擎和 CLI：
 
 ```sh
+npm ci --registry=https://registry.npmjs.org
+npm run build --workspace @xingzhou/protocol
 npm run build --workspace @xingzhou/engine
 npm run build --workspace @xingzhou/cli
 node apps/cli/dist/index.js demo                  # 无需密钥，跑通修改、验证、diff 与撤销

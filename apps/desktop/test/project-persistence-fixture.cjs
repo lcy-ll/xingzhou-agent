@@ -143,12 +143,50 @@ async function verifyTasks(model) {
   }
 
   const completed = await diskState('completed');
+  const request = { taskId: completed.id };
+  if (step === 'tasks-undone') {
+    assert.deepEqual(await history(completed.id), { ...completed.page, resultRevision: completed.page.resultRevision + 1 });
+    assert.match((await invoke('previewUndo', request)).reason, /已撤销/);
+    assert.equal((await invoke('undoTask', request)).undone, false);
+    assert.deepEqual((await result(completed.id)).files, []);
+    assert.equal(await readFile(target, 'utf8'), 'export const value = 0;\n');
+    assert.equal(model.calls, 0);
+    return;
+  }
   assert.deepEqual(await history(completed.id), completed.page);
   assert.deepEqual(await result(completed.id), completed.diff);
-  const preview = await invoke('previewUndo', { taskId: completed.id });
-  assert.equal(preview.kind, 'unavailable');
-  assert.match(preview.reason, /重启后/);
-  assert.equal((await invoke('undoTask', { taskId: completed.id })).undone, false);
+  if (step === 'tasks-undo') {
+    await until('select completed task', () => script(`(() => {
+      const button = [...document.querySelectorAll('.task-list button')].find(el => el.textContent.includes('completed-edit'));
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`));
+    await until('open undo dialog', () => script(`(() => {
+      const button = [...document.querySelectorAll('.review button')].find(el => el.textContent === '撤销改动');
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    })()`));
+    await until('reverse diff shows original content', () => script(
+      "document.querySelector('dialog[open] .diff')?.textContent.includes('+export const value = 0;')",
+    ));
+    assert.equal(await readFile(target, 'utf8'), 'export const value = 1;\n');
+    assert.equal(await script(`(() => {
+      const button = document.querySelector('dialog[open] button.primary');
+      if (!button || button.disabled || button.textContent !== '确认撤销') return false;
+      button.click();
+      return true;
+    })()`), true);
+    await until('renderer confirms undo', () => script("document.querySelector('.review [role=status]')?.textContent.includes('已撤销')"));
+    assert.equal(await readFile(target, 'utf8'), 'export const value = 0;\n');
+    assert.deepEqual((await result(completed.id)).files, []);
+    assert.equal(model.calls, 0);
+    return;
+  }
+
+  const preview = await invoke('previewUndo', request);
+  assert.equal(preview.kind, step === 'tasks-crash' ? 'ready' : 'conflict');
   if (step === 'tasks-crash') {
     assert.equal(await readFile(target, 'utf8'), 'export const value = 1;\n');
     const active = await start('crash-edit');
@@ -177,6 +215,8 @@ async function verifyTasks(model) {
   assert.equal(retained.events[0].seq, cursor);
   assert.match(replay.events.at(-1).data.error, /已中断.*不会自动重跑/);
   assert.equal((await history(pending)).nextSeq, 3);
+  assert.equal((await invoke('previewUndo', { taskId: active })).kind, 'ready');
+  assert.equal((await invoke('undoTask', request)).undone, false);
   await until('interrupted task view', () => script(`(() => {
     const button = [...document.querySelectorAll('.task-list button')].find(el => el.textContent.includes('crash-edit'));
     if (!button) return false;
@@ -195,6 +235,7 @@ async function main() {
     await mkdir(join(root, name), { recursive: true });
     app.setPath(name, join(root, name));
   }
+  assert.equal(await realpath(app.getPath('userData')), await realpath(join(root, 'userData')));
   app.commandLine.appendSwitch('use-mock-keychain');
   const hiddenWindow = process.env.XINGZHOU_TEST_HIDDEN;
   for (const name of Object.keys(process.env)) {
@@ -211,6 +252,13 @@ async function main() {
   if (process.env.XINGZHOU_TEST_HIDDEN === '1' && window.isVisible()) {
     window.hide();
     throw new Error('隐藏窗口模式失效：测试窗口被显示出来。');
+  }
+  if (process.env.XINGZHOU_TEST_HIDDEN === '1') {
+    window.on('show', () => {
+      window.hide();
+      console.error('测试窗口在运行期间被显示。');
+      app.exit(1);
+    });
   }
   await until('isolated renderer bridge', () => script('Boolean(window.desktopTasks)'));
   await until('settings loaded', () => invoke('getSettings'));
@@ -270,6 +318,7 @@ async function main() {
   } else {
     throw new Error(`未知步骤：${step}`);
   }
+  if (process.env.XINGZHOU_TEST_HIDDEN === '1') assert.equal(window.isVisible(), false);
   console.log(`Verified project-persistence ${step}`);
   app.quit();
 }

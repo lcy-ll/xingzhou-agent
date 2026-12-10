@@ -5,6 +5,7 @@ import { startTask, Workspace, type CommandAuthorization, type ModelAdapter, typ
 import type { DiffFile, TaskEvent, TaskEventData, TaskRecord } from '@xingzhou/protocol';
 import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks, type UndoPreview } from '../shared/desktop';
 import { environmentModelSettings, type createModelSettings } from './model-settings';
+import { taskJournals } from './task-journals';
 import { openTaskStore, type TaskSnapshot } from './task-store';
 
 type Project = TaskSnapshot['project'];
@@ -81,6 +82,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   const tasks = new Map<string, Entry>();
   const occupied = new Map<string, { project: Project; taskSlot: boolean; taskId?: string; done: Promise<unknown> }>();
   const projectsFile = options.projectsFile;
+  const journals = options.tasksFile ? taskJournals(options.tasksFile) : undefined;
   let closing = false;
   let store: ReturnType<typeof openTaskStore> | undefined;
   let storeIssue: Error | undefined;
@@ -211,8 +213,16 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       if (++settled > historyLimit) expired.push(task.record.id);
     }
     if (!expired.length) return;
-    writeStore(opened => opened.prune(expired));
-    if (!storeIssue) for (const id of expired) tasks.delete(id);
+    let deleted = new Set<string>();
+    writeStore(opened => { deleted = new Set(opened.prune(expired)); });
+    if (storeIssue) return;
+    for (const id of expired) {
+      const task = tasks.get(id);
+      tasks.delete(id);
+      if (task && typeof task.journalKey === 'string' && deleted.has(id)) {
+        journals?.remove(task, task.journalKey);
+      }
+    }
   }
 
   function saveTask(task: Entry, ...events: TaskEvent[]) {
@@ -260,8 +270,20 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         return;
       }
 
+      const backup = await journals?.create(task);
+      if (backup) {
+        task.journalKey = backup.key;
+        saveTask(task);
+        requireTaskStorage();
+      }
+      if (task.stopRequested) {
+        finish(task, { status: 'cancelled' });
+        return;
+      }
+
       let terminal: Terminal | undefined;
       task.session = startTask({
+        journal: backup?.journal,
         taskId: task.record.id,
         projectDir: workspace.root,
         prompt: task.record.prompt,
@@ -279,7 +301,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       const result = await task.session.done;
       task.files = result.diff;
       if (task.files.length) task.resultRevision++;
-      task.undo = { previewUndo: result.previewUndo, undoDetailed: result.undoDetailed };
+      if (!backup) task.undo = { previewUndo: result.previewUndo, undoDetailed: result.undoDetailed };
       finish(task, terminal ?? { status: 'failed', error: '引擎没有返回任务结束事件。' });
     } catch (error) {
       finish(task, task.stopRequested ? { status: 'cancelled' } : {
@@ -369,12 +391,27 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     }
   }
 
-  async function preview(task: Entry): Promise<UndoPreview> {
-    if (!task.undo) return task.undoOutcome ?? unavailable(isActive(task.record.status)
-      ? '任务尚未结束，无法撤销。' : '此任务没有可撤销的改动。');
+  async function undoAccess(task: Entry): Promise<NonNullable<Entry['undo']> | UndoPreview> {
+    if (isActive(task.record.status)) return unavailable('任务尚未结束，无法撤销。');
+    if (task.undoOutcome) return task.undoOutcome;
+    if (!task.undo && task.journalKey === undefined) {
+      return unavailable(task.restored ? '此历史任务没有持久备份，只能查看结果，无法撤销。' : '此任务没有可撤销的改动。');
+    }
     const issue = await undoProjectIssue(task.project);
     if (issue) return unavailable(issue);
-    const result = await task.undo.previewUndo();
+    if (task.undo) return task.undo;
+    try {
+      if (typeof task.journalKey !== 'string' || !journals) throw new Error();
+      const workspace = await openProject(task.project);
+      const journal = await journals.open(task, task.journalKey);
+      return { previewUndo: () => journal.previewUndo(workspace), undoDetailed: () => journal.undoDetailed(workspace) };
+    } catch {
+      return unavailable('任务备份或改动清单缺失、损坏或无法安全读取，无法撤销。');
+    }
+  }
+
+  async function preview(undo: NonNullable<Entry['undo']>): Promise<UndoPreview> {
+    const result = await undo.previewUndo();
     const files = result.files.filter(file => file.diff).map(({ path, diff }) => ({ path, diff }));
     if (result.status === 'conflicts') return {
       kind: 'conflict', files, conflicts: result.conflicts.map(({ path, reason }) => ({ path, reason })),
@@ -384,12 +421,15 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   }
 
   async function applyUndo(task: Entry) {
-    const undo = task.undo;
-    if (!undo || (await preview(task)).kind !== 'ready') return false;
+    const undo = await undoAccess(task);
+    if ('kind' in undo || (await preview(undo)).kind !== 'ready') return false;
     // 预览期间目录可能被移动或替换，写入前再次核验目录身份。
     if (await undoProjectIssue(task.project)) return false;
     requireTaskStorage();
-    const report = await undo.undoDetailed();
+    const report = await undo.undoDetailed().catch((error: unknown) => {
+      if (!task.journalKey) throw error;
+      throw new Error('撤销无法继续，请重新预览确认当前文件和任务备份状态。');
+    });
     const undone = report.restored.length > 0 && report.conflicts.length === 0;
     task.files = undone ? [] : task.files.filter(file => !report.restored.includes(file.path));
     if (report.restored.length) task.resultRevision++;
@@ -454,13 +494,13 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     },
     async previewUndo({ taskId }) {
       const task = find(taskId);
-      if (task.restored) return unavailable('重启后只能查看历史结果，无法撤销此任务的改动。');
       if (directoryBusy(task.project, sameDirectory)) return unavailable('该项目正在运行任务或写入文件，请稍后重试。');
-      return preview(task);
+      const access = await undoAccess(task);
+      return 'kind' in access ? access : preview(access);
     },
     async undoTask({ taskId }) {
       const task = find(taskId);
-      if (closing || !task.undo || directoryBusy(task.project) || queuedOverlap(task.project)) return { taskId, undone: false };
+      if (closing || isActive(task.record.status) || directoryBusy(task.project) || queuedOverlap(task.project)) return { taskId, undone: false };
       return { taskId, undone: await occupy(task.project, true, () => applyUndo(task), taskId) };
     },
   };

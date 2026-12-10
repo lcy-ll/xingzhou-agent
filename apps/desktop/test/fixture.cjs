@@ -338,7 +338,9 @@ async function verifyEngine() {
   await setDraft(second);
   await until('second save preview', () => click('保存', '.files-editor'));
   await until('second confirm save', () => click('确认保存', 'dialog'));
-  await until('second write on disk', async () => (await readFile(join(a, 'target.mjs'), 'utf8')) === second);
+  await until('second save has settled', () => script(
+    `document.querySelector('.files-area')?.value === ${JSON.stringify(second)} && !document.querySelector('dialog[open]')`));
+  assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), second);
 
   const outside = 'export const seed = 99;\n';
   await writeFile(join(a, 'target.mjs'), outside);

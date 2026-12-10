@@ -3,7 +3,7 @@ export { startTask, runTaskNow, TaskSession, type TaskSessionOptions } from "./e
 export { TaskEventBus } from "./events.js";
 export { EngineError, ToolError, CancelledError, isCancelled, errorMessage, type EngineErrorCode } from "./errors.js";
 export { Workspace, SKIP_DIRECTORIES, WRITE_DENY_SEGMENTS } from "./workspace.js";
-export { FileJournal, sha256, type JournalInput } from "./journal.js";
+export { FileJournal, sha256, type JournalInput, type JournalStorage } from "./journal.js";
 export { createUnifiedDiff, diffFromJournal } from "./diff.js";
 export { execCommand, truncateText, summarizeCommandResult, type ExecOptions } from "./exec.js";
 export { CommandPolicy, DEFAULT_ALLOWED_COMMANDS, type CommandAuthorization } from "./policy.js";

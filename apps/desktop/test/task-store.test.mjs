@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,7 +34,8 @@ async function fixture(t) {
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
-    const prompt = JSON.parse(body).messages.find(message => message.role === 'user').content;
+    const { messages } = JSON.parse(body);
+    const prompt = messages.find(message => message.role === 'user').content;
     if (prompt === 'fail') {
       response.writeHead(400).end(`fixture rejected ${fixtureKey}`);
       return;
@@ -45,6 +46,14 @@ async function fixture(t) {
     );
     if (prompt === 'hold') {
       sends.set(prompt, send);
+      return;
+    }
+    if (prompt === 'edit' && !messages.some(message => message.role === 'tool')) {
+      const args = { path: 'target.txt', oldString: 'before', newString: 'after' };
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [
+        { index: 0, id: 'edit', function: { name: 'edit_file', arguments: JSON.stringify(args) } },
+      ] }, finish_reason: 'tool_calls' }] })}\n\n`);
+      response.end('data: [DONE]\n\n');
       return;
     }
     send('done', 'stop');
@@ -59,7 +68,7 @@ async function fixture(t) {
     await rm(root, { recursive: true, force: true });
   });
   return {
-    dirs, sends, tasksFile,
+    dirs, sends, tasksFile, userData,
     async start(env = {}) {
       real = createEngineTasks({
         XINGZHOU_MODEL_NAME: 'local-task-store',
@@ -225,5 +234,144 @@ test('数据库损坏、版本不支持或打不开时明确失败并保留原�
       assert.deepEqual(await readFile(original), bytes);
       assert.equal((await real.getSettings()).projects[0].dir, a);
     });
+  }
+});
+
+test('重启后真实任务预览、手改冲突、撤销和重复撤销', async t => {
+  const { dirs: [a], tasksFile, userData, start } = await fixture(t);
+  let real = await start();
+  const target = join(a, 'target.txt');
+  await writeFile(target, 'before');
+  const taskId = await startTask(real.operations, a, 'edit');
+  assert.equal((await terminal(real.operations, taskId)).data.status, 'completed');
+  await real.shutdown();
+
+  const manifest = join(userData, 'task-journals', taskId, 'journal.json');
+  const original = await readFile(manifest, 'utf8');
+  real = await start();
+  let tasks = real.operations;
+  const request = { taskId };
+  assert.equal((await tasks.previewUndo(request)).kind, 'ready');
+  assert.equal(await readFile(manifest, 'utf8'), original);
+  assert.equal(await readFile(target, 'utf8'), 'after');
+  await writeFile(target, 'manual');
+  assert.equal((await tasks.previewUndo(request)).kind, 'conflict');
+  assert.equal((await tasks.undoTask(request)).undone, false);
+  assert.equal(await readFile(target, 'utf8'), 'manual');
+  await writeFile(target, 'after');
+  assert.equal((await tasks.undoTask(request)).undone, true);
+  assert.equal(await readFile(target, 'utf8'), 'before');
+  assert.deepEqual((await tasks.getDiff(request)).files, []);
+  await real.shutdown();
+
+  real = await start();
+  tasks = real.operations;
+  assert.match((await tasks.previewUndo(request)).reason, /已撤销/);
+  await writeFile(target, 'after');
+  assert.equal((await tasks.undoTask(request)).undone, false);
+  assert.equal(await readFile(target, 'utf8'), 'after');
+  assert(!original.includes(fixtureKey));
+  const secret = await readFile(join(userData, 'task-journal.key'));
+  const database = await readFile(tasksFile);
+  assert(!database.includes(fixtureKey));
+  assert(!database.includes(secret));
+  assert(!Buffer.from(original).includes(secret));
+});
+
+test('历史仍可读：旧任务无备份，持久任务拒绝换目录、解绑和备份路径替换', async t => {
+  const { dirs: [a, b], tasksFile, userData, start } = await fixture(t);
+  let real = await start();
+  await writeFile(join(a, 'target.txt'), 'before');
+  await writeFile(join(b, 'target.txt'), 'before');
+  const legacy = await startTask(real.operations, a, 'edit');
+  await terminal(real.operations, legacy);
+  const taskId = await startTask(real.operations, b, 'edit');
+  await terminal(real.operations, taskId);
+  await real.shutdown();
+
+  const db = new DatabaseSync(tasksFile);
+  db.prepare("UPDATE tasks SET snapshot = json_set(json_remove(snapshot, '$.journalKey'), '$.backupDir', ?) WHERE id = ?")
+    .run(join(userData, 'task-journals', taskId), legacy);
+  db.close();
+  real = await start();
+  const tasks = real.operations;
+  assert.equal((await tasks.getDiff({ taskId: legacy })).files.length, 1);
+  assert.match((await tasks.previewUndo({ taskId: legacy })).reason, /没有持久备份/);
+  assert.equal((await tasks.undoTask({ taskId: legacy })).undone, false);
+
+  const request = { taskId };
+  const root = join(userData, 'task-journals');
+  await rename(root, root + '.moved');
+  await symlink(root + '.moved', root, 'dir');
+  assert.match((await tasks.previewUndo(request)).reason, /无法安全读取/);
+  assert.equal((await tasks.undoTask(request)).undone, false);
+  await rm(root);
+  await rename(root + '.moved', root);
+
+  const key = join(userData, 'task-journal.key');
+  await rename(key, key + '.moved');
+  await symlink(key + '.moved', key);
+  assert.match((await tasks.previewUndo(request)).reason, /无法安全读取/);
+  assert.equal((await tasks.undoTask(request)).undone, false);
+  await rm(key);
+  await rename(key + '.moved', key);
+
+  await rename(b, b + '.old');
+  await mkdir(b);
+  await writeFile(join(b, 'target.txt'), 'after');
+  assert.match((await tasks.previewUndo(request)).reason, /目录已更换/);
+  assert.equal((await tasks.undoTask(request)).undone, false);
+  assert.equal(await readFile(join(b, 'target.txt'), 'utf8'), 'after');
+  await real.removeProject(b);
+  assert.match((await tasks.previewUndo(request)).reason, /项目已解绑/);
+});
+
+test('裁剪仅回收成功删除的历史所拥有的目录，失败、旧记录和孤立目录均保留', async t => {
+  const { dirs: [a, b], tasksFile, userData, start } = await fixture(t);
+  let real = await start();
+  await writeFile(join(a, 'target.txt'), 'before');
+  await writeFile(join(b, 'target.txt'), 'before');
+  const old = await startTask(real.operations, a, 'edit');
+  await terminal(real.operations, old);
+  const legacy = await startTask(real.operations, a, 'complete');
+  await terminal(real.operations, legacy);
+  const kept = await startTask(real.operations, b, 'edit');
+  await terminal(real.operations, kept);
+  await real.shutdown();
+
+  const root = join(userData, 'task-journals');
+  const oldDir = join(root, old);
+  const keptDir = join(root, kept);
+  const legacyDir = join(root, legacy);
+  const stray = join(root, 'user-files');
+  await mkdir(stray);
+  await writeFile(join(stray, 'notes'), 'preserve');
+  let db = new DatabaseSync(tasksFile);
+  db.prepare("UPDATE tasks SET snapshot = json_set(json_remove(snapshot, '$.journalKey'), '$.backupDir', ?) WHERE id = ?")
+    .run(keptDir, legacy);
+  db.exec("CREATE TRIGGER fail_prune BEFORE DELETE ON tasks BEGIN SELECT RAISE(ABORT, 'fixture prune failure'); END");
+  db.close();
+
+  real = await start({ XINGZHOU_DESKTOP_TASK_HISTORY_LIMIT: '1' });
+  await assert.rejects(real.operations.listTasks({}), /任务数据库不可用/);
+  await access(join(oldDir, 'journal.json'));
+  await real.shutdown();
+  db = new DatabaseSync(tasksFile);
+  assert(db.prepare('SELECT id FROM tasks WHERE id = ?').get(old));
+  db.exec('DROP TRIGGER fail_prune');
+  db.close();
+
+  real = await start({ XINGZHOU_DESKTOP_TASK_HISTORY_LIMIT: '1' });
+  assert.deepEqual((await real.operations.listTasks({})).tasks.map(task => task.id), [kept]);
+  await assert.rejects(access(oldDir), { code: 'ENOENT' });
+  await access(join(keptDir, 'journal.json'));
+  await access(join(legacyDir, 'journal.json'));
+  assert.equal(await readFile(join(stray, 'notes'), 'utf8'), 'preserve');
+  assert.equal((await real.operations.previewUndo({ taskId: kept })).kind, 'ready');
+  db = new DatabaseSync(tasksFile, { readOnly: true });
+  try {
+    assert.equal(db.prepare('SELECT id FROM tasks WHERE id = ?').get(old), undefined);
+  } finally {
+    db.close();
   }
 });

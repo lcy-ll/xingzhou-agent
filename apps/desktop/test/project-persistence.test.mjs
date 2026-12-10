@@ -186,6 +186,23 @@ test(`真实任务重启保留结果，强制退出后恢复中断 [${visibleUi 
   assert.equal(await readFile(projectsFile(root), 'utf8'), binding);
 }));
 
+test(`任务完成、退出、重启后通过界面预览和撤销 [${visibleUi ? 'visible' : 'hidden'} window]`, async () => withRoot(async root => {
+  const project = await makeProject(root, 'task-project');
+  await seedEmpty(root);
+  await writeFile(projectsFile(root), JSON.stringify({ version: 1, projects: [project] }));
+  await writeFile(join(project, 'target.mjs'), 'export const value = 0;\n');
+  const payload = { expected: [project] };
+
+  await launch(root, 'tasks-save', payload);
+  const { id } = JSON.parse(await readFile(join(root, 'completed.json'), 'utf8'));
+  const manifest = join(root, 'userData', 'task-journals', id, 'journal.json');
+  const before = await readFile(manifest, 'utf8');
+  assert(!before.includes('local-fixture'));
+  await launch(root, 'tasks-undo', payload);
+  assert.equal(JSON.parse(await readFile(manifest, 'utf8')).entries[0].state, 'undone');
+  await launch(root, 'tasks-undone', payload);
+}));
+
 test(`SQLite 损坏时在窗口中显示错误，保留原文件 [${visibleUi ? 'visible' : 'hidden'} window]`, async () => withRoot(async root => {
   const dir = await makeProject(root, 'task-project');
   await seedEmpty(root);

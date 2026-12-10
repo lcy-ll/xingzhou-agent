@@ -225,15 +225,15 @@ async function verifyDesktop() {
   assert.equal(diffCount(edited.id), readDiffs, 'idle polls must not resend the diff');
   assert.equal(pollCount(running.id), stoppedPolls, 'previous detail must stop polling');
 
-  const originalReadFile = fs.readFile;
+  const originalOpen = fs.open;
   let releaseUndo;
   let backup;
-  fs.readFile = async (path, ...args) => {
-    if (!backup && typeof path === 'string' && path.startsWith(join(root, 'xingzhou', edited.id, 'backup') + '/')) {
+  fs.open = async (path, ...args) => {
+    if (!backup && typeof path === 'string' && path.startsWith(join(root, 'userData', 'task-journals', edited.id, 'before-'))) {
       backup = path;
       await new Promise(resolve => { releaseUndo = resolve; });
     }
-    return originalReadFile(path, ...args);
+    return originalOpen(path, ...args);
   };
   const undo = invoke('undoTask', { taskId: edited.id });
   // The IPC promise is awaited below after letting other tasks settle.
@@ -264,7 +264,7 @@ async function verifyDesktop() {
     releaseUndo();
     assert.deepEqual(await undo, { taskId: edited.id, undone: true });
     assert.equal(await fs.readFile(join(b, 'target.mjs'), 'utf8'), seed);
-    await fs.access(backup);
+    await assert.rejects(fs.access(backup), { code: 'ENOENT' });
     await assert.rejects(events(edited.id), /历史保留范围/);
     await assert.rejects(invoke('previewUndo', { taskId: edited.id }), /历史保留范围/);
     assert.deepEqual((await list()).map(task => task.id), [newer.id, queued.id, running.id]);
@@ -296,7 +296,7 @@ async function verifyDesktop() {
     releaseSave?.();
     await save?.catch(() => {});
     fs.rename = originalRename;
-    fs.readFile = originalReadFile;
+    fs.open = originalOpen;
   }
   assert.equal(window.isVisible(), false);
   server.closeAllConnections();

@@ -36,6 +36,8 @@ export interface RunTaskOptions {
   limits?: Partial<Limits>;
   /** 备份与产物目录，默认 <os.tmpdir>/xingzhou/<taskId> */
   artifactsDir?: string;
+  /** 由调用方提供的文件 journal，独立于任务上下文产物。 */
+  journal?: FileJournal;
   signal?: AbortSignal;
   onEvent?: (event: TaskEvent) => void;
   /** 连续参数校验失败多少次后终止，默认 3 */
@@ -209,8 +211,9 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
   const artifactsDir = path.resolve(
     options.artifactsDir ?? path.join(os.tmpdir(), "xingzhou", taskId),
   );
-  const backupDir = path.join(artifactsDir, "backup");
-  const journal = new FileJournal(backupDir);
+  const journal = options.journal ?? new FileJournal(path.join(artifactsDir, "backup"));
+  const backupDir = journal.backupDir;
+  await journal.assertWorkspace(workspace);
   const bus = new TaskEventBus(taskId);
   const unsubscribe = options.onEvent ? bus.subscribe(options.onEvent) : () => {};
   const { controller, detach } = linkSignals(options.signal);

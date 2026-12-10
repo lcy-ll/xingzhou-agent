@@ -158,7 +158,10 @@ export class Workspace {
   async readText(rel: string, maxBytes: number): Promise<{ text: string; bytes: number; abs: string }> {
     const { abs } = await this.resolve(rel);
     await this.assertRealContained(abs, rel);
-    const stat = await fs.stat(abs).catch(() => null);
+    const stat = await fs.stat(abs).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
     if (!stat) throw new EngineError("not_found", `文件不存在：${rel}`, { path: rel });
     if (!stat.isFile()) throw new EngineError("not_a_file", `不是普通文件：${rel}`, { path: rel });
     if (stat.size > maxBytes) {
@@ -179,12 +182,17 @@ export class Workspace {
     return { text, bytes: stat.size, abs };
   }
 
-  async writeText(rel: string, text: string, maxBytes: number): Promise<{ abs: string; bytes: number }> {
+  async resolveWritable(rel: string): Promise<{ abs: string; target: string }> {
     this.assertWritable(rel);
     const { abs, rel: normalized } = await this.resolve(rel);
     this.assertWritable(normalized);
     const target = await this.resolveRealContained(abs, rel);
     this.assertWritable(path.relative(this.root, target).split(path.sep).join("/"));
+    return { abs, target };
+  }
+
+  async writeText(rel: string, text: string, maxBytes: number): Promise<{ abs: string; bytes: number }> {
+    const { abs, target } = await this.resolveWritable(rel);
     const bytes = Buffer.byteLength(text, "utf8");
     if (bytes > maxBytes) {
       throw new EngineError("file_too_large", `写入内容超过上限 ${maxBytes} 字节：${rel}`, { path: rel, bytes });

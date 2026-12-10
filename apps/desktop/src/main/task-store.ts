@@ -11,6 +11,8 @@ export type TaskSnapshot = {
   resultRevision: number;
   latestCheck?: TaskCheckEvent;
   files: DiffFile[];
+  /** 新版任务备份目录的 dev:ino。目录路径只按本机 userData 与任务 ID 推导。 */
+  journalKey?: string;
 };
 
 const version = 1;
@@ -85,17 +87,21 @@ export function openTaskStore(path: string, eventLimit: number) {
           return { ...task, events };
         });
       },
-      save({ project, record, lastSeq, resultRevision, latestCheck, files }: TaskSnapshot, events: TaskEvent[]) {
+      save({ project, record, lastSeq, resultRevision, latestCheck, files, journalKey }: TaskSnapshot, events: TaskEvent[]) {
         transaction(db, () => {
-          upsert.run(record.id, JSON.stringify({ project, record, lastSeq, resultRevision, latestCheck, files } satisfies TaskSnapshot));
+          upsert.run(record.id, JSON.stringify({ project, record, lastSeq, resultRevision, latestCheck, files, journalKey } satisfies TaskSnapshot));
           for (const event of events) insertEvent.run(record.id, event.seq, JSON.stringify(event));
           trimEvents.run(record.id, lastSeq - eventLimit);
         });
       },
       prune(ids: string[]) {
+        const deleted: string[] = [];
         transaction(db, () => {
-          for (const id of ids) deleteTask.run(id);
+          for (const id of ids) {
+            if (deleteTask.run(id).changes === 1) deleted.push(id);
+          }
         });
+        return deleted;
       },
       close() {
         db.close();

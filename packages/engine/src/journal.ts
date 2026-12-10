@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { EngineError, errorMessage } from "./errors.js";
@@ -13,7 +14,7 @@ import type {
   UndoPreviewStatus,
   UndoReport,
 } from "./types.js";
-import type { Workspace } from "./workspace.js";
+import { WRITE_DENY_SEGMENTS, type Workspace } from "./workspace.js";
 
 export function sha256(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -63,6 +64,42 @@ function backupLeafName(rel: string): string {
   return safe.length > 0 ? safe : "file";
 }
 
+/** 持久清单绑定到调用方校验过的目录与任务、项目身份。 */
+export interface JournalStorage {
+  directoryKey: string;
+  projectDirectoryKey: string;
+  owner: string;
+  integrityKey: Buffer;
+}
+
+function journalChecksum(key: Buffer, owner: string, entries: JournalEntry[]): string {
+  return createHmac("sha256", key).update(JSON.stringify({ owner, entries })).digest("hex");
+}
+
+const states = new Set<JournalState>([
+  "pending", "applied", "not_applied", "unknown", "undone", "conflict", "blocked",
+]);
+const backupName = /^before-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.txt$/;
+const fingerprint = /^[0-9a-f]{64}$/;
+
+function validContent(hash: string | null, bytes: number | null): boolean {
+  return hash === null ? bytes === null
+    : typeof hash === "string" && fingerprint.test(hash)
+      && typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0;
+}
+
+function validEntry(entry: JournalEntry): boolean {
+  return !!entry && typeof entry.path === "string" && entry.path === entry.path.trim()
+    && !/[\\\0]/.test(entry.path) && !/^[A-Za-z]:/.test(entry.path)
+    && entry.path.split("/").every(part => part && part !== "." && part !== ".." && !WRITE_DENY_SEGMENTS.has(part))
+    && states.has(entry.state) && typeof entry.at === "string"
+    && validContent(entry.beforeHash, entry.beforeBytes) && validContent(entry.afterHash, entry.afterBytes)
+    && (entry.beforeHash === null
+      ? entry.beforeExists === false && entry.backupPath === null && entry.afterHash !== null && entry.change === "added"
+      : entry.beforeExists === true && typeof entry.backupPath === "string" && entry.backupPath.length === 47 && backupName.test(entry.backupPath)
+        && entry.change === (entry.afterHash === null ? "deleted" : "modified"));
+}
+
 /**
  * 文件改动记录。
  *
@@ -85,7 +122,76 @@ export class FileJournal {
   private readonly texts = new WeakMap<JournalEntry, { before: string | null; after: string | null }>();
   private lastReport: UndoReport | null = null;
 
-  constructor(readonly backupDir: string) {}
+  constructor(readonly backupDir: string, private readonly storage?: JournalStorage) {}
+
+  static async create(backupDir: string, storage: JournalStorage): Promise<FileJournal> {
+    const journal = new FileJournal(backupDir, storage);
+    await journal.persistManifest();
+    await journal.syncDirectory(path.dirname(backupDir));
+    await journal.syncDirectory(path.dirname(path.dirname(backupDir)));
+    return journal;
+  }
+
+  /** 打开持久清单，只读取并校验。备份在预览和恢复时分别回读校验。 */
+  static async open(backupDir: string, storage: JournalStorage): Promise<FileJournal> {
+    const journal = new FileJournal(backupDir, storage);
+    const bytes = await journal.readStoredFile("journal.json");
+    const text = decodeUtf8Lossless(bytes);
+    if (text === null) throw new EngineError("journal_failed", "改动清单不是有效的 UTF-8 文本。");
+    const manifest = JSON.parse(text);
+    const { version, owner, entries, checksum } = manifest ?? {};
+    if (version !== 2 || owner !== storage.owner || !Array.isArray(entries)
+        || checksum !== journalChecksum(storage.integrityKey, owner, entries)
+        || !entries.every(validEntry)) {
+      throw new EngineError("journal_failed", "改动清单的格式、身份或校验值不符。");
+    }
+    const names = entries.flatMap(entry => entry.backupPath === null ? [] : [entry.backupPath]);
+    if (new Set(names).size !== names.length) throw new EngineError("journal_failed", "改动清单包含重复的备份文件。");
+    for (const entry of entries) {
+      const { path: rel, change, at, beforeHash, afterHash, beforeBytes, afterBytes, beforeExists, backupPath, state } = entry;
+      journal.entries.push({
+        path: rel, change, at, beforeHash, afterHash, beforeBytes, afterBytes, beforeExists, state,
+        backupPath: backupPath === null ? null : path.join(backupDir, backupPath),
+      });
+    }
+    return journal;
+  }
+
+  async assertWorkspace(workspace: Workspace): Promise<void> {
+    if (!this.storage) return;
+    const info = await fs.lstat(workspace.root, { bigint: true });
+    if (!info.isDirectory() || `${info.dev}:${info.ino}` !== this.storage.projectDirectoryKey
+        || await fs.realpath(workspace.root) !== workspace.root) {
+      throw new EngineError("journal_failed", "项目目录已更换，无法使用任务改动记录。");
+    }
+  }
+
+  private async checkStorage(): Promise<void> {
+    if (!this.storage) return;
+    const info = await fs.lstat(this.backupDir, { bigint: true });
+    if (!info.isDirectory() || `${info.dev}:${info.ino}` !== this.storage.directoryKey
+        || await fs.realpath(this.backupDir) !== this.backupDir) {
+      throw new EngineError("journal_failed", "任务备份目录已更换或经过符号链接。");
+    }
+  }
+
+  private async readStoredFile(name: string, expectedBytes?: number): Promise<Buffer> {
+    await this.checkStorage();
+    const file = path.join(this.backupDir, name);
+    const original = await fs.lstat(file, { bigint: true });
+    if (!original.isFile()) throw new EngineError("journal_failed", "备份或清单不是普通文件。");
+    const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await handle.stat({ bigint: true });
+      if (!info.isFile() || info.nlink !== 1n || info.ino !== original.ino || info.dev !== original.dev
+          || (expectedBytes !== undefined && info.size !== BigInt(expectedBytes))) {
+        throw new EngineError("journal_failed", "备份或清单的文件类型、链接数或大小不符。");
+      }
+      return await handle.readFile();
+    } finally {
+      await handle.close();
+    }
+  }
 
   /** 最近一次撤销的报告（含冲突明细）；未撤销前为 null。 */
   get lastUndo(): UndoReport | null {
@@ -99,9 +205,8 @@ export class FileJournal {
   async prepare(input: JournalInput): Promise<JournalEntry> {
     const at = input.at ?? new Date().toISOString();
     let backupPath: string | null = null;
-    if (input.before !== null) {
-      backupPath = await this.writeBackup(input.rel, input.before);
-    }
+    if (this.storage) await this.checkStorage();
+    if (input.before !== null) backupPath = await this.writeBackup(input.rel, input.before);
 
     const entry: JournalEntry = {
       path: input.rel,
@@ -177,7 +282,8 @@ export class FileJournal {
   async undoDetailed(workspace: Workspace): Promise<UndoReport> {
     const pass = await this.undoPass(workspace, false);
     this.lastReport = pass.report;
-    await this.persistManifestQuiet();
+    if (this.storage) await this.persistManifest();
+    else await this.persistManifestQuiet();
     return pass.report;
   }
 
@@ -220,6 +326,7 @@ export class FileJournal {
    * 「撤销前 / 撤销后」的内容。`dryRun` 为 true 时只模拟，不产生任何写入与状态变更。
    */
   private async undoPass(workspace: Workspace, dryRun: boolean): Promise<UndoPass> {
+    await this.assertWorkspace(workspace);
     const restored: string[] = [];
     const conflicts: UndoConflict[] = [];
     const conflictByPath = new Map<string, UndoConflict>();
@@ -331,36 +438,32 @@ export class FileJournal {
         continue;
       }
 
-      // 新增文件：改前不存在，删除即恢复
       let restoredText: string | null = null;
-      if (entry.beforeHash === null) {
-        if (!dryRun) {
-          try {
-            if (current.kind === "file") await workspace.removeFile(entry.path);
-          } catch (error) {
-            recordConflict(entry, `恢复失败，保留当前内容：${errorMessage(error)}`, current.hash);
-            continue;
-          }
-        }
-      } else {
+      if (entry.beforeHash !== null) {
         const backup = await this.loadBackup(entry);
         if (!backup.ok) {
           recordConflict(entry, `恢复失败，保留当前内容：${backup.reason}`, current.hash);
           continue;
         }
         restoredText = backup.before;
-        if (!dryRun) {
-          const failure = await this.writeRestored(workspace, entry, backup.before);
-          if (failure !== null) {
-            recordConflict(entry, `恢复失败，保留当前内容：${failure}`, current.hash);
-            continue;
-          }
-        }
       }
 
       if (!dryRun) {
+        if (this.storage && !(await this.markUndoPending(workspace, entry))) {
+          recordConflict(entry, "撤销写入前文件内容已变化，保留当前内容", null);
+          continue;
+        }
+        try {
+          // 新增文件的改前状态是不存在。
+          if (restoredText === null) await workspace.removeFile(entry.path);
+          else await workspace.writeText(entry.path, restoredText, Number.MAX_SAFE_INTEGER);
+        } catch (error) {
+          recordConflict(entry, `恢复失败，保留当前内容：${errorMessage(error)}`, current.hash);
+          continue;
+        }
         entry.state = "undone";
         entry.undoneAt = new Date().toISOString();
+        if (this.storage) await this.persistManifest();
       }
       trace.current =
         entry.beforeHash === null
@@ -373,6 +476,15 @@ export class FileJournal {
       report: { restored: [...new Set(restored)], conflicts, checked, skipped },
       traces,
     };
+  }
+
+  private async markUndoPending(workspace: Workspace, entry: JournalEntry): Promise<boolean> {
+    // 若在恢复写入前后退出，下次按 unknown 阻断同文件更早的改动。
+    entry.state = "unknown";
+    await this.persistManifest();
+    await this.assertWorkspace(workspace);
+    const current = await this.snapshot(workspace, entry.path);
+    return current.kind !== "unreadable" && current.hash === entry.afterHash;
   }
 
   paths(): string[] {
@@ -395,7 +507,9 @@ export class FileJournal {
   private async loadBackup(entry: JournalEntry): Promise<{ ok: true; before: string } | { ok: false; reason: string }> {
     if (entry.backupPath === null) return { ok: false, reason: "缺少改前内容备份，无法恢复" };
     try {
-      const backupBytes = await fs.readFile(entry.backupPath);
+      const backupBytes = this.storage
+        ? await this.readStoredFile(path.basename(entry.backupPath), entry.beforeBytes ?? undefined)
+        : await fs.readFile(entry.backupPath);
       const decoded = decodeUtf8Lossless(backupBytes);
       if (decoded === null) {
         return { ok: false, reason: "改前备份不是可无损解码的 UTF-8 文本，拒绝覆盖当前文件" };
@@ -406,17 +520,6 @@ export class FileJournal {
       return { ok: true, before: decoded };
     } catch (error) {
       return { ok: false, reason: `改前备份不可读：${errorMessage(error)}` };
-    }
-  }
-
-  /** 把核验过的改前内容写回；成功返回 null，失败返回原因。调用前已校验改后指纹与备份。 */
-  private async writeRestored(workspace: Workspace, entry: JournalEntry, before: string): Promise<string | null> {
-    try {
-      await workspace.writeText(entry.path, before, Number.MAX_SAFE_INTEGER);
-      return null;
-    } catch (error) {
-      if (error instanceof EngineError) return error.message;
-      return errorMessage(error);
     }
   }
 
@@ -434,6 +537,7 @@ export class FileJournal {
 
   private async snapshot(workspace: Workspace, rel: string): Promise<FileSnapshot> {
     try {
+      if (this.storage) await workspace.resolveWritable(rel);
       const { text } = await workspace.readText(rel, Number.MAX_SAFE_INTEGER);
       return { kind: "file", text, hash: sha256(text) };
     } catch (error) {
@@ -451,20 +555,20 @@ export class FileJournal {
     const readable = `${sequence}-${safeName}`;
     // 文件名上限 255 字节：普通路径保留可读名；过长的换成「序号 + 路径指纹 + 短文件名」，
     // 指纹保证不同路径不会撞名，短文件名只取 basename 并限制在 64 个字符内。
-    const fileName =
+    const fileName = this.storage ? `before-${randomUUID()}.txt` :
       Buffer.byteLength(readable, "utf8") <= 240
         ? readable
         : `${sequence}-${sha256(rel).slice(0, 16)}-${backupLeafName(rel)}`;
     const target = path.join(this.backupDir, fileName);
-    await fs.mkdir(this.backupDir, { recursive: true });
-    const handle = await fs.open(target, "w");
+    if (!this.storage) await fs.mkdir(this.backupDir, { recursive: true });
+    const handle = await fs.open(target, this.storage ? "wx" : "w", this.storage ? 0o600 : undefined);
     try {
       await handle.writeFile(before, "utf8");
       await handle.sync();
     } finally {
       await handle.close();
     }
-    const readBackBytes = await fs.readFile(target);
+    const readBackBytes = this.storage ? await this.readStoredFile(fileName) : await fs.readFile(target);
     const readBack = decodeUtf8Lossless(readBackBytes);
     const lossless =
       readBack !== null &&
@@ -479,17 +583,46 @@ export class FileJournal {
   /** 记录清单落盘（原子替换），便于进程中断后核对每条记录的状态。 */
   private async persistManifest(): Promise<void> {
     const manifestPath = path.join(this.backupDir, "journal.json");
-    await fs.mkdir(this.backupDir, { recursive: true });
-    const tmp = `${manifestPath}.tmp`;
-    const payload = `${JSON.stringify({ version: 1, entries: this.entries }, null, 2)}\n`;
-    const handle = await fs.open(tmp, "w");
+    let manifest: object = { version: 1, entries: this.entries };
+    if (this.storage) {
+      await this.checkStorage();
+      // 持久清单仅保存恢复所需的元数据。错误上下文与工具输出不落在清单里。
+      const entries = this.entries.map(({ path: rel, change, at, beforeHash, afterHash, beforeBytes,
+        afterBytes, beforeExists, backupPath, state }) => ({
+        path: rel, change, at, beforeHash, afterHash, beforeBytes, afterBytes, beforeExists,
+        backupPath: backupPath === null ? null : path.basename(backupPath), state,
+      }));
+      if (!entries.every(validEntry)) {
+        throw new EngineError("journal_failed", "改动记录包含无法安全恢复的路径或元数据。");
+      }
+      const owner = this.storage.owner;
+      manifest = { version: 2, owner, entries, checksum: journalChecksum(this.storage.integrityKey, owner, entries) };
+    } else {
+      await fs.mkdir(this.backupDir, { recursive: true });
+    }
+    const tmp = path.join(this.backupDir, `journal-${randomUUID()}.tmp`);
+    const payload = `${JSON.stringify(manifest, null, 2)}\n`;
+    const handle = await fs.open(tmp, "wx", 0o600);
     try {
       await handle.writeFile(payload, "utf8");
       await handle.sync();
     } finally {
       await handle.close();
     }
+    await this.checkStorage();
     await fs.rename(tmp, manifestPath);
+    // 同时落稳改前备份名和清单替换，之后才允许修改项目文件。
+    if (this.storage) await this.syncDirectory(this.backupDir);
+  }
+
+  private async syncDirectory(dir: string): Promise<void> {
+    if (process.platform === "win32") return;
+    const directory = await fs.open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
   }
 
   /** 定案与撤销后的清单更新属于尽力而为：失败不影响内存中的结论。 */

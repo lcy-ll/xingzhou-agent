@@ -3,35 +3,26 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile, chmod, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { buildDesktopMain, desktopFilesFor } from './project-files-harness.mjs';
 
 // 任务 gho_b8584bc185a8482a960dbb13b173628f：listFiles 不得把读取失败吞成空目录。
-// 非 GUI 测试：只打包主进程的 project-files 模块并直接调用，不启动 Electron、不创建窗口。
+// 非 GUI 测试：经真实绑定记录直接调用主进程模块，不启动 Electron、不创建窗口。
 // 运行：node --test test/project-files-listing-errors.test.mjs
 //
 // 为了确定性地覆盖“目录在列举期间消失 / EPERM / EIO”等难以稳定复现的分支，
 // 这里把 node:fs/promises 换成一个薄包装：默认全部走真实实现，
 // 只有测试显式设置 globalThis.__xingzhouReadDir / __xingzhouStat 时才改写行为。
-const { createProjectFiles } = await (async () => {
-  const outDir = await mkdtemp(join(tmpdir(), 'xingzhou-listing-'));
-  await build({
-    entryPoints: [fileURLToPath(new URL('../src/main/project-files.ts', import.meta.url))],
-    outfile: join(outDir, 'project-files.mjs'),
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    plugins: [{
-      name: 'xingzhou-fs-hooks',
-      setup(builder) {
-        builder.onResolve({ filter: /^node:fs\/promises$/ }, args => (
-          args.namespace === 'xingzhou-fs'
-            ? { path: args.path, external: true }
-            : { path: args.path, namespace: 'xingzhou-fs' }
-        ));
-        builder.onLoad({ filter: /.*/, namespace: 'xingzhou-fs' }, () => ({
-          loader: 'js',
-          contents: `
+const desktop = await buildDesktopMain([{
+  name: 'xingzhou-fs-hooks',
+  setup(builder) {
+    builder.onResolve({ filter: /^node:fs\/promises$/ }, args => (
+      args.namespace === 'xingzhou-fs'
+        ? { path: args.path, external: true }
+        : { path: args.path, namespace: 'xingzhou-fs' }
+    ));
+    builder.onLoad({ filter: /.*/, namespace: 'xingzhou-fs' }, () => ({
+      loader: 'js',
+      contents: `
 import * as real from 'node:fs/promises';
 export * from 'node:fs/promises';
 export const readdir = (...args) => (globalThis.__xingzhouReadDir
@@ -41,14 +32,9 @@ export const stat = (...args) => (globalThis.__xingzhouStat
   ? globalThis.__xingzhouStat(...args)
   : real.stat(...args));
 `,
-        }));
-      },
-    }],
-  });
-  const module = await import(join(outDir, 'project-files.mjs'));
-  await rm(outDir, { recursive: true, force: true });
-  return module;
-})();
+    }));
+  },
+}]);
 
 const fsPromises = await import('node:fs/promises');
 
@@ -67,10 +53,11 @@ async function makeProject() {
 }
 
 async function withProject(run) {
-  const dir = await makeProject();
+  let dir = await makeProject();
   // Workspace.open 会 realpath 一次（macOS 上 /var → /private/var），钩子要按真实路径匹配。
   const root = await realpath(dir);
-  const files = createProjectFiles(bound => bound === dir);
+  const { files, dir: boundDir } = await desktopFilesFor(dir, desktop);
+  dir = boundDir;
   delete globalThis.__xingzhouReadDir;
   delete globalThis.__xingzhouStat;
   try {

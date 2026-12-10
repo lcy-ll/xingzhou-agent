@@ -3,25 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { buildDesktopMain, desktopFilesFor } from './project-files-harness.mjs';
 
-// 非 GUI 策略测试：只打包主进程的 project-files 模块并直接调用，不启动 Electron。
+// 非 GUI 策略测试：经真实的绑定记录与受校验 workspace 入口直接调用主进程模块，不启动 Electron。
 // 运行：node --test test/project-files-policy.test.mjs
 
-const { createProjectFiles } = await (async () => {
-  const outDir = await mkdtemp(join(tmpdir(), 'xingzhou-policy-'));
-  await build({
-    entryPoints: [fileURLToPath(new URL('../src/main/project-files.ts', import.meta.url))],
-    outfile: join(outDir, 'project-files.mjs'),
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-  });
-  const module = await import(join(outDir, 'project-files.mjs'));
-  await rm(outDir, { recursive: true, force: true });
-  return module;
-})();
+const desktop = await buildDesktopMain();
 
 async function makeProject() {
   const dir = await mkdtemp(join(tmpdir(), 'xingzhou-policy-project-'));
@@ -41,9 +28,9 @@ async function makeProject() {
 
 async function withProject(run) {
   const dir = await makeProject();
-  const files = createProjectFiles(bound => bound === dir);
+  const { files, dir: boundDir } = await desktopFilesFor(dir, desktop);
   try {
-    await run({ dir, files });
+    await run({ dir: boundDir, files });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,7 +78,7 @@ async function fixture(t) {
         XINGZHOU_DESKTOP_TASK_EVENT_LIMIT: '3',
         ...env,
       }, { projectsFile, tasksFile });
-      real.loadTasks();
+      await real.loadTasks();
       await real.loadProjects();
       return real;
     },
@@ -373,5 +373,59 @@ test('裁剪仅回收成功删除的历史所拥有的目录，失败、旧记�
     assert.equal(db.prepare('SELECT id FROM tasks WHERE id = ?').get(old), undefined);
   } finally {
     db.close();
+  }
+});
+
+test('历史裁剪验证清单与目录完整归属后才删除文件', async t => {
+  for (const scenario of ['同名规则的额外文件', '篡改清单', '备份被换成软链', '同名备份被替换', '校验密钥缺失']) {
+    await t.test(scenario, async subtest => {
+      const { dirs: [a], tasksFile, userData, start } = await fixture(subtest);
+      let real = await start();
+      await writeFile(join(a, 'target.txt'), 'before');
+      const old = await startTask(real.operations, a, 'edit');
+      await terminal(real.operations, old);
+      const kept = await startTask(real.operations, a, 'complete');
+      await terminal(real.operations, kept);
+      await real.shutdown();
+
+      const dir = join(userData, 'task-journals', old);
+      const manifest = join(dir, 'journal.json');
+      const parsed = JSON.parse(await readFile(manifest, 'utf8'));
+      const backup = join(dir, parsed.entries[0].backupPath);
+      const extra = join(dir, 'before-12345678-1234-1234-1234-123456789abc.txt');
+      const outside = join(a, 'target.txt');
+      if (scenario === '同名规则的额外文件') {
+        assert.notEqual(extra, backup);
+        await writeFile(extra, 'user file');
+      } else if (scenario === '篡改清单') {
+        parsed.entries[0].afterHash = '0'.repeat(64);
+        await writeFile(manifest, JSON.stringify(parsed));
+      } else if (scenario === '备份被换成软链') {
+        await rm(backup);
+        await symlink(outside, backup);
+      } else if (scenario === '同名备份被替换') {
+        await writeFile(backup, 'manual');
+      } else {
+        await rm(join(userData, 'task-journal.key'));
+      }
+      const names = (await readdir(dir)).sort();
+      const snapshot = async () => Promise.all(names.map(name => {
+        const file = join(dir, name);
+        return scenario === '备份被换成软链' && file === backup ? readlink(file) : readFile(file, 'utf8');
+      }));
+      const before = await snapshot();
+
+      real = await start({ XINGZHOU_DESKTOP_TASK_HISTORY_LIMIT: '1' });
+      assert.deepEqual((await real.operations.listTasks({})).tasks.map(task => task.id), [kept]);
+      const db = new DatabaseSync(tasksFile, { readOnly: true });
+      try {
+        assert.equal(db.prepare('SELECT id FROM tasks WHERE id = ?').get(old), undefined);
+      } finally {
+        db.close();
+      }
+      assert.deepEqual((await readdir(dir)).sort(), names);
+      assert.deepEqual(await snapshot(), before);
+      assert.equal(await readFile(outside, 'utf8'), 'after');
+    });
   }
 });

@@ -128,8 +128,7 @@ void app.whenReady().then(async () => {
     return;
   }
   if (hiddenTestWindow) app.dock?.hide();
-  real.loadTasks();
-  await Promise.all([real.loadProjects(), modelSettings.load()]);
+  await Promise.all([real.loadTasks(), real.loadProjects(), modelSettings.load()]);
   (Object.keys(channels) as (keyof DesktopBridge)[]).forEach(handle);
   openWindow();
   app.on('activate', () => { if (!window) openWindow(); });

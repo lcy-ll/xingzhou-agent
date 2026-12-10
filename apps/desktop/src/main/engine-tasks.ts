@@ -81,6 +81,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   const projects = new Map<string, Project>();
   const tasks = new Map<string, Entry>();
   const occupied = new Map<string, { project: Project; taskSlot: boolean; taskId?: string; done: Promise<unknown> }>();
+  const journalCleanups = new Set<Promise<void>>();
   const projectsFile = options.projectsFile;
   const journals = options.tasksFile ? taskJournals(options.tasksFile) : undefined;
   let closing = false;
@@ -111,7 +112,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     }
   }
 
-  function loadTasks() {
+  async function loadTasks() {
     if (!options.tasksFile) return;
     try {
       store = openTaskStore(options.tasksFile, eventLimit);
@@ -125,7 +126,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         }
         if (storeIssue) return;
       }
-      trimHistory();
+      await trimHistory();
     } catch (error) {
       reportStoreFailure(error);
     }
@@ -216,13 +217,18 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     let deleted = new Set<string>();
     writeStore(opened => { deleted = new Set(opened.prune(expired)); });
     if (storeIssue) return;
+    const removals: Promise<void>[] = [];
     for (const id of expired) {
       const task = tasks.get(id);
       tasks.delete(id);
-      if (task && typeof task.journalKey === 'string' && deleted.has(id)) {
-        journals?.remove(task, task.journalKey);
+      if (journals && task && typeof task.journalKey === 'string' && deleted.has(id)) {
+        removals.push(journals.remove(task, task.journalKey));
       }
     }
+    if (!removals.length) return;
+    const done = Promise.all(removals).then(() => { journalCleanups.delete(done); });
+    journalCleanups.add(done);
+    return done;
   }
 
   function saveTask(task: Entry, ...events: TaskEvent[]) {
@@ -340,8 +346,9 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     // 先同步登记占用与完成承诺，退出时才能等待所有已获准的操作。
     const done = Promise.resolve().then(run).finally(() => {
       occupied.delete(project.directoryKey);
-      trimHistory();
+      const cleanup = trimHistory();
       dispatch();
+      return cleanup;
     });
     occupied.set(project.directoryKey, { project, taskSlot, taskId, done });
     return done;
@@ -371,7 +378,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   function cancel(task: Entry) {
     if (task.record.status === 'queued') {
       finish(task, { status: 'cancelled' });
-      trimHistory();
+      return trimHistory();
     }
     if (task.record.status === 'running' && !task.stopRequested) {
       task.stopRequested = true;
@@ -483,8 +490,9 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     },
     async cancelTask({ taskId }) {
       const task = find(taskId);
-      cancel(task);
+      const cleanup = cancel(task);
       dispatch();
+      await cleanup;
       requireTaskStorage();
       return { task: task.record };
     },
@@ -570,6 +578,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       closing = true;
       for (const task of tasks.values()) cancel(task);
       await Promise.allSettled([...occupied.values()].map(({ done }) => done));
+      await Promise.allSettled(journalCleanups);
       try {
         store?.close();
       } catch (error) {

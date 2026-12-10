@@ -1,17 +1,33 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync,
   readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import type { BigIntStats } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { FileJournal, sha256 } from '@xingzhou/engine';
 import type { TaskSnapshot } from './task-store';
 
 const taskIdPattern = /^task_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const ownedFile = /^(?:before-[0-9a-f-]{36}\.txt|journal-[0-9a-f-]{36}\.tmp)(?![\s\S])/;
 
 function directoryKey(dir: string) {
   const info = lstatSync(dir, { bigint: true });
   if (!info.isDirectory() || realpathSync(dir) !== dir) throw new Error('任务备份目录无效或经过符号链接。');
   return `${info.dev}:${info.ino}`;
+}
+
+function sameFile(current: BigIntStats, expected: BigIntStats) {
+  return current.isFile() && current.nlink === 1n && current.dev === expected.dev && current.ino === expected.ino
+    && current.size === expected.size && current.ctimeNs === expected.ctimeNs && current.mtimeNs === expected.mtimeNs;
+}
+
+function backupMatches(file: string, expected: BigIntStats, hash: string) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    return sameFile(fstatSync(fd, { bigint: true }), expected)
+      && createHash('sha256').update(readFileSync(fd)).digest('hex') === hash
+      && sameFile(fstatSync(fd, { bigint: true }), expected);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** 校验密钥独立保存在 userData，任务快照与清单只包含身份元数据和校验值。 */
@@ -76,17 +92,49 @@ export function taskJournals(tasksFile: string) {
       return FileJournal.open(dir, storage(task, key, integrityKey(keyFile, false)));
     },
     /** 只由成功删除 SQLite 记录的裁剪调用。失败保留现场，启动时不扫描孤立目录。 */
-    remove(task: TaskSnapshot, key: string) {
+    async remove(task: TaskSnapshot, key: string) {
       try {
-        const { root, dir } = location(task.record.id);
-        directoryKey(root);
-        if (directoryKey(dir) !== key) return;
-        const files = readdirSync(dir, { withFileTypes: true });
-        if (!files.every(file => file.isFile() && (file.name === 'journal.json' || ownedFile.test(file.name)))) return;
-        for (const file of files) unlinkSync(join(dir, file.name));
-        rmdirSync(dir);
+        const { root, dir, keyFile } = location(task.record.id);
+        const rootKey = directoryKey(root);
+        const sameDirectory = () => directoryKey(root) === rootKey && directoryKey(dir) === key;
+        if (!sameDirectory()) return;
+
+        const manifest = join(dir, 'journal.json');
+        const manifestInfo = lstatSync(manifest, { bigint: true });
+        const journal = await FileJournal.open(dir, storage(task, key, integrityKey(keyFile, false)));
+        if (!sameDirectory() || !sameFile(lstatSync(manifest, { bigint: true }), manifestInfo)) return;
+        const backups = journal.entries.flatMap(({ backupPath, beforeBytes, beforeHash }) =>
+          backupPath === null ? [] : [{ name: basename(backupPath), beforeBytes, beforeHash }]);
+        const allowed = new Set(['journal.json', ...backups.map(({ name }) => name)]);
+        const matchesManifest = () => {
+          const names = readdirSync(dir);
+          return names.length === allowed.size && names.every(name => allowed.has(name));
+        };
+        if (!matchesManifest()) return;
+
+        // 删前核验全目录。备份即使同名，也要通过清单里的字节数和指纹校验。
+        const files = backups.map(({ name, beforeBytes, beforeHash }) => {
+          const file = join(dir, name);
+          const info = lstatSync(file, { bigint: true });
+          if (!info.isFile() || info.nlink !== 1n || beforeBytes === null || beforeHash === null
+              || info.size !== BigInt(beforeBytes) || !backupMatches(file, info, beforeHash)) {
+            throw new Error('任务备份已变化，保留目录。');
+          }
+          return { file, info };
+        });
+        files.push({ file: manifest, info: manifestInfo });
+        if (!sameDirectory() || !matchesManifest()
+            || !files.every(({ file, info }) => sameFile(lstatSync(file, { bigint: true }), info))) return;
+
+        // 清单最后删，每次 unlink 前复核目录、清单和目标身份。
+        for (const { file, info } of files) {
+          if (!sameDirectory() || !sameFile(lstatSync(manifest, { bigint: true }), manifestInfo)
+              || !sameFile(lstatSync(file, { bigint: true }), info)) return;
+          unlinkSync(file);
+        }
+        if (sameDirectory()) rmdirSync(dir);
       } catch {
-        // 记录已删除，回收失败时宁可留下备份。
+        // 记录已删除，回收失败时保留现场。
       }
     },
   };

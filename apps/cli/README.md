@@ -69,6 +69,22 @@ node apps/cli/dist/index.js run \
 
 未传 `--allow-command` 时，模型调用 `run_command` 会被拒绝（检查项不受影响）。
 
+### `xingzhou replay`
+
+从单次 `xingzhou run --json` 保存的 stdout 回放协议事件。以下命令用脚本模型生成日志，无需模型密钥：
+
+```sh
+dir=$(mktemp -d)
+printf '%s\n' '[{"text":"完成"}]' > "$dir/script.json"
+node apps/cli/dist/index.js run -p "$dir" --prompt "输出一条消息" --script "$dir/script.json" --json > "$dir/run.jsonl"
+node apps/cli/dist/index.js replay --file "$dir/run.jsonl"
+node apps/cli/dist/index.js replay --file "$dir/run.jsonl" --after-seq 1
+```
+
+`--after-seq` 接受非负十进制安全整数，默认 `0`。stdout 只包含 `seq` 严格大于游标的事件 JSONL，保留原顺序和字段。结果尾行会被跳过，只有完整事件行的日志也可以回放。游标达到或超过末条事件序号时，stdout 为空，退出码为 `0`。
+
+输入限定为单次 `run --json` 的日志。缺少参数或游标非法时退出 `2`。文件无法读取、没有事件、JSON 损坏或事件序号并非严格递增的正安全整数时退出 `1`。错误写入 stderr，格式错误标出文件与行号，stdout 不输出部分事件。
+
 ### `xingzhou tools`
 
 列出六项工具及其参数 schema：
@@ -123,4 +139,4 @@ node apps/cli/dist/index.js run -p ./my-project --prompt "..." --model openai --
 人类模式：逐条打印协议事件（流式文本直接输出），结束时打印检查结果、diff、改动记录与汇总。
 `--json` 模式：stdout 为事件 JSONL，最后一行是结果 JSON（任务、检查、diff、改动记录、用量、产物目录）。
 
-退出码：`0` 完成；`1` 任务失败或演示断言失败；`2` 参数错误；`130` 已取消。
+退出码：`0` 完成；`1` 任务、演示或回放失败；`2` 参数错误；`130` 已取消。

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { ArgParser, UsageError, csvOption, numberOption } from "./args.js";
+import { ArgParser, UsageError, csvOption, numberOption, requireValue } from "./args.js";
 import { runDemoCommand } from "./commands/demo.js";
+import { runReplayCommand } from "./commands/replay.js";
 import { readChecks, readPrompt, runTaskCommand } from "./commands/run.js";
 import { runToolsCommand } from "./commands/tools.js";
 import { createPainter } from "./format.js";
@@ -42,6 +43,8 @@ const RUN_OPTIONS = [
 
 const DEMO_OPTIONS = ["keep", "dir", "json", "no-color", "help"];
 
+const REPLAY_OPTIONS = ["file", "after-seq", "help"];
+
 const TOOLS_OPTIONS = ["json", "no-color", "help"];
 
 function helpText(): string {
@@ -50,6 +53,7 @@ function helpText(): string {
 用法：
   xingzhou demo [选项]                    运行确定性演示（临时项目 + 脚本模型，无需密钥）
   xingzhou run --prompt <text> [选项]     在项目上执行一次 Agent 任务
+  xingzhou replay --file <path> [--after-seq <n>]  回放 run --json 日志中的协议事件
   xingzhou tools [--json]                 列出六项工具与参数 schema
   xingzhou help                           显示本帮助
   xingzhou version                        显示版本
@@ -73,6 +77,11 @@ run 选项：
       --json                 协议事件以 JSONL 输出，末尾输出结果 JSON
       --no-color             禁用颜色
 
+replay 选项：
+      --file <path>          单次 run --json 的 stdout 文件，允许缺少结果尾行
+      --after-seq <n>        非负十进制安全整数，默认 0，只输出 seq > n 的事件
+      回放保留事件顺序及字段，跳过结果尾行。文件读取或格式错误退出 1，参数错误退出 2，诊断写入 stderr。
+
 demo 选项：
       --keep                 保留临时项目与产物目录
       --dir <path>           指定演示项目目录（默认新建临时目录）
@@ -83,7 +92,12 @@ demo 选项：
   xingzhou demo --keep
   xingzhou run -p ./my-project --prompt "修复失败的单测并验证" --script ./script.json --checks ./checks.json --allow-command node,npm --max-steps 12
 
-退出码：0 完成；1 任务失败或演示断言失败；2 参数错误；130 已取消。
+  dir=$(mktemp -d)
+  printf '%s\\n' '[{"text":"完成"}]' > "$dir/script.json"
+  xingzhou run -p "$dir" --prompt "输出一条消息" --script "$dir/script.json" --json > "$dir/run.jsonl"
+  xingzhou replay --file "$dir/run.jsonl" --after-seq 1
+
+退出码：0 完成；1 任务、演示或回放失败；2 参数错误；130 已取消。
 `;
 }
 
@@ -127,6 +141,24 @@ async function main(argv: string[]): Promise<number> {
       json: parser.has("json"),
       painter: painterFor(parser),
     });
+  }
+
+  if (command === "replay") {
+    const parser = new ArgParser(rest, BOOLEAN_FLAGS, ALIASES);
+    if (parser.has("help")) {
+      parser.assertKnown(REPLAY_OPTIONS);
+      process.stdout.write(helpText());
+      return 0;
+    }
+
+    const rawCursor = parser.value("after-seq") ?? "0";
+    const afterSeq = Number(rawCursor);
+    if (!/^\d+$/.test(rawCursor) || !Number.isSafeInteger(afterSeq)) {
+      throw new UsageError("--after-seq 需要非负十进制安全整数");
+    }
+    parser.assertKnown(REPLAY_OPTIONS);
+    if (parser.rest().length > 0) throw new UsageError("replay 只接受命名选项");
+    return runReplayCommand(requireValue(parser, "file", "run --json 日志路径"), afterSeq);
   }
 
   if (command === "run") {

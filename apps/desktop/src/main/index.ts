@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent } from 'electron';
 import { realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -82,14 +82,19 @@ const adapter: DesktopBridge = {
   undoTask: request => taskAdapter(request.taskId).undoTask(request),
 };
 
+function windowForRequest(event: IpcMainInvokeEvent): BrowserWindow {
+  const frame = event.senderFrame;
+  if (!window || event.sender !== window.webContents || !frame
+    || frame !== window.webContents.mainFrame || frame.url !== rendererUrl) {
+    throw new Error('请求来源无效。');
+  }
+  return window;
+}
+
 function handle<K extends keyof DesktopBridge>(key: K) {
   const operation = adapter[key] as (request: Parameters<DesktopBridge[K]>[0]) => Promise<unknown>;
   ipcMain.handle(channels[key], (event, request: Parameters<DesktopBridge[K]>[0]) => {
-    const frame = event.senderFrame;
-    if (!window || event.sender !== window.webContents || !frame
-      || frame !== window.webContents.mainFrame || frame.url !== rendererUrl) {
-      throw new Error('请求来源无效。');
-    }
+    windowForRequest(event);
     if ((key === 'getSettings' || key === 'clearModelSettings') && request !== undefined) {
       throw new Error('此模型配置操作不接受参数。');
     }
@@ -101,6 +106,7 @@ function handle<K extends keyof DesktopBridge>(key: K) {
 // main/preload/renderer 链路，但不显示窗口、不占 Dock，避免在用户桌面弹窗。
 // 仅当测试夹具显式设置 XINGZHOU_TEST_HIDDEN=1 时生效，正常启动不受影响。
 const hiddenTestWindow = process.env.XINGZHOU_TEST_HIDDEN === '1';
+const packagedWindowProbe = app.isPackaged && hiddenTestWindow && process.env.XINGZHOU_TEST_WINDOW_STATE === '1';
 
 function openWindow() {
   window = new BrowserWindow({
@@ -114,6 +120,7 @@ function openWindow() {
       nodeIntegration: false,
       sandbox: true,
       backgroundThrottling: false,
+      additionalArguments: packagedWindowProbe ? ['--xingzhou-test-window-state'] : [],
     },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -131,6 +138,12 @@ void app.whenReady().then(async () => {
   if (hiddenTestWindow) app.dock?.hide();
   await Promise.all([real.loadTasks(), real.loadProjects(), modelSettings.load()]);
   (Object.keys(channels) as (keyof DesktopBridge)[]).forEach(handle);
+  if (packagedWindowProbe) {
+    ipcMain.handle('test:window-state', event => {
+      const target = windowForRequest(event);
+      return { visible: target.isVisible(), minimized: target.isMinimized() };
+    });
+  }
   openWindow();
   app.on('activate', () => { if (!window) openWindow(); });
 });

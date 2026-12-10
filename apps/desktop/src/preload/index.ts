@@ -25,3 +25,7 @@ const tasks: DesktopBridge = {
   undoFileSave: request => ipcRenderer.invoke(channels.undoFileSave, request),
 };
 contextBridge.exposeInMainWorld('desktopTasks', tasks);
+
+if (process.argv.includes('--xingzhou-test-window-state')) {
+  contextBridge.exposeInMainWorld('testWindowState', () => ipcRenderer.invoke('test:window-state'));
+}

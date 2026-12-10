@@ -192,4 +192,11 @@ test("replay 将读取、格式与游标错误报告给 stderr", async (t) => {
     await fs.writeFile(file, `${first}\n${second}\n`);
     assertError(1, diagnostic, "--file", file);
   }
+  const second = JSON.stringify({ ...event, seq: 3, type: "text_delta", data: { text: "PLACEHOLDER" } });
+  const [before, after] = second.split("PLACEHOLDER");
+  await fs.writeFile(file, Buffer.concat([
+    Buffer.from(`${first}\n${before}`), Buffer.from([0xff]), Buffer.from(`${after}\n`),
+  ]));
+  assertError(1, /第 2 行.*UTF-8/, "--file", file);
+  assertError(1, /第 2 行.*UTF-8/, "--file", file, "--after-seq", "3");
 });

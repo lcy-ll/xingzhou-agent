@@ -39,7 +39,7 @@ test('重开 journal：只读反向 diff、恢复新增/修改/删除、再次�
   await fs.writeFile(join(project, 'edit'), '原文\n');
   await fs.writeFile(join(project, 'deleted'), '旧文\n');
   await edit('edit', '原文\n', '中间\n');
-  await edit('edit', '中间\n', '改后\n', false);
+  await edit('edit', '中间\n', '改后\n');
   await edit('new', null, '新增\n');
   await edit('deleted', '旧文\n', null);
 
@@ -66,12 +66,12 @@ test('重开 journal：只读反向 diff、恢复新增/修改/删除、再次�
 
 test('中断的 pending 和 unknown 都保护手改，阻断同一路径更早的写入', async t => {
   const { project, workspace, journal, reopen, edit } = await fixture(t);
-  for (const rel of ['pending', 'unknown']) {
+  for (const rel of ['pending', 'pending-match', 'unknown']) {
     await fs.writeFile(join(project, rel), 'before');
     await edit(rel, 'before', 'first');
     const entry = await journal.prepare({ rel, before: 'first', after: 'second' });
     const target = join(project, rel);
-    await fs.writeFile(target, 'manual');
+    await fs.writeFile(target, rel === 'pending-match' ? 'second' : 'manual');
     if (rel === 'unknown') {
       await journal.settle(workspace, entry);
       await fs.writeFile(target, 'second');
@@ -80,10 +80,28 @@ test('中断的 pending 和 unknown 都保护手改，阻断同一路径更早�
   const opened = await reopen();
   const preview = await opened.previewUndo(workspace);
   assert.equal(preview.status, 'conflicts');
-  assert.deepEqual(preview.conflicts.map(item => [item.path, item.blockedEntries]), [['unknown', 1], ['pending', 1]]);
+  assert.deepEqual(preview.conflicts.map(item => [item.path, item.blockedEntries]), [['unknown', 1], ['pending-match', 1], ['pending', 1]]);
   assert.deepEqual((await opened.undoDetailed(workspace)).restored, []);
   assert.equal(await fs.readFile(join(project, 'pending'), 'utf8'), 'manual');
+  assert.equal(await fs.readFile(join(project, 'pending-match'), 'utf8'), 'second');
   assert.equal(await fs.readFile(join(project, 'unknown'), 'utf8'), 'second');
+});
+
+test('恢复中断后仍遵守先前已落盘的冲突', async t => {
+  const { project, workspace, manifest, reopen, edit, integrityKey } = await fixture(t);
+  await fs.writeFile(join(project, 'file'), 'before');
+  await edit('file', 'before', 'first');
+  await edit('file', 'first', 'second');
+  // 模拟旧版签名清单：晚一条已记录冲突，早一条还没标记 blocked 就退出。
+  const { version, owner, entries } = JSON.parse(await fs.readFile(manifest, 'utf8'));
+  entries[1].state = 'conflict';
+  const checksum = createHmac('sha256', integrityKey).update(JSON.stringify({ owner, entries })).digest('hex');
+  await fs.writeFile(manifest, JSON.stringify({ version, owner, entries, checksum }));
+  await fs.writeFile(join(project, 'file'), 'first');
+  const opened = await reopen();
+  assert.equal((await opened.previewUndo(workspace)).status, 'conflicts');
+  assert.deepEqual((await opened.undoDetailed(workspace)).restored, []);
+  assert.equal(await fs.readFile(join(project, 'file'), 'utf8'), 'first');
 });
 
 test('拒绝坏清单、换任务、篡改摘要及带绝对路径或穿越的清单', async t => {

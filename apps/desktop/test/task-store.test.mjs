@@ -377,7 +377,7 @@ test('裁剪仅回收成功删除的历史所拥有的目录，失败、旧记�
 });
 
 test('历史裁剪验证清单与目录完整归属后才删除文件', async t => {
-  for (const scenario of ['同名规则的额外文件', '篡改清单', '备份被换成软链', '同名备份被替换', '校验密钥缺失']) {
+  for (const scenario of ['同名规则的额外文件', '篡改清单', '备份被换成软链', '同名备份被替换', '同内容替换备份', '同内容替换清单', '校验密钥缺失']) {
     await t.test(scenario, async subtest => {
       const { dirs: [a], tasksFile, userData, start } = await fixture(subtest);
       let real = await start();
@@ -405,6 +405,10 @@ test('历史裁剪验证清单与目录完整归属后才删除文件', async t 
         await symlink(outside, backup);
       } else if (scenario === '同名备份被替换') {
         await writeFile(backup, 'manual');
+      } else if (scenario.startsWith('同内容替换')) {
+        const file = scenario === '同内容替换备份' ? backup : manifest;
+        await writeFile(file + '.new', await readFile(file));
+        await rename(file + '.new', file);
       } else {
         await rm(join(userData, 'task-journal.key'));
       }

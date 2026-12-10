@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { EngineError, errorMessage } from "./errors.js";
@@ -76,6 +76,12 @@ function journalChecksum(key: Buffer, owner: string, entries: JournalEntry[]): s
   return createHmac("sha256", key).update(JSON.stringify({ owner, entries })).digest("hex");
 }
 
+function manifestSeal(storage: JournalStorage, checksum: string, info: BigIntStats): string {
+  return createHmac("sha256", storage.integrityKey)
+    .update(JSON.stringify([checksum, storage.directoryKey, String(info.dev), String(info.ino), String(info.birthtimeNs)]))
+    .digest("hex");
+}
+
 const states = new Set<JournalState>([
   "pending", "applied", "not_applied", "unknown", "undone", "conflict", "blocked",
 ]);
@@ -133,8 +139,9 @@ export class FileJournal {
   }
 
   /** 打开持久清单，只读取并校验。备份在预览和恢复时分别回读校验。 */
-  static async open(backupDir: string, storage: JournalStorage): Promise<FileJournal> {
+  static async open(backupDir: string, storage: JournalStorage, options: { forRemoval?: boolean } = {}): Promise<FileJournal> {
     const journal = new FileJournal(backupDir, storage);
+    const info = await fs.lstat(path.join(backupDir, "journal.json"), { bigint: true });
     const bytes = await journal.readStoredFile("journal.json");
     const text = decodeUtf8Lossless(bytes);
     if (text === null) throw new EngineError("journal_failed", "改动清单不是有效的 UTF-8 文本。");
@@ -145,12 +152,21 @@ export class FileJournal {
         || !entries.every(validEntry)) {
       throw new EngineError("journal_failed", "改动清单的格式、身份或校验值不符。");
     }
+    const seal = manifestSeal(storage, checksum, info);
+    if (manifest.fileSeal !== undefined && manifest.fileSeal !== seal) {
+      throw new EngineError("journal_failed", "改动清单的文件身份不符。");
+    }
+    if (options.forRemoval && (manifest.fileSeal !== seal ||
+        text !== JSON.stringify({ version, owner, entries, checksum, fileSeal: seal }, null, 2) + "\n")) {
+      throw new EngineError("journal_failed", "改动清单已变化或缺少文件身份，保留备份。");
+    }
     const names = entries.flatMap(entry => entry.backupPath === null ? [] : [entry.backupPath]);
     if (new Set(names).size !== names.length) throw new EngineError("journal_failed", "改动清单包含重复的备份文件。");
     for (const entry of entries) {
       const { path: rel, change, at, beforeHash, afterHash, beforeBytes, afterBytes, beforeExists, backupPath, state } = entry;
       journal.entries.push({
         path: rel, change, at, beforeHash, afterHash, beforeBytes, afterBytes, beforeExists, state,
+        backupIdentity: entry.backupIdentity,
         backupPath: backupPath === null ? null : path.join(backupDir, backupPath),
       });
     }
@@ -204,9 +220,8 @@ export class FileJournal {
    */
   async prepare(input: JournalInput): Promise<JournalEntry> {
     const at = input.at ?? new Date().toISOString();
-    let backupPath: string | null = null;
     if (this.storage) await this.checkStorage();
-    if (input.before !== null) backupPath = await this.writeBackup(input.rel, input.before);
+    const backup = input.before === null ? null : await this.writeBackup(input.rel, input.before);
 
     const entry: JournalEntry = {
       path: input.rel,
@@ -216,7 +231,8 @@ export class FileJournal {
       afterHash: input.after === null ? null : sha256(input.after),
       beforeBytes: input.before === null ? null : Buffer.byteLength(input.before, "utf8"),
       afterBytes: input.after === null ? null : Buffer.byteLength(input.after, "utf8"),
-      backupPath,
+      backupPath: backup?.target ?? null,
+      backupIdentity: backup?.identity,
       beforeExists: input.before !== null,
       state: "pending",
     };
@@ -248,7 +264,8 @@ export class FileJournal {
       const texts = this.texts.get(entry);
       if (texts) this.noteChange(entry.path, texts.before, texts.after);
     }
-    await this.persistManifestQuiet();
+    if (this.storage) await this.persistManifest();
+    else await this.persistManifestQuiet();
     return entry;
   }
 
@@ -261,7 +278,8 @@ export class FileJournal {
     entry.state = "applied";
     entry.settledAt = new Date().toISOString();
     this.noteChange(input.rel, input.before, input.after);
-    await this.persistManifestQuiet();
+    if (this.storage) await this.persistManifest();
+    else await this.persistManifestQuiet();
     return entry;
   }
 
@@ -386,6 +404,8 @@ export class FileJournal {
 
       // 中断留下的 pending 记录：先按当前文件核验到底有没有落地；预览只在内存里判定
       let state = entry.state;
+      // 持久记录缺少写后定案时，内容相同也不能证明由本任务写入。
+      if (this.storage && state === "pending") state = "unknown";
       if (state === "pending") {
         const observed = await observe();
         if (dryRun) {
@@ -408,6 +428,10 @@ export class FileJournal {
         continue;
       }
 
+      if (this.storage && (state === "conflict" || state === "blocked")) {
+        // 上次回退可能在处理其他路径后退出，同文件更早的记录尚未来得及标记。
+        blockedPaths.add(entry.path);
+      }
       if (state !== "applied") {
         skipped += 1;
         continue;
@@ -415,7 +439,9 @@ export class FileJournal {
 
       const trace = await traceFor(entry.path, observe);
       if (blockedPaths.has(entry.path)) {
-        block(entry, "同文件更晚的记录发生冲突，不再跨过冲突回滚");
+        const reason = "同文件更晚的记录发生冲突，不再跨过冲突回滚";
+        if (conflictByPath.has(entry.path)) block(entry, reason);
+        else recordConflict(entry, reason, trace.current.hash);
         skipped += 1;
         continue;
       }
@@ -549,7 +575,7 @@ export class FileJournal {
   }
 
   /** 备份改前内容：写入后 fsync 并回读校验，确保中断后仍可核验。 */
-  private async writeBackup(rel: string, before: string): Promise<string> {
+  private async writeBackup(rel: string, before: string) {
     const sequence = String(this.entries.length + 1).padStart(3, "0");
     const safeName = rel.replace(/[\\/]/g, "__");
     const readable = `${sequence}-${safeName}`;
@@ -562,9 +588,14 @@ export class FileJournal {
     const target = path.join(this.backupDir, fileName);
     if (!this.storage) await fs.mkdir(this.backupDir, { recursive: true });
     const handle = await fs.open(target, this.storage ? "wx" : "w", this.storage ? 0o600 : undefined);
+    let identity: string | undefined;
     try {
       await handle.writeFile(before, "utf8");
       await handle.sync();
+      if (this.storage) {
+        const info = await handle.stat({ bigint: true });
+        identity = `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+      }
     } finally {
       await handle.close();
     }
@@ -577,20 +608,20 @@ export class FileJournal {
     if (!lossless) {
       throw new EngineError("journal_failed", `备份回读校验失败：${rel}`, { path: rel, backupPath: target });
     }
-    return target;
+    return { target, identity };
   }
 
   /** 记录清单落盘（原子替换），便于进程中断后核对每条记录的状态。 */
   private async persistManifest(): Promise<void> {
     const manifestPath = path.join(this.backupDir, "journal.json");
-    let manifest: object = { version: 1, entries: this.entries };
+    let manifest: { checksum?: string; fileSeal?: string } & Record<string, unknown> = { version: 1, entries: this.entries };
     if (this.storage) {
       await this.checkStorage();
       // 持久清单仅保存恢复所需的元数据。错误上下文与工具输出不落在清单里。
       const entries = this.entries.map(({ path: rel, change, at, beforeHash, afterHash, beforeBytes,
-        afterBytes, beforeExists, backupPath, state }) => ({
+        afterBytes, beforeExists, backupPath, backupIdentity, state }) => ({
         path: rel, change, at, beforeHash, afterHash, beforeBytes, afterBytes, beforeExists,
-        backupPath: backupPath === null ? null : path.basename(backupPath), state,
+        backupPath: backupPath === null ? null : path.basename(backupPath), backupIdentity, state,
       }));
       if (!entries.every(validEntry)) {
         throw new EngineError("journal_failed", "改动记录包含无法安全恢复的路径或元数据。");
@@ -601,10 +632,12 @@ export class FileJournal {
       await fs.mkdir(this.backupDir, { recursive: true });
     }
     const tmp = path.join(this.backupDir, `journal-${randomUUID()}.tmp`);
-    const payload = `${JSON.stringify(manifest, null, 2)}\n`;
     const handle = await fs.open(tmp, "wx", 0o600);
     try {
-      await handle.writeFile(payload, "utf8");
+      if (this.storage && manifest.checksum) {
+        manifest.fileSeal = manifestSeal(this.storage, manifest.checksum, await handle.stat({ bigint: true }));
+      }
+      await handle.writeFile(JSON.stringify(manifest, null, 2) + "\n", "utf8");
       await handle.sync();
     } finally {
       await handle.close();

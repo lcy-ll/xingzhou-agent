@@ -66,6 +66,8 @@ export interface JournalEntry {
   afterBytes: number | null;
   /** 修改前原内容的备份文件路径（新增文件为 null） */
   backupPath: string | null;
+  /** 创建备份时的设备、inode 和出生时间，用于安全回收。 */
+  backupIdentity?: string;
   /** 改前文件是否存在；false 表示新增文件（改前不存在，可据此核验） */
   beforeExists: boolean;
   /** 记录状态；只有 `applied` 的记录会参与撤销回滚 */

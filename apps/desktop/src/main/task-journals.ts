@@ -101,10 +101,10 @@ export function taskJournals(tasksFile: string) {
 
         const manifest = join(dir, 'journal.json');
         const manifestInfo = lstatSync(manifest, { bigint: true });
-        const journal = await FileJournal.open(dir, storage(task, key, integrityKey(keyFile, false)));
+        const journal = await FileJournal.open(dir, storage(task, key, integrityKey(keyFile, false)), { forRemoval: true });
         if (!sameDirectory() || !sameFile(lstatSync(manifest, { bigint: true }), manifestInfo)) return;
-        const backups = journal.entries.flatMap(({ backupPath, beforeBytes, beforeHash }) =>
-          backupPath === null ? [] : [{ name: basename(backupPath), beforeBytes, beforeHash }]);
+        const backups = journal.entries.flatMap(({ backupPath, backupIdentity, beforeBytes, beforeHash }) =>
+          backupPath === null ? [] : [{ name: basename(backupPath), backupIdentity, beforeBytes, beforeHash }]);
         const allowed = new Set(['journal.json', ...backups.map(({ name }) => name)]);
         const matchesManifest = () => {
           const names = readdirSync(dir);
@@ -113,10 +113,11 @@ export function taskJournals(tasksFile: string) {
         if (!matchesManifest()) return;
 
         // 删前核验全目录。备份即使同名，也要通过清单里的字节数和指纹校验。
-        const files = backups.map(({ name, beforeBytes, beforeHash }) => {
+        const files = backups.map(({ name, backupIdentity, beforeBytes, beforeHash }) => {
           const file = join(dir, name);
           const info = lstatSync(file, { bigint: true });
           if (!info.isFile() || info.nlink !== 1n || beforeBytes === null || beforeHash === null
+              || backupIdentity !== `${info.dev}:${info.ino}:${info.birthtimeNs}`
               || info.size !== BigInt(beforeBytes) || !backupMatches(file, info, beforeHash)) {
             throw new Error('任务备份已变化，保留目录。');
           }
@@ -134,7 +135,7 @@ export function taskJournals(tasksFile: string) {
         }
         if (sameDirectory()) rmdirSync(dir);
       } catch {
-        // 记录已删除，回收失败时保留现场。
+        console.warn('任务历史已裁剪，备份回收未完成，保留现场。', task.record.id);
       }
     },
   };

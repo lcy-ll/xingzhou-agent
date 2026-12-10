@@ -18,19 +18,19 @@ npm start --workspace @xingzhou/desktop
 
 ## 本地打包 macOS 应用
 
-在 Apple 芯片 Mac 上生成可双击启动的 `Xingzhou.app`（名称显示为「行舟」），不需要 Developer ID 签名、公证或发布，但会做本机 adhoc 重签：
+在 Apple 芯片 Mac 上生成可双击启动的 `行舟.app`（bundle 名、可执行文件名与 Finder 显示名都是「行舟」），不需要 Developer ID 签名、公证或发布，但会做本机 adhoc 重签：
 
 ```sh
 npm run package:mac --workspace @xingzhou/desktop
 npm run test:packaged --workspace @xingzhou/desktop   # 可选：隐藏窗口冒烟测试
 ```
 
-- `package:mac` 先做类型检查和构建，再用 `@electron/packager`（固定版本，见 `package.json`）和已固定的 Electron 45.5.0 打包。输出在 `apps/desktop/release/Xingzhou-darwin-arm64/Xingzhou.app`（约 253 MB，该目录不进版本库）。
+- `package:mac` 先做类型检查和构建，再用 `@electron/packager`（固定版本，见 `package.json`）和已固定的 Electron 45.5.0 打包。输出在 `apps/desktop/release/行舟-darwin-arm64/行舟.app`（约 253 MB，该目录不进版本库）。显示名只由打包脚本传给 `@electron/packager` 的 `name` 选项决定；应用包内 `package.json` 的 `name` 仍是 `@xingzhou/desktop`，且不写 `productName`。
 - 只打包 `package.json` 和 `dist/`（`main.cjs`、`preload.cjs`、`index.html`、`renderer.js`、`renderer.css`）。引擎、协议和 React 都在这几个文件里；`node_modules`、测试夹具和源码不进应用包。
 - 任一步失败（非 macOS、Electron 版本和锁定版本不一致、构建产物缺失或依赖未打包的模块、产物结构或架构不符）都会报错并以非零退出，同时清掉输出目录，不会留下半成品。
 - 打包产物为本机 adhoc 签名（`Signature=adhoc`，无 TeamIdentifier），未公证；只适合本机使用，换一台机器需要在系统设置里手动允许打开，没有自动更新。重新打包会覆盖同名输出。
 
-冒烟测试会用临时用户目录启动 `Xingzhou.app`，经调试端口调用渲染层的 `window.desktopTasks.getSettings()` 确认主进程已启动并响应 IPC，再向窗口服务器确认没有上屏窗口。没有模型配置时不会连接模型服务。打包产物的用户数据目录与 `npm start` 一致，都是 `~/Library/Application Support/@xingzhou/desktop`；冒烟测试用 `CFFIXED_USER_HOME` 把用户数据指到临时目录，并对真实目录做前后快照，确认它在测试前后保持不变。
+冒烟测试会用临时用户目录启动 `行舟.app`，经调试端口调用渲染层的 `window.desktopTasks.getSettings()` 确认主进程已启动并响应 IPC，再向窗口服务器确认没有上屏窗口。没有模型配置时不会连接模型服务。打包产物的用户数据目录与 `npm start` 一致，都是 `~/Library/Application Support/@xingzhou/desktop`（Electron 按应用包内 `package.json` 的 `name` 决定该目录，与 bundle 的显示名「行舟」无关）；冒烟测试用 `CFFIXED_USER_HOME` 把用户数据指到临时目录，并对真实目录做前后快照，确认它在测试前后保持不变。
 
 ## 真实执行
 

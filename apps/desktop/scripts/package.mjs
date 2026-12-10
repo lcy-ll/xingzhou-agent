@@ -1,6 +1,8 @@
 // 把 apps/desktop/dist 打成当前主机架构的 macOS .app（未签名、仅本机使用）。
 // 只暂存运行所需文件：package.json + dist/。引擎、协议和 React 都已由 esbuild 打进
 // dist 的产物，因此不需要 node_modules；开发依赖和测试夹具不会进入 .app。
+// 产物显示名（bundle 名、输出目录名）只在这里的 bundleName 改；应用包内 package.json
+// 的 name 仍取自 apps/desktop/package.json，userData 目录因此与 npm start 一致。
 import { createRequire, isBuiltin } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -15,6 +17,8 @@ const desktop = resolve(here, '..');
 const out = join(desktop, 'release');
 const appRoot = resolve(desktop, '..', '..');
 const files = ['main.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'renderer.css'];
+// 传给 @electron/packager 的 name：决定 .app 名、可执行文件名和 Info.plist 的 CFBundleName。
+const bundleName = '行舟';
 
 async function checkBuild() {
   const pkg = JSON.parse(await readFile(join(desktop, 'package.json'), 'utf8'));
@@ -37,7 +41,7 @@ async function checkBuild() {
 async function checkProduct(bundle, arch) {
   const problems = [];
   const need = [
-    'Contents/MacOS/Xingzhou', 'Contents/Frameworks/Electron Framework.framework', 'Contents/Info.plist',
+    `Contents/MacOS/${bundleName}`, 'Contents/Frameworks/Electron Framework.framework', 'Contents/Info.plist',
     ...files.map(file => `Contents/Resources/app/dist/${file}`),
   ];
   for (const file of need) {
@@ -46,10 +50,17 @@ async function checkProduct(bundle, arch) {
   for (const extra of ['Contents/Resources/app/node_modules', 'Contents/Resources/app/test', 'Contents/Resources/app/src']) {
     try { await stat(join(bundle, extra)); problems.push(`不应打包 ${extra}`); } catch { /* 不存在才正确 */ }
   }
+  // 应用名决定 userData 目录：必须是 @xingzhou/desktop，且不能有 productName 把它改掉。
+  const { name, productName } = JSON.parse(await readFile(join(bundle, 'Contents/Resources/app/package.json'), 'utf8'));
+  const expectedName = JSON.parse(await readFile(join(desktop, 'package.json'), 'utf8')).name;
+  if (name !== expectedName || productName !== undefined) problems.push(`应用包 package.json 的应用名应为 ${expectedName} 且不含 productName，实际是 ${JSON.stringify({ name, productName })}`);
   const plist = await readFile(join(bundle, 'Contents/Info.plist'), 'utf8');
-  if (!plist.includes('<key>CFBundleExecutable</key>\n    <string>Xingzhou</string>')) problems.push('Info.plist 的可执行文件名不是 Xingzhou');
+  const display = `<key>CFBundleDisplayName</key>\n    <string>${bundleName}</string>`;
+  if (!plist.includes(`<key>CFBundleExecutable</key>\n    <string>${bundleName}</string>`)) problems.push(`Info.plist 的可执行文件名不是 ${bundleName}`);
+  if (!plist.includes(`<key>CFBundleName</key>\n    <string>${bundleName}</string>`)) problems.push(`Info.plist 的 CFBundleName 不是 ${bundleName}`);
+  if (!plist.includes(display)) problems.push(`Info.plist 的 CFBundleDisplayName 不是 ${bundleName}`);
   const archOf = { arm64: 0x0100000c, x64: 0x01000007 };
-  for (const file of ['Contents/MacOS/Xingzhou', 'Contents/Frameworks/Electron Framework.framework/Electron Framework']) {
+  for (const file of [`Contents/MacOS/${bundleName}`, 'Contents/Frameworks/Electron Framework.framework/Electron Framework']) {
     try {
       const head = await readFile(join(bundle, file));
       const cputype = head.readUInt32LE(4);
@@ -65,18 +76,21 @@ async function main() {
   const arch = process.arch;
   const electronVersion = await checkBuild();
   const stage = await mkdtemp(join(tmpdir(), 'xingzhou-package-'));
-  const bundle = join(out, `Xingzhou-darwin-${arch}`, 'Xingzhou.app');
+  const bundle = join(out, `${bundleName}-darwin-${arch}`, `${bundleName}.app`);
   try {
     await mkdir(join(stage, 'dist'), { recursive: true });
     const { name, version, main: entry } = JSON.parse(await readFile(join(desktop, 'package.json'), 'utf8'));
     // 只保留与 npm start 相同的应用名，打包后的 userData 目录因此与开发启动一致。
+    // 显示名「行舟」只通过上面 packager 的 name 选项设置，这里绝不能写 productName。
     await writeFile(join(stage, 'package.json'), `${JSON.stringify({ name, version, main: entry }, null, 2)}\n`);
     for (const file of files) await writeFile(join(stage, 'dist', file), await readFile(join(desktop, 'dist', file)));
     await rm(dirname(bundle), { recursive: true, force: true });
     await packager({
-      dir: stage, out, name: 'Xingzhou', platform: 'darwin', arch, electronVersion,
+      dir: stage, out, name: bundleName, platform: 'darwin', arch, electronVersion,
+      // packager 默认用 name 拼 bundle id，非 ASCII 的「行舟」会被剔成空的 com.electron.，这里显式给一个。
+      appBundleId: 'com.xingzhou.desktop',
       asar: false, prune: false, overwrite: true,
-      extendInfo: { CFBundleDisplayName: '行舟' },
+      extendInfo: { CFBundleDisplayName: bundleName },
     });
     await checkProduct(bundle, arch);
     // Electron 预编译包的签名在改名、替换 Info.plist 后失效；本机自用只需 adhoc 重签。

@@ -12,8 +12,10 @@ import { fileURLToPath } from 'node:url';
 
 import { visibleUi } from './visible-ui-guard.mjs';
 
-const app = fileURLToPath(new URL(`../release/Xingzhou-darwin-${process.arch}/Xingzhou.app`, import.meta.url));
-const executable = join(app, 'Contents/MacOS/Xingzhou');
+// bundle 名「行舟」只来自 scripts/package.mjs 的 packager name 选项；可执行文件名与之一致。
+const bundleName = '行舟';
+const app = fileURLToPath(new URL(`../release/${bundleName}-darwin-${process.arch}/${bundleName}.app`, import.meta.url));
+const executable = join(app, `Contents/MacOS/${bundleName}`);
 // 应用名与 npm start 相同（@xingzhou/desktop），userData 目录因此一致。
 // Electron 在 macOS 上按系统目录解析 userData，不认 HOME 和 --user-data-dir；
 // CFFIXED_USER_HOME 让 CoreFoundation 把「用户目录」指到临时目录。
@@ -57,7 +59,7 @@ async function onScreenWindows(pid) {
   return JSON.parse(stdout.slice(3));
 }
 
-test(`打包产物 Xingzhou.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'visible' : 'hidden'} window]`, { skip: visibleUi ? 'XINGZHOU_VISIBLE_UI=1 时拒绝运行打包产物冒烟测试' : false }, async () => {
+test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'visible' : 'hidden'} window]`, { skip: visibleUi ? 'XINGZHOU_VISIBLE_UI=1 时拒绝运行打包产物冒烟测试' : false }, async () => {
   assert.equal(process.platform, 'darwin');
   try { await stat(executable); } catch (error) {
     throw new Error(`找不到 ${executable}，请先运行 npm run package:mac --workspace @xingzhou/desktop。`, { cause: error });
@@ -83,7 +85,8 @@ test(`打包产物 Xingzhou.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 
       const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
       return list.find(item => item.type === 'page' && item.url.startsWith('file://'));
     });
-    assert.ok(page.url.startsWith(`file://${app}/Contents/Resources/app/dist/index.html`), page.url);
+    // bundle 路径含中文，Chromium 的 file:// 地址是百分号编码的，比较前先解码。
+    assert.equal(decodeURIComponent(page.url), `file://${app}/Contents/Resources/app/dist/index.html`, page.url);
     const socket = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((ok, fail) => { socket.onopen = ok; socket.onerror = fail; });
     const probe = expression => new Promise((ok, fail) => {

@@ -74,6 +74,7 @@ export type DesktopBridge = DesktopTasks & {
   readFile(request: ReadFileRequest): Promise<FileContent>;
   previewSave(request: SaveFileRequest): Promise<SavePreview>;
   saveFile(request: SaveFileRequest): Promise<FileSave>;
+  latestFileSave(request: { projectDir: string }): Promise<Pick<FileSave, 'saveId' | 'path'> | null>;
   previewFileUndo(request: FileUndoRequest): Promise<UndoPreview>;
   undoFileSave(request: FileUndoRequest): Promise<{ saveId: string; undone: boolean; restored: string[] }>;
 };
@@ -97,6 +98,7 @@ export const channels = {
   readFile: 'files:read',
   previewSave: 'files:preview-save',
   saveFile: 'files:save',
+  latestFileSave: 'files:latest-save',
   previewFileUndo: 'files:preview-undo',
   undoFileSave: 'files:undo',
 } as const satisfies Record<keyof DesktopBridge, string>;

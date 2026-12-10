@@ -29,10 +29,10 @@ export async function buildDesktopMain(plugins = []) {
  * 按 index.ts 的接线方式组装真实的绑定记录与文件入口：
  * 绑定走 addProject（记录规范化路径与 dev:ino），文件操作经 projectWorkspace 复核身份。
  */
-export async function desktopFilesFor(dir, { createEngineTasks, createProjectFiles }) {
+export async function desktopFilesFor(dir, { createEngineTasks, createProjectFiles }, userData) {
   const real = createEngineTasks({});
   // 绑定记录以规范化路径（realpath）为键，文件操作要用返回的这个路径。
   const project = await real.addProject(dir);
-  const files = createProjectFiles(real);
+  const files = createProjectFiles(real, userData);
   return { real, files, dir: project.dir };
 }

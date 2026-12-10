@@ -191,7 +191,7 @@ export class FileJournal {
     }
   }
 
-  private async readStoredFile(name: string, expectedBytes?: number): Promise<Buffer> {
+  private async readStoredFile(name: string, expectedBytes?: number, expectedIdentity?: string): Promise<Buffer> {
     await this.checkStorage();
     const file = path.join(this.backupDir, name);
     const original = await fs.lstat(file, { bigint: true });
@@ -200,8 +200,9 @@ export class FileJournal {
     try {
       const info = await handle.stat({ bigint: true });
       if (!info.isFile() || info.nlink !== 1n || info.ino !== original.ino || info.dev !== original.dev
-          || (expectedBytes !== undefined && info.size !== BigInt(expectedBytes))) {
-        throw new EngineError("journal_failed", "备份或清单的文件类型、链接数或大小不符。");
+          || (expectedBytes !== undefined && info.size !== BigInt(expectedBytes))
+          || (expectedIdentity !== undefined && `${info.dev}:${info.ino}:${info.birthtimeNs}` !== expectedIdentity)) {
+        throw new EngineError("journal_failed", "备份或清单的文件身份、类型、链接数或大小不符。");
       }
       return await handle.readFile();
     } finally {
@@ -297,8 +298,8 @@ export class FileJournal {
    * 重复调用不会二次回滚：已 undone / conflict / blocked 的记录直接跳过。
    * 每次调用都重新读取磁盘上的文件与备份，不信任此前预览的结论。
    */
-  async undoDetailed(workspace: Workspace): Promise<UndoReport> {
-    const pass = await this.undoPass(workspace, false);
+  async undoDetailed(workspace: Workspace, beforeReplace?: (entry: JournalEntry) => Promise<void>): Promise<UndoReport> {
+    const pass = await this.undoPass(workspace, false, beforeReplace);
     this.lastReport = pass.report;
     if (this.storage) await this.persistManifest();
     else await this.persistManifestQuiet();
@@ -343,7 +344,7 @@ export class FileJournal {
    * 撤销的单趟扫描，实际撤销与只读预览共用：逐条核验当前文件与改前备份，按文件汇总
    * 「撤销前 / 撤销后」的内容。`dryRun` 为 true 时只模拟，不产生任何写入与状态变更。
    */
-  private async undoPass(workspace: Workspace, dryRun: boolean): Promise<UndoPass> {
+  private async undoPass(workspace: Workspace, dryRun: boolean, beforeReplace?: (entry: JournalEntry) => Promise<void>): Promise<UndoPass> {
     await this.assertWorkspace(workspace);
     const restored: string[] = [];
     const conflicts: UndoConflict[] = [];
@@ -482,7 +483,7 @@ export class FileJournal {
         try {
           // 新增文件的改前状态是不存在。
           if (restoredText === null) await workspace.removeFile(entry.path);
-          else await workspace.writeText(entry.path, restoredText, Number.MAX_SAFE_INTEGER);
+          else await workspace.writeText(entry.path, restoredText, Number.MAX_SAFE_INTEGER, beforeReplace && (() => beforeReplace(entry)));
         } catch (error) {
           recordConflict(entry, `恢复失败，保留当前内容：${errorMessage(error)}`, current.hash);
           continue;
@@ -534,7 +535,7 @@ export class FileJournal {
     if (entry.backupPath === null) return { ok: false, reason: "缺少改前内容备份，无法恢复" };
     try {
       const backupBytes = this.storage
-        ? await this.readStoredFile(path.basename(entry.backupPath), entry.beforeBytes ?? undefined)
+        ? await this.readStoredFile(path.basename(entry.backupPath), entry.beforeBytes ?? undefined, entry.backupIdentity)
         : await fs.readFile(entry.backupPath);
       const decoded = decodeUtf8Lossless(backupBytes);
       if (decoded === null) {

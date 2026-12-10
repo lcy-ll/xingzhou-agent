@@ -20,8 +20,9 @@ async function makeProject(prefix) {
 
 async function withProject(run) {
   const dir = await makeProject('xingzhou-identity-project-');
-  const { real, files, dir: boundDir } = await desktopFilesFor(dir, desktop);
-  const roots = [dir];
+  const userData = await mkdtemp(join(tmpdir(), 'xingzhou-identity-data-'));
+  const { real, files, dir: boundDir } = await desktopFilesFor(dir, desktop, userData);
+  const roots = [dir, userData];
   try {
     await run({ real, files, dir: boundDir, roots });
   } finally {
@@ -29,9 +30,9 @@ async function withProject(run) {
   }
 }
 
-const DENIED = ['listFiles', 'readFile', 'previewSave', 'saveFile', 'previewFileUndo', 'undoFileSave'];
+const DENIED = ['listFiles', 'readFile', 'previewSave', 'saveFile', 'latestFileSave', 'previewFileUndo', 'undoFileSave'];
 
-/** 六个文件入口在身份不符时都必须拒绝，且提示重新选择项目目录。 */
+/** 文件入口在身份不符时都必须拒绝，且提示重新选择项目目录。 */
 async function assertDenied(files, dir, saveId) {
   const save = { projectDir: dir, path: 'src/app.txt', text: 'tampered\n', baseHash: '0'.repeat(64) };
   const undo = { projectDir: dir, saveId: saveId ?? 'missing' };
@@ -40,6 +41,7 @@ async function assertDenied(files, dir, saveId) {
     readFile: () => files.readFile({ projectDir: dir, path: 'src/app.txt' }),
     previewSave: () => files.previewSave(save),
     saveFile: () => files.saveFile(save),
+    latestFileSave: () => files.latestFileSave({ projectDir: dir }),
     previewFileUndo: () => files.previewFileUndo(undo),
     undoFileSave: () => files.undoFileSave(undo),
   };

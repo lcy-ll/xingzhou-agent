@@ -29,7 +29,7 @@ const real = createEngineTasks(process.env, {
 // 最近一次选中的目录只能通过它的一次性令牌被绑定；用掉或重新选择后旧令牌失效。
 let chosenDirectory: { token: string; path: string } | undefined;
 
-const files = createProjectFiles(real);
+const files = createProjectFiles(real, userData);
 let window: BrowserWindow | null = null;
 let quitState: 'open' | 'closing' | 'ready' = 'open';
 
@@ -65,6 +65,7 @@ const adapter: DesktopBridge = {
   readFile: request => files.readFile(request),
   previewSave: request => files.previewSave(request),
   saveFile: request => files.saveFile(request),
+  latestFileSave: request => files.latestFileSave(request),
   previewFileUndo: request => files.previewFileUndo(request),
   undoFileSave: request => files.undoFileSave(request),
   startTask: request => (isDemoProject(request.projectDir) ? demo : real.operations).startTask(request),

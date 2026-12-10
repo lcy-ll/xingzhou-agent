@@ -20,6 +20,7 @@ const tasks: DesktopBridge = {
   readFile: request => ipcRenderer.invoke(channels.readFile, request),
   previewSave: request => ipcRenderer.invoke(channels.previewSave, request),
   saveFile: request => ipcRenderer.invoke(channels.saveFile, request),
+  latestFileSave: request => ipcRenderer.invoke(channels.latestFileSave, request),
   previewFileUndo: request => ipcRenderer.invoke(channels.previewFileUndo, request),
   undoFileSave: request => ipcRenderer.invoke(channels.undoFileSave, request),
 };

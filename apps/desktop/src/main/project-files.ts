@@ -1,23 +1,16 @@
-import { randomUUID } from 'node:crypto';
-import { readdir, realpath, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
-import { DEFAULT_LIMITS, EngineError, FileJournal, SKIP_DIRECTORIES, Workspace, diffFromJournal, sha256 } from '@xingzhou/engine';
+import { DEFAULT_LIMITS, EngineError, type FileJournal, SKIP_DIRECTORIES, Workspace, diffFromJournal, sha256 } from '@xingzhou/engine';
 import type { createEngineTasks } from './engine-tasks';
+import { manualSaves } from './manual-saves';
 import type {
   DesktopBridge, FileContent, FileEntry, FileListing, FileSave, FileUndoRequest, ListFilesRequest,
   ReadFileRequest, SaveFileRequest, SavePreview, UndoPreview,
 } from '../shared/desktop';
 
 type ProjectFiles = Pick<DesktopBridge,
-  'listFiles' | 'readFile' | 'previewSave' | 'saveFile' | 'previewFileUndo' | 'undoFileSave'
+  'listFiles' | 'readFile' | 'previewSave' | 'saveFile' | 'latestFileSave' | 'previewFileUndo' | 'undoFileSave'
 >;
-
-type Save = {
-  saveId: string; projectDir: string; rel: string; before: string; after: string; journal: FileJournal;
-  /** 保存时项目目录的 dev:ino：撤销只作用于保存时的那个目录。 */
-  directoryKey: string;
-};
 
 type Snapshot =
   | { kind: 'file'; text: string; hash: string }
@@ -25,12 +18,6 @@ type Snapshot =
   | { kind: 'unreadable'; reason: string };
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-
-/** 手动保存记录的上限：超出后按先后顺序淘汰最旧的，并回收它的备份目录。 */
-const MAX_SAVES = 20;
-
-/** 一次手动保存的改前内容备份目录（每条记录一个，撤销或淘汰后删除）。 */
-const manualBackupDir = (saveId: string) => join(tmpdir(), 'xingzhou', 'manual', saveId);
 
 /** Node 文件系统错误码；非 errno 错误返回空串。 */
 const errnoCode = (error: unknown): string => {
@@ -72,26 +59,14 @@ function protectedReason(rel: string): string | null {
   return null;
 }
 
-/**
- * 项目内文件浏览、编辑保存与撤销。
- *
- * 只接受已绑定的真实项目目录；每次操作都经调度器复核目录身份
- * （规范化路径 + dev:ino 与绑定记录一致），已解绑、目录失效或原路径被替换时拒绝。
- * 所有路径都经 Workspace 解析与越界校验。实际写入从复核目录身份起持有项目占用，直至结算。
- * 每次保存都新建一份 FileJournal：先备份改前内容并落清单，再写项目文件，
- * 写完按磁盘实际内容定案。撤销同样先比对改后指纹，被手动改过就报冲突、不覆盖。
- * 备份放在系统临时目录，不污染项目；因此撤销只在本次会话内有效。
- */
+/** 项目文件写入在调度占用内完成，改前备份与索引先于项目文件落盘。 */
 export function createProjectFiles({
   projectWorkspace, withProjectWrite,
-}: Pick<ReturnType<typeof createEngineTasks>, 'projectWorkspace' | 'withProjectWrite'>): ProjectFiles {
-  const saves = new Map<string, Save>();
-
-  /** 丢弃一条保存记录并回收它的备份目录；清理失败不影响内存状态。 */
-  async function dropSave(save: Save): Promise<void> {
-    saves.delete(save.saveId);
-    await rm(manualBackupDir(save.saveId), { recursive: true, force: true }).catch(() => {});
-  }
+}: Pick<ReturnType<typeof createEngineTasks>, 'projectWorkspace' | 'withProjectWrite'>, userData: string): ProjectFiles {
+  const saves = manualSaves(userData);
+  const unavailable = (reason: string): UndoPreview => ({ kind: 'unavailable', reason });
+  const undoConflict = (path: string, reason: string): UndoPreview =>
+    ({ kind: 'conflict', files: [], conflicts: [{ path, reason }] });
 
   /**
    * 解析文件路径并做完整的路径策略校验：越界、软链接指向项目外、
@@ -121,12 +96,19 @@ export function createProjectFiles({
     }
   }
 
+  async function assertUnlinkedFile(workspace: Workspace, rel: string) {
+    const { abs, target } = await workspace.resolveWritable(rel);
+    const real = await realpath(abs);
+    if (abs !== target || abs !== real) throw new Error(`文件路径经过符号链接：${rel}`);
+  }
+
   async function snapshot(workspace: Workspace, rel: string): Promise<Snapshot> {
     try {
-      const { text } = await workspace.readText(rel, Number.MAX_SAFE_INTEGER);
+      await assertUnlinkedFile(workspace, rel);
+      const { text } = await workspace.readText(rel, DEFAULT_LIMITS.maxFileBytes);
       return { kind: 'file', text, hash: sha256(text) };
     } catch (error) {
-      if (error instanceof EngineError && error.code === 'not_found') return { kind: 'absent' };
+      if (errnoCode(error) === 'ENOENT' || (error instanceof EngineError && error.code === 'not_found')) return { kind: 'absent' };
       return { kind: 'unreadable', reason: message(error) };
     }
   }
@@ -151,6 +133,19 @@ export function createProjectFiles({
       throw new Error(`内容超过可写上限 ${DEFAULT_LIMITS.maxFileBytes} 字节。`);
     }
     return { rel, current, conflict, bytes, protectedPath };
+  }
+
+  /** 暂存内容写完后，在替换目标前再次检查目录、路径和文件内容。 */
+  async function assertCurrent(journal: FileJournal, workspace: Workspace, path: string, hash: string | null) {
+    await journal.assertWorkspace(workspace);
+    const current = await snapshot(workspace, path);
+    if (current.kind !== 'file' || current.hash !== hash) throw new Error('磁盘文件已变化，已取消写入。');
+    await journal.assertWorkspace(workspace);
+    await assertUnlinkedFile(workspace, path);
+  }
+
+  function assertSaveDirectory(directoryKey: string, projectDirectoryKey: string) {
+    if (directoryKey !== projectDirectoryKey) throw new Error('项目目录已更换，请重新选择项目目录。');
   }
 
   return {
@@ -222,77 +217,77 @@ export function createProjectFiles({
         if (protectedPath) throw new Error(protectedPath);
         if (conflict) throw new Error(conflict);
         if (current.kind !== 'file') throw new Error('文件状态已变化，请重新载入。');
-        const saveId = randomUUID();
-        const journal = new FileJournal(manualBackupDir(saveId));
-        const entry = await journal.prepare({ rel, before: current.text, after: request.text });
-        let failure: unknown;
+        const { record, journal, entry, evicted } = await saves.prepare(workspace, directoryKey, rel, current.text, request.text);
         try {
-          await workspace.writeText(rel, request.text, DEFAULT_LIMITS.maxFileBytes);
+          // 写入失败时保留 pending。即便文件恰好有相同内容，也不能归因为本次保存。
+          await workspace.writeText(rel, request.text, DEFAULT_LIMITS.maxFileBytes,
+            () => assertCurrent(journal, workspace, rel, current.hash));
+          await assertCurrent(journal, workspace, rel, entry.afterHash);
+          if ((await journal.settle(workspace, entry)).state !== 'applied') {
+            throw new Error('无法确认这次保存已经落盘。');
+          }
+          return { saveId: record.id, path: rel, hash: sha256(request.text), bytes };
         } catch (error) {
-          failure = error;
+          throw new Error(`保存失败：${message(error)}`);
+        } finally {
+          saves.release(record.id);
+          if (evicted) await saves.removeBackup(evicted);
         }
-        const settled = await journal.settle(workspace, entry, failure);
-        if (settled.state !== 'applied') {
-          // 没落盘的保存不留记录也不留备份目录。
-          await rm(manualBackupDir(saveId), { recursive: true, force: true }).catch(() => {});
-          throw new Error(failure !== undefined
-            ? `保存失败：${message(failure)}`
-            : '保存没有落到文件上，已放弃这次修改。');
-        }
-        const save: Save = {
-          saveId, projectDir: request.projectDir, rel, before: current.text, after: request.text, journal,
-          directoryKey,
-        };
-        saves.set(saveId, save);
-        // 只保留最近 MAX_SAVES 条：更早的记录与备份一起回收。
-        while (saves.size > MAX_SAVES) {
-          const oldest = saves.values().next().value;
-          if (!oldest) break;
-          await dropSave(oldest);
-        }
-        return { saveId, path: rel, hash: sha256(request.text), bytes };
       });
     },
 
-    async previewFileUndo(request: FileUndoRequest): Promise<UndoPreview> {
-      const save = saves.get(request.saveId);
-      if (!save || save.projectDir !== request.projectDir) {
-        return { kind: 'unavailable', reason: '这次保存的记录已经失效（已撤销、已超过保留上限，或桌面端重启过）。' };
-      }
-      const workspace = await projectWorkspace(request.projectDir);
-      if (await directoryKeyOf(workspace.root) !== save.directoryKey) throw new Error('项目目录已更换，请重新选择项目目录。');
-      const blocked = protectedReason(save.rel) ?? writeDenied(workspace, save.rel);
-      if (blocked) {
-        const files = diffFromJournal([{ path: save.rel, before: save.after, after: save.before }]);
-        return { kind: 'conflict', files, conflicts: [{ path: save.rel, reason: blocked }] };
-      }
-      const files = diffFromJournal([{ path: save.rel, before: save.after, after: save.before }]);
-      const current = await snapshot(workspace, save.rel);
-      if (current.kind === 'unreadable') {
-        return { kind: 'conflict', files, conflicts: [{ path: save.rel, reason: `无法读取当前文件：${current.reason}` }] };
-      }
-      if (current.kind === 'absent') {
-        return { kind: 'conflict', files, conflicts: [{ path: save.rel, reason: '文件在保存之后被删除，撤销会重建它，已保留现状。' }] };
-      }
-      if (current.hash !== sha256(save.after)) {
-        return { kind: 'conflict', files, conflicts: [{ path: save.rel, reason: '文件在保存之后被手动改过，撤销会覆盖你的改动。' }] };
-      }
-      return { kind: 'ready', files };
+    async latestFileSave({ projectDir }) {
+      const workspace = await projectWorkspace(projectDir);
+      const latest = saves.latest(workspace.root);
+      return latest ? { saveId: latest.id, path: latest.path } : null;
     },
 
-    async undoFileSave(request: FileUndoRequest) {
-      return withProjectWrite(request.projectDir, async (workspace, directoryKey) => {
-        const save = saves.get(request.saveId);
-        if (!save || save.projectDir !== request.projectDir) throw new Error('这次保存的记录已经失效，无法撤销。');
-        if (directoryKey !== save.directoryKey) throw new Error('项目目录已更换，请重新选择项目目录。');
-        const blocked = protectedReason(save.rel) ?? writeDenied(workspace, save.rel);
-        if (blocked) throw new Error(blocked);
-        const report = await save.journal.undoDetailed(workspace);
-        if (report.conflicts.length > 0 || !report.restored.includes(save.rel)) {
-          return { saveId: save.saveId, undone: false, restored: report.restored };
+    async previewFileUndo({ projectDir, saveId }: FileUndoRequest): Promise<UndoPreview> {
+      const workspace = await projectWorkspace(projectDir);
+      const save = saves.get(workspace.root, saveId);
+      if (!save) return unavailable('这次保存的记录已经失效或已超过保留上限。');
+      assertSaveDirectory(await directoryKeyOf(workspace.root), save.projectDirectoryKey);
+      try {
+        const { journal, entry } = await saves.open(save);
+        if (entry.state === 'pending' || entry.state === 'unknown') {
+          return undoConflict(save.path, '上次写入尚未定案，已保留当前文件和备份。');
         }
-        await dropSave(save);
-        return { saveId: save.saveId, undone: true, restored: report.restored };
+        if (entry.state !== 'applied') return unavailable('这次保存的撤销记录已不可用。');
+        const blocked = protectedReason(save.path);
+        if (blocked) return undoConflict(save.path, blocked);
+        const current = await snapshot(workspace, save.path);
+        if (current.kind === 'unreadable') return undoConflict(save.path, current.reason);
+        if (current.kind === 'absent') return undoConflict(save.path, '文件已被删除，已保留现状。');
+        const result = await journal.previewUndo(workspace);
+        const files = result.files.filter(file => file.diff).map(({ path, diff }) => ({ path, diff }));
+        return result.status === 'ready' ? { kind: 'ready', files } : { kind: 'conflict', files, conflicts: result.conflicts };
+      } catch (error) {
+        return unavailable(`无法核验这次保存的记录：${message(error)}`);
+      }
+    },
+
+    async undoFileSave({ projectDir, saveId }: FileUndoRequest) {
+      return withProjectWrite(projectDir, async (workspace, directoryKey) => {
+        const refused = { saveId, undone: false, restored: [] };
+        const save = saves.get(workspace.root, saveId);
+        if (!save) return refused;
+        assertSaveDirectory(directoryKey, save.projectDirectoryKey);
+        saves.hold(save.id);
+        try {
+          const { journal, entry } = await saves.open(save);
+          if (entry.state !== 'applied' || protectedReason(save.path)) return refused;
+          await assertUnlinkedFile(workspace, entry.path);
+          const report = await journal.undoDetailed(workspace,
+            () => assertCurrent(journal, workspace, entry.path, entry.afterHash));
+          if (report.conflicts.length > 0 || !report.restored.includes(save.path)) return refused;
+          // 清单已标记为 undone，索引回收失败时仍不可重复撤销。
+          await saves.retire(save).catch(() => console.warn('已撤销保存，索引回收未完成。', save.id));
+          return { saveId, undone: true, restored: report.restored };
+        } catch {
+          return refused;
+        } finally {
+          saves.release(save.id);
+        }
       });
     },
   };

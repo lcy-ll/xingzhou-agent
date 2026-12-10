@@ -61,7 +61,7 @@ export function UndoDialog({ preview, busy, error, close, confirm, title = '撤�
   return <dialog ref={dialog} aria-labelledby="undo-title" onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <h2 id="undo-title">{title}</h2>
     {preview.kind === 'unavailable' ? <p className="empty">{preview.reason}</p> : <>
-      {preview.kind === 'conflict' ? <div className="conflicts"><strong>有文件在你之后被改过</strong>
+      {preview.kind === 'conflict' ? <div className="conflicts"><strong>有文件无法安全撤销</strong>
         <ul>{preview.conflicts.map(conflict => <li key={conflict.path}><code>{conflict.path}</code><p>{conflict.reason}</p></li>)}</ul>
         <p>为避免丢掉你的改动，冲突未解决前不能确认撤销。</p>
       </div> : <p className="empty">下面是撤销后将恢复的内容。</p>}

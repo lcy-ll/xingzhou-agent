@@ -43,9 +43,8 @@ async function withProjects(t, run) {
     XINGZHOU_MODEL_BASE_URL: 'http://127.0.0.1:1/v1',
     XINGZHOU_DESKTOP_CONCURRENCY: '1',
   });
-  const files = createProjectFiles(real);
+  const files = createProjectFiles(real, join(root, 'userData'));
   const requests = new Map();
-  const saveIds = [];
   function reached(prompt) {
     if (!requests.has(prompt)) requests.set(prompt, Promise.withResolvers());
     return requests.get(prompt);
@@ -77,7 +76,6 @@ async function withProjects(t, run) {
       },
       async save(request) {
         const { saveId } = await files.saveFile(request);
-        saveIds.push(saveId);
         return { projectDir: request.projectDir, saveId };
       },
       async start(projectDir, prompt) {
@@ -96,7 +94,6 @@ async function withProjects(t, run) {
     t.mock.restoreAll();
     syncBuiltinESMExports();
     await fs.rm(root, { recursive: true, force: true });
-    await Promise.all(saveIds.map(id => fs.rm(join(tmpdir(), 'xingzhou', 'manual', id), { recursive: true, force: true })));
   }
 }
 

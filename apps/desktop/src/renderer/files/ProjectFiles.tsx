@@ -47,7 +47,9 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
   const [listing, setListing] = useState<FileListing>();
   const [open, setOpen] = useState<Open>();
   const [draft, setDraft] = useState('');
-  const [save, setSave] = useState<FileSave>();
+  const [save, setSave] = useState<Pick<FileSave, 'saveId' | 'path'>>();
+  const [saveRevision, setSaveRevision] = useState(0);
+  const [saveLookupError, setSaveLookupError] = useState('');
   const [preview, setPreview] = useState<SavePreview>();
   const [undo, setUndo] = useState<UndoPreview>();
   const [discard, setDiscard] = useState<(() => void) | null>(null);
@@ -73,7 +75,21 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
     setDir('.'); setListing(undefined); setOpen(undefined); setDraft(''); setSave(undefined);
     setPreview(undefined); setUndo(undefined); setDiscard(null); setError(''); setNotice('');
     setUnverified(false);
+    setSaveLookupError('');
   }, [projectDir, demo]);
+
+  useEffect(() => {
+    if (demo || !projectDir) return;
+    let cancelled = false;
+    api.latestFileSave({ projectDir })
+      .then(latest => {
+        if (cancelled) return;
+        setSave(latest ?? undefined);
+        setSaveLookupError('');
+      })
+      .catch(error => { if (!cancelled) setSaveLookupError(errorText(error)); });
+    return () => { cancelled = true; };
+  }, [projectDir, demo, saveRevision]);
 
   useEffect(() => {
     if (demo || !projectDir) return;
@@ -150,7 +166,6 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
       const content = await api.readFile({ projectDir, path });
       setOpen(content);
       setDraft(content.text);
-      setSave(undefined);
       setUnverified(false);
       setNotice('');
     }));
@@ -180,7 +195,8 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
   function confirmSave() {
     if (!projectDir || !open) return;
     void run(async () => {
-      const result = await api.saveFile({ projectDir, path: open.path, text: draft, baseHash: open.hash });
+      const result = await api.saveFile({ projectDir, path: open.path, text: draft, baseHash: open.hash })
+        .finally(() => setSaveRevision(value => value + 1));
       // 写入已经落盘，撤销入口必须立刻可用；后面回读失败也不能把它一起吞掉。
       setSave(result);
       setPreview(undefined);
@@ -202,22 +218,41 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
 
   function requestUndo() {
     if (!projectDir || !save || busy) return;
-    void run(async () => { setUndo(await api.previewFileUndo({ projectDir, saveId: save.saveId })); });
+    const previewUndo = () => void run(async () => {
+      try {
+        setUndo(await api.previewFileUndo({ projectDir, saveId: save.saveId }));
+      } catch (error) {
+        setUndo({ kind: 'unavailable', reason: errorText(error) });
+      }
+    });
+    if (open?.path === save.path) guard(previewUndo);
+    else previewUndo();
   }
 
   function confirmUndo() {
     if (!projectDir || !save) return;
     void run(async () => {
       const result = await api.undoFileSave({ projectDir, saveId: save.saveId });
-      if (!result.undone) throw new Error('文件在预览之后又被改过，撤销已取消。');
-      const content = await api.readFile({ projectDir, path: save.path });
-      setOpen(content);
-      setDraft(content.text);
+      if (!result.undone) {
+        setUndo(await api.previewFileUndo({ projectDir, saveId: save.saveId }));
+        throw new Error('复核未通过，撤销已取消。');
+      }
       setSave(undefined);
       setUndo(undefined);
-      setUnverified(false);
       setNotice('已撤销上次保存。');
       setRevision(value => value + 1);
+      setSaveRevision(value => value + 1);
+      if (open?.path === save.path) {
+        try {
+          const content = await api.readFile({ projectDir, path: save.path });
+          setOpen(content);
+          setDraft(content.text);
+          setUnverified(false);
+        } catch (error) {
+          setUnverified(true);
+          setError(`已撤销上次保存，但重新读取失败：${errorText(error)}`);
+        }
+      }
     });
   }
 
@@ -250,6 +285,11 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
     </nav>
 
     <section className="files-editor" aria-label="文件编辑">
+      {save && <header className="files-editor-head">
+        <p>上次保存：<code>{save.path}</code></p>
+        <button className="ghost" onClick={requestUndo} disabled={busy}>撤销上次保存</button>
+      </header>}
+      {saveLookupError && <p role="alert" className="bubble error">无法读取上次保存：{saveLookupError}</p>}
       {open ? <>
         <header className="files-editor-head">
           <div>
@@ -258,7 +298,6 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
           </div>
           <div className="actions">
             <button className="ghost" onClick={reload} disabled={busy}>重新载入</button>
-            <button className="ghost" onClick={requestUndo} disabled={busy || !save}>撤销上次保存</button>
             <button className="primary" onClick={requestSave} disabled={busy || !dirty}>保存</button>
           </div>
         </header>

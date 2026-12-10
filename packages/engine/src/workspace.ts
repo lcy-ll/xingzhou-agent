@@ -191,7 +191,7 @@ export class Workspace {
     return { abs, target };
   }
 
-  async writeText(rel: string, text: string, maxBytes: number): Promise<{ abs: string; bytes: number }> {
+  async writeText(rel: string, text: string, maxBytes: number, beforeReplace?: () => Promise<void>): Promise<{ abs: string; bytes: number }> {
     const { abs, target } = await this.resolveWritable(rel);
     const bytes = Buffer.byteLength(text, "utf8");
     if (bytes > maxBytes) {
@@ -222,6 +222,7 @@ export class Workspace {
       } finally {
         await handle.close();
       }
+      await beforeReplace?.();
       await fs.rename(temporary, target);
     } catch (error) {
       try {

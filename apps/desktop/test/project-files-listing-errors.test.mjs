@@ -56,7 +56,7 @@ async function withProject(run) {
   let dir = await makeProject();
   // Workspace.open 会 realpath 一次（macOS 上 /var → /private/var），钩子要按真实路径匹配。
   const root = await realpath(dir);
-  const { files, dir: boundDir } = await desktopFilesFor(dir, desktop);
+  const { files, dir: boundDir } = await desktopFilesFor(dir, desktop, join(dir, '.xingzhou', 'userData'));
   dir = boundDir;
   delete globalThis.__xingzhouReadDir;
   delete globalThis.__xingzhouStat;

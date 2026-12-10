@@ -16,6 +16,22 @@ npm start --workspace @xingzhou/desktop
 
 桌面端的 `build` 先做 TypeScript 检查，再生成 `apps/desktop/dist/`。首次启动会按需安装当前平台的 Electron 二进制，也可提前运行 `npm exec --workspace @xingzhou/desktop -- install-electron`。
 
+## 本地打包 macOS 应用
+
+在 Apple 芯片 Mac 上生成可双击启动的 `Xingzhou.app`（名称显示为「行舟」），不需要签名或发布：
+
+```sh
+npm run package:mac --workspace @xingzhou/desktop
+npm run test:packaged --workspace @xingzhou/desktop   # 可选：隐藏窗口冒烟测试
+```
+
+- `package:mac` 先做类型检查和构建，再用 `@electron/packager`（固定版本，见 `package.json`）和已固定的 Electron 45.5.0 打包。输出在 `apps/desktop/release/Xingzhou-darwin-arm64/Xingzhou.app`（约 254 MB，该目录不进版本库）。
+- 只打包 `package.json` 和 `dist/`（`main.cjs`、`preload.cjs`、`index.html`、`renderer.js`、`renderer.css`）。引擎、协议和 React 都在这几个文件里；`node_modules`、测试夹具和源码不进应用包。
+- 任一步失败（非 macOS、Electron 版本和锁定版本不一致、构建产物缺失或依赖未打包的模块、产物结构或架构不符）都会报错并以非零退出，同时清掉输出目录，不会留下半成品。
+- 打包产物未签名、未公证，只适合本机使用；换一台机器需要在系统设置里手动允许打开，没有自动更新。重新打包会覆盖同名输出。
+
+冒烟测试会用临时用户目录启动 `Xingzhou.app`，经调试端口调用渲染层的 `window.desktopTasks.getSettings()` 确认主进程已启动并响应 IPC，再向窗口服务器确认没有上屏窗口。没有模型配置时不会连接模型服务，真实的 `~/Library/Application Support/行舟` 在测试前后保持不变。
+
 ## 真实执行
 
 从启动桌面端的同一个终端传入与 CLI 一致的模型配置。

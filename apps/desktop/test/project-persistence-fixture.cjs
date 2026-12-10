@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
-const { mkdir, readFile, realpath } = require('node:fs/promises');
+const { mkdir, readFile, realpath, writeFile } = require('node:fs/promises');
+const { createServer } = require('node:http');
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { app, dialog } = require('electron');
@@ -56,6 +57,139 @@ async function expectProjects(expected, activeIndex = 0) {
   return settings;
 }
 
+async function taskModel() {
+  let calls = 0;
+  let waiting = false;
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    calls++;
+    const { messages } = JSON.parse(body);
+    const prompt = messages.find(message => message.role === 'user').content;
+    const hadTool = messages.some(message => message.role === 'tool');
+    response.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders();
+    const send = (delta, finish_reason) => response.write(
+      `data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`,
+    );
+    if (prompt === 'crash-edit' && hadTool) {
+      waiting = true;
+      return;
+    }
+    if ((prompt === 'crash-edit' || prompt === 'completed-edit') && !hadTool) {
+      const args = {
+        path: 'target.mjs',
+        oldString: prompt === 'crash-edit' ? 'value = 1' : 'value = 0',
+        newString: prompt === 'crash-edit' ? 'value = 2' : 'value = 1',
+      };
+      send({ tool_calls: [{ index: 0, id: 'edit', function: { name: 'edit_file', arguments: JSON.stringify(args) } }] }, 'tool_calls');
+    } else {
+      send({ content: 'fixture finished' }, 'stop');
+    }
+    response.end('data: [DONE]\n\n');
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  Object.assign(process.env, {
+    XINGZHOU_MODEL_NAME: 'task-persistence-fixture',
+    XINGZHOU_MODEL_API_KEY: 'local-fixture',
+    XINGZHOU_MODEL_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`,
+    XINGZHOU_DESKTOP_CHECK_JS: 'target.mjs',
+    XINGZHOU_DESKTOP_TASK_EVENT_LIMIT: step === 'tasks-save' ? '2' : '3',
+  });
+  return {
+    get calls() { return calls; },
+    get waiting() { return waiting; },
+    close() {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+async function verifyTasks(model) {
+  const [projectDir] = payload.expected;
+  const target = join(projectDir, 'target.mjs');
+  const state = name => join(root, `${name}.json`);
+  const diskState = async name => JSON.parse(await readFile(state(name), 'utf8'));
+  const start = async prompt => (await invoke('startTask', { projectDir, prompt })).task;
+  const history = (taskId, afterSeq = 0) => invoke('getEvents', { taskId, afterSeq });
+  const result = taskId => invoke('getDiff', { taskId });
+  const list = async () => (await invoke('listTasks', { projectDir })).tasks;
+  await expectProjects(payload.expected);
+
+  if (step === 'tasks-save') {
+    const task = await start('completed-edit');
+    const page = await until('completed task', async () => {
+      const page = await history(task.id);
+      return page.events.at(-1)?.type === 'terminal' && page;
+    });
+    assert.equal(page.events.at(-1).data.status, 'completed');
+    assert(page.firstAvailableSeq > 1);
+    const diff = await result(task.id);
+    assert.match(diff.files[0].diff, /\+export const value = 1;/);
+    assert.equal(diff.checks[0].data.passed, true);
+    assert(diff.checks[0].seq < page.firstAvailableSeq);
+    assert.equal((await invoke('previewUndo', { taskId: task.id })).kind, 'ready');
+    await writeFile(state('completed'), JSON.stringify({ id: task.id, page, diff }));
+    return;
+  }
+  if (step === 'tasks-corrupt') {
+    await assert.rejects(list(), /任务数据库不可用/);
+    await assert.rejects(start('must not start'), /任务数据库不可用/);
+    await until('renderer shows database failure', () => script(
+      "[...document.querySelectorAll('[role=alert]')].some(el => el.textContent.includes('任务数据库不可用'))",
+    ));
+    assert.equal(model.calls, 0);
+    return;
+  }
+
+  const completed = await diskState('completed');
+  assert.deepEqual(await history(completed.id), completed.page);
+  assert.deepEqual(await result(completed.id), completed.diff);
+  const preview = await invoke('previewUndo', { taskId: completed.id });
+  assert.equal(preview.kind, 'unavailable');
+  assert.match(preview.reason, /重启后/);
+  assert.equal((await invoke('undoTask', { taskId: completed.id })).undone, false);
+  if (step === 'tasks-crash') {
+    assert.equal(await readFile(target, 'utf8'), 'export const value = 1;\n');
+    const active = await start('crash-edit');
+    await until('model held after a file write', () => model.waiting);
+    const pending = await start('must not start');
+    assert.equal(active.status, 'running');
+    assert.equal(pending.status, 'queued');
+    assert.equal(await readFile(target, 'utf8'), 'export const value = 2;\n');
+    const cursor = (await history(active.id)).nextSeq;
+    await writeFile(state('crash'), JSON.stringify({ active: active.id, pending: pending.id, cursor }));
+    // Kill the desktop process without before-quit, cancellation or closing SQLite.
+    process.kill(process.pid, 'SIGKILL');
+    return;
+  }
+
+  const { active, pending, cursor } = await diskState('crash');
+  assert.deepEqual((await list()).map(task => [task.id, task.status]), [
+    [pending, 'interrupted'], [active, 'interrupted'], [completed.id, 'completed'],
+  ]);
+  const replay = await history(active, cursor);
+  assert.deepEqual(replay.events.map(event => [event.seq, event.type]), [
+    [cursor + 1, 'status'], [cursor + 2, 'terminal'],
+  ]);
+  const retained = await history(active);
+  assert.equal(retained.firstAvailableSeq, cursor);
+  assert.equal(retained.events[0].seq, cursor);
+  assert.match(replay.events.at(-1).data.error, /已中断.*不会自动重跑/);
+  assert.equal((await history(pending)).nextSeq, 3);
+  await until('interrupted task view', () => script(`(() => {
+    const button = [...document.querySelectorAll('.task-list button')].find(el => el.textContent.includes('crash-edit'));
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`));
+  await until('renderer shows interruption', () => script(
+    "document.querySelector('.task-head-bar .status')?.textContent === '中断' && document.body.innerText.includes('不会自动重跑')",
+  ));
+  assert.equal(await readFile(target, 'utf8'), 'export const value = 2;\n');
+  assert.equal(model.calls, 0);
+}
+
 async function main() {
   for (const name of ['userData', 'sessionData', 'logs', 'crashDumps']) {
     await mkdir(join(root, name), { recursive: true });
@@ -70,6 +204,7 @@ async function main() {
   if (hiddenWindow) process.env.XINGZHOU_TEST_HIDDEN = hiddenWindow;
   // 每弹一次选择框都记数：用来确认渲染层确实发起了这次选择（包括重复选择已绑定的目录）。
   dialog.showOpenDialog = async () => { dialogCalls += 1; return { canceled: !selections.length, filePaths: selections.splice(0, 1) }; };
+  const model = step.startsWith('tasks-') ? await taskModel() : undefined;
   const created = once(app, 'browser-window-created');
   require('../dist/main.cjs');
   [, window] = await created;
@@ -80,7 +215,10 @@ async function main() {
   await until('isolated renderer bridge', () => script('Boolean(window.desktopTasks)'));
   await until('settings loaded', () => invoke('getSettings'));
 
-  if (step === 'restore' || step === 'corrupt' || step === 'restore-default') {
+  if (model) {
+    await verifyTasks(model);
+    model.close();
+  } else if (step === 'restore' || step === 'corrupt' || step === 'restore-default') {
     // 什么都不做：只验证启动时读取持久化文件后的状态。
     if (step === 'restore-default') {
       // 首次启动：主进程补绑的默认项目必须经过 preload 桥反映到渲染层。

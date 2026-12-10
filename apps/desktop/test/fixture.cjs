@@ -332,6 +332,8 @@ async function verifyEngine() {
   await until('confirm undo', () => click('确认撤销', 'dialog'));
   await until('file restored on disk', async () => (await readFile(join(a, 'target.mjs'), 'utf8')) === changed);
 
+  await until('editor loaded restored contents', () => script(
+    `document.querySelector('.files-area')?.value === ${JSON.stringify(changed)} && !document.querySelector('dialog[open]')`));
   const second = `${changed}export const second = 1;\n`;
   await setDraft(second);
   await until('second save preview', () => click('保存', '.files-editor'));

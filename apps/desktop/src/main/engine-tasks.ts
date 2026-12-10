@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
-import { OpenAICompatibleModelAdapter, startTask, Workspace, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
+import { OpenAICompatibleModelAdapter, startTask, Workspace, type CommandAuthorization, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
 import type { DiffFile, TaskEvent, TaskEventData, TaskRecord } from '@xingzhou/protocol';
 import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
 
@@ -29,6 +29,8 @@ const unavailable = (reason: string): UndoPreview => ({ kind: 'unavailable', rea
  * 就以 projects.json 为准，不再自动补回默认目录。
  */
 const defaultProjectDir = '/Users/lcy/code/xingzhou-agent';
+const defaultAllowedCommands = ['node', 'npm', 'git', 'tsc'];
+const commandConfigName = 'XINGZHOU_DESKTOP_ALLOWED_COMMANDS';
 
 async function identifyDirectory(dir: string) {
   const workspace = await Workspace.open(dir);
@@ -60,6 +62,21 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     : baseUrl && (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
       ? 'XINGZHOU_MODEL_BASE_URL 必须是有效的 HTTP(S) 接口地址。也可以打开演示模式。' : null;
   const model = name && apiKey && !modelIssue ? new OpenAICompatibleModelAdapter({ model: name, apiKey, baseUrl }) : null;
+  const commandNames = env[commandConfigName]?.split(',').map(name => name.trim()) ?? defaultAllowedCommands;
+  const commandIssue = commandNames.every(name => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name))
+    ? null
+    : `${commandConfigName} 必须是逗号分隔的可执行文件名（如 node,npm,git,tsc），不要填写空项、路径或参数。修正后重启桌面端。`;
+  const authorization: CommandAuthorization = {
+    allowedCommands: commandIssue ? [] : [...new Set(commandNames)],
+    deniedPatterns: [
+      // 拦截前置 Git 全局选项，防止跳过引擎对子命令的检查。
+      String.raw`^git\s+-(?!(?:-version|-help|h)$)`,
+      // 只允许本地脚本入口，npm 的发布、安装等命令也接受缩写。
+      String.raw`^npm\s+(?!(?:(?:run|run-script|test)(?:\s|$)|(?:--version|-v|--help|-h)$))`,
+      // eval/print 也可以跟在其他 Node 选项后。
+      String.raw`^node(?:\s+(?!--(?:\s|$))\S+)*\s+(?:-[ep]\S*|--(?:eval|print)(?:=\S*)?)(?:\s|$)`,
+    ],
+  };
   const configured = Number(env.XINGZHOU_DESKTOP_CONCURRENCY);
   const concurrency = Number.isSafeInteger(configured) && configured > 0 ? configured : 3;
   const checkFile = env.XINGZHOU_DESKTOP_CHECK_JS?.trim();
@@ -178,7 +195,6 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   }
 
   async function execute(task: Entry, activeModel: OpenAICompatibleModelAdapter) {
-    const { dir } = task.project;
     try {
       const workspace = await openProject(task.project);
       let checks;
@@ -196,9 +212,10 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       let terminal: Terminal | undefined;
       task.session = startTask({
         taskId: task.record.id,
-        projectDir: dir,
+        projectDir: workspace.root,
         prompt: task.record.prompt,
         model: activeModel,
+        authorization,
         checks,
         retainEvents: false,
         onEvent(event) {
@@ -329,6 +346,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   const operations: DesktopTasks = {
     async startTask({ projectDir, prompt }) {
       if (closing) throw new Error('桌面端正在退出。');
+      if (commandIssue) throw new Error(commandIssue);
       if (!model) throw new Error(modelIssue ?? '模型未配置。');
       const project = projects.get(projectDir);
       if (!project || typeof prompt !== 'string' || !prompt.trim()) throw new Error('请先选择项目目录并填写指令。');
@@ -401,7 +419,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   return {
     operations,
     async getSettings(): ReturnType<DesktopBridge['getSettings']> {
-      return { concurrency, modelIssue, projects: [...projects.values()].map(({ name, dir }) => ({ name, dir })) };
+      return { concurrency, modelIssue, commandIssue, allowedCommands: [...authorization.allowedCommands], projects: [...projects.values()].map(({ name, dir }) => ({ name, dir })) };
     },
     async addProject(path: string): Promise<DesktopProject> {
       const project = await register(path);

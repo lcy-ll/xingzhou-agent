@@ -42,7 +42,7 @@ export type RemoveProjectRequest = { dir: string };
 export type AddProjectRequest = { token: string };
 
 export type DesktopBridge = DesktopTasks & {
-  getSettings(): Promise<{ concurrency: number; modelIssue: string | null; projects: DesktopProject[] }>;
+  getSettings(): Promise<{ concurrency: number; modelIssue: string | null; commandIssue: string | null; allowedCommands: string[]; projects: DesktopProject[] }>;
   /** 只弹选择框，不绑定、不落盘。返回一次性令牌，路径留在主进程，不交给渲染层。 */
   chooseProject(): Promise<{ token: string; dir: string } | null>;
   /** 只接受 chooseProject 刚发出的令牌，用一次即作废；令牌对应的目录才会被绑定并落盘。 */

@@ -183,7 +183,7 @@ i.ok { color: var(--green); } i.bad { color: var(--red); }
 .log li { display: grid; grid-template-columns: 40px 88px minmax(0, 1fr); gap: 8px; align-items: baseline; font-size: 11px; color: var(--dimmer); }
 .log time { font: 10.5px var(--mono); }
 .log code { font: 10.5px var(--mono); color: var(--dim); }
-.log span { font: 11px var(--mono); overflow-wrap: anywhere; }
+.log span { white-space: pre-wrap; font: 11px var(--mono); overflow-wrap: anywhere; }
 
 /* ---------- dialog ---------- */
 dialog { width: min(640px, 90vw); max-height: 88vh; border: 1px solid var(--line-strong); border-radius: 12px; padding: 18px; background: var(--panel); color: var(--text); box-shadow: 0 24px 70px #000a; }

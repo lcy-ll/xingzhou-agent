@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { chmod, symlink } from "node:fs/promises";
+import { delimiter, join, resolve } from "node:path";
 import { cleanup, expectToolError, makeContext, makeProject, read } from "./helpers.mjs";
 
 test("edit_file 唯一匹配成功，并保存原内容与前后状态", async () => {
@@ -123,6 +125,62 @@ test("授权列表与禁止规则都会拦截命令", async () => {
     );
     assert.match(error.message, /禁止规则/);
   } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("run_command 校验实际工作目录和工具路径参数", async () => {
+  const dir = await makeProject({ "nested/script.mjs": "console.log(process.cwd());" });
+  const { context, artifacts, tool } = await makeContext(dir, {
+    authorization: { allowedCommands: ["node"] },
+  });
+  try {
+    await symlink(artifacts, join(dir, "outside"), process.platform === "win32" ? "junction" : "dir");
+    const run = input => tool("run_command").execute({ command: "node", ...input }, context);
+    await expectToolError(run({ cwd: "outside", args: ["--version"] }), "path_escape");
+    await expectToolError(run({ cwd: artifacts, args: ["--version"] }), "path_escape");
+    await expectToolError(run({ command: process.execPath, args: ["--version"] }), "command_denied");
+    const outsideArgs = [
+      resolve(artifacts, "script.mjs"),
+      "--import=/outside.mjs",
+      "--import=../../outside.mjs",
+      "--import=file:///outside.mjs",
+      "@/outside.txt",
+      "--import=C:\\outside.mjs",
+    ];
+    for (const arg of outsideArgs) {
+      const error = await expectToolError(run({ args: [arg] }), "command_denied");
+      assert.match(error.message, /绝对路径|越出项目目录/);
+    }
+
+    await symlink(join(dir, "nested"), join(dir, "inside"), process.platform === "win32" ? "junction" : "dir");
+    const result = await run({ cwd: "inside", args: ["script.mjs"] });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stdout.trim(), join(context.workspace.root, "nested"));
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("run_command 不从项目目录解析 PATH 中的相对条目", { skip: process.platform === "win32" }, async () => {
+  const name = "xz-fixture-path-command";
+  const dir = await makeProject({ [`bin/${name}`]: "#!/bin/sh\nexit 0\n" });
+  const { context, artifacts, tool } = await makeContext(dir, {
+    authorization: { allowedCommands: [name] },
+  });
+  const originalPath = process.env.PATH;
+  try {
+    await chmod(join(dir, "bin", name), 0o755);
+    process.env.PATH = ["bin", "/usr/bin", "/bin"].join(delimiter);
+    await assert.rejects(
+      tool("run_command").execute({ command: name }, context),
+      /ENOENT/,
+    );
+    process.env.PATH = join(context.workspace.root, "bin");
+    assert.equal((await tool("run_command").execute({ command: name }, context)).exitCode, 0);
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
     await cleanup(dir, artifacts);
   }
 });

@@ -68,10 +68,19 @@ export XINGZHOU_DESKTOP_ALLOWED_COMMANDS=node,npm,git,tsc,pwd
 npm run build --workspace @xingzhou/engine
 npm run build --workspace @xingzhou/cli
 node apps/cli/dist/index.js demo                  # 无需密钥，跑通修改、验证、diff 与撤销
-node apps/cli/dist/index.js run --project ./my-project --prompt "修复失败的单测" --allow-command node,npm
-node apps/cli/dist/index.js replay --file run.jsonl
+export XINGZHOU_MODEL_NAME=your-model             # 也可改用 --model-name your-model
+export XINGZHOU_MODEL_API_KEY=your-key            # 从密钥管理器注入，不要写进仓库
+export XINGZHOU_MODEL_BASE_URL=https://your-provider.example/v1   # 可省略，默认 OpenAI
+node apps/cli/dist/index.js run \
+  --project ./my-project \
+  --prompt "修复失败的单测" \
+  --model openai \
+  --allow-command node,npm
+node apps/cli/dist/index.js replay --file run.jsonl   # run --json 保存的事件日志
 node apps/cli/dist/index.js tools
 ```
+
+`run` 的 `--model` 默认是 `scripted`，这种模式必须传 `--script <file>`，否则会报参数错误；想免密钥体验完整流程请用内置脚本的 `demo` 命令。使用 `openai` 模式时，需要在运行 CLI 的同一个终端里设置密钥：模型名来自 `--model-name` 或 `XINGZHOU_MODEL_NAME`，密钥从 `XINGZHOU_MODEL_API_KEY` 读取，接口地址可由 `--base-url` 或 `XINGZHOU_MODEL_BASE_URL` 覆盖。
 
 未传 `--allow-command` 时，模型发起的 `run_command` 会被拒绝。完整参数、脚本模型和 JSON 输出格式见 [apps/cli/README.md](apps/cli/README.md)。
 

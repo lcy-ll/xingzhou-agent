@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { promisify } from 'node:util';
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,23 +31,6 @@ async function until(description, predicate) {
   throw new Error(`Timed out: ${description}`);
 }
 
-// 向窗口服务器查询该进程在上屏的窗口；隐藏模式下一个都不该有。
-async function onScreenWindows(pid) {
-  const { stdout } = await promisify(execFile)('osascript', ['-l', 'JavaScript', '-e', `
-    ObjC.import('CoreGraphics');
-    const windows = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(
-      $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, $.kCGNullWindowID));
-    const found = [];
-    for (let i = 0; i < windows.count; i++) {
-      const w = ObjC.deepUnwrap(windows.objectAtIndex(i));
-      if (w.kCGWindowOwnerPID === ${pid}) found.push(w.kCGWindowBounds);
-    }
-    'XZ:' + JSON.stringify(found)`], { encoding: 'utf8' });
-  // osascript 会把形如 JSON 的字符串结果再转一次，所以加前缀避免这种转换。
-  assert.ok(stdout.startsWith('XZ:'), `无法查询窗口列表：${stdout}`);
-  return JSON.parse(stdout.slice(3));
-}
-
 test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'visible' : 'hidden'} window]`, { skip: visibleUi ? 'XINGZHOU_VISIBLE_UI=1 时拒绝运行打包产物冒烟测试' : false }, async () => {
   assert.equal(process.platform, 'darwin');
   try { await stat(executable); } catch (error) {
@@ -64,11 +45,13 @@ test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'v
     if (name.startsWith('XINGZHOU_') || name === 'ELECTRON_RUN_AS_NODE') delete env[name];
   }
   env.XINGZHOU_TEST_HIDDEN = '1';
+  env.XINGZHOU_TEST_WINDOW_STATE = '1';
   const child = spawn(executable, ['--remote-debugging-port=0', '--use-mock-keychain'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.on('data', chunk => { output += chunk; });
   child.stderr.on('data', chunk => { output += chunk; });
   const exited = once(child, 'exit');
+  let socket;
   try {
     const port = Number(await until('主进程报告调试端口', () => output.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//)?.[1]));
     const page = await until('渲染页面出现在 CDP 列表', async () => {
@@ -77,7 +60,7 @@ test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'v
     });
     // bundle 路径含中文，Chromium 的 file:// 地址是百分号编码的，比较前先解码。
     assert.equal(decodeURIComponent(page.url), `file://${app}/Contents/Resources/app/dist/index.html`, page.url);
-    const socket = new WebSocket(page.webSocketDebuggerUrl);
+    socket = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((ok, fail) => { socket.onopen = ok; socket.onerror = fail; });
     const probe = expression => new Promise((ok, fail) => {
       const onMessage = event => {
@@ -102,7 +85,6 @@ test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'v
     });
     const projectDir = state.settings.projects[0]?.dir ?? root;
     const history = await probe(`window.desktopTasks.listTasks(${JSON.stringify({ projectDir })})`);
-    socket.close();
     assert.deepEqual(history, { tasks: [] }, '打包版无法读取空的任务历史');
     assert.equal(state.bridge, 'object');
     assert.equal(state.require, 'undefined', '渲染进程不能拿到 require');
@@ -126,12 +108,14 @@ test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'v
     assert.deepEqual(isolated, { version: 1, projects: state.settings.projects.map(project => project.dir) });
     const database = await readFile(join(userData, 'tasks.sqlite'));
     assert.equal(database.subarray(0, 16).toString(), 'SQLite format 3\0');
-    // 窗口创建后稍等，再向窗口服务器确认没有上屏窗口。
+    // 保留启动后的观察时点，由主进程读取实际窗口状态，同时排除窗口被最小化。
     await delay(500);
-    assert.deepEqual(await onScreenWindows(child.pid), [], '应用有上屏窗口');
+    const windowState = await probe('window.testWindowState()');
+    assert.deepEqual(windowState, { visible: false, minimized: false }, '应用窗口应保持隐藏且未最小化');
   } catch (error) {
     throw new Error(`${error.message}\n--- 应用输出 ---\n${output.slice(-4000)}`);
   } finally {
+    socket?.close();
     if (child.exitCode === null) child.kill('SIGTERM');
     const stop = setTimeout(() => child.kill('SIGKILL'), 5000);
     await exited;

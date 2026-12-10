@@ -546,10 +546,10 @@ async function verifyCommands() {
 async function verifyDemo() {
   const settings = await invoke('getSettings');
   assert.equal(settings.concurrency, 3);
-  assert.match(settings.modelIssue, /XINGZHOU_MODEL_API_KEY/);
-  await until('configuration notice rendered', () => script("document.querySelector('.composer-foot').textContent.includes('XINGZHOU_MODEL_NAME')"));
+  assert.match(settings.modelIssue, /模型连接/);
+  await until('configuration notice rendered', () => script("document.querySelector('.composer-foot').textContent.includes('模型连接')"));
   assert.equal(await script("document.querySelector('.composer .primary').disabled"), true);
-  await assert.rejects(invoke('startTask', { projectDir: root, prompt: 'unconfigured' }), /XINGZHOU_MODEL_NAME/);
+  await assert.rejects(invoke('startTask', { projectDir: root, prompt: 'unconfigured' }), /模型连接/);
   await until('demo mode button', () => click('演示模式'));
   await until('sample conversation and simulated diff render', () => script("document.querySelector('.task-head-bar')?.textContent.includes('模拟结果') && !!document.querySelector('.diff')"));
   await until('demo undo preview', () => click('撤销改动'));

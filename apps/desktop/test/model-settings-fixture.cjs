@@ -1,0 +1,204 @@
+const assert = require('node:assert/strict');
+const { createCipheriv, createDecipheriv, randomBytes } = require('node:crypto');
+const { once } = require('node:events');
+const { mkdir, readFile, writeFile, realpath } = require('node:fs/promises');
+const { join } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const { app, safeStorage, ipcMain } = require('electron');
+
+const [phase, root, origin] = process.argv.slice(-3);
+const secrets = ['fixture-first-private', 'fixture-second-private', 'fixture-env-private'];
+const [keyA, keyB, envKey] = secrets;
+let window;
+let available = true;
+
+function checkNoKeys(value) {
+  for (const key of secrets) assert.equal(String(value).includes(key), false, 'plaintext credential was exposed');
+}
+
+async function until(description, read) {
+  for (let i = 0; i < 250; i++) {
+    const value = await read();
+    if (value) return value;
+    await delay(40);
+  }
+  throw new Error(`Timed out: ${description}`);
+}
+
+const script = source => window.webContents.executeJavaScript(source);
+const invoke = (method, request) => script(`window.desktopTasks[${JSON.stringify(method)}](${JSON.stringify(request) ?? ''})`);
+async function click(selector) {
+  await until(selector, () => script(`(() => {
+    const target = document.querySelector(${JSON.stringify(selector)});
+    if (!target || target.disabled) return false;
+    target.click();
+    return true;
+  })()`));
+}
+
+async function main() {
+  // Replace the Electron storage boundary with test-only encryption before loading main.
+  // No calls into the machine's Keychain or DPAPI, including the availability probe.
+  app.commandLine.appendSwitch('use-mock-keychain');
+  const cryptoKey = Buffer.alloc(32, 42);
+  safeStorage.isAsyncEncryptionAvailable = async () => available;
+  safeStorage.encryptStringAsync = async key => {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', cryptoKey, nonce);
+    const data = Buffer.concat([cipher.update(key, 'utf8'), cipher.final()]);
+    return Buffer.concat([nonce, cipher.getAuthTag(), data]);
+  };
+  safeStorage.decryptStringAsync = async data => {
+    const decipher = createDecipheriv('aes-256-gcm', cryptoKey, data.subarray(0, 12));
+    decipher.setAuthTag(data.subarray(12, 28));
+    return { result: Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString(), shouldReEncrypt: false };
+  };
+
+  for (const name of ['userData', 'sessionData', 'logs', 'crashDumps']) {
+    await mkdir(join(root, name), { recursive: true });
+    app.setPath(name, join(root, name));
+  }
+  const projectDir = await realpath(root);
+  const dataDir = app.getPath('userData');
+  const settingsFile = join(dataDir, 'model-settings.json');
+  await writeFile(join(dataDir, 'projects.json'), JSON.stringify({ version: 1, projects: [projectDir] }));
+  if (phase !== 'configure') Object.assign(process.env, {
+    XINGZHOU_MODEL_NAME: 'environment-model',
+    XINGZHOU_MODEL_API_KEY: envKey,
+    XINGZHOU_MODEL_BASE_URL: origin + '/env',
+  });
+  const created = once(app, 'browser-window-created');
+  require('../dist/main.cjs');
+  [, window] = await created;
+  if (window.isVisible()) {
+    window.hide();
+    throw new Error('Model settings test started a visible window');
+  }
+  await until('bridge', () => script('Boolean(window.desktopTasks)'));
+
+  const settings = async () => {
+    const result = await invoke('getSettings');
+    checkNoKeys(JSON.stringify(result));
+    assert.equal(Object.hasOwn(result.model, 'apiKey'), false);
+    return result;
+  };
+  const start = async prompt => (await invoke('startTask', { projectDir, prompt })).task;
+  const history = taskId => invoke('getEvents', { taskId, afterSeq: 0 });
+  const finish = async (taskId, expected = 'completed') => {
+    const { events } = await until('terminal event', async () => {
+      const result = await history(taskId);
+      return result.events.some(event => event.type === 'terminal') && result;
+    });
+    assert.equal(events.at(-1).data.status, expected);
+    checkNoKeys(JSON.stringify(events));
+    return events;
+  };
+  const save = request => invoke('saveModelSettings', request);
+  const configA = { name: 'fixture-a', baseUrl: origin + '/first', apiKey: keyA };
+  const configB = { name: 'fixture-b', baseUrl: origin + '/second', apiKey: keyB };
+
+  if (phase === 'configure') {
+    assert.equal((await settings()).model.source, 'none');
+    await assert.rejects(start('never-send'), /模型连接/);
+    const handler = ipcMain._invokeHandlers.get('desktop:save-model-settings');
+    assert.throws(() => handler({ sender: window.webContents, senderFrame: {} }, configA), /请求来源无效/);
+
+    const rejectSave = (request, message) => assert.rejects(save(request), error => {
+      checkNoKeys(error.message);
+      return message.test(error.message);
+    });
+    await rejectSave({ ...configA, name: ' ' }, /模型名称/);
+    await rejectSave({ ...configA, apiKey: '' }, /API Key/);
+    await rejectSave({ ...configA, apiKey: keyA + '\n' }, /API Key/);
+    await rejectSave({ ...configA, apiKey: keyA.repeat(310) }, /API Key/);
+    await rejectSave({ ...configA, baseUrl: 'file:///tmp/model' }, /Base URL/);
+    await rejectSave({ ...configA, baseUrl: `https://host/v1?token=${keyA}` }, /Base URL/);
+    await rejectSave({ ...configA, name: keyA }, /不能包含 API Key/);
+    await rejectSave({ ...configA, extra: keyA }, /格式无效/);
+    available = false;
+    await rejectSave(configA, /系统加密不可用/);
+    await assert.rejects(readFile(settingsFile), { code: 'ENOENT' });
+    assert.equal((await settings()).model.source, 'none');
+    available = true;
+
+    await click('.model-settings-button');
+    await until('model dialog open', () => script('Boolean(document.querySelector(".model-dialog[open]"))'));
+    await script(`(() => {
+      const inputs = document.querySelectorAll('.model-dialog input');
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      ${JSON.stringify([configA.name, configA.baseUrl, keyA])}.forEach((value, index) => {
+        setValue.call(inputs[index], value);
+        inputs[index].dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    })()`);
+    await click('.model-dialog .primary');
+    await until('model settings saved', () => script('document.querySelector(".model-dialog").textContent.includes("已保存。")'));
+    assert.equal(await script('document.querySelector(".model-dialog input[type=password]").value'), '');
+    await click('.model-dialog footer .ghost:not(.danger)');
+    await until('composer enabled', () => script('!document.querySelector("#prompt").disabled'));
+    assert.deepEqual((await settings()).model, { source: 'application', name: configA.name, baseUrl: configA.baseUrl, hasApiKey: true });
+    available = false;
+    await rejectSave(configB, /系统加密不可用/);
+    assert.equal((await settings()).model.name, configA.name);
+    available = true;
+
+    const held = await start('hold-first');
+    await until('first endpoint streaming', async () => (await history(held.id)).events.some(event => event.type === 'text_delta'));
+    const queued = await start('queued-first');
+    assert.equal(queued.status, 'queued');
+    const updated = await save(configB);
+    checkNoKeys(JSON.stringify(updated));
+    assert.equal(updated.model.name, configB.name);
+    const next = await start('uses-second');
+    assert.equal((await fetch(origin + '/release')).status, 204);
+    const heldEvents = await finish(held.id);
+    assert(heldEvents.some(event => event.type === 'tool_started'));
+    await finish(queued.id);
+    const events = await finish(next.id);
+    assert.match(events.filter(event => event.type === 'text_delta').map(event => event.data.text).join(''), /已隐藏/);
+    const failure = await finish((await start('rejected-by-provider')).id, 'failed');
+    assert.match(failure.at(-1).data.error, /HTTP 401/);
+    const file = await readFile(settingsFile, 'utf8');
+    checkNoKeys(file);
+    assert.equal(typeof JSON.parse(file).connection.ciphertext, 'string');
+  } else if (phase === 'restore') {
+    assert.deepEqual((await settings()).model, {
+      source: 'application', name: configB.name, baseUrl: configB.baseUrl, hasApiKey: true,
+    });
+    const withDefault = await save({ name: configB.name, baseUrl: '' });
+    assert.equal(withDefault.model.baseUrl, 'https://api.openai.com/v1');
+    await save({ name: configB.name, baseUrl: configB.baseUrl });
+    await finish((await start('restored-second')).id);
+    available = false;
+    await click('.model-settings-button');
+    await click('.model-dialog .model-clear');
+    await click('.model-dialog .model-clear');
+    await until('cleared state', () => script('document.querySelector(".model-dialog").textContent.includes("已清除模型配置")'));
+    assert.equal((await settings()).model.hasApiKey, false);
+    assert.deepEqual(JSON.parse(await readFile(settingsFile, 'utf8')), { version: 1, connection: null });
+    await assert.rejects(start('never-send'), /模型连接/);
+  } else {
+    assert.equal((await settings()).model.source, 'application');
+    assert.equal((await settings()).model.hasApiKey, false);
+    await assert.rejects(start('never-send'), /模型连接/);
+    await click('.brand-name');
+    await click('[role=menuitemradio]:last-of-type');
+    await until('demo composer enabled', () => script('!document.querySelector("#prompt").disabled'));
+    const demo = await invoke('startTask', { projectDir: '/demo/xingzhou-agent', prompt: 'demo after clear' });
+    assert.match(demo.task.id, /^XZ-/);
+  }
+
+  checkNoKeys(await script('document.body.innerText + JSON.stringify(localStorage) + JSON.stringify(sessionStorage)'));
+  for (const suffix of ['', '-wal', '-shm']) {
+    const data = await readFile(join(dataDir, 'tasks.sqlite' + suffix)).catch(error => {
+      if (error.code === 'ENOENT' && suffix) return '';
+      throw error;
+    });
+    checkNoKeys(data);
+  }
+  assert.equal(window.isVisible(), false);
+  console.log(`Verified model settings ${phase}`);
+  app.quit();
+}
+
+main().catch(error => { console.error(error); app.exit(1); });

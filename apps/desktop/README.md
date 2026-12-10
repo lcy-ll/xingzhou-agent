@@ -34,16 +34,18 @@ npm run test:packaged --workspace @xingzhou/desktop   # 可选：隐藏窗口冒
 
 ## 真实执行
 
-从启动桌面端的同一个终端传入与 CLI 一致的模型配置。
+双击打开「行舟.app」，点左栏底部的「模型连接」。填写 OpenAI 兼容服务的模型名称、Base URL 和 API Key，再点「保存」。Base URL 留空时使用 `https://api.openai.com/v1`。地址接受 HTTP(S)，请为远程服务使用 HTTPS。保存时校验字段和本机加密写入，发送真实任务时才连接服务。服务拒绝请求时，任务会显示 HTTP 状态码，引导你检查连接设置。
 
-```sh
-export XINGZHOU_MODEL_NAME=your-model
-export XINGZHOU_MODEL_BASE_URL=https://your-provider.example/v1
-# 在启动环境中通过密钥管理器设置 XINGZHOU_MODEL_API_KEY
-npm start --workspace @xingzhou/desktop
-```
+「模型连接」显示当前配置来源和密钥是否存在。修改应用内配置时，API Key 留空可保留已保存且可用的密钥。点「清除配置」并确认后，新真实任务会暂停，仍可从左上角「行舟」菜单切换到「演示模式」。真实任务在提交时固定连接配置，排队和运行中的任务都沿用提交时的模型、地址与密钥。
 
-`XINGZHOU_MODEL_BASE_URL` 可省略，引擎默认使用 `https://api.openai.com/v1`。模型密钥由 Electron 主进程中的模型适配器持有。缺少模型配置时，真实任务输入区会显示配置提示，左栏可以切换到「演示模式」。
+### 配置优先级与存储
+
+- 首次启动且没有 `userData/model-settings.json` 时，桌面端兼容启动进程中的 `XINGZHOU_MODEL_NAME`、`XINGZHOU_MODEL_BASE_URL` 和 `XINGZHOU_MODEL_API_KEY`。环境配置只在本次进程内生效。环境变量中的 Base URL 也可省略。
+- 一旦应用内保存或清除，应用内配置就以整套为准，重启后继续生效。清除会写入空配置，旧环境变量不会重新启用真实任务。配置文件损坏、无法读取或密钥无法解密时，应用会暂停启动新真实任务，并提示重新保存或清除。需要恢复环境变量模式时，退出应用并移走该文件后再启动。
+- 主进程把模型名称、Base URL 和经 Electron 异步 `safeStorage` 加密的 API Key 存到 `userData/model-settings.json`，先写同目录的临时文件，再原子替换。界面只能提交密钥和读取密钥有无。密钥不会写入项目设置或任务数据库。保存失败会显示错误，并保留原配置。
+- macOS 使用系统钥匙串。首次访问或更换 adhoc 签名的应用构建后，系统可能要求重新授权。Windows 使用当前用户的 DPAPI，同一用户下的其他应用也可能调用它。加密数据依赖本机和当前系统用户。Electron 的 Linux 异步接口可能回退到没有系统密钥库的后端，因此应用内加密保存仅在 macOS 和 Windows 开放。系统加密不可用时会明确报错。 [Electron safeStorage 文档](https://www.electronjs.org/docs/latest/api/safe-storage)
+
+### 项目与任务
 
 - 点击「选择项目目录」登记实际目录，之后可在左栏切换。任务会直接修改所选目录里的文件，新任务始终归属到当前选中的项目。
 - 绑定关系保存在 Electron `userData/projects.json`（`{"version":1,"projects":[目录…]}`，原子替换写入），下次启动自动恢复；已失效、已不是目录或保留给演示的条目会被跳过，文件损坏时桌面照常启动并以空列表开始。「解绑当前项目」只把目录从左栏移除，不删除磁盘上的任何文件；该项目还有任务在执行时不允许解绑。
@@ -115,5 +117,7 @@ npm run test:e2e:file-draft --workspace @xingzhou/desktop
 ```
 
 用例名结尾会标出 `[hidden window]` 或 `[visible window]`，方便确认当前模式。确需人工观察界面时才用 `XINGZHOU_VISIBLE_UI=1 npm run test:e2e --workspace @xingzhou/desktop`，这会真的打开「行舟」窗口，先征得用户同意。隐藏模式下测试夹具会断言窗口 `isVisible() === false`，一旦隐藏失效会立即关窗并报错。测试启动 Electron 前通过 `CFFIXED_USER_HOME` 把 macOS 用户目录指向临时目录。
+
+模型连接回归用隐藏窗口、临时 userData、测试加密实现与本机 SSE 服务，覆盖保存、端点切换、重启、清除、无效输入、加密不可用，以及日志和数据库中的密钥脱敏。夹具不会访问系统密钥库。
 
 Electron 测试启动实际 main、隔离 preload 与 renderer，用本机 SSE 服务和临时项目验证真实修改、diff、检查、父子目录双向排队、同前缀兄弟目录并行、停止、失败和看板返回。真实任务撤销覆盖只读预览、确认恢复、保留预览后的手改、重复撤销、与同目录及父子目录任务互斥，以及拒绝访问失效或已解绑的目录。文件视图覆盖编辑、保存预览、撤销和冲突保护。目录选择器由测试夹具提供选定路径，并验证绑定的持久化、解绑和越界拒绝。演示场景验证未配置模型时仍可打开撤销预览。命令场景覆盖默认与自定义授权、无效配置、直接传递参数、危险调用被拒绝、日志截断，以及超时和取消。引擎回归另验证同进程组的后代清理。

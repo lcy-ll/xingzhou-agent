@@ -41,8 +41,30 @@ export type FileUndoRequest = { projectDir: string; saveId: string };
 export type RemoveProjectRequest = { dir: string };
 export type AddProjectRequest = { token: string };
 
+export const defaultModelBaseUrl = 'https://api.openai.com/v1';
+export const modelFieldLimits = { name: 256, baseUrl: 2048, apiKey: 4096 } as const;
+
+export type ModelSettings = {
+  source: 'none' | 'environment' | 'application';
+  name: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+};
+
+export type ModelSettingsStatus = { model: ModelSettings; modelIssue: string | null };
+/** Omit apiKey to keep a usable key already saved by the application. */
+export type SaveModelSettingsRequest = { name: string; baseUrl: string; apiKey?: string };
+export type DesktopSettings = ModelSettingsStatus & {
+  concurrency: number;
+  commandIssue: string | null;
+  allowedCommands: string[];
+  projects: DesktopProject[];
+};
+
 export type DesktopBridge = DesktopTasks & {
-  getSettings(): Promise<{ concurrency: number; modelIssue: string | null; commandIssue: string | null; allowedCommands: string[]; projects: DesktopProject[] }>;
+  getSettings(): Promise<DesktopSettings>;
+  saveModelSettings(request: SaveModelSettingsRequest): Promise<ModelSettingsStatus>;
+  clearModelSettings(): Promise<ModelSettingsStatus>;
   /** 只弹选择框，不绑定、不落盘。返回一次性令牌，路径留在主进程，不交给渲染层。 */
   chooseProject(): Promise<{ token: string; dir: string } | null>;
   /** 只接受 chooseProject 刚发出的令牌，用一次即作废；令牌对应的目录才会被绑定并落盘。 */
@@ -66,6 +88,8 @@ export const channels = {
   previewUndo: 'tasks:preview-undo',
   undoTask: 'tasks:undo',
   getSettings: 'desktop:settings',
+  saveModelSettings: 'desktop:save-model-settings',
+  clearModelSettings: 'desktop:clear-model-settings',
   chooseProject: 'desktop:choose-project',
   addProject: 'desktop:add-project',
   removeProject: 'desktop:remove-project',

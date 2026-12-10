@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { DiffFile, TaskEvent, TaskRecord, TaskStatus } from '@xingzhou/protocol';
 import { demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
+import { ModelSettingsDialog } from './ModelSettingsDialog';
 import { TaskBoard } from './board/TaskBoard';
 import { ProjectFiles } from './files/ProjectFiles';
 import { clip, errorText, time } from './format';
@@ -180,6 +181,7 @@ function App() {
   const [realDir, setRealDir] = useState('');
   const [demoDir, setDemoDir] = useState(demoProjects[0].dir);
   const [settings, setSettings] = useState<Awaited<ReturnType<DesktopBridge['getSettings']>>>();
+  const [modelSettingsOpen, setModelSettingsOpen] = useState(false);
   const [settingsError, setSettingsError] = useState('');
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const taskUpdates = useRef(0);
@@ -513,6 +515,10 @@ function App() {
         </div>
       </section>
       <footer className="sidebar-foot">
+        <button className="ghost model-settings-button" aria-haspopup="dialog" disabled={!settings}
+          onClick={() => setModelSettingsOpen(true)}>
+          模型连接 <span>{settings ? settings.modelIssue ? '待配置' : '已配置' : '加载中'}</span>
+        </button>
         <div className="views" role="group" aria-label="视图">
           <button className={view === 'chat' ? 'chosen' : ''} aria-pressed={view === 'chat'} onClick={() => (view === 'files' ? keepFileDraft(draftMessages.view, () => setView('chat')) : setView('chat'))}>对话</button>
           <button className={view === 'board' ? 'chosen' : ''} aria-pressed={view === 'board'}
@@ -587,6 +593,10 @@ function App() {
       </> : <p className="empty">选择任务后，这里显示改动、检查和日志。</p>}
     </aside>
     </>}
+
+    {modelSettingsOpen && settings && <ModelSettingsDialog status={settings}
+      onChange={next => setSettings(previous => previous && { ...previous, ...next })}
+      close={() => setModelSettingsOpen(false)} />}
 
     {preview && <UndoDialog preview={preview.value} busy={busy} error={error} close={() => { setPreview(undefined); setError(''); }}
       confirm={() => void run(async () => {

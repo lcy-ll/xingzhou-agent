@@ -1,0 +1,61 @@
+import { EngineError, OpenAICompatibleModelAdapter, type ModelAdapter, type OpenAICompatibleOptions } from '@xingzhou/engine';
+
+export function createTaskModel(options: OpenAICompatibleOptions & { apiKey: string }): ModelAdapter {
+  const model = new OpenAICompatibleModelAdapter(options);
+  const key = options.apiKey;
+  const redact = (text: string) => text.replaceAll(key, '已隐藏');
+
+  function redactArguments(raw: string) {
+    try {
+      return JSON.stringify(JSON.parse(raw), (_name, value: unknown) => {
+        if (typeof value === 'string') return redact(value);
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+          return Object.fromEntries(Object.entries(value).map(([name, item]) => [redact(name), item]));
+        }
+        return value;
+      });
+    } catch {
+      return redact(raw);
+    }
+  }
+
+  return {
+    id: model.id,
+    async *stream(request) {
+      let pending = '';
+      const args = new Map<number, string>();
+      try {
+        for await (const event of model.stream(request)) {
+          if (event.type === 'text_delta') {
+            // Retain a suffix only while it can be the start of a credential split across SSE chunks.
+            const text = redact(pending + event.text);
+            let suffix = Math.min(text.length, key.length - 1);
+            while (suffix > 0 && !text.endsWith(key.slice(0, suffix))) suffix--;
+            const visible = text.slice(0, text.length - suffix);
+            pending = text.slice(visible.length);
+            if (visible) yield { type: 'text_delta', text: visible };
+          } else if (event.type === 'tool_call_arguments_delta') {
+            args.set(event.index, (args.get(event.index) ?? '') + event.delta);
+          } else if (event.type === 'tool_call_start') {
+            yield { ...event, id: redact(event.id), name: redact(event.name) };
+          } else if (event.type === 'finish') {
+            if (pending) yield { type: 'text_delta', text: pending };
+            for (const [index, raw] of args) {
+              yield { type: 'tool_call_arguments_delta', index, delta: redactArguments(raw) };
+            }
+            yield { ...event, error: event.error && redact(event.error) };
+          } else {
+            yield event;
+          }
+        }
+      } catch (error) {
+        // Provider error bodies may reflect authorization headers, including escaped copies.
+        if (error instanceof EngineError && typeof error.details.status === 'number') {
+          throw new EngineError('model_error', `模型接口返回 HTTP ${error.details.status}。请检查「模型连接」中的地址、模型名称和 API Key。`);
+        }
+        if (error instanceof EngineError && (error.code === 'timeout' || error.code === 'cancelled')) throw error;
+        throw new EngineError('model_error', '模型请求失败。请检查「模型连接」中的地址以及网络连接。');
+      }
+    },
+  };
+}

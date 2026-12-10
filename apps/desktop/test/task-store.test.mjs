@@ -106,7 +106,8 @@ test('活动任务保留，SQLite 裁剪终态历史及事件，重启保留绝�
   const failed = await startTask(tasks, b, 'fail');
   const failure = await terminal(tasks, failed);
   assert.equal(failure.data.status, 'failed');
-  assert.match(failure.data.error, /fixture rejected.*已隐藏/);
+  assert.match(failure.data.error, /HTTP 400/);
+  assert.doesNotMatch(failure.data.error, /fixture rejected/);
   const complete = await startTask(tasks, b, 'complete new');
   assert.equal((await terminal(tasks, complete)).data.status, 'completed');
   assert.deepEqual((await tasks.listTasks({})).tasks.map(task => task.id), [complete, failed, older, queued, held]);

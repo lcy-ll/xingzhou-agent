@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
-import { OpenAICompatibleModelAdapter, startTask, Workspace, type CommandAuthorization, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
+import { startTask, Workspace, type CommandAuthorization, type ModelAdapter, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
 import type { DiffFile, TaskEvent, TaskEventData, TaskRecord } from '@xingzhou/protocol';
 import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks, type UndoPreview } from '../shared/desktop';
+import { environmentModelSettings, type createModelSettings } from './model-settings';
 import { openTaskStore, type TaskSnapshot } from './task-store';
 
 type Project = TaskSnapshot['project'];
@@ -13,6 +14,7 @@ type Entry = TaskSnapshot & {
   restored?: boolean;
   stopRequested?: boolean;
   session?: TaskSession;
+  queuedModel?: ModelAdapter;
   undo?: Pick<RunTaskResult, 'previewUndo' | 'undoDetailed'>;
   undoOutcome?: UndoPreview;
 };
@@ -48,16 +50,13 @@ function positiveLimit(value: string | undefined, fallback: number) {
   return Number.isSafeInteger(limit) && limit > 0 ? limit : fallback;
 }
 
-export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFile?: string; tasksFile?: string } = {}) {
-  const name = env.XINGZHOU_MODEL_NAME?.trim();
-  const apiKey = env.XINGZHOU_MODEL_API_KEY?.trim();
-  const baseUrl = env.XINGZHOU_MODEL_BASE_URL?.trim() || undefined;
-  const url = baseUrl ? URL.parse(baseUrl) : undefined;
-  const modelIssue = !name || !apiKey
-    ? '请在启动桌面端的环境中设置 XINGZHOU_MODEL_NAME 和 XINGZHOU_MODEL_API_KEY。也可以打开演示模式。'
-    : baseUrl && (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
-      ? 'XINGZHOU_MODEL_BASE_URL 必须是有效的 HTTP(S) 接口地址。也可以打开演示模式。' : null;
-  const model = name && apiKey && !modelIssue ? new OpenAICompatibleModelAdapter({ model: name, apiKey, baseUrl }) : null;
+export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
+  projectsFile?: string; tasksFile?: string; modelSettings?: Pick<ReturnType<typeof createModelSettings>, 'active' | 'status'>;
+} = {}) {
+  const modelSettings = options.modelSettings ?? (() => {
+    const { model, modelIssue, taskModel } = environmentModelSettings(env);
+    return { active: () => taskModel, status: () => ({ model, modelIssue }) };
+  })();
   const commandNames = env[commandConfigName]?.split(',').map(name => name.trim()) ?? defaultAllowedCommands;
   const commandIssue = commandNames.every(name => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name))
     ? null
@@ -241,13 +240,12 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
 
   function finish(task: Entry, terminal: Terminal) {
     const status = setStatus(task, terminal.status);
-    // The model service may echo credentials in an HTTP error body.
-    const error = terminal.error && apiKey ? terminal.error.replaceAll(apiKey, '[已隐藏]') : terminal.error;
-    const end = appendEvent(task, 'terminal', { status: terminal.status, ...(error && { error }) });
+    task.queuedModel = undefined;
+    const end = appendEvent(task, 'terminal', terminal);
     saveTask(task, status, end);
   }
 
-  async function execute(task: Entry, activeModel: OpenAICompatibleModelAdapter) {
+  async function execute(task: Entry, activeModel: ModelAdapter) {
     try {
       const workspace = await openProject(task.project);
       let checks;
@@ -328,12 +326,13 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   }
 
   function dispatch() {
-    if (!model || closing || storeIssue) return;
+    if (closing || storeIssue) return;
     let running = [...occupied.values()].filter(({ taskSlot }) => taskSlot).length;
     const waiting: Project[] = [];
     for (const task of tasks.values()) {
       if (running >= concurrency) break;
-      if (task.record.status !== 'queued') continue;
+      const model = task.queuedModel;
+      if (task.record.status !== 'queued' || !model) continue;
       // 已经排队的任务优先于后到的重叠任务，避免父目录一直被新子任务占住。
       if (directoryBusy(task.project) || waiting.some(project => directoriesOverlap(project, task.project))) {
         waiting.push(task.project);
@@ -341,6 +340,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       }
       saveTask(task, setStatus(task, 'running'));
       if (storeIssue) return;
+      task.queuedModel = undefined;
       void occupy(task.project, true, () => execute(task, model), task.record.id);
       running++;
     }
@@ -407,13 +407,14 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       if (closing) throw new Error('桌面端正在退出。');
       requireTaskStorage();
       if (commandIssue) throw new Error(commandIssue);
-      if (!model) throw new Error(modelIssue ?? '模型未配置。');
+      const model = modelSettings.active();
+      if (!model) throw new Error(modelSettings.status().modelIssue ?? '模型未配置。');
       const project = projects.get(projectDir);
       if (!project || typeof prompt !== 'string' || !prompt.trim()) throw new Error('请先选择项目目录并填写指令。');
       const id = `task_${randomUUID()}`;
       const now = new Date().toISOString();
       const record: TaskRecord = { id, projectDir, prompt: prompt.trim(), status: 'queued', workspaceDir: projectDir, createdAt: now, updatedAt: now };
-      const task: Entry = { project, record, events: [], lastSeq: 0, files: [], resultRevision: 0 };
+      const task: Entry = { project, record, queuedModel: model, events: [], lastSeq: 0, files: [], resultRevision: 0 };
       tasks.set(id, task);
       saveTask(task, setStatus(task, 'queued'));
       dispatch();
@@ -483,7 +484,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   return {
     operations,
     async getSettings(): ReturnType<DesktopBridge['getSettings']> {
-      return { concurrency, modelIssue, commandIssue, allowedCommands: [...authorization.allowedCommands], projects: [...projects.values()].map(({ name, dir }) => ({ name, dir })) };
+      return { concurrency, ...modelSettings.status(), commandIssue, allowedCommands: [...authorization.allowedCommands], projects: [...projects.values()].map(({ name, dir }) => ({ name, dir })) };
     },
     async addProject(path: string): Promise<DesktopProject> {
       const project = await register(path);

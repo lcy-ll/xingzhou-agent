@@ -1,15 +1,28 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage } from 'electron';
 import { realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { channels, demoProjects, type DesktopBridge } from '../shared/desktop';
 import { createEngineTasks } from './engine-tasks';
+import { createModelSettings } from './model-settings';
 import { createMockTasks } from './mock';
 import { createProjectFiles } from './project-files';
 
 const demo = createMockTasks();
 const userData = app.getPath('userData');
+const rendererFile = join(__dirname, 'index.html');
+const rendererUrl = pathToFileURL(rendererFile).href;
+const modelSettings = createModelSettings(userData, {
+  // Linux's async API can use a fallback without an OS secret service.
+  available: () => ['darwin', 'win32'].includes(process.platform)
+    ? safeStorage.isAsyncEncryptionAvailable() : Promise.resolve(false),
+  encrypt: key => safeStorage.encryptStringAsync(key),
+  decrypt: ciphertext => safeStorage.decryptStringAsync(ciphertext),
+}, process.env);
+delete process.env.XINGZHOU_MODEL_API_KEY;
 const real = createEngineTasks(process.env, {
+  modelSettings,
   projectsFile: join(userData, 'projects.json'),
   tasksFile: join(userData, 'tasks.sqlite'),
 });
@@ -17,7 +30,6 @@ const real = createEngineTasks(process.env, {
 let chosenDirectory: { token: string; path: string } | undefined;
 
 const files = createProjectFiles(real);
-delete process.env.XINGZHOU_MODEL_API_KEY;
 let window: BrowserWindow | null = null;
 let quitState: 'open' | 'closing' | 'ready' = 'open';
 
@@ -25,6 +37,8 @@ const isDemoProject = (dir: string) => demoProjects.some(project => project.dir 
 const taskAdapter = (id: string) => typeof id === 'string' && id.startsWith('XZ-') ? demo : real.operations;
 const adapter: DesktopBridge = {
   getSettings: real.getSettings,
+  saveModelSettings: modelSettings.save,
+  clearModelSettings: modelSettings.clear,
   async chooseProject() {
     if (!window) throw new Error('窗口已关闭。');
     const result = await dialog.showOpenDialog(window, { title: '选择真实项目目录', properties: ['openDirectory'] });
@@ -71,8 +85,12 @@ function handle<K extends keyof DesktopBridge>(key: K) {
   const operation = adapter[key] as (request: Parameters<DesktopBridge[K]>[0]) => Promise<unknown>;
   ipcMain.handle(channels[key], (event, request: Parameters<DesktopBridge[K]>[0]) => {
     const frame = event.senderFrame;
-    if (!window || event.sender !== window.webContents || !frame || frame !== window.webContents.mainFrame) {
+    if (!window || event.sender !== window.webContents || !frame
+      || frame !== window.webContents.mainFrame || frame.url !== rendererUrl) {
       throw new Error('请求来源无效。');
+    }
+    if ((key === 'getSettings' || key === 'clearModelSettings') && request !== undefined) {
+      throw new Error('此模型配置操作不接受参数。');
     }
     return operation(request);
   });
@@ -100,7 +118,7 @@ function openWindow() {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.on('closed', () => { window = null; });
-  void window.loadFile(join(__dirname, 'index.html'));
+  void window.loadFile(rendererFile);
 }
 
 void app.whenReady().then(async () => {
@@ -111,7 +129,7 @@ void app.whenReady().then(async () => {
   }
   if (hiddenTestWindow) app.dock?.hide();
   real.loadTasks();
-  await real.loadProjects();
+  await Promise.all([real.loadProjects(), modelSettings.load()]);
   (Object.keys(channels) as (keyof DesktopBridge)[]).forEach(handle);
   openWindow();
   app.on('activate', () => { if (!window) openWindow(); });
@@ -123,5 +141,5 @@ app.on('before-quit', event => {
   event.preventDefault();
   if (quitState === 'closing') return;
   quitState = 'closing';
-  void real.shutdown().then(() => { quitState = 'ready'; app.quit(); });
+  void Promise.all([real.shutdown(), modelSettings.close()]).then(() => { quitState = 'ready'; app.quit(); });
 });

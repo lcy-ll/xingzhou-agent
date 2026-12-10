@@ -4,6 +4,7 @@
 
 - 类型检查、构建和纯 Node 测试：`npm run check:no-ui`（= 根 `typecheck`、engine/desktop 构建、engine 与 cli 的 `node --test`），不会启动 Electron。
 - 单独入口：`npm run typecheck`、`npm run build --workspace …`、`npm test --workspace @xingzhou/engine|@xingzhou/cli`。
+- `npm install` / `npm ci` 之后，桌面端的 `start` 和 `test:e2e*` 会先自动补装 Electron 二进制。如果仍报「请先安装 Electron 二进制」（直接用 `node --test` 跑了读 `path.txt` 的测试，或自动补装失败），在仓库根运行 `npm run install-electron --workspace @xingzhou/desktop` 后重试，不需要手工运行 `node node_modules/electron/install.js`，也不要改 electron 版本或 lock 文件。
 
 ## UI 回归：默认隐藏窗口，不弹窗
 

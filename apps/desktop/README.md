@@ -14,7 +14,7 @@ npm run build --workspace @xingzhou/desktop
 npm start --workspace @xingzhou/desktop
 ```
 
-桌面端的 `build` 先做 TypeScript 检查，再生成 `apps/desktop/dist/`。首次启动会按需安装当前平台的 Electron 二进制，也可提前运行 `npm exec --workspace @xingzhou/desktop -- install-electron`。
+桌面端的 `build` 先做 TypeScript 检查，再生成 `apps/desktop/dist/`。`npm ci` 只装 electron 的 npm 包，不装二进制：electron 45.5.0 没有 postinstall，二进制由该包在第一次被加载时按需下载。`start` 和三个 `test:e2e*` 脚本会先运行 `install-electron`（`scripts/install-electron.mjs`，已安装时直接退出），所以 `npm ci` 之后可以直接启动和测试；需要单独补装时运行 `npm run install-electron --workspace @xingzhou/desktop`。安装需要能访问 GitHub 或本机的 Electron 缓存（`~/Library/Caches/electron`）。
 
 ## 本地打包 macOS 应用
 

@@ -6,10 +6,11 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && node scripts/build.mjs",
-    "start": "electron .",
-    "test:e2e": "node --test test/electron.test.mjs",
-    "test:e2e:persistence": "node --test test/project-persistence.test.mjs",
-    "test:e2e:file-draft": "node --test test/file-draft.test.mjs",
+    "install-electron": "node scripts/install-electron.mjs",
+    "start": "npm run install-electron && electron .",
+    "test:e2e": "npm run install-electron && node --test test/electron.test.mjs",
+    "test:e2e:persistence": "npm run install-electron && node --test test/project-persistence.test.mjs",
+    "test:e2e:file-draft": "npm run install-electron && node --test test/file-draft.test.mjs",
     "package:mac": "npm run build && node scripts/package.mjs",
     "test:packaged": "node --test test/packaged-smoke.test.mjs"
   },

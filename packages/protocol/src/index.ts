@@ -44,8 +44,18 @@ export interface ListTasksRequest { projectDir?: string }
 export interface ListTasksResponse { tasks: TaskRecord[] }
 export interface GetTaskRequest { taskId: string }
 export interface GetTaskResponse { task: TaskRecord | null }
-export interface GetEventsRequest { taskId: string; afterSeq: number }
-export interface GetEventsResponse { events: TaskEvent[]; nextSeq: number }
+export interface GetEventsRequest {
+  taskId: string;
+  afterSeq: number;
+  limit?: number;
+}
+export interface GetEventsResponse {
+  events: TaskEvent[];
+  nextSeq: number;
+  /** 最早仍可读取的序号。afterSeq + 1 小于此值时，中间的事件已被裁剪。 */
+  firstAvailableSeq?: number;
+  hasMore?: boolean;
+}
 export interface CancelTaskRequest { taskId: string }
 export interface CancelTaskResponse { task: TaskRecord }
 export interface GetDiffRequest { taskId: string }

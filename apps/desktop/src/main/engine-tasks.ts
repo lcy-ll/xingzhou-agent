@@ -1,20 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
-import { OpenAICompatibleModelAdapter, startTask, Workspace, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
+import { OpenAICompatibleModelAdapter, startTask, Workspace, type CommandAuthorization, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
 import type { DiffFile, TaskEvent, TaskEventData, TaskRecord } from '@xingzhou/protocol';
-import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
+import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks, type UndoPreview } from '../shared/desktop';
+import { openTaskStore, type TaskSnapshot } from './task-store';
 
-type Project = DesktopProject & { directoryKey: string };
+type Project = TaskSnapshot['project'];
 type Terminal = TaskEventData['terminal'];
-type Entry = {
-  project: Project;
-  record: TaskRecord;
+type Entry = TaskSnapshot & {
   events: TaskEvent[];
-  lastSeq: number;
-  resultRevision: number;
-  latestCheck?: TaskCheckEvent;
-  files: DiffFile[];
+  restored?: boolean;
   stopRequested?: boolean;
   session?: TaskSession;
   undo?: Pick<RunTaskResult, 'previewUndo' | 'undoDetailed'>;
@@ -29,6 +25,8 @@ const unavailable = (reason: string): UndoPreview => ({ kind: 'unavailable', rea
  * 就以 projects.json 为准，不再自动补回默认目录。
  */
 const defaultProjectDir = '/Users/lcy/code/xingzhou-agent';
+const defaultAllowedCommands = ['node', 'npm', 'git', 'tsc'];
+const commandConfigName = 'XINGZHOU_DESKTOP_ALLOWED_COMMANDS';
 
 async function identifyDirectory(dir: string) {
   const workspace = await Workspace.open(dir);
@@ -50,7 +48,7 @@ function positiveLimit(value: string | undefined, fallback: number) {
   return Number.isSafeInteger(limit) && limit > 0 ? limit : fallback;
 }
 
-export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFile?: string } = {}) {
+export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFile?: string; tasksFile?: string } = {}) {
   const name = env.XINGZHOU_MODEL_NAME?.trim();
   const apiKey = env.XINGZHOU_MODEL_API_KEY?.trim();
   const baseUrl = env.XINGZHOU_MODEL_BASE_URL?.trim() || undefined;
@@ -60,6 +58,21 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     : baseUrl && (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
       ? 'XINGZHOU_MODEL_BASE_URL 必须是有效的 HTTP(S) 接口地址。也可以打开演示模式。' : null;
   const model = name && apiKey && !modelIssue ? new OpenAICompatibleModelAdapter({ model: name, apiKey, baseUrl }) : null;
+  const commandNames = env[commandConfigName]?.split(',').map(name => name.trim()) ?? defaultAllowedCommands;
+  const commandIssue = commandNames.every(name => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name))
+    ? null
+    : `${commandConfigName} 必须是逗号分隔的可执行文件名（如 node,npm,git,tsc），不要填写空项、路径或参数。修正后重启桌面端。`;
+  const authorization: CommandAuthorization = {
+    allowedCommands: commandIssue ? [] : [...new Set(commandNames)],
+    deniedPatterns: [
+      // 拦截前置 Git 全局选项，防止跳过引擎对子命令的检查。
+      String.raw`^git\s+-(?!(?:-version|-help|h)$)`,
+      // 只允许本地脚本入口，npm 的发布、安装等命令也接受缩写。
+      String.raw`^npm\s+(?!(?:(?:run|run-script|test)(?:\s|$)|(?:--version|-v|--help|-h)$))`,
+      // eval/print 也可以跟在其他 Node 选项后。
+      String.raw`^node(?:\s+(?!--(?:\s|$))\S+)*\s+(?:-[ep]\S*|--(?:eval|print)(?:=\S*)?)(?:\s|$)`,
+    ],
+  };
   const configured = Number(env.XINGZHOU_DESKTOP_CONCURRENCY);
   const concurrency = Number.isSafeInteger(configured) && configured > 0 ? configured : 3;
   const checkFile = env.XINGZHOU_DESKTOP_CHECK_JS?.trim();
@@ -70,6 +83,52 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   const occupied = new Map<string, { project: Project; taskSlot: boolean; taskId?: string; done: Promise<unknown> }>();
   const projectsFile = options.projectsFile;
   let closing = false;
+  let store: ReturnType<typeof openTaskStore> | undefined;
+  let storeIssue: Error | undefined;
+
+  function requireTaskStorage() {
+    if (storeIssue) throw storeIssue;
+    if (options.tasksFile && !store) throw new Error('任务数据库尚未打开。');
+  }
+
+  function reportStoreFailure(error: unknown) {
+    console.error('任务数据库失败', error);
+    storeIssue = new Error('任务数据库不可用，已停止真实任务的读写。请检查磁盘权限、可用空间或数据库文件后重启。');
+    for (const task of tasks.values()) {
+      if (task.record.status !== 'running') continue;
+      task.stopRequested = true;
+      task.session?.cancel();
+    }
+  }
+
+  function writeStore(write: (opened: NonNullable<typeof store>) => void) {
+    if (!store || storeIssue) return;
+    try {
+      write(store);
+    } catch (error) {
+      reportStoreFailure(error);
+    }
+  }
+
+  function loadTasks() {
+    if (!options.tasksFile) return;
+    try {
+      store = openTaskStore(options.tasksFile, eventLimit);
+      for (const loaded of store.load()) {
+        const task: Entry = { ...loaded, restored: true, events: loaded.events.slice(-eventLimit) };
+        tasks.set(task.record.id, task);
+        if (isActive(task.record.status)) {
+          finish(task, { status: 'interrupted', error: '上次退出时任务尚未结算，已中断。任务不会自动重跑，退出前的文件改动可能仍然存在。' });
+        } else if (loaded.events.length > eventLimit) {
+          saveTask(task);
+        }
+        if (storeIssue) return;
+      }
+      trimHistory();
+    } catch (error) {
+      reportStoreFailure(error);
+    }
+  }
 
   async function register(path: string): Promise<DesktopProject> {
     const { workspace, directoryKey } = await identifyDirectory(path);
@@ -138,6 +197,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   }
 
   function find(taskId: string) {
+    requireTaskStorage();
     const task = tasks.get(taskId);
     if (!task) throw new Error('任务不存在或已超出历史保留范围，无法查看详情或撤销。');
     return task;
@@ -145,14 +205,22 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
 
   function trimHistory() {
     const occupiedTaskIds = new Set([...occupied.values()].map(({ taskId }) => taskId));
+    const expired: string[] = [];
     let settled = 0;
     for (const task of [...tasks.values()].reverse()) {
       if (occupiedTaskIds.has(task.record.id) || isActive(task.record.status)) continue;
-      if (++settled > historyLimit) tasks.delete(task.record.id);
+      if (++settled > historyLimit) expired.push(task.record.id);
     }
+    if (!expired.length) return;
+    writeStore(opened => opened.prune(expired));
+    if (!storeIssue) for (const id of expired) tasks.delete(id);
   }
 
-  function emit<K extends keyof TaskEventData>(task: Entry, type: K, data: TaskEventData[K]) {
+  function saveTask(task: Entry, ...events: TaskEvent[]) {
+    writeStore(opened => opened.save(task, events));
+  }
+
+  function appendEvent<K extends keyof TaskEventData>(task: Entry, type: K, data: TaskEventData[K]) {
     const at = new Date().toISOString();
     const event = { taskId: task.record.id, seq: ++task.lastSeq, at, type, data } as TaskEvent;
     if (task.events.length === eventLimit) task.events.shift();
@@ -163,22 +231,23 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       task.resultRevision++;
     }
     task.record.updatedAt = at;
+    return event;
   }
 
   function setStatus(task: Entry, status: TaskRecord['status']) {
     task.record.status = status;
-    emit(task, 'status', { status });
+    return appendEvent(task, 'status', { status });
   }
 
   function finish(task: Entry, terminal: Terminal) {
-    setStatus(task, terminal.status);
+    const status = setStatus(task, terminal.status);
     // The model service may echo credentials in an HTTP error body.
     const error = terminal.error && apiKey ? terminal.error.replaceAll(apiKey, '[已隐藏]') : terminal.error;
-    emit(task, 'terminal', { status: terminal.status, ...(error && { error }) });
+    const end = appendEvent(task, 'terminal', { status: terminal.status, ...(error && { error }) });
+    saveTask(task, status, end);
   }
 
   async function execute(task: Entry, activeModel: OpenAICompatibleModelAdapter) {
-    const { dir } = task.project;
     try {
       const workspace = await openProject(task.project);
       let checks;
@@ -196,14 +265,17 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       let terminal: Terminal | undefined;
       task.session = startTask({
         taskId: task.record.id,
-        projectDir: dir,
+        projectDir: workspace.root,
         prompt: task.record.prompt,
         model: activeModel,
+        authorization,
         checks,
         retainEvents: false,
         onEvent(event) {
           if (event.type === 'terminal') terminal = event.data;
-          else if (event.type !== 'status') emit(task, event.type, event.data);
+          else if (event.type !== 'status' && !storeIssue) {
+            saveTask(task, appendEvent(task, event.type, event.data));
+          }
         },
       });
       const result = await task.session.done;
@@ -256,7 +328,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   }
 
   function dispatch() {
-    if (!model || closing) return;
+    if (!model || closing || storeIssue) return;
     let running = [...occupied.values()].filter(({ taskSlot }) => taskSlot).length;
     const waiting: Project[] = [];
     for (const task of tasks.values()) {
@@ -267,7 +339,8 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
         waiting.push(task.project);
         continue;
       }
-      setStatus(task, 'running');
+      saveTask(task, setStatus(task, 'running'));
+      if (storeIssue) return;
       void occupy(task.project, true, () => execute(task, model), task.record.id);
       running++;
     }
@@ -315,6 +388,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     if (!undo || (await preview(task)).kind !== 'ready') return false;
     // 预览期间目录可能被移动或替换，写入前再次核验目录身份。
     if (await undoProjectIssue(task.project)) return false;
+    requireTaskStorage();
     const report = await undo.undoDetailed();
     const undone = report.restored.length > 0 && report.conflicts.length === 0;
     task.files = undone ? [] : task.files.filter(file => !report.restored.includes(file.path));
@@ -323,12 +397,16 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       ? { kind: 'conflict', files: [], conflicts: report.conflicts.map(({ path, reason }) => ({ path, reason })) }
       : unavailable(undone ? '此任务的改动已撤销。' : '没有文件被撤销。');
     task.undo = undefined;
+    saveTask(task);
+    requireTaskStorage();
     return undone;
   }
 
   const operations: DesktopTasks = {
     async startTask({ projectDir, prompt }) {
       if (closing) throw new Error('桌面端正在退出。');
+      requireTaskStorage();
+      if (commandIssue) throw new Error(commandIssue);
       if (!model) throw new Error(modelIssue ?? '模型未配置。');
       const project = projects.get(projectDir);
       if (!project || typeof prompt !== 'string' || !prompt.trim()) throw new Error('请先选择项目目录并填写指令。');
@@ -337,11 +415,13 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       const record: TaskRecord = { id, projectDir, prompt: prompt.trim(), status: 'queued', workspaceDir: projectDir, createdAt: now, updatedAt: now };
       const task: Entry = { project, record, events: [], lastSeq: 0, files: [], resultRevision: 0 };
       tasks.set(id, task);
-      setStatus(task, 'queued');
+      saveTask(task, setStatus(task, 'queued'));
       dispatch();
+      requireTaskStorage();
       return { task: record };
     },
     async listTasks({ projectDir }) {
+      requireTaskStorage();
       return { tasks: [...tasks.values()].map(task => task.record).filter(task => projectDir === undefined || task.projectDir === projectDir).reverse() };
     },
     async getEvents({ taskId, afterSeq, limit }) {
@@ -364,6 +444,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       const task = find(taskId);
       cancel(task);
       dispatch();
+      requireTaskStorage();
       return { task: task.record };
     },
     async replyToTask({ taskId }) {
@@ -372,6 +453,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     },
     async previewUndo({ taskId }) {
       const task = find(taskId);
+      if (task.restored) return unavailable('重启后只能查看历史结果，无法撤销此任务的改动。');
       if (directoryBusy(task.project, sameDirectory)) return unavailable('该项目正在运行任务或写入文件，请稍后重试。');
       return preview(task);
     },
@@ -401,7 +483,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   return {
     operations,
     async getSettings(): ReturnType<DesktopBridge['getSettings']> {
-      return { concurrency, modelIssue, projects: [...projects.values()].map(({ name, dir }) => ({ name, dir })) };
+      return { concurrency, modelIssue, commandIssue, allowedCommands: [...authorization.allowedCommands], projects: [...projects.values()].map(({ name, dir }) => ({ name, dir })) };
     },
     async addProject(path: string): Promise<DesktopProject> {
       const project = await register(path);
@@ -442,10 +524,18 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       return projects.has(dir);
     },
     loadProjects,
+    loadTasks,
     async shutdown() {
       closing = true;
       for (const task of tasks.values()) cancel(task);
       await Promise.allSettled([...occupied.values()].map(({ done }) => done));
+      try {
+        store?.close();
+      } catch (error) {
+        reportStoreFailure(error);
+      } finally {
+        store = undefined;
+      }
     },
   };
 }

@@ -8,7 +8,11 @@ import { createMockTasks } from './mock';
 import { createProjectFiles } from './project-files';
 
 const demo = createMockTasks();
-const real = createEngineTasks(process.env, { projectsFile: join(app.getPath('userData'), 'projects.json') });
+const userData = app.getPath('userData');
+const real = createEngineTasks(process.env, {
+  projectsFile: join(userData, 'projects.json'),
+  tasksFile: join(userData, 'tasks.sqlite'),
+});
 // 最近一次选中的目录只能通过它的一次性令牌被绑定；用掉或重新选择后旧令牌失效。
 let chosenDirectory: { token: string; path: string } | undefined;
 
@@ -100,7 +104,13 @@ function openWindow() {
 }
 
 void app.whenReady().then(async () => {
+  // 同一 userData 只允许一个主进程调度，否则第二个实例会误判第一个的活动任务。
+  if (!app.requestSingleInstanceLock()) {
+    app.exit(0);
+    return;
+  }
   if (hiddenTestWindow) app.dock?.hide();
+  real.loadTasks();
   await real.loadProjects();
   (Object.keys(channels) as (keyof DesktopBridge)[]).forEach(handle);
   openWindow();

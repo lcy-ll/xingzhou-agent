@@ -84,6 +84,18 @@ function buildBlocks(events: TaskEvent[]): Block[] {
   return blocks;
 }
 
+function logDetail(event: TaskEvent) {
+  if (event.type === 'tool_result') {
+    if (event.data.error) return clip(event.data.error, 600);
+    const output = event.data.output;
+    if (output && typeof output === 'object' && 'command' in output && 'summary' in output
+      && typeof output.summary === 'string') {
+      return clip(output.summary, 6_000) + ('truncated' in output && output.truncated ? '\n命令输出已截断。' : '');
+    }
+  }
+  return clip(JSON.stringify(event.data), 160);
+}
+
 function Steps({ steps }: { steps: Step[] }) {
   const failed = steps.filter(step => step.state === 'bad').length;
   return <details className="steps">
@@ -154,7 +166,7 @@ function Review({ events, files, checks: savedChecks, firstAvailableSeq }: Omit<
       )}</ul> : <p className="empty">{!savedChecks && firstAvailableSeq > 1 ? '保留的事件中没有检查结果。' : '这个任务没有运行检查。'}</p>)}
       {tab === '日志' && (events.length ? <ol className="log">{events.map(event =>
         <li key={event.seq}><time dateTime={event.at}>{time(event.at)}</time><code>{event.type}</code>
-          <span>{clip(JSON.stringify(event.data), 160)}</span></li>
+          <span>{logDetail(event)}</span></li>
       )}</ol> : <p className="empty">暂无事件。</p>)}
     </div>
   </>;
@@ -210,7 +222,8 @@ function App() {
   const preview = undoPreview && tasks.some(task => task.id === undoPreview.id) ? undoPreview : undefined;
   const running = modeTasks.filter(task => task.status === 'running' || task.status === 'waiting_input').length;
   const queued = modeTasks.filter(task => task.status === 'queued').length;
-  const canSend = !!project && (demo || settings?.modelIssue === null);
+  const realTaskIssue = settings?.commandIssue ?? settings?.modelIssue;
+  const canSend = !!project && (demo || realTaskIssue === null);
 
   useEffect(() => {
     void api.getSettings().then(response => {
@@ -549,8 +562,8 @@ function App() {
           onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); } }}
           placeholder="例如：给任务队列加上排队位置提示，并跑一下相关测试" />
         <div className="composer-foot">
-          <span>{!demo && settings?.modelIssue ? settings.modelIssue : canSend
-            ? demo ? 'Enter 发送 · Shift+Enter 换行' : 'Enter 发送 · Shift+Enter 换行 · 真实任务暂不支持中途答复'
+          <span>{!demo && realTaskIssue ? realTaskIssue : canSend
+            ? demo ? 'Enter 发送 · Shift+Enter 换行' : `Enter 发送 · Shift+Enter 换行 · 授权命令 ${settings?.allowedCommands.join('、')}`
             : '请选择真实项目目录。'}</span>
           <button className="primary" disabled={busy || !canSend || !prompt.trim()}>发送</button>
         </div>

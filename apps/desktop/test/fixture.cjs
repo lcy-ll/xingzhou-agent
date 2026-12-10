@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const { chmod, mkdir, writeFile, readFile, realpath, rename, symlink } = require('node:fs/promises');
 const { createServer } = require('node:http');
@@ -14,6 +15,30 @@ const seed = 'export const seed = 0;\n';
 const changed = 'export const seed = 42;\n';
 let server;
 let window;
+
+const shellText = 'literal; touch shell-ran';
+const commandBatches = {
+  'command-default': [
+    ['node', { command: 'node', args: ['report.mjs', shellText], cwd: 'nested' }],
+    ['npm', { command: 'npm', args: ['test'], cwd: 'nested' }],
+    ['git', { command: 'git', args: ['status', '--short'] }],
+    ['tsc', { command: 'tsc', args: ['--noEmit', 'types.ts'], cwd: 'nested' }],
+    ['nonzero', { command: 'node', args: ['missing.mjs'] }],
+    ['unlisted', { command: 'pwd' }],
+    ['destructive', { command: 'git', args: ['clean', '-n'] }],
+    ['remote', { command: 'git', args: ['-C', '.', 'push', '--dry-run'] }],
+    ['publish', { command: 'npm', args: ['pub', '--dry-run'] }],
+    ['eval', { command: 'node', args: ['--no-warnings', '-e', '1'] }],
+    ['absolute', { command: 'node', args: ['--import=/outside.mjs'] }],
+  ],
+  'command-custom': [
+    ['pwd', { command: 'pwd', cwd: 'nested' }],
+    ['removed', { command: 'node', args: ['--version'] }],
+    ['model-override', { command: 'node', args: ['--version'], authorization: { allowedCommands: ['node'] } }],
+  ],
+  'command-timeout': [['wait', { command: 'node', args: ['wait.mjs', 'timeout.pid'], timeoutMs: 1_500 }]],
+  'command-cancel': [['wait', { command: 'node', args: ['wait.mjs', 'cancel.pid'], timeoutMs: 8_000 }]],
+};
 
 async function until(description, predicate) {
   const deadline = Date.now() + 12_000;
@@ -78,6 +103,10 @@ function model(request, response) {
     }
     if (hasToolResult || prompt.startsWith('next-')) {
       send({ content: '确定性模型已完成。' }, 'stop');
+    } else if (Object.hasOwn(commandBatches, prompt)) {
+      send({ tool_calls: commandBatches[prompt].map(([id, args], index) => ({
+        index, id, function: { name: 'run_command', arguments: JSON.stringify(args) },
+      })) }, 'tool_calls');
     } else {
       const paths = prompt === 'partial-undo' ? ['target.mjs', 'secondary.mjs'] : ['target.mjs'];
       send({ tool_calls: paths.map((path, index) => ({ index, id: `edit-${index}`, function: { name: 'edit_file', arguments: JSON.stringify({
@@ -96,7 +125,9 @@ async function verifyEngine() {
   const a = await realpath(join(root, 'project-a'));
   const b = await realpath(join(root, 'project-b'));
   const settings = await invoke('getSettings');
-  assert.deepEqual(settings, { concurrency: 2, modelIssue: null, projects: [] });
+  assert.equal(settings.concurrency, 2);
+  assert.equal(settings.modelIssue, null);
+  assert.deepEqual(settings.projects, []);
   assert.equal(await script('typeof window.require'), 'undefined');
   await assert.rejects(invoke('startTask', { projectDir: a, prompt: 'unauthorized-directory' }), /选择项目目录/);
 
@@ -301,6 +332,8 @@ async function verifyEngine() {
   await until('confirm undo', () => click('确认撤销', 'dialog'));
   await until('file restored on disk', async () => (await readFile(join(a, 'target.mjs'), 'utf8')) === changed);
 
+  await until('editor loaded restored contents', () => script(
+    `document.querySelector('.files-area')?.value === ${JSON.stringify(changed)} && !document.querySelector('dialog[open]')`));
   const second = `${changed}export const second = 1;\n`;
   await setDraft(second);
   await until('second save preview', () => click('保存', '.files-editor'));
@@ -412,6 +445,104 @@ async function verifyNestedScheduling() {
   }
 }
 
+async function verifyCommands() {
+  const projectDir = await realpath(join(root, 'project-a'));
+  await until('bind the command project', () => click('＋ 选择项目目录'));
+  await until('bound project shown', () => script(`document.querySelector('.brand span').textContent === ${JSON.stringify(projectDir)}`));
+
+  const settings = await invoke('getSettings');
+  assert.equal(settings.modelIssue, null);
+  if (scenario === 'commands-invalid') {
+    assert.deepEqual(settings.allowedCommands, []);
+    assert.match(settings.commandIssue, /XINGZHOU_DESKTOP_ALLOWED_COMMANDS.*修正后重启/);
+    await until('actionable command configuration error', () => script(
+      "document.querySelector('.composer-foot').textContent.includes('XINGZHOU_DESKTOP_ALLOWED_COMMANDS')",
+    ));
+    assert.equal(await script("document.querySelector('.composer .primary').disabled"), true);
+    await assert.rejects(invoke('startTask', { projectDir, prompt: 'command-default' }), /修正后重启/);
+    assert.deepEqual(seen, []);
+    return;
+  }
+
+  const custom = scenario === 'commands-custom';
+  const allowed = custom ? ['pwd', 'npm'] : ['node', 'npm', 'git', 'tsc'];
+  assert.deepEqual(settings.allowedCommands, allowed);
+  assert.equal(settings.commandIssue, null);
+  await until('current allowlist rendered', () => script(`document.querySelector('.composer-foot').textContent.includes(${JSON.stringify(allowed.join('、'))})`));
+
+  async function results(taskId, status = 'completed') {
+    assert.equal((await terminal(taskId)).data.status, status);
+    const history = (await events(taskId)).events;
+    assert(!JSON.stringify(history).includes(key));
+    return Object.fromEntries(history.filter(event => event.type === 'tool_result')
+      .map(({ data }) => [data.toolCallId, data]));
+  }
+
+  if (custom) {
+    const { task } = await invoke('startTask', {
+      projectDir, prompt: 'command-custom', authorization: { allowedCommands: ['node'] },
+    });
+    const result = await results(task.id);
+    assert.equal(result.pwd.output.exitCode, 0);
+    assert.equal(result.pwd.output.stdout.trim(), join(projectDir, 'nested'));
+    assert.match(result.removed.error, /node 不在授权列表/);
+    assert.match(result['model-override'].error, /参数校验失败/);
+    return;
+  }
+
+  await script(`(() => {
+    const input = document.querySelector('#prompt');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'command-default');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until('send command task through the composer', () => click('发送', '.composer'));
+  const task = await until('command task submitted', async () => (await invoke('listTasks', { projectDir })).tasks[0]);
+  const result = await results(task.id);
+  for (const name of allowed) assert.equal(result[name].output.exitCode, 0);
+  assert.equal(result.node.output.cwd, 'nested');
+  assert.match(result.node.output.stdout, /literal; touch shell-ran/);
+  assert.match(result.node.output.stdout, /model key present: false/);
+  assert.equal(result.node.output.truncated, true);
+  assert(Buffer.byteLength(result.node.output.stdout) <= 64 * 1024);
+  await assert.rejects(readFile(join(projectDir, 'nested', 'shell-ran')), { code: 'ENOENT' });
+  assert.match(result.npm.output.stdout, /fixture npm test/);
+  assert.match(result.git.output.stdout, /nested/);
+  assert.equal(result.nonzero.output.exitCode, 1);
+  assert.match(result.nonzero.output.stderr, /Cannot find module/);
+  assert.match(result.unlisted.error, /pwd 不在授权列表/);
+  for (const id of ['destructive', 'remote', 'publish', 'eval']) assert.match(result[id].error, /命中禁止规则/);
+  assert.match(result.absolute.error, /绝对路径/);
+
+  await until('open command task log', () => script(`(() => {
+    const button = [...document.querySelectorAll('.tabs button')].find(item => item.textContent.startsWith('日志'));
+    button?.click();
+    return !!button;
+  })()`));
+  await until('command output, status, truncation and rejection visible', () => script(`(() => {
+    const log = document.querySelector('.log')?.textContent ?? '';
+    return ['fixture node output', 'fixture npm test', '退出码 0', '退出码 1', 'Cannot find module', '命令输出已截断', 'pwd 不在授权列表', '命中禁止规则']
+      .every(text => log.includes(text));
+  })()`));
+
+  const timedOut = await start(projectDir, 'command-timeout');
+  const timeoutResult = (await results(timedOut.id)).wait.output;
+  assert.equal(timeoutResult.timedOut, true);
+  assert.match(timeoutResult.summary, /超时终止/);
+  assert.equal(timeoutResult.killedGroup, process.platform !== 'win32');
+  const timeoutPid = Number(await readFile(join(projectDir, 'timeout.pid'), 'utf8'));
+  assert.throws(() => process.kill(timeoutPid, 0), { code: 'ESRCH' });
+
+  const stopped = await start(projectDir, 'command-cancel');
+  const cancelPid = await until('command process started', async () =>
+    Number(await readFile(join(projectDir, 'cancel.pid'), 'utf8').catch(() => '')),
+  );
+  await cancel(stopped.id);
+  const cancelResult = (await results(stopped.id, 'cancelled')).wait.output;
+  assert.equal(cancelResult.cancelled, true);
+  assert.equal(cancelResult.killedGroup, process.platform !== 'win32');
+  assert.throws(() => process.kill(cancelPid, 0), { code: 'ESRCH' });
+}
+
 async function verifyDemo() {
   const settings = await invoke('getSettings');
   assert.equal(settings.concurrency, 3);
@@ -433,7 +564,8 @@ async function main() {
   app.commandLine.appendSwitch('use-mock-keychain');
   // 显式写入空的绑定配置：既不恢复其他运行留下的项目，也不触发首次启动的默认项目绑定。
   await writeFile(join(root, 'userData', 'projects.json'), `${JSON.stringify({ version: 1, projects: [] })}\n`);
-  if (scenario === 'engine') {
+  const commands = scenario.startsWith('commands');
+  if (scenario === 'engine' || commands) {
     for (const name of ['project-a', 'project-b']) {
       const dir = join(root, name);
       await mkdir(dir);
@@ -450,8 +582,32 @@ async function main() {
       XINGZHOU_MODEL_API_KEY: key,
       XINGZHOU_MODEL_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`,
       XINGZHOU_DESKTOP_CONCURRENCY: '2',
-      XINGZHOU_DESKTOP_CHECK_JS: 'target.mjs',
     });
+    if (commands) {
+      const project = join(root, 'project-a');
+      const nested = join(project, 'nested');
+      await mkdir(nested);
+      execFileSync('git', ['init', '--quiet', project]);
+      await writeFile(join(nested, 'types.ts'), 'const count: number = 1;\n');
+      await writeFile(join(nested, 'report.mjs'), [
+        "console.log('fixture node output', process.argv[2]);",
+        "console.log('model key present:', 'XINGZHOU_MODEL_API_KEY' in process.env);",
+        "console.log('x'.repeat(80 * 1024));",
+      ].join('\n'));
+      await writeFile(join(nested, 'package.json'), JSON.stringify({
+        private: true, scripts: { test: 'node report-npm.mjs' },
+      }));
+      await writeFile(join(nested, 'report-npm.mjs'), "console.log('fixture npm test');\n");
+      await writeFile(join(project, 'wait.mjs'), [
+        "import { writeFileSync } from 'node:fs';",
+        "writeFileSync(process.argv[2], String(process.pid));",
+        'setInterval(() => {}, 1000);',
+      ].join('\n'));
+      if (scenario === 'commands-custom') process.env.XINGZHOU_DESKTOP_ALLOWED_COMMANDS = ' pwd, npm,pwd ';
+      if (scenario === 'commands-invalid') process.env.XINGZHOU_DESKTOP_ALLOWED_COMMANDS = 'node,/usr/bin/git';
+    } else {
+      process.env.XINGZHOU_DESKTOP_CHECK_JS = 'target.mjs';
+    }
   }
   const created = once(app, 'browser-window-created');
   require('../dist/main.cjs');
@@ -465,6 +621,8 @@ async function main() {
   if (scenario === 'engine') {
     await verifyEngine();
     await verifyNestedScheduling();
+  } else if (commands) {
+    await verifyCommands();
   } else {
     await verifyDemo();
   }

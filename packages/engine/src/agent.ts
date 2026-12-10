@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { DiffFile, TaskEvent, TaskRecord, TaskStatus } from "@xingzhou/protocol";
 import { runChecks } from "./checks.js";
+import { assistantFact, ContextHistory, jsonBytes, toolFacts, type HistoryTurn } from "./context-history.js";
 import { diffFromJournal } from "./diff.js";
 import { CancelledError, EngineError, errorMessage, isCancelled } from "./errors.js";
 import { TaskEventBus } from "./events.js";
@@ -46,8 +47,22 @@ interface AssembledTurn {
   calls: ModelToolCall[];
   finish: ModelFinishReason;
   error?: string;
-  inputTokens: number;
-  outputTokens: number;
+}
+
+type Usage = RunTaskResult["usage"];
+const MAX_COUNT = Number.MAX_SAFE_INTEGER;
+
+function addCount(a: number, b: number): number {
+  return a + Math.min(b, MAX_COUNT - a);
+}
+
+function reportedCount(value: number | undefined): number | undefined {
+  if (value === undefined || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.min(Math.ceil(value), MAX_COUNT);
+}
+
+function positiveLimit(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 
 function throwIfCancelled(signal: AbortSignal): void {
@@ -90,49 +105,71 @@ async function collectTurn(
   tools: ReturnType<typeof toolSpecs>,
   signal: AbortSignal,
   bus: TaskEventBus,
+  requestBytes: number,
+  usage: Usage,
+  budgetUsage: Usage,
 ): Promise<AssembledTurn> {
   const calls = new Map<number, { id: string; name: string; args: string }>();
   let text = "";
   let finish: ModelFinishReason = "stop";
   let error: string | undefined;
-  let inputTokens = 0;
-  let outputTokens = 0;
+  let hasInput = false;
+  let hasOutput = false;
 
-  for await (const event of model.stream({ messages, tools, signal })) {
-    switch (event.type) {
-      case "text_delta": {
-        text += event.text;
-        bus.emit("text_delta", { text: event.text });
-        break;
-      }
-      case "tool_call_start": {
-        calls.set(event.index, { id: event.id, name: event.name, args: "" });
-        break;
-      }
-      case "tool_call_arguments_delta": {
-        const entry = calls.get(event.index);
-        if (entry) {
-          entry.args += event.delta;
-        } else {
-          // 容错：先收到参数、后收到 start 的适配器
-          calls.set(event.index, { id: `call_${event.index}`, name: "", args: event.delta });
+  try {
+    for await (const event of model.stream({ messages, tools, signal })) {
+      switch (event.type) {
+        case "text_delta": {
+          text += event.text;
+          bus.emit("text_delta", { text: event.text });
+          break;
         }
-        break;
+        case "tool_call_start": {
+          calls.set(event.index, { id: event.id, name: event.name, args: "" });
+          break;
+        }
+        case "tool_call_arguments_delta": {
+          const entry = calls.get(event.index);
+          if (entry) {
+            entry.args += event.delta;
+          } else {
+            // 容错：先收到参数、后收到 start 的适配器
+            calls.set(event.index, { id: `call_${event.index}`, name: "", args: event.delta });
+          }
+          break;
+        }
+        case "usage": {
+          const input = reportedCount(event.inputTokens);
+          const output = reportedCount(event.outputTokens);
+          if (input !== undefined) {
+            hasInput = true;
+            usage.inputTokens = addCount(usage.inputTokens, input);
+            budgetUsage.inputTokens = addCount(budgetUsage.inputTokens, input);
+          }
+          if (output !== undefined) {
+            hasOutput = true;
+            usage.outputTokens = addCount(usage.outputTokens, output);
+            budgetUsage.outputTokens = addCount(budgetUsage.outputTokens, output);
+          }
+          bus.emit("usage", { inputTokens: event.inputTokens, outputTokens: event.outputTokens });
+          break;
+        }
+        case "finish": {
+          finish = event.reason;
+          error = event.error;
+          break;
+        }
+        default: {
+          break;
+        }
       }
-      case "usage": {
-        inputTokens += event.inputTokens ?? 0;
-        outputTokens += event.outputTokens ?? 0;
-        bus.emit("usage", { inputTokens: event.inputTokens, outputTokens: event.outputTokens });
-        break;
-      }
-      case "finish": {
-        finish = event.reason;
-        error = event.error;
-        break;
-      }
-      default: {
-        break;
-      }
+    }
+  } finally {
+    // 缺失项按序列化 UTF-8 字节与固定余量计数，最终仍由步数封顶。
+    if (!hasInput) budgetUsage.inputTokens = addCount(budgetUsage.inputTokens, requestBytes + 64);
+    if (!hasOutput) {
+      const outputBytes = jsonBytes({ text, calls: [...calls.values()] });
+      budgetUsage.outputTokens = addCount(budgetUsage.outputTokens, outputBytes + 64);
     }
   }
 
@@ -141,8 +178,6 @@ async function collectTurn(
     calls: [...calls.values()].map((call) => ({ id: call.id, name: call.name, arguments: call.args })),
     finish,
     error,
-    inputTokens,
-    outputTokens,
   };
 }
 
@@ -152,7 +187,11 @@ async function collectTurn(
  */
 export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
   const limits: Limits = { ...DEFAULT_LIMITS, ...options.limits };
-  if (options.maxSteps !== undefined) limits.maxSteps = options.maxSteps;
+  const maxSteps = options.maxSteps ?? limits.maxSteps;
+  limits.maxSteps = Number.isFinite(maxSteps) ? Math.min(maxSteps, MAX_COUNT) : DEFAULT_LIMITS.maxSteps;
+  const maxContextBytes = positiveLimit(limits.maxContextBytes, DEFAULT_LIMITS.maxContextBytes);
+  const maxTaskTokens = positiveLimit(limits.maxTaskTokens, DEFAULT_LIMITS.maxTaskTokens);
+  const recentToolTurns = positiveLimit(limits.recentToolTurns, DEFAULT_LIMITS.recentToolTurns);
 
   const workspace = await Workspace.open(options.projectDir);
   const taskId = options.taskId ?? `task_${randomUUID()}`;
@@ -186,8 +225,19 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
   let checkResults: CheckResult[] = [];
   let diff: DiffFile[] = [];
   let text = "";
-  let inputTokens = 0;
-  let outputTokens = 0;
+  const usage: Usage = { inputTokens: 0, outputTokens: 0 };
+  const budgetUsage: Usage = { inputTokens: 0, outputTokens: 0 };
+  const history = new ContextHistory(artifactsDir);
+  let executedTurns = 0;
+
+  function stopForBudget(reason: string): never {
+    text = [
+      `${reason}，任务未完成。已处理 ${executedTurns} 轮工具调用。`,
+      history.progress(journal.entries),
+      "原始目标及最终检查仍需核对；已落地的改动保留并生成 diff。",
+    ].join("\n");
+    throw new Error(text);
+  }
 
   const toolContext: ToolContext = {
     workspace,
@@ -205,7 +255,7 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
     status = "running";
     bus.emit("status", { status: "running" });
 
-    const messages: ModelMessage[] = [
+    const prefix: ModelMessage[] = [
       { role: "system", content: options.systemPrompt ?? buildSystemPrompt(tools, workspace.root) },
       { role: "user", content: options.prompt },
     ];
@@ -216,9 +266,13 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
     for (let step = 1; step <= limits.maxSteps; step += 1) {
       throwIfCancelled(signal);
 
-      const turn = await collectTurn(options.model, messages, specs, signal, bus);
-      inputTokens += turn.inputTokens;
-      outputTokens += turn.outputTokens;
+      const { messages, bytes } = await history.prepare(prefix, specs, maxContextBytes, recentToolTurns, journal.entries);
+      throwIfCancelled(signal);
+      if (bytes > maxContextBytes) {
+        stopForBudget(`达到上下文预算，请求需 ${bytes} 字节，上限 ${maxContextBytes} 字节`);
+      }
+      const turn = await collectTurn(options.model, messages, specs, signal, bus, bytes, usage, budgetUsage);
+      throwIfCancelled(signal);
       if (turn.text.trim().length > 0) collectedText.push(turn.text);
 
       if (turn.finish === "cancelled") throw new CancelledError();
@@ -229,12 +283,20 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
         throw new EngineError("model_error", "模型声明了工具调用，但没有下发完整调用");
       }
       if (turn.calls.length === 0) {
-        messages.push({ role: "assistant", content: turn.text || null });
+        if (turn.finish === "length") throw new EngineError("model_error", "模型输出被长度限制截断，任务未完成");
         completed = true;
         break;
       }
 
-      messages.push({ role: "assistant", content: turn.text || null, toolCalls: turn.calls });
+      if (budgetUsage.inputTokens >= maxTaskTokens - budgetUsage.outputTokens) {
+        stopForBudget(`达到累计 token 预算（输入 ${budgetUsage.inputTokens}、输出 ${budgetUsage.outputTokens}，上限 ${maxTaskTokens}）；本轮 ${turn.calls.length} 项调用未执行`);
+      }
+
+      const group: HistoryTurn = {
+        step,
+        messages: [{ role: "assistant", content: turn.text || null, toolCalls: turn.calls }],
+        facts: assistantFact(turn.text),
+      };
 
       for (const call of turn.calls) {
         throwIfCancelled(signal);
@@ -246,58 +308,46 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
           input: parsed && parsed.ok ? parsed.value : { rawArguments: call.arguments },
         });
 
-        if (!tool) {
-          const message = `未知工具：${call.name || "(空名称)"}`;
-          bus.emit("tool_result", { toolCallId: call.id, error: message });
-          messages.push({
+        const record = (outcome: { output: unknown } | { error: string }) => {
+          bus.emit("tool_result", { toolCallId: call.id, ...outcome });
+          group.facts.push(...toolFacts(call.name, parsed?.ok ? parsed.value : call.arguments, outcome));
+          const observation = "output" in outcome ? { ok: true, result: outcome.output } : { ok: false, error: outcome.error };
+          group.messages.push({
             role: "tool",
             toolCallId: call.id,
             name: call.name,
-            content: safeJson({ ok: false, error: message }, limits.maxToolResultChars),
+            content: safeJson(observation, limits.maxToolResultChars),
           });
+        };
+
+        if (!tool) {
+          record({ error: `未知工具：${call.name || "(空名称)"}` });
           validationFailures += 1;
           continue;
         }
 
         if (!parsed || !parsed.ok) {
-          const message = `参数校验失败，工具未执行：${parsed && !parsed.ok ? parsed.errors.join("；") : "参数不可解析"}`;
-          bus.emit("tool_result", { toolCallId: call.id, error: message });
-          messages.push({
-            role: "tool",
-            toolCallId: call.id,
-            name: call.name,
-            content: safeJson({ ok: false, error: message }, limits.maxToolResultChars),
-          });
+          record({ error: `参数校验失败，工具未执行：${parsed && !parsed.ok ? parsed.errors.join("；") : "参数不可解析"}` });
           validationFailures += 1;
           continue;
         }
 
+        let output: unknown;
         try {
-          const output = await tool.execute(parsed.value, toolContext);
-          validationFailures = 0;
-          bus.emit("tool_result", { toolCallId: call.id, output });
-          messages.push({
-            role: "tool",
-            toolCallId: call.id,
-            name: call.name,
-            content: safeJson({ ok: true, result: output }, limits.maxToolResultChars),
-          });
+          const archived = call.name === "read_lines" ? history.archiveRead(parsed.value, toolContext) : undefined;
+          output = await tool.execute(archived?.input ?? parsed.value, archived?.context ?? toolContext);
+          if (archived) output = { ...(output as object), path: archived.alias };
         } catch (error) {
           if (isCancelled(error) || signal.aborted) throw new CancelledError();
-          const message = errorMessage(error);
+          record({ error: errorMessage(error) });
           validationFailures = 0;
-          bus.emit("tool_result", {
-            toolCallId: call.id,
-            error: message,
-          });
-          messages.push({
-            role: "tool",
-            toolCallId: call.id,
-            name: call.name,
-            content: safeJson({ ok: false, error: message }, limits.maxToolResultChars),
-          });
+          continue;
         }
+        record({ output });
+        validationFailures = 0;
       }
+      history.add(group);
+      executedTurns += 1;
 
       if (validationFailures >= maxValidationRetries) {
         throw new EngineError(
@@ -311,7 +361,7 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
     }
 
     if (!completed) {
-      throw new EngineError("max_steps", `达到最大步数 ${limits.maxSteps}，任务未完成`);
+      stopForBudget(`达到最大步数 ${limits.maxSteps}`);
     }
 
     if (options.checks && options.checks.length > 0) {
@@ -371,7 +421,8 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
     journal: [...journal.entries],
     checks: checkResults,
     text,
-    usage: { inputTokens, outputTokens },
+    usage,
+    budgetUsage,
     artifactsDir,
     backupDir,
     undo: () => journal.undo(workspace),

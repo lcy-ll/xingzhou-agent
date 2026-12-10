@@ -112,14 +112,16 @@ export class CommandPolicy {
       if (arg.includes("\0")) {
         throw new EngineError("command_denied", "命令参数不能包含空字符", { command });
       }
-      if (path.isAbsolute(arg)) {
+      const optionEquals = arg.startsWith("-") ? arg.indexOf("=") : -1;
+      const argPath = arg.startsWith("@") ? arg.slice(1) : arg.slice(optionEquals + 1);
+      if (path.isAbsolute(argPath) || path.win32.isAbsolute(argPath) || /^file:/i.test(argPath)) {
         if (!this.authorization?.allowOutsideProjectPaths) {
           throw new EngineError("command_denied", `参数中不允许项目外的绝对路径：${arg}`, { command, arg });
         }
         continue;
       }
-      if (arg.split(/[\\/]/).includes("..")) {
-        const resolved = path.resolve(context.root, context.cwdRel, arg);
+      if (argPath.split(/[\\/]/).includes("..")) {
+        const resolved = path.resolve(context.root, context.cwdRel, argPath);
         if (resolved !== context.root && !resolved.startsWith(context.root + path.sep)) {
           throw new EngineError("command_denied", `参数路径越出项目目录：${arg}`, { command, arg });
         }

@@ -24,7 +24,7 @@ const electron = await (async () => {
   }
 })();
 
-for (const scenario of ['engine', 'demo']) {
+for (const scenario of ['engine', 'demo', 'commands', 'commands-custom', 'commands-invalid']) {
   test(`Electron main → preload → renderer: ${scenario} [${visibleUi ? 'visible' : 'hidden'} window]`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'xingzhou-electron-'));
     try {

@@ -6,7 +6,7 @@
 
 已实现：
 
-- 本地 Agent 循环：模型 → 工具调用校验 → 执行 → 观察 → 下一轮，直到模型收尾或触达步数上限。
+- 本地 Agent 循环：模型 → 工具调用校验 → 执行 → 观察 → 下一轮，直到模型收尾或触达上下文、用量或步数上限。
 - 流式工具调用：参数以增量下发，流结束后拼装完整、做 JSON 解析与 JSON Schema 校验，校验通过才执行。
 - 六项工具：`list_dir`、`search`、`read_lines`、`create_file`、`edit_file`、`run_command`。
 - 受控命令：显式授权列表 + 始终禁止列表 + 拒绝正则，不经 shell，支持超时、取消、输出截断与摘要。
@@ -28,7 +28,7 @@
 
 ```sh
 npx tsc -p packages/engine/tsconfig.json          # 构建到 packages/engine/dist
-node --test packages/engine/test/*.test.mjs       # 60 项单元/集成测试
+node --test packages/engine/test/*.test.mjs       # 单元与集成测试
 node apps/cli/dist/index.js demo                 # 端到端演示（见 apps/cli）
 ```
 
@@ -41,6 +41,7 @@ node apps/cli/dist/index.js demo                 # 端到端演示（见 apps/cl
 ```
 src/
   agent.ts            主循环、事件编排、检查与 diff 汇总
+  context-history.ts  按轮压缩上下文、提取任务状态与归档分页
   engine.ts           TaskSession（取消 / 事件 / diff / 撤销）
   events.ts           协议事件总线（taskId + seq + at）
   schema.ts           最小 JSON Schema 子集与校验器
@@ -65,6 +66,25 @@ src/
 4. 校验通过才执行；执行结果与错误都回填为 tool 消息。连续 3 次参数校验失败或未知工具，任务以失败结束。
 5. 模型不再发起调用即进入收尾：运行检查 → 生成 diff → 发出 `status` 与 `terminal`。
 6. 全程响应 `AbortSignal`：取消时终止子进程，终态为 `cancelled`。
+
+## 上下文与用量预算
+
+`runTaskNow` 和 `startTask` 接受以下可选的 `limits` 配置。
+
+| 字段 | 默认 | 含义 |
+| --- | ---: | --- |
+| `maxContextBytes` | 65,536 | 每次交给模型适配器的 `JSON.stringify({ messages, tools })` 的 UTF-8 字节上限 |
+| `recentToolTurns` | 2 | 压缩时至少完整保留的近期工具轮数，最少 1 |
+| `maxTaskTokens` | 512,000 | 单任务累计模型输入与输出的用量上限 |
+| `maxSteps` | 16 | 单任务的模型调用步数上限，也可用顶层 `maxSteps` |
+
+三个新增字段接受正的安全整数，省略或无效时使用默认值。正常请求保留原始 system prompt、用户目标和工具 schema。待发请求超过字节上限时，引擎从最早一轮开始归档，整组处理 assistant 调用和对应 tool 结果。若固定前缀、摘要和受保护的近期轮仍放不下，引擎在发请求前停止。
+
+摘要从写入记录、实际工具结果中提取文件路径及状态、命令退出码、失败及可重读的定位。每类节选首条和最近三条，并标记助手的计划或判断未经核验。引擎按原有完成流程运行配置的最终检查。预算停机时终态为 `failed`，`terminal.error` 与 `text` 给出原因、已落地的进度和待核对事项，已写文件仍可通过 `journal`、`diff` 与撤销接口处理。
+
+旧轮按需写入 `artifactsDir/context-history-*/turn-N.txt`，将各行拼接为 JSON 后可查看当轮已发送给模型的消息和提取的事实。模型可把摘要中的 `@context-history-…/N` 作为现有 `read_lines` 的路径，按行分页读取当次任务的归档，每页至多四行。归档保留原始回填时已做的结果截断。模型分页仍受 `read_lines` 的 `maxFileBytes` 限制。工作区文件可按摘要里的路径和行号重新读取，历史观察需结合文件当前状态核对。
+
+`usage` 保留已上报的供应商计数。`budgetUsage` 在每轮按输入和输出分别以供应商计数为准，对缺失项按序列化 UTF-8 字节加 64 估算。两个方向的计数各自在安全整数上限饱和。用量在一轮响应结束后结算，最后一轮可能超过累计上限。若该轮仍有工具调用，引擎停止执行这些调用，也不再请求模型。若模型已正常收尾，引擎进入最终检查。适配器封装、供应商 tokenizer 和缓存计费可能改变实际用量，字节上限只约束引擎交给适配器的请求。
 
 ## 工具
 

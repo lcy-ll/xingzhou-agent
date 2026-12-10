@@ -40,8 +40,10 @@ async function launch(root, step, payload = {}) {
   Object.assign(env, hiddenWindowEnv);
   try {
     const { stdout } = await run(electron, [fixture, step, root, JSON.stringify(payload)], { cwd: root, env, timeout: 60_000 });
+    assert.notEqual(step, 'tasks-crash', '应由 SIGKILL 结束桌面进程');
     assert(stdout.includes(`Verified project-persistence ${step}`));
   } catch (error) {
+    if (step === 'tasks-crash' && error.signal === 'SIGKILL' && !error.killed) return;
     throw new Error(`${step}: ${error.message}`);
   }
 }
@@ -168,3 +170,29 @@ test(`持久化 JSON 损坏或结构错误时桌面仍可启动 [${visibleUi ? '
     }));
   }
 });
+
+test(`真实任务重启保留结果，强制退出后恢复中断 [${visibleUi ? 'visible' : 'hidden'} window]`, async () => withRoot(async root => {
+  const project = await makeProject(root, 'task-project');
+  await seedEmpty(root);
+  const binding = JSON.stringify({ version: 1, projects: [project] });
+  await writeFile(projectsFile(root), binding);
+  await writeFile(join(project, 'target.mjs'), 'export const value = 0;\n');
+  const payload = { expected: [project] };
+
+  await launch(root, 'tasks-save', payload);
+  await launch(root, 'tasks-crash', payload);
+  await launch(root, 'tasks-restore', payload);
+  await launch(root, 'tasks-restore', payload);
+  assert.equal(await readFile(projectsFile(root), 'utf8'), binding);
+}));
+
+test(`SQLite 损坏时在窗口中显示错误，保留原文件 [${visibleUi ? 'visible' : 'hidden'} window]`, async () => withRoot(async root => {
+  const dir = await makeProject(root, 'task-project');
+  await seedEmpty(root);
+  await writeFile(projectsFile(root), JSON.stringify({ version: 1, projects: [dir] }));
+  const sqlite = join(root, 'userData', 'tasks.sqlite');
+  const original = Buffer.from('invalid sqlite bytes');
+  await writeFile(sqlite, original);
+  await launch(root, 'tasks-corrupt', { expected: [dir] });
+  assert.deepEqual(await readFile(sqlite), original);
+}));

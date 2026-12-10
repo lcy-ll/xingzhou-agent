@@ -1,0 +1,108 @@
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { DiffFile, TaskEvent, TaskRecord } from '@xingzhou/protocol';
+import type { DesktopProject, TaskCheckEvent } from '../shared/desktop';
+
+export type TaskSnapshot = {
+  project: DesktopProject & { directoryKey: string };
+  record: TaskRecord;
+  lastSeq: number;
+  resultRevision: number;
+  latestCheck?: TaskCheckEvent;
+  files: DiffFile[];
+};
+
+const version = 1;
+
+function transaction(db: DatabaseSync, write: () => void) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    write();
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+export function openTaskStore(path: string, eventLimit: number) {
+  const exists = existsSync(path);
+  if (!exists && ['-wal', '-shm', '-journal'].some(suffix => existsSync(path + suffix))) {
+    throw new Error('任务数据库主文件缺失，仍有 SQLite 日志文件。');
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA busy_timeout = 2000; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL');
+    if (exists) {
+      if (db.prepare('PRAGMA user_version').get()?.user_version !== version) {
+        throw new Error('任务数据库版本不受支持。');
+      }
+      if (db.prepare('PRAGMA quick_check(1)').get()?.quick_check !== 'ok'
+          || db.prepare('PRAGMA foreign_key_check').get()) {
+        throw new Error('任务数据库完整性检查失败。');
+      }
+    } else {
+      transaction(db, () => db.exec(`
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY NOT NULL,
+          snapshot TEXT NOT NULL CHECK (json_valid(snapshot))
+        ) STRICT;
+        CREATE TABLE task_events (
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          seq INTEGER NOT NULL CHECK (seq > 0),
+          event TEXT NOT NULL CHECK (json_valid(event)),
+          PRIMARY KEY (task_id, seq)
+        ) STRICT, WITHOUT ROWID;
+        PRAGMA user_version = ${version};
+      `));
+    }
+    if (db.prepare('PRAGMA journal_mode = WAL').get()?.journal_mode !== 'wal') {
+      throw new Error('无法为任务数据库启用 WAL。');
+    }
+
+    const list = db.prepare('SELECT id, snapshot FROM tasks ORDER BY rowid');
+    const readEvents = db.prepare('SELECT event FROM task_events WHERE task_id = ? ORDER BY seq');
+    const upsert = db.prepare(`
+      INSERT INTO tasks (id, snapshot) VALUES (?, ?)
+      ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot
+    `);
+    const insertEvent = db.prepare('INSERT INTO task_events (task_id, seq, event) VALUES (?, ?, ?)');
+    const trimEvents = db.prepare('DELETE FROM task_events WHERE task_id = ? AND seq <= ?');
+    const deleteTask = db.prepare('DELETE FROM tasks WHERE id = ?');
+
+    return {
+      load() {
+        return list.all().map(({ id, snapshot }) => {
+          const task = JSON.parse(snapshot as string) as TaskSnapshot;
+          const events = readEvents.all(id).map(({ event }) => JSON.parse(event as string) as TaskEvent);
+          if (task.record.id !== id || !Number.isSafeInteger(task.lastSeq)
+              || events.length === 0 || events.some((event, i) =>
+                event.taskId !== id || event.seq !== task.lastSeq - events.length + i + 1)) {
+            throw new Error('任务数据库的事件序号不一致。');
+          }
+          return { ...task, events };
+        });
+      },
+      save({ project, record, lastSeq, resultRevision, latestCheck, files }: TaskSnapshot, events: TaskEvent[]) {
+        transaction(db, () => {
+          upsert.run(record.id, JSON.stringify({ project, record, lastSeq, resultRevision, latestCheck, files } satisfies TaskSnapshot));
+          for (const event of events) insertEvent.run(record.id, event.seq, JSON.stringify(event));
+          trimEvents.run(record.id, lastSeq - eventLimit);
+        });
+      },
+      prune(ids: string[]) {
+        transaction(db, () => {
+          for (const id of ids) deleteTask.run(id);
+        });
+      },
+      close() {
+        db.close();
+      },
+    };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}

@@ -298,7 +298,7 @@ export class FileJournal {
    * 重复调用不会二次回滚：已 undone / conflict / blocked 的记录直接跳过。
    * 每次调用都重新读取磁盘上的文件与备份，不信任此前预览的结论。
    */
-  async undoDetailed(workspace: Workspace, beforeReplace?: (entry: JournalEntry) => Promise<void>): Promise<UndoReport> {
+  async undoDetailed(workspace: Workspace, beforeReplace?: (entry: JournalEntry, staged: BigIntStats) => Promise<void>): Promise<UndoReport> {
     const pass = await this.undoPass(workspace, false, beforeReplace);
     this.lastReport = pass.report;
     if (this.storage) await this.persistManifest();
@@ -344,7 +344,7 @@ export class FileJournal {
    * 撤销的单趟扫描，实际撤销与只读预览共用：逐条核验当前文件与改前备份，按文件汇总
    * 「撤销前 / 撤销后」的内容。`dryRun` 为 true 时只模拟，不产生任何写入与状态变更。
    */
-  private async undoPass(workspace: Workspace, dryRun: boolean, beforeReplace?: (entry: JournalEntry) => Promise<void>): Promise<UndoPass> {
+  private async undoPass(workspace: Workspace, dryRun: boolean, beforeReplace?: (entry: JournalEntry, staged: BigIntStats) => Promise<void>): Promise<UndoPass> {
     await this.assertWorkspace(workspace);
     const restored: string[] = [];
     const conflicts: UndoConflict[] = [];
@@ -483,7 +483,7 @@ export class FileJournal {
         try {
           // 新增文件的改前状态是不存在。
           if (restoredText === null) await workspace.removeFile(entry.path);
-          else await workspace.writeText(entry.path, restoredText, Number.MAX_SAFE_INTEGER, beforeReplace && (() => beforeReplace(entry)));
+          else await workspace.writeText(entry.path, restoredText, Number.MAX_SAFE_INTEGER, beforeReplace && (staged => beforeReplace(entry, staged)));
         } catch (error) {
           recordConflict(entry, `恢复失败，保留当前内容：${errorMessage(error)}`, current.hash);
           continue;

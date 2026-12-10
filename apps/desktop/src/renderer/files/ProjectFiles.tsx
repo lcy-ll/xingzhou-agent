@@ -7,6 +7,7 @@ import './files.css';
 const api = window.desktopTasks;
 
 type Open = { path: string; text: string; hash: string; bytes: number };
+type SaveRef = Pick<FileSave, 'saveId' | 'path'>;
 
 function SaveDialog({ preview, busy, error, close, confirm, reload }: {
   preview: SavePreview; busy: boolean; error: string;
@@ -47,11 +48,11 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
   const [listing, setListing] = useState<FileListing>();
   const [open, setOpen] = useState<Open>();
   const [draft, setDraft] = useState('');
-  const [save, setSave] = useState<Pick<FileSave, 'saveId' | 'path'>>();
+  const [save, setSave] = useState<SaveRef>();
   const [saveRevision, setSaveRevision] = useState(0);
   const [saveLookupError, setSaveLookupError] = useState('');
   const [preview, setPreview] = useState<SavePreview>();
-  const [undo, setUndo] = useState<UndoPreview>();
+  const [undo, setUndo] = useState<{ save: SaveRef; preview: UndoPreview }>();
   const [discard, setDiscard] = useState<(() => void) | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -220,9 +221,9 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
     if (!projectDir || !save || busy) return;
     const previewUndo = () => void run(async () => {
       try {
-        setUndo(await api.previewFileUndo({ projectDir, saveId: save.saveId }));
+        setUndo({ save, preview: await api.previewFileUndo({ projectDir, saveId: save.saveId }) });
       } catch (error) {
-        setUndo({ kind: 'unavailable', reason: errorText(error) });
+        setUndo({ save, preview: { kind: 'unavailable', reason: errorText(error) } });
       }
     });
     if (open?.path === save.path) guard(previewUndo);
@@ -230,11 +231,12 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
   }
 
   function confirmUndo() {
-    if (!projectDir || !save) return;
+    if (!projectDir || !undo || busy) return;
+    const { save } = undo;
     void run(async () => {
       const result = await api.undoFileSave({ projectDir, saveId: save.saveId });
       if (!result.undone) {
-        setUndo(await api.previewFileUndo({ projectDir, saveId: save.saveId }));
+        setUndo({ save, preview: await api.previewFileUndo({ projectDir, saveId: save.saveId }) });
         throw new Error('复核未通过，撤销已取消。');
       }
       setSave(undefined);
@@ -268,17 +270,17 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
   return <div className="files-layout">
     <nav className="files-tree" aria-label="项目文件">
       <div className="files-crumbs" aria-label="路径">
-        <button onClick={() => enter('.')} disabled={dir === '.'}>项目根</button>
+        <button onClick={() => enter('.')} disabled={busy || dir === '.'}>项目根</button>
         {segments.map((segment, index) => {
           const path = segments.slice(0, index + 1).join('/');
-          return <button key={path} onClick={() => enter(path)} disabled={path === dir}>{segment}</button>;
+          return <button key={path} onClick={() => enter(path)} disabled={busy || path === dir}>{segment}</button>;
         })}
       </div>
       {listing ? <>
         {listing.entries.map(entry => entry.kind === 'directory'
-          ? <button key={entry.path} className="files-entry directory" onClick={() => enter(entry.path)}>{entry.name}</button>
+          ? <button key={entry.path} className="files-entry directory" disabled={busy} onClick={() => enter(entry.path)}>{entry.name}</button>
           : <button key={entry.path} className={`files-entry file${open?.path === entry.path ? ' chosen' : ''}`}
-            data-size={bytesText(entry.bytes)} onClick={() => openFile(entry.path)}>{entry.name}</button>)}
+            data-size={bytesText(entry.bytes)} disabled={busy} onClick={() => openFile(entry.path)}>{entry.name}</button>)}
         {listing.entries.length === 0 && <p className="empty">这个目录是空的。</p>}
         {listing.truncated && <p className="empty">条目太多，只列出前面一部分。</p>}
       </> : <p className="empty">正在读取目录…</p>}
@@ -315,7 +317,7 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
 
     {preview && <SaveDialog preview={preview} busy={busy} error={error} close={() => setPreview(undefined)}
       confirm={confirmSave} reload={reload} />}
-    {undo && <UndoDialog preview={undo} busy={busy} error={error} title="撤销这次保存"
+    {undo && <UndoDialog preview={undo.preview} busy={busy} error={error} title="撤销这次保存"
       close={() => setUndo(undefined)} confirm={confirmUndo} />}
   </div>;
 }

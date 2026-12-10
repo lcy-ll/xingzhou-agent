@@ -1,4 +1,5 @@
-import { readdir, realpath, stat } from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
+import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { DEFAULT_LIMITS, EngineError, type FileJournal, SKIP_DIRECTORIES, Workspace, diffFromJournal, sha256 } from '@xingzhou/engine';
 import type { createEngineTasks } from './engine-tasks';
@@ -12,10 +13,15 @@ type ProjectFiles = Pick<DesktopBridge,
   'listFiles' | 'readFile' | 'previewSave' | 'saveFile' | 'latestFileSave' | 'previewFileUndo' | 'undoFileSave'
 >;
 
+type FileVersion = { directoryKey: string; stagedVersion: string; fingerprint: string };
+
 type Snapshot =
-  | { kind: 'file'; text: string; hash: string }
+  | ({ kind: 'file'; text: string; hash: string } & FileVersion)
   | { kind: 'absent' }
   | { kind: 'unreadable'; reason: string };
+
+// rename 会改变 ctime，先用暂存文件的身份和 mtime 核验写入归属。
+const stagedVersionOf = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.birthtimeNs}:${info.mtimeNs}:${info.nlink}`;
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -100,13 +106,27 @@ export function createProjectFiles({
     const { abs, target } = await workspace.resolveWritable(rel);
     const real = await realpath(abs);
     if (abs !== target || abs !== real) throw new Error(`文件路径经过符号链接：${rel}`);
+    return abs;
+  }
+
+  async function fileVersion(abs: string): Promise<FileVersion> {
+    const directory = await lstat(dirname(abs), { bigint: true });
+    const info = await lstat(abs, { bigint: true });
+    if (!directory.isDirectory() || !info.isFile() || await realpath(abs) !== abs) {
+      throw new Error('文件路径或链接已变化。');
+    }
+    const directoryKey = `${directory.dev}:${directory.ino}`;
+    const stagedVersion = stagedVersionOf(info);
+    return { directoryKey, stagedVersion, fingerprint: sha256(`${directoryKey}:${stagedVersion}:${info.ctimeNs}`) };
   }
 
   async function snapshot(workspace: Workspace, rel: string): Promise<Snapshot> {
     try {
-      await assertUnlinkedFile(workspace, rel);
+      const abs = await assertUnlinkedFile(workspace, rel);
+      const version = await fileVersion(abs);
       const { text } = await workspace.readText(rel, DEFAULT_LIMITS.maxFileBytes);
-      return { kind: 'file', text, hash: sha256(text) };
+      if ((await fileVersion(abs)).fingerprint !== version.fingerprint) throw new Error('读取期间文件身份已变化。');
+      return { kind: 'file', text, hash: sha256(text), ...version };
     } catch (error) {
       if (errnoCode(error) === 'ENOENT' || (error instanceof EngineError && error.code === 'not_found')) return { kind: 'absent' };
       return { kind: 'unreadable', reason: message(error) };
@@ -141,7 +161,11 @@ export function createProjectFiles({
     const current = await snapshot(workspace, path);
     if (current.kind !== 'file' || current.hash !== hash) throw new Error('磁盘文件已变化，已取消写入。');
     await journal.assertWorkspace(workspace);
-    await assertUnlinkedFile(workspace, path);
+    return current;
+  }
+
+  function matchesWrite(current: FileVersion, previous: FileVersion, staged: string | undefined) {
+    return current.directoryKey === previous.directoryKey && current.stagedVersion === staged;
   }
 
   function assertSaveDirectory(directoryKey: string, projectDirectoryKey: string) {
@@ -217,12 +241,21 @@ export function createProjectFiles({
         if (protectedPath) throw new Error(protectedPath);
         if (conflict) throw new Error(conflict);
         if (current.kind !== 'file') throw new Error('文件状态已变化，请重新载入。');
-        const { record, journal, entry, evicted } = await saves.prepare(workspace, directoryKey, rel, current.text, request.text);
+        const { record, journal, entry, evicted } = await saves.prepare(
+          workspace, directoryKey, rel, current.text, request.text, current.fingerprint,
+        );
         try {
           // 写入失败时保留 pending。即便文件恰好有相同内容，也不能归因为本次保存。
-          await workspace.writeText(rel, request.text, DEFAULT_LIMITS.maxFileBytes,
-            () => assertCurrent(journal, workspace, rel, current.hash));
-          await assertCurrent(journal, workspace, rel, entry.afterHash);
+          let staged: string | undefined;
+          await workspace.writeText(rel, request.text, DEFAULT_LIMITS.maxFileBytes, async info => {
+            staged = stagedVersionOf(info);
+            if ((await assertCurrent(journal, workspace, rel, current.hash)).fingerprint !== current.fingerprint) {
+              throw new Error('磁盘文件身份已变化，已取消写入。');
+            }
+          });
+          const saved = await assertCurrent(journal, workspace, rel, entry.afterHash);
+          if (!matchesWrite(saved, current, staged)) throw new Error('无法核验这次保存写入的文件。');
+          saves.confirm(record, saved.fingerprint);
           if ((await journal.settle(workspace, entry)).state !== 'applied') {
             throw new Error('无法确认这次保存已经落盘。');
           }
@@ -258,6 +291,7 @@ export function createProjectFiles({
         const current = await snapshot(workspace, save.path);
         if (current.kind === 'unreadable') return undoConflict(save.path, current.reason);
         if (current.kind === 'absent') return undoConflict(save.path, '文件已被删除，已保留现状。');
+        if (current.fingerprint !== save.afterFingerprint) return undoConflict(save.path, '文件或所属目录已变化，已保留现状。');
         const result = await journal.previewUndo(workspace);
         const files = result.files.filter(file => file.diff).map(({ path, diff }) => ({ path, diff }));
         return result.status === 'ready' ? { kind: 'ready', files } : { kind: 'conflict', files, conflicts: result.conflicts };
@@ -276,12 +310,20 @@ export function createProjectFiles({
         try {
           const { journal, entry } = await saves.open(save);
           if (entry.state !== 'applied' || protectedReason(save.path)) return refused;
-          await assertUnlinkedFile(workspace, entry.path);
-          const report = await journal.undoDetailed(workspace,
-            () => assertCurrent(journal, workspace, entry.path, entry.afterHash));
+          const current = await assertCurrent(journal, workspace, entry.path, entry.afterHash);
+          if (current.fingerprint !== save.afterFingerprint) return refused;
+          let staged: string | undefined;
+          const report = await journal.undoDetailed(workspace, async (_, info) => {
+            staged = stagedVersionOf(info);
+            if ((await assertCurrent(journal, workspace, entry.path, entry.afterHash)).fingerprint !== save.afterFingerprint) {
+              throw new Error('磁盘文件身份已变化，已取消撤销。');
+            }
+          });
           if (report.conflicts.length > 0 || !report.restored.includes(save.path)) return refused;
+          const restored = await assertCurrent(journal, workspace, entry.path, entry.beforeHash).catch(() => undefined);
+          const fingerprint = restored && matchesWrite(restored, current, staged) ? restored.fingerprint : undefined;
           // 清单已标记为 undone，索引回收失败时仍不可重复撤销。
-          await saves.retire(save).catch(() => console.warn('已撤销保存，索引回收未完成。', save.id));
+          await saves.retire(save, fingerprint).catch(() => console.warn('已撤销保存，索引回收未完成。', save.id));
           return { saveId, undone: true, restored: report.restored };
         } catch {
           return refused;

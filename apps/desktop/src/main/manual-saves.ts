@@ -11,13 +11,25 @@ const saveIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const validId = (id: unknown): id is string => typeof id === 'string' && id.length === 36 && saveIdPattern.test(id);
 const directoryIdentity = /^\d+:\d+$/;
 
-type SaveRecord = JournalReference & { path: string; backupDirectoryKey: string };
+const fingerprint = /^[0-9a-f]{64}$/;
+
+type SaveRecord = JournalReference & {
+  path: string;
+  backupDirectoryKey: string;
+  beforeFingerprint?: string;
+  afterFingerprint?: string;
+};
+
+function validFingerprint(value: unknown) {
+  return value === undefined || (typeof value === 'string' && fingerprint.test(value));
+}
 
 function validRecord(record: SaveRecord): boolean {
   return !!record && validId(record.id) && typeof record.path === 'string' && !!record.path
     && typeof record.projectDir === 'string' && !!record.projectDir
     && typeof record.projectDirectoryKey === 'string' && directoryIdentity.test(record.projectDirectoryKey)
-    && typeof record.backupDirectoryKey === 'string' && directoryIdentity.test(record.backupDirectoryKey);
+    && typeof record.backupDirectoryKey === 'string' && directoryIdentity.test(record.backupDirectoryKey)
+    && validFingerprint(record.beforeFingerprint) && validFingerprint(record.afterFingerprint);
 }
 
 export function manualSaves(userData: string) {
@@ -81,7 +93,7 @@ export function manualSaves(userData: string) {
   const removeBackup = (record: SaveRecord) => journals.remove(record, record.backupDirectoryKey, true);
 
   return {
-    async prepare(workspace: { root: string }, directoryKey: string, path: string, before: string, after: string) {
+    async prepare(workspace: { root: string }, directoryKey: string, path: string, before: string, after: string, beforeFingerprint: string) {
       await mkdir(userData, { recursive: true, mode: 0o700 });
       const ref = { id: randomUUID(), projectDir: workspace.root, projectDirectoryKey: directoryKey };
       const { journal, key } = await journals.create(ref);
@@ -93,10 +105,15 @@ export function manualSaves(userData: string) {
         if (oldest < 0) throw new Error('手动保存正在结算，请稍后重试。');
         [evicted] = records.splice(oldest, 1);
       }
-      const record = { ...ref, path, backupDirectoryKey: key };
+      const record = { ...ref, path, backupDirectoryKey: key, beforeFingerprint };
       write([...records, record]);
       active.add(record.id);
       return { record, journal, entry, evicted };
+    },
+    confirm(record: SaveRecord, afterFingerprint: string) {
+      const records = read();
+      if (!records.some(item => item.id === record.id)) throw new Error('手动保存索引已变化。');
+      write(records.map(item => item.id === record.id ? { ...item, afterFingerprint } : item));
     },
     latest(projectDir: string) {
       return read().reverse().find(record => record.projectDir === projectDir);
@@ -108,7 +125,7 @@ export function manualSaves(userData: string) {
     async open(record: SaveRecord) {
       const journal = await journals.open(record, record.backupDirectoryKey, { forRemoval: true });
       const [entry] = journal.entries;
-      if (journal.entries.length !== 1 || entry.path !== record.path || entry.change !== 'modified') {
+      if (journal.entries.length !== 1 || entry.path !== record.path || entry.change !== 'modified' || !entry.backupIdentity) {
         throw new Error('手动保存清单与索引不一致。');
       }
       return { journal, entry };
@@ -116,9 +133,15 @@ export function manualSaves(userData: string) {
     hold: (id: string) => active.add(id),
     release: (id: string) => active.delete(id),
     removeBackup,
-    async retire(record: SaveRecord) {
+    async retire(record: SaveRecord, restoredFingerprint?: string) {
+      const remaining = read().filter(item => item.id !== record.id);
+      // 原子恢复会生成新 inode。只把新指纹交给保存前确实匹配的那条历史。
+      const previous = record.beforeFingerprint && restoredFingerprint && remaining.find(item =>
+        item.projectDir === record.projectDir && item.projectDirectoryKey === record.projectDirectoryKey
+        && item.path === record.path && item.afterFingerprint === record.beforeFingerprint);
+      if (previous) previous.afterFingerprint = restoredFingerprint;
       // 若索引更新失败，已经定案的 undone 清单仍会阻止重复撤销。
-      write(read().filter(item => item.id !== record.id));
+      write(remaining);
       await removeBackup(record);
     },
   };

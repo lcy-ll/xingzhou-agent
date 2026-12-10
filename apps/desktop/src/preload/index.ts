@@ -26,6 +26,6 @@ const tasks: DesktopBridge = {
 };
 contextBridge.exposeInMainWorld('desktopTasks', tasks);
 
-if (process.argv.includes('--xingzhou-test-window-state')) {
+if (process.isMainFrame && process.argv.includes('--xingzhou-test-window-state')) {
   contextBridge.exposeInMainWorld('testWindowState', () => ipcRenderer.invoke('test:window-state'));
 }

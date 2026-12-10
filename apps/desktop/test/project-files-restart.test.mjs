@@ -102,6 +102,31 @@ test('预览之后手改、删除或换成内外部软链，确认时拒绝覆�
   }
 });
 
+test('重启后拒绝覆盖字节相同的重建文件、补位子目录和同 inode 手改', async t => {
+  for (const scenario of ['file', 'directory', 'same-inode edit']) {
+    await t.test(scenario, async t => {
+      const ctx = await fixture(t);
+      const request = ctx.request((await ctx.save()).saveId);
+      const files = await ctx.restart();
+      assert.equal((await files.previewFileUndo(request)).kind, 'ready');
+      if (scenario === 'file') {
+        await fs.rename(ctx.target, join(ctx.root, 'saved.txt'));
+        await fs.writeFile(ctx.target, after);
+      } else if (scenario === 'directory') {
+        await fs.rename(dirname(ctx.target), join(ctx.root, 'saved-dir'));
+        await fs.mkdir(dirname(ctx.target));
+        await fs.writeFile(ctx.target, after);
+      } else {
+        await fs.writeFile(ctx.target, '同 inode 手改');
+        await fs.writeFile(ctx.target, after);
+      }
+      assert.equal((await files.previewFileUndo(request)).kind, 'conflict');
+      assert.equal((await files.undoFileSave(request)).undone, false);
+      assert.equal(await fs.readFile(ctx.target, 'utf8'), after);
+    });
+  }
+});
+
 test('确认撤销已暂存时收到外部写入，替换前再次复核并保留手改', async t => {
   const ctx = await fixture(t);
   const request = ctx.request((await ctx.save()).saveId);

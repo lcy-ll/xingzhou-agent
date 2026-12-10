@@ -76,6 +76,7 @@ test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'v
     const state = await until('主进程 IPC getSettings 可用且渲染层已挂载', async () => {
       const value = await probe(`(async () => ({
       bridge: typeof window.desktopTasks,
+      latestFileSave: typeof window.desktopTasks?.latestFileSave,
       require: typeof window.require,
       settings: typeof window.desktopTasks?.getSettings === 'function' ? await window.desktopTasks.getSettings() : null,
       brand: document.body.textContent.includes('行舟'), text: document.body.textContent.slice(0, 120),
@@ -87,6 +88,11 @@ test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'v
     const history = await probe(`window.desktopTasks.listTasks(${JSON.stringify({ projectDir })})`);
     assert.deepEqual(history, { tasks: [] }, '打包版无法读取空的任务历史');
     assert.equal(state.bridge, 'object');
+    assert.equal(state.latestFileSave, 'function');
+    if (state.settings.projects[0]) {
+      const lastSave = await probe(`window.desktopTasks.latestFileSave(${JSON.stringify({ projectDir })})`);
+      assert.equal(lastSave, null, '临时 userData 不应存在手动保存历史');
+    }
     assert.equal(state.require, 'undefined', '渲染进程不能拿到 require');
     assert.ok(state.brand || /项目|演示/.test(state.text), `渲染层没有渲染出应用界面：${JSON.stringify({ text: state.text, title: state.title })}`);
     assert.ok(state.sheets >= 1, '样式表没有加载');

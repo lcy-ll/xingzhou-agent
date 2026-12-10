@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { EngineError } from "./errors.js";
@@ -191,7 +191,7 @@ export class Workspace {
     return { abs, target };
   }
 
-  async writeText(rel: string, text: string, maxBytes: number, beforeReplace?: () => Promise<void>): Promise<{ abs: string; bytes: number }> {
+  async writeText(rel: string, text: string, maxBytes: number, beforeReplace?: (staged: BigIntStats) => Promise<void>): Promise<{ abs: string; bytes: number }> {
     const { abs, target } = await this.resolveWritable(rel);
     const bytes = Buffer.byteLength(text, "utf8");
     if (bytes > maxBytes) {
@@ -214,15 +214,17 @@ export class Workspace {
     const temporary = path.join(parent, `.xingzhou-write-${randomUUID()}.tmp`);
     const handle = await fs.open(temporary, "wx", existing ? 0o600 : 0o666);
     try {
+      let staged: BigIntStats | undefined;
       try {
         await handle.writeFile(text, "utf8");
         // 只复制普通权限位。原子替换会为目标路径创建一个新 inode。
         if (existing) await handle.chmod(existing.mode & 0o777);
         await handle.sync();
+        if (beforeReplace) staged = await handle.stat({ bigint: true });
       } finally {
         await handle.close();
       }
-      await beforeReplace?.();
+      if (staged) await beforeReplace?.(staged);
       await fs.rename(temporary, target);
     } catch (error) {
       try {

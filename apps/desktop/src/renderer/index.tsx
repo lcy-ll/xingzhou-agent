@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { DiffFile, TaskEvent, TaskRecord, TaskStatus } from '@xingzhou/protocol';
-import { demoConcurrency, demoProjects, isActive, type DesktopBridge, type DesktopProject, type UndoPreview } from '../shared/desktop';
+import { demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
 import { TaskBoard } from './board/TaskBoard';
 import { ProjectFiles } from './files/ProjectFiles';
 import { clip, errorText, time } from './format';
@@ -116,9 +116,28 @@ function Conversation({ task, events }: { task: TaskRecord; events: TaskEvent[] 
 
 const tabs = ['改动', '检查', '日志'] as const;
 
-function Review({ events, files }: { events: TaskEvent[]; files: DiffFile[] }) {
+type TaskDetail = {
+  id: string;
+  events: TaskEvent[];
+  files: DiffFile[];
+  checks?: TaskCheckEvent[];
+  firstAvailableSeq: number;
+};
+
+const emptyEvents: TaskEvent[] = [];
+const emptyFiles: DiffFile[] = [];
+const expiredTaskMessage = '所选任务已超出历史保留范围，无法查看详情或撤销。';
+
+function retainedTasks(tasks: TaskRecord[]) {
+  let settledDemo = 0;
+  // 真实任务已由主进程裁剪，仍在撤销中的终态任务也需要留在列表中。
+  return tasks.filter(task => isActive(task.status) || !demoProjects.some(project => project.dir === task.projectDir)
+    || ++settledDemo <= desktopTaskHistoryLimit);
+}
+
+function Review({ events, files, checks: savedChecks, firstAvailableSeq }: Omit<TaskDetail, 'id'>) {
   const [tab, setTab] = useState<typeof tabs[number]>('改动');
-  const checks = events.filter(event => event.type === 'check_result');
+  const checks = useMemo(() => savedChecks ?? events.filter(event => event.type === 'check_result'), [savedChecks, events]);
   const counts = { 改动: files.length, 检查: checks.length, 日志: events.length };
   return <>
     <div className="tabs" aria-label="结果视图">
@@ -132,7 +151,7 @@ function Review({ events, files }: { events: TaskEvent[]; files: DiffFile[] }) {
         <li key={event.seq}><i className={event.data.passed ? 'ok' : 'bad'} aria-hidden="true">{event.data.passed ? '✓' : '✕'}</i>
           <div><strong>{event.data.name}</strong><span>{event.data.passed ? '通过' : '失败'}</span>
             {event.data.detail && <p>{event.data.detail}</p>}</div></li>
-      )}</ul> : <p className="empty">这个任务没有运行检查。</p>)}
+      )}</ul> : <p className="empty">{!savedChecks && firstAvailableSeq > 1 ? '保留的事件中没有检查结果。' : '这个任务没有运行检查。'}</p>)}
       {tab === '日志' && (events.length ? <ol className="log">{events.map(event =>
         <li key={event.seq}><time dateTime={event.at}>{time(event.at)}</time><code>{event.type}</code>
           <span>{clip(JSON.stringify(event.data), 160)}</span></li>
@@ -151,15 +170,18 @@ function App() {
   const [settings, setSettings] = useState<Awaited<ReturnType<DesktopBridge['getSettings']>>>();
   const [settingsError, setSettingsError] = useState('');
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const taskUpdates = useRef(0);
   const [selection, setSelection] = useState<string | null | undefined>(undefined);
-  const [detail, setDetail] = useState<{ id: string; events: TaskEvent[]; files: DiffFile[] }>();
+  const automaticSelection = useRef<{ projectDir: string; id: string } | undefined>(undefined);
+  const [detail, setDetail] = useState<TaskDetail>();
+  const [historyNotice, setHistoryNotice] = useState('');
   const [prompt, setPrompt] = useState('');
   const [reply, setReply] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [listError, setListError] = useState('');
   const [detailError, setDetailError] = useState('');
-  const [preview, setPreview] = useState<{ id: string; value: UndoPreview }>();
+  const [undoPreview, setPreview] = useState<{ id: string; value: UndoPreview }>();
   const [lastUndone, setLastUndone] = useState<string>();
   const [view, setView] = useState<'chat' | 'board' | 'files'>('chat');
   const [fileDraftDirty, setFileDraftDirty] = useState(false);
@@ -176,11 +198,16 @@ function App() {
   const keyword = query.trim().toLowerCase();
   const recentTasks = modeTasks.filter(task => (!onlyActive || isActive(task.status))
     && (!keyword || task.prompt.toLowerCase().includes(keyword)));
-  const selected = selection === undefined ? visibleTasks[0] : modeTasks.find(task => task.id === selection);
+  const chosenTask = modeTasks.find(task => task.id === selection);
+  const selectionExpired = typeof selection === 'string' && !chosenTask;
+  const selected = selection === null ? undefined : chosenTask ?? visibleTasks[0];
   const id = selected?.id;
-  const current = detail?.id === id ? detail : undefined;
-  const events = current?.events ?? [];
-  const files = current?.files ?? [];
+  const detailId = view === 'chat' ? id : undefined;
+  const current = detail?.id === detailId ? detail : undefined;
+  const events = current?.events ?? emptyEvents;
+  const files = current?.files ?? emptyFiles;
+  const firstAvailableSeq = current?.firstAvailableSeq ?? 1;
+  const preview = undoPreview && tasks.some(task => task.id === undoPreview.id) ? undoPreview : undefined;
   const running = modeTasks.filter(task => task.status === 'running' || task.status === 'waiting_input').length;
   const queued = modeTasks.filter(task => task.status === 'queued').length;
   const canSend = !!project && (demo || settings?.modelIssue === null);
@@ -196,9 +223,16 @@ function App() {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
+      const updates = taskUpdates.current;
       try {
         const response = await api.listTasks({});
-        if (!cancelled) { setTasks(response.tasks); setListError(''); }
+        if (!cancelled && updates === taskUpdates.current) {
+          const next = retainedTasks(response.tasks);
+          setTasks(previous => previous.length === next.length && previous.every((task, index) =>
+            task.id === next[index].id && task.updatedAt === next[index].updatedAt && task.status === next[index].status)
+            ? previous : next);
+          setListError('');
+        }
       } catch (error) {
         if (!cancelled) setListError(errorText(error));
       }
@@ -209,32 +243,75 @@ function App() {
   }, []);
 
   useEffect(() => {
+    const previous = automaticSelection.current;
+    const projectDir = project?.dir;
+    automaticSelection.current = selection === undefined && projectDir && id ? { projectDir, id } : undefined;
+    if (selectionExpired) {
+      setSelection(undefined);
+      setReply('');
+      setHistoryNotice(expiredTaskMessage);
+    } else if (selection === undefined && previous && projectDir === previous.projectDir
+        && !tasks.some(task => task.id === previous.id)) {
+      setHistoryNotice(expiredTaskMessage);
+    }
+  }, [selection, selectionExpired, project?.dir, id, tasks]);
+
+  useEffect(() => {
+    if (undoPreview && !preview) {
+      setPreview(undefined);
+      setError('');
+      setHistoryNotice(expiredTaskMessage);
+    }
+  }, [undoPreview, preview]);
+
+  useEffect(() => {
+    setDetail(undefined);
     setDetailError('');
-    if (!id) return;
-    const taskId = id;
+    if (!detailId) return;
+    const taskId = detailId;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     let afterSeq = 0;
+    let resultRevision: number | undefined;
+    let snapshot: TaskDetail = { id: taskId, events: emptyEvents, files: emptyFiles, firstAvailableSeq: 1 };
+    let loaded = false;
     async function refresh() {
+      let more = false;
       try {
-        const [history, changes] = await Promise.all([api.getEvents({ taskId, afterSeq }), api.getDiff({ taskId })]);
-        if (!cancelled) {
-          const reset = afterSeq === 0;
-          afterSeq = history.nextSeq;
-          setDetail(previous => ({ id: taskId,
-            events: previous?.id === taskId && !reset ? [...previous.events, ...history.events] : history.events,
-            files: changes.files,
-          }));
-          setDetailError('');
+        const history = await api.getEvents({ taskId, afterSeq, limit: 100 });
+        if (cancelled) return;
+        const received = history.events.filter(event => event.seq > afterSeq);
+        const nextSeq = Math.max(afterSeq, history.nextSeq);
+        const first = Math.max(snapshot.firstAvailableSeq, history.firstAvailableSeq ?? 1, nextSeq - desktopTaskEventLimit + 1);
+        // 演示适配器没有结果版本号，仍可用新事件触发 diff 更新。
+        const refreshResult = !loaded || (history.resultRevision === undefined
+          ? received.length > 0 : resultRevision !== history.resultRevision);
+        const result = refreshResult ? await api.getDiff({ taskId }) : undefined;
+        if (cancelled) return;
+        if (received.length || first !== snapshot.firstAvailableSeq || result) {
+          snapshot = {
+            id: taskId,
+            events: received.length || first !== snapshot.firstAvailableSeq
+              ? [...snapshot.events, ...received].filter(event => event.seq >= first) : snapshot.events,
+            files: result?.files ?? snapshot.files,
+            checks: result?.checks ?? snapshot.checks,
+            firstAvailableSeq: first,
+          };
+          setDetail(snapshot);
         }
+        loaded = true;
+        resultRevision = result?.resultRevision ?? history.resultRevision;
+        afterSeq = nextSeq;
+        more = history.hasMore ?? false;
+        setDetailError('');
       } catch (error) {
         if (!cancelled) setDetailError(errorText(error));
       }
-      if (!cancelled) timer = setTimeout(refresh, 350);
+      if (!cancelled) timer = setTimeout(refresh, more ? 0 : 350);
     }
     void refresh();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [id]);
+  }, [detailId]);
 
   // 看板和文件视图里输入框还没挂载，所以「新任务」的焦点请求要等这次渲染提交之后再落。
   // 草稿在提问期间被保存或撤销掉了，问题也就不存在了。
@@ -257,12 +334,14 @@ function App() {
   }
 
   function updateTask(task: TaskRecord) {
-    setTasks(previous => previous.some(item => item.id === task.id)
-      ? previous.map(item => item.id === task.id ? task : item) : [task, ...previous]);
+    taskUpdates.current++;
+    setTasks(previous => retainedTasks(previous.some(item => item.id === task.id)
+      ? previous.map(item => item.id === task.id ? task : item) : [task, ...previous]));
   }
 
   function select(taskId: string | null | undefined) {
     setSelection(taskId);
+    setHistoryNotice('');
     setReply('');
     setError('');
   }
@@ -476,6 +555,7 @@ function App() {
           <button className="primary" disabled={busy || !canSend || !prompt.trim()}>发送</button>
         </div>
       </form>
+      {(selectionExpired || historyNotice) && <p role="status" className="empty">{expiredTaskMessage}</p>}
       {(listError || settingsError || (error && !preview)) && <p role="alert" className="bubble error">{listError || settingsError || error}</p>}
     </main>
 
@@ -489,7 +569,8 @@ function App() {
         </header>
         {!demo && lastUndone === selected.id && <p role="status" className="empty">已撤销此任务的改动。</p>}
         {detailError && <p role="alert" className="bubble error">{detailError}</p>}
-        <Review key={id} events={events} files={files} />
+        {firstAvailableSeq > 1 && <p role="status" className="empty">早期事件已裁剪，当前从第 {firstAvailableSeq} 条事件开始。</p>}
+        <Review key={id} events={events} files={files} checks={current?.checks} firstAvailableSeq={firstAvailableSeq} />
       </> : <p className="empty">选择任务后，这里显示改动、检查和日志。</p>}
     </aside>
     </>}

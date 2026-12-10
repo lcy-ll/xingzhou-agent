@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
 import { OpenAICompatibleModelAdapter, startTask, Workspace, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
 import type { DiffFile, TaskEvent, TaskEventData, TaskRecord } from '@xingzhou/protocol';
-import { demoProjects, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks, type UndoPreview } from '../shared/desktop';
+import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
 
 type Project = DesktopProject & { directoryKey: string };
 type Terminal = TaskEventData['terminal'];
@@ -11,6 +11,9 @@ type Entry = {
   project: Project;
   record: TaskRecord;
   events: TaskEvent[];
+  lastSeq: number;
+  resultRevision: number;
+  latestCheck?: TaskCheckEvent;
   files: DiffFile[];
   stopRequested?: boolean;
   session?: TaskSession;
@@ -42,6 +45,11 @@ async function openProject({ dir, directoryKey }: Project) {
   return current.workspace;
 }
 
+function positiveLimit(value: string | undefined, fallback: number) {
+  const limit = Number(value);
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : fallback;
+}
+
 export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFile?: string } = {}) {
   const name = env.XINGZHOU_MODEL_NAME?.trim();
   const apiKey = env.XINGZHOU_MODEL_API_KEY?.trim();
@@ -55,9 +63,11 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   const configured = Number(env.XINGZHOU_DESKTOP_CONCURRENCY);
   const concurrency = Number.isSafeInteger(configured) && configured > 0 ? configured : 3;
   const checkFile = env.XINGZHOU_DESKTOP_CHECK_JS?.trim();
+  const historyLimit = positiveLimit(env.XINGZHOU_DESKTOP_TASK_HISTORY_LIMIT, desktopTaskHistoryLimit);
+  const eventLimit = positiveLimit(env.XINGZHOU_DESKTOP_TASK_EVENT_LIMIT, desktopTaskEventLimit);
   const projects = new Map<string, Project>();
   const tasks = new Map<string, Entry>();
-  const occupied = new Map<string, { project: Project; taskSlot: boolean; done: Promise<unknown> }>();
+  const occupied = new Map<string, { project: Project; taskSlot: boolean; taskId?: string; done: Promise<unknown> }>();
   const projectsFile = options.projectsFile;
   let closing = false;
 
@@ -129,13 +139,29 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
 
   function find(taskId: string) {
     const task = tasks.get(taskId);
-    if (!task) throw new Error('任务不存在。');
+    if (!task) throw new Error('任务不存在或已超出历史保留范围，无法查看详情或撤销。');
     return task;
+  }
+
+  function trimHistory() {
+    const occupiedTaskIds = new Set([...occupied.values()].map(({ taskId }) => taskId));
+    let settled = 0;
+    for (const task of [...tasks.values()].reverse()) {
+      if (occupiedTaskIds.has(task.record.id) || isActive(task.record.status)) continue;
+      if (++settled > historyLimit) tasks.delete(task.record.id);
+    }
   }
 
   function emit<K extends keyof TaskEventData>(task: Entry, type: K, data: TaskEventData[K]) {
     const at = new Date().toISOString();
-    task.events.push({ taskId: task.record.id, seq: task.events.length + 1, at, type, data } as TaskEvent);
+    const event = { taskId: task.record.id, seq: ++task.lastSeq, at, type, data } as TaskEvent;
+    if (task.events.length === eventLimit) task.events.shift();
+    task.events.push(event);
+    // 桌面当前每个任务最多配置一项语法检查。检查页也要能显示已离开事件窗口的结果。
+    if (event.type === 'check_result') {
+      task.latestCheck = event;
+      task.resultRevision++;
+    }
     task.record.updatedAt = at;
   }
 
@@ -174,6 +200,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
         prompt: task.record.prompt,
         model: activeModel,
         checks,
+        retainEvents: false,
         onEvent(event) {
           if (event.type === 'terminal') terminal = event.data;
           else if (event.type !== 'status') emit(task, event.type, event.data);
@@ -181,6 +208,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       });
       const result = await task.session.done;
       task.files = result.diff;
+      if (task.files.length) task.resultRevision++;
       task.undo = { previewUndo: result.previewUndo, undoDetailed: result.undoDetailed };
       finish(task, terminal ?? { status: 'failed', error: '引擎没有返回任务结束事件。' });
     } catch (error) {
@@ -216,13 +244,14 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     return [...tasks.values()].some(task => task.record.status === 'queued' && directoriesOverlap(task.project, project));
   }
 
-  function occupy<T>(project: Project, taskSlot: boolean, run: () => Promise<T>): Promise<T> {
+  function occupy<T>(project: Project, taskSlot: boolean, run: () => Promise<T>, taskId?: string): Promise<T> {
     // 先同步登记占用与完成承诺，退出时才能等待所有已获准的操作。
     const done = Promise.resolve().then(run).finally(() => {
       occupied.delete(project.directoryKey);
+      trimHistory();
       dispatch();
     });
-    occupied.set(project.directoryKey, { project, taskSlot, done });
+    occupied.set(project.directoryKey, { project, taskSlot, taskId, done });
     return done;
   }
 
@@ -239,13 +268,16 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
         continue;
       }
       setStatus(task, 'running');
-      void occupy(task.project, true, () => execute(task, model));
+      void occupy(task.project, true, () => execute(task, model), task.record.id);
       running++;
     }
   }
 
   function cancel(task: Entry) {
-    if (task.record.status === 'queued') finish(task, { status: 'cancelled' });
+    if (task.record.status === 'queued') {
+      finish(task, { status: 'cancelled' });
+      trimHistory();
+    }
     if (task.record.status === 'running' && !task.stopRequested) {
       task.stopRequested = true;
       task.session?.cancel();
@@ -286,6 +318,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     const report = await undo.undoDetailed();
     const undone = report.restored.length > 0 && report.conflicts.length === 0;
     task.files = undone ? [] : task.files.filter(file => !report.restored.includes(file.path));
+    if (report.restored.length) task.resultRevision++;
     task.undoOutcome = report.conflicts.length
       ? { kind: 'conflict', files: [], conflicts: report.conflicts.map(({ path, reason }) => ({ path, reason })) }
       : unavailable(undone ? '此任务的改动已撤销。' : '没有文件被撤销。');
@@ -302,7 +335,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       const id = `task_${randomUUID()}`;
       const now = new Date().toISOString();
       const record: TaskRecord = { id, projectDir, prompt: prompt.trim(), status: 'queued', workspaceDir: projectDir, createdAt: now, updatedAt: now };
-      const task: Entry = { project, record, events: [], files: [] };
+      const task: Entry = { project, record, events: [], lastSeq: 0, files: [], resultRevision: 0 };
       tasks.set(id, task);
       setStatus(task, 'queued');
       dispatch();
@@ -311,12 +344,22 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     async listTasks({ projectDir }) {
       return { tasks: [...tasks.values()].map(task => task.record).filter(task => projectDir === undefined || task.projectDir === projectDir).reverse() };
     },
-    async getEvents({ taskId, afterSeq }) {
+    async getEvents({ taskId, afterSeq, limit }) {
       if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw new Error('事件序号必须为非负整数。');
-      const { events } = find(taskId);
-      return { events: events.slice(afterSeq), nextSeq: events.length };
+      if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
+        throw new Error('事件分页上限必须为正整数。');
+      }
+      const { events, lastSeq, resultRevision } = find(taskId);
+      const firstAvailableSeq = lastSeq - events.length + 1;
+      const offset = Math.max(0, afterSeq - firstAvailableSeq + 1);
+      const page = events.slice(offset, offset + (limit ?? events.length));
+      const nextSeq = page.at(-1)?.seq ?? afterSeq;
+      return { events: page, nextSeq, firstAvailableSeq, hasMore: nextSeq < lastSeq, resultRevision };
     },
-    async getDiff({ taskId }) { return { files: find(taskId).files }; },
+    async getDiff({ taskId }) {
+      const { files, latestCheck, resultRevision } = find(taskId);
+      return { files, checks: latestCheck ? [latestCheck] : [], resultRevision };
+    },
     async cancelTask({ taskId }) {
       const task = find(taskId);
       cancel(task);
@@ -335,7 +378,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     async undoTask({ taskId }) {
       const task = find(taskId);
       if (closing || !task.undo || directoryBusy(task.project) || queuedOverlap(task.project)) return { taskId, undone: false };
-      return { taskId, undone: await occupy(task.project, true, () => applyUndo(task)) };
+      return { taskId, undone: await occupy(task.project, true, () => applyUndo(task), taskId) };
     },
   };
 

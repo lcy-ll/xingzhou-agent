@@ -1,13 +1,17 @@
-import type { DiffFile, TaskProtocol, TaskStatus, UndoTaskRequest } from '@xingzhou/protocol';
+import type { DiffFile, GetDiffRequest, GetDiffResponse, GetEventsRequest, GetEventsResponse, TaskEvent, TaskProtocol, TaskStatus, UndoTaskRequest } from '@xingzhou/protocol';
 
 export type UndoPreview =
   | { kind: 'ready'; files: DiffFile[] }
   | { kind: 'conflict'; files: DiffFile[]; conflicts: { path: string; reason: string }[] }
   | { kind: 'unavailable'; reason: string };
 
+export type TaskCheckEvent = Extract<TaskEvent, { type: 'check_result' }>;
+
 export type DesktopTasks = Pick<TaskProtocol,
-  'startTask' | 'listTasks' | 'getEvents' | 'getDiff' | 'cancelTask' | 'replyToTask' | 'undoTask'
+  'startTask' | 'listTasks' | 'cancelTask' | 'replyToTask' | 'undoTask'
 > & {
+  getEvents(request: GetEventsRequest): Promise<GetEventsResponse & { resultRevision?: number }>;
+  getDiff(request: GetDiffRequest): Promise<GetDiffResponse & { resultRevision?: number; checks?: TaskCheckEvent[] }>;
   previewUndo(request: UndoTaskRequest): Promise<UndoPreview>;
 };
 
@@ -78,6 +82,8 @@ export const demoProjects: DesktopProject[] = [
   { name: '航线工具', dir: '/demo/route-tools' },
 ];
 export const demoConcurrency = 3;
+export const desktopTaskHistoryLimit = 100;
+export const desktopTaskEventLimit = 500;
 
 export function isActive(status: TaskStatus) {
   return status === 'queued' || status === 'running' || status === 'waiting_input';

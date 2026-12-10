@@ -6,6 +6,8 @@ import type { RunTaskResult, UndoPreview, UndoReport } from "./types.js";
 
 export interface TaskSessionOptions extends Omit<RunTaskOptions, "taskId" | "signal" | "onEvent"> {
   taskId?: string;
+  /** 已通过 onEvent 接管回放的调用方可以关闭会话内的事件副本。 */
+  retainEvents?: boolean;
   onEvent?: (event: TaskEvent) => void;
 }
 
@@ -22,14 +24,14 @@ export class TaskSession {
   private settled = false;
 
   constructor(options: TaskSessionOptions) {
-    const { taskId, onEvent, ...rest } = options;
+    const { taskId, onEvent, retainEvents = true, ...rest } = options;
     this.taskId = taskId ?? `task_${randomUUID()}`;
     this.done = runTask({
       ...rest,
       taskId: this.taskId,
       signal: this.controller.signal,
       onEvent: (event) => {
-        this.collected.push(event);
+        if (retainEvents) this.collected.push(event);
         onEvent?.(event);
       },
     });

@@ -46,6 +46,8 @@ npm start --workspace @xingzhou/desktop
 3. 点「保存」先弹出改动预览（统一 diff 和将写入的字节数），确认后才写盘。预览和保存都会比对打开时的内容指纹：文件在打开之后被别的程序改过或已被删除时拒绝保存，并提供「重新载入」。
 4. 保存成功后可以点「撤销上次保存」，同样先看恢复预览再确认。文件在保存之后又被改过时，撤销会报冲突并停用确认按钮，不会覆盖你的改动。
 
+确认手动保存或撤销保存时，桌面端与真实任务共用项目目录占用。同一目录或父子目录已有运行中的操作或排队任务时，提示稍后重试，编辑草稿仍可继续使用。手动写入获准后，重叠目录的新任务等到写入结算才会启动。兄弟目录仍可并行，浏览和预览仍可随时使用。
+
 文件读写全部在主进程里经引擎的 `Workspace` 做越界校验，超过 2 MB 或不是合法 UTF-8 的文件不能打开。每次保存的备份放在系统临时目录，不写进项目目录，因此撤销只在本次运行内有效，重启后「撤销上次保存」不可用。
 
 ## 演示模式窗口回归
@@ -68,6 +70,7 @@ UI 回归默认在隐藏窗口里跑，不会在桌面弹窗：Electron 仍创�
 
 ```sh
 npm run check:no-ui                                   # 类型检查、构建、纯 Node 测试，不启动 Electron
+node --test apps/desktop/test/project-files-*.test.mjs   # 项目文件纯 Node 专项
 npm run test:e2e --workspace @xingzhou/desktop          # 隐藏窗口
 npm run test:e2e:persistence --workspace @xingzhou/desktop
 ```

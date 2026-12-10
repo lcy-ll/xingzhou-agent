@@ -14,7 +14,6 @@ type Entry = {
   files: DiffFile[];
   stopRequested?: boolean;
   session?: TaskSession;
-  done?: Promise<unknown>;
   undo?: Pick<RunTaskResult, 'previewUndo' | 'undoDetailed'>;
   undoOutcome?: UndoPreview;
 };
@@ -58,7 +57,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   const checkFile = env.XINGZHOU_DESKTOP_CHECK_JS?.trim();
   const projects = new Map<string, Project>();
   const tasks = new Map<string, Entry>();
-  const occupied = new Map<string, Project>();
+  const occupied = new Map<string, { project: Project; taskSlot: boolean; done: Promise<unknown> }>();
   const projectsFile = options.projectsFile;
   let closing = false;
 
@@ -153,7 +152,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   }
 
   async function execute(task: Entry, activeModel: OpenAICompatibleModelAdapter) {
-    const { dir, directoryKey } = task.project;
+    const { dir } = task.project;
     try {
       const workspace = await openProject(task.project);
       let checks;
@@ -190,9 +189,6 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       });
     } finally {
       task.session = undefined;
-      task.done = undefined;
-      occupied.delete(directoryKey);
-      dispatch();
     }
   }
 
@@ -210,26 +206,41 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
   }
 
   function directoryBusy(project: Project, conflicts = directoriesOverlap) {
-    for (const active of occupied.values()) {
+    for (const { project: active } of occupied.values()) {
       if (conflicts(project, active)) return true;
     }
     return false;
   }
 
+  function queuedOverlap(project: Project) {
+    return [...tasks.values()].some(task => task.record.status === 'queued' && directoriesOverlap(task.project, project));
+  }
+
+  function occupy<T>(project: Project, taskSlot: boolean, run: () => Promise<T>): Promise<T> {
+    // 先同步登记占用与完成承诺，退出时才能等待所有已获准的操作。
+    const done = Promise.resolve().then(run).finally(() => {
+      occupied.delete(project.directoryKey);
+      dispatch();
+    });
+    occupied.set(project.directoryKey, { project, taskSlot, done });
+    return done;
+  }
+
   function dispatch() {
     if (!model || closing) return;
+    let running = [...occupied.values()].filter(({ taskSlot }) => taskSlot).length;
     const waiting: Project[] = [];
     for (const task of tasks.values()) {
-      if (occupied.size >= concurrency) break;
+      if (running >= concurrency) break;
       if (task.record.status !== 'queued') continue;
       // 已经排队的任务优先于后到的重叠任务，避免父目录一直被新子任务占住。
       if (directoryBusy(task.project) || waiting.some(project => directoriesOverlap(project, task.project))) {
         waiting.push(task.project);
         continue;
       }
-      occupied.set(task.project.directoryKey, task.project);
       setStatus(task, 'running');
-      task.done = execute(task, model);
+      void occupy(task.project, true, () => execute(task, model));
+      running++;
     }
   }
 
@@ -318,30 +329,31 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     },
     async previewUndo({ taskId }) {
       const task = find(taskId);
-      if (directoryBusy(task.project, sameDirectory)) return unavailable('该项目正在运行任务或执行撤销，请稍后重试。');
+      if (directoryBusy(task.project, sameDirectory)) return unavailable('该项目正在运行任务或写入文件，请稍后重试。');
       return preview(task);
     },
     async undoTask({ taskId }) {
       const task = find(taskId);
-      if (closing || !task.undo || directoryBusy(task.project)) return { taskId, undone: false };
-      for (const queued of tasks.values()) {
-        if (queued.record.status === 'queued' && directoriesOverlap(queued.project, task.project)) {
-          return { taskId, undone: false };
-        }
-      }
-      const { directoryKey } = task.project;
-      occupied.set(directoryKey, task.project);
-      const pending = applyUndo(task);
-      task.done = pending;
-      try {
-        return { taskId, undone: await pending };
-      } finally {
-        task.done = undefined;
-        occupied.delete(directoryKey);
-        dispatch();
-      }
+      if (closing || !task.undo || directoryBusy(task.project) || queuedOverlap(task.project)) return { taskId, undone: false };
+      return { taskId, undone: await occupy(task.project, true, () => applyUndo(task)) };
     },
   };
+
+  function boundProject(dir: string) {
+    const project = projects.get(dir);
+    if (!project) throw new Error('请先在左侧绑定这个项目目录，再浏览或编辑文件。');
+    return project;
+  }
+
+  async function projectWorkspace(project: Project): Promise<Workspace> {
+    try {
+      return await openProject(project);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (reason.includes('请重新选择项目目录')) throw error;
+      throw new Error(`项目目录已失效，请重新选择项目目录。（${reason}）`);
+    }
+  }
 
   return {
     operations,
@@ -359,7 +371,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
       if (!project) throw new Error('这个项目没有绑定。');
       const busy = [...tasks.values()].some(task => task.project.dir === dir && isActive(task.record.status));
       if (busy) throw new Error('该项目还有任务在执行，请先停止任务再解绑。');
-      if (directoryBusy(project, sameDirectory)) throw new Error('该项目正在执行撤销，请稍后再解绑。');
+      if (directoryBusy(project, sameDirectory)) throw new Error('该项目正在写入文件，请稍后再解绑。');
       projects.delete(dir);
       await persistProjects();
       return [...projects.values()].map(({ name, dir: projectDir }) => ({ name, dir: projectDir }));
@@ -370,15 +382,18 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
      * 另一个目录时拒绝，并提示重新选择。
      */
     async projectWorkspace(dir: string): Promise<Workspace> {
-      const project = projects.get(dir);
-      if (!project) throw new Error('请先在左侧绑定这个项目目录，再浏览或编辑文件。');
-      try {
-        return await openProject(project);
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        if (reason.includes('请重新选择项目目录')) throw error;
-        throw new Error(`项目目录已失效，请重新选择项目目录。（${reason}）`);
-      }
+      return projectWorkspace(boundProject(dir));
+    },
+    async withProjectWrite<T>(dir: string, write: (workspace: Workspace, directoryKey: string) => Promise<T>): Promise<T> {
+      if (closing) throw new Error('桌面端正在退出。');
+      const project = boundProject(dir);
+      if (directoryBusy(project)) throw new Error('该项目或其父子目录正在运行任务或写入文件，请稍后重试。');
+      if (queuedOverlap(project)) throw new Error('该项目或其父子目录已有任务排队，请等待任务结束后重试。');
+      return occupy(project, false, async () => {
+        const workspace = await projectWorkspace(project);
+        if (projects.get(dir)?.directoryKey !== project.directoryKey) throw new Error('项目目录已更换，请重新选择项目目录。');
+        return write(workspace, project.directoryKey);
+      });
     },
     hasProject(dir: string) {
       return projects.has(dir);
@@ -387,7 +402,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: { projectsFil
     async shutdown() {
       closing = true;
       for (const task of tasks.values()) cancel(task);
-      await Promise.allSettled([...tasks.values()].map(task => task.done));
+      await Promise.allSettled([...occupied.values()].map(({ done }) => done));
     },
   };
 }

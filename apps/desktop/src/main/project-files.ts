@@ -3,6 +3,7 @@ import { readdir, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { DEFAULT_LIMITS, EngineError, FileJournal, SKIP_DIRECTORIES, Workspace, diffFromJournal, sha256 } from '@xingzhou/engine';
+import type { createEngineTasks } from './engine-tasks';
 import type {
   DesktopBridge, FileContent, FileEntry, FileListing, FileSave, FileUndoRequest, ListFilesRequest,
   ReadFileRequest, SaveFileRequest, SavePreview, UndoPreview,
@@ -74,26 +75,22 @@ function protectedReason(rel: string): string | null {
 /**
  * 项目内文件浏览、编辑保存与撤销。
  *
- * 只接受已绑定的真实项目目录；每次操作都经 openWorkspace 复核目录身份
+ * 只接受已绑定的真实项目目录；每次操作都经调度器复核目录身份
  * （规范化路径 + dev:ino 与绑定记录一致），已解绑、目录失效或原路径被替换时拒绝。
- * 所有路径都经 Workspace 解析与越界校验。
+ * 所有路径都经 Workspace 解析与越界校验。实际写入从复核目录身份起持有项目占用，直至结算。
  * 每次保存都新建一份 FileJournal：先备份改前内容并落清单，再写项目文件，
  * 写完按磁盘实际内容定案。撤销同样先比对改后指纹，被手动改过就报冲突、不覆盖。
  * 备份放在系统临时目录，不污染项目；因此撤销只在本次会话内有效。
  */
-export function createProjectFiles(isBound: (dir: string) => boolean, openWorkspace: (dir: string) => Promise<Workspace>): ProjectFiles {
+export function createProjectFiles({
+  projectWorkspace, withProjectWrite,
+}: Pick<ReturnType<typeof createEngineTasks>, 'projectWorkspace' | 'withProjectWrite'>): ProjectFiles {
   const saves = new Map<string, Save>();
 
   /** 丢弃一条保存记录并回收它的备份目录；清理失败不影响内存状态。 */
   async function dropSave(save: Save): Promise<void> {
     saves.delete(save.saveId);
     await rm(manualBackupDir(save.saveId), { recursive: true, force: true }).catch(() => {});
-  }
-
-  async function workspaceFor(projectDir: string) {
-    if (typeof projectDir !== 'string' || !isBound(projectDir)) throw new Error('请先在左侧绑定这个项目目录，再浏览或编辑文件。');
-    // 不在这里直接 Workspace.open：统一走受校验入口，复核目录仍是绑定的那一个。
-    return openWorkspace(projectDir);
   }
 
   /**
@@ -135,8 +132,7 @@ export function createProjectFiles(isBound: (dir: string) => boolean, openWorksp
   }
 
   /** 保存前的共同校验：文件必须还在、且磁盘内容仍是你打开时的那一版。 */
-  async function inspect(request: SaveFileRequest) {
-    const workspace = await workspaceFor(request.projectDir);
+  async function inspect(workspace: Workspace, request: SaveFileRequest) {
     if (typeof request.text !== 'string') throw new Error('保存内容必须是文本。');
     const { rel, denied } = await resolveFile(workspace, request.path);
     // 写保护无条件检查；受保护路径不读盘，直接以占位结果返回，由调用方报冲突或失败。
@@ -154,12 +150,12 @@ export function createProjectFiles(isBound: (dir: string) => boolean, openWorksp
     if (!conflict && bytes > DEFAULT_LIMITS.maxFileBytes) {
       throw new Error(`内容超过可写上限 ${DEFAULT_LIMITS.maxFileBytes} 字节。`);
     }
-    return { workspace, rel, current, conflict, bytes, protectedPath };
+    return { rel, current, conflict, bytes, protectedPath };
   }
 
   return {
     async listFiles(request: ListFilesRequest): Promise<FileListing> {
-      const workspace = await workspaceFor(request.projectDir);
+      const workspace = await projectWorkspace(request.projectDir);
       const target = typeof request.dir === 'string' && request.dir.trim() ? request.dir : '.';
       const { abs, rel } = await workspace.resolve(target, { allowRoot: true });
       const denied = protectedReason(rel);
@@ -202,7 +198,7 @@ export function createProjectFiles(isBound: (dir: string) => boolean, openWorksp
     },
 
     async readFile(request: ReadFileRequest): Promise<FileContent> {
-      const workspace = await workspaceFor(request.projectDir);
+      const workspace = await projectWorkspace(request.projectDir);
       const { rel, denied } = await resolveFile(workspace, request.path);
       if (denied) throw new EngineError('write_denied', denied, { path: rel });
       const { text, bytes } = await workspace.readText(rel, DEFAULT_LIMITS.maxFileBytes);
@@ -210,7 +206,7 @@ export function createProjectFiles(isBound: (dir: string) => boolean, openWorksp
     },
 
     async previewSave(request: SaveFileRequest): Promise<SavePreview> {
-      const { rel, current, conflict, bytes, protectedPath } = await inspect(request);
+      const { rel, current, conflict, bytes, protectedPath } = await inspect(await projectWorkspace(request.projectDir), request);
       if (protectedPath) return { kind: 'conflict', path: rel, reason: protectedPath };
       if (conflict) return { kind: 'conflict', path: rel, reason: conflict };
       if (current.kind !== 'file') throw new Error('文件状态已变化，请重新载入。');
@@ -221,39 +217,41 @@ export function createProjectFiles(isBound: (dir: string) => boolean, openWorksp
     },
 
     async saveFile(request: SaveFileRequest): Promise<FileSave> {
-      const { workspace, rel, current, conflict, bytes, protectedPath } = await inspect(request);
-      if (protectedPath) throw new Error(protectedPath);
-      if (conflict) throw new Error(conflict);
-      if (current.kind !== 'file') throw new Error('文件状态已变化，请重新载入。');
-      const saveId = randomUUID();
-      const journal = new FileJournal(manualBackupDir(saveId));
-      const entry = await journal.prepare({ rel, before: current.text, after: request.text });
-      let failure: unknown;
-      try {
-        await workspace.writeText(rel, request.text, DEFAULT_LIMITS.maxFileBytes);
-      } catch (error) {
-        failure = error;
-      }
-      const settled = await journal.settle(workspace, entry, failure);
-      if (settled.state !== 'applied') {
-        // 没落盘的保存不留记录也不留备份目录。
-        await rm(manualBackupDir(saveId), { recursive: true, force: true }).catch(() => {});
-        throw new Error(failure !== undefined
-          ? `保存失败：${message(failure)}`
-          : '保存没有落到文件上，已放弃这次修改。');
-      }
-      const save: Save = {
-        saveId, projectDir: request.projectDir, rel, before: current.text, after: request.text, journal,
-        directoryKey: await directoryKeyOf(workspace.root),
-      };
-      saves.set(saveId, save);
-      // 只保留最近 MAX_SAVES 条：更早的记录与备份一起回收。
-      while (saves.size > MAX_SAVES) {
-        const oldest = saves.values().next().value;
-        if (!oldest) break;
-        await dropSave(oldest);
-      }
-      return { saveId, path: rel, hash: sha256(request.text), bytes };
+      return withProjectWrite(request.projectDir, async (workspace, directoryKey) => {
+        const { rel, current, conflict, bytes, protectedPath } = await inspect(workspace, request);
+        if (protectedPath) throw new Error(protectedPath);
+        if (conflict) throw new Error(conflict);
+        if (current.kind !== 'file') throw new Error('文件状态已变化，请重新载入。');
+        const saveId = randomUUID();
+        const journal = new FileJournal(manualBackupDir(saveId));
+        const entry = await journal.prepare({ rel, before: current.text, after: request.text });
+        let failure: unknown;
+        try {
+          await workspace.writeText(rel, request.text, DEFAULT_LIMITS.maxFileBytes);
+        } catch (error) {
+          failure = error;
+        }
+        const settled = await journal.settle(workspace, entry, failure);
+        if (settled.state !== 'applied') {
+          // 没落盘的保存不留记录也不留备份目录。
+          await rm(manualBackupDir(saveId), { recursive: true, force: true }).catch(() => {});
+          throw new Error(failure !== undefined
+            ? `保存失败：${message(failure)}`
+            : '保存没有落到文件上，已放弃这次修改。');
+        }
+        const save: Save = {
+          saveId, projectDir: request.projectDir, rel, before: current.text, after: request.text, journal,
+          directoryKey,
+        };
+        saves.set(saveId, save);
+        // 只保留最近 MAX_SAVES 条：更早的记录与备份一起回收。
+        while (saves.size > MAX_SAVES) {
+          const oldest = saves.values().next().value;
+          if (!oldest) break;
+          await dropSave(oldest);
+        }
+        return { saveId, path: rel, hash: sha256(request.text), bytes };
+      });
     },
 
     async previewFileUndo(request: FileUndoRequest): Promise<UndoPreview> {
@@ -261,7 +259,7 @@ export function createProjectFiles(isBound: (dir: string) => boolean, openWorksp
       if (!save || save.projectDir !== request.projectDir) {
         return { kind: 'unavailable', reason: '这次保存的记录已经失效（已撤销、已超过保留上限，或桌面端重启过）。' };
       }
-      const workspace = await workspaceFor(request.projectDir);
+      const workspace = await projectWorkspace(request.projectDir);
       if (await directoryKeyOf(workspace.root) !== save.directoryKey) throw new Error('项目目录已更换，请重新选择项目目录。');
       const blocked = protectedReason(save.rel) ?? writeDenied(workspace, save.rel);
       if (blocked) {
@@ -283,16 +281,19 @@ export function createProjectFiles(isBound: (dir: string) => boolean, openWorksp
     },
 
     async undoFileSave(request: FileUndoRequest) {
-      const save = saves.get(request.saveId);
-      if (!save || save.projectDir !== request.projectDir) throw new Error('这次保存的记录已经失效，无法撤销。');
-      const workspace = await workspaceFor(request.projectDir);
-      if (await directoryKeyOf(workspace.root) !== save.directoryKey) throw new Error('项目目录已更换，请重新选择项目目录。');
-      const blocked = protectedReason(save.rel) ?? writeDenied(workspace, save.rel);
-      if (blocked) throw new Error(blocked);
-      const report = await save.journal.undoDetailed(workspace);
-      if (report.conflicts.length > 0) return { saveId: save.saveId, undone: false, restored: report.restored };
-      await dropSave(save);
-      return { saveId: save.saveId, undone: true, restored: report.restored };
+      return withProjectWrite(request.projectDir, async (workspace, directoryKey) => {
+        const save = saves.get(request.saveId);
+        if (!save || save.projectDir !== request.projectDir) throw new Error('这次保存的记录已经失效，无法撤销。');
+        if (directoryKey !== save.directoryKey) throw new Error('项目目录已更换，请重新选择项目目录。');
+        const blocked = protectedReason(save.rel) ?? writeDenied(workspace, save.rel);
+        if (blocked) throw new Error(blocked);
+        const report = await save.journal.undoDetailed(workspace);
+        if (report.conflicts.length > 0 || !report.restored.includes(save.rel)) {
+          return { saveId: save.saveId, undone: false, restored: report.restored };
+        }
+        await dropSave(save);
+        return { saveId: save.saveId, undone: true, restored: report.restored };
+      });
     },
   };
 }

@@ -33,6 +33,6 @@ export async function desktopFilesFor(dir, { createEngineTasks, createProjectFil
   const real = createEngineTasks({});
   // 绑定记录以规范化路径（realpath）为键，文件操作要用返回的这个路径。
   const project = await real.addProject(dir);
-  const files = createProjectFiles(bound => real.hasProject(bound), bound => real.projectWorkspace(bound));
+  const files = createProjectFiles(real);
   return { real, files, dir: project.dir };
 }

@@ -12,7 +12,7 @@ const real = createEngineTasks(process.env, { projectsFile: join(app.getPath('us
 // 最近一次选中的目录只能通过它的一次性令牌被绑定；用掉或重新选择后旧令牌失效。
 let chosenDirectory: { token: string; path: string } | undefined;
 
-const files = createProjectFiles(dir => real.hasProject(dir), dir => real.projectWorkspace(dir));
+const files = createProjectFiles(real);
 delete process.env.XINGZHOU_MODEL_API_KEY;
 let window: BrowserWindow | null = null;
 let quitState: 'open' | 'closing' | 'ready' = 'open';

@@ -19,7 +19,7 @@ const executable = join(app, `Contents/MacOS/${bundleName}`);
 // 应用名与 npm start 相同（@xingzhou/desktop），userData 目录因此一致。
 // Electron 在 macOS 上按系统目录解析 userData，不认 HOME 和 --user-data-dir；
 // CFFIXED_USER_HOME 让 CoreFoundation 把「用户目录」指到临时目录。
-// 冒烟测试前后，这两个真实目录都不该有任何变化：前者是 npm start 的 userData，后者是早先打包尝试留下的。
+// 冒烟测试前后，这两个真实目录里的应用自有状态都不该有任何变化：前者是 npm start 的 userData，后者是早先打包尝试留下的。
 const realUserData = [join(homedir(), 'Library', 'Application Support', '@xingzhou', 'desktop'), join(homedir(), 'Library', 'Application Support', '行舟')];
 
 async function until(description, predicate) {
@@ -32,14 +32,64 @@ async function until(description, predicate) {
   throw new Error(`Timed out: ${description}`);
 }
 
+// 只比对应用自己写的数据（见 src/main/index.ts、model-settings.ts、task-journals.ts 与 engine-tasks.ts）。
+// 其余条目是 Electron/Chromium 自己的缓存和系统状态，会随本机其他进程（例如正在运行的 npm start）随时变化，
+// 不能用来判断打包产物有没有写真实目录；它们不参与断言，变化时只打印一行诊断。
+// 这是白名单：没列在这里、也不属于已知 Chromium 缓存的新条目（将来的应用自有文件，或任何来路不明的写入）照样会让测试失败。
+const appStateEntries = new Set([
+  'projects.json', // 项目列表；写入时的临时文件是 projects.json.tmp
+  'tasks.sqlite', // 任务历史；连同 SQLite 的预写日志与共享内存文件
+  'tasks.sqlite-wal',
+  'tasks.sqlite-shm',
+  'model-settings.json', // 模型配置；写入时的临时文件是 model-settings-<uuid>.tmp
+  'task-journals', // 任务日志目录
+  'task-journal.key', // 任务日志密钥
+]);
+const appStatePatterns = [/^projects\.json\.tmp$/, /^model-settings-[0-9a-f-]+\.tmp$/];
+// 已知的 Chromium/系统易变项；按相对路径匹配（目录连同其内容）。
+const chromiumCachePatterns = [
+  /^Cache(\/|$)/, /^Code Cache(\/|$)/, /^GPUCache(\/|$)/, /^GPUPersistentCache(\/|$)/, /^DawnGraphiteCache(\/|$)/,
+  /^DawnWebGPUCache(\/|$)/, /^GraphiteDawnCache(\/|$)/, /^Shared Dictionary(\/|$)/, /^Extension State(\/|$)/,
+  /^Session Storage(\/|$)/, /^Local Storage(\/|$)/, /^blob_storage(\/|$)/, /^DIPS(-wal)?$/, /^Trust Tokens(-journal)?$/,
+  /^Local State$/, /^Preferences$/, /^Network Persistent State$/, /^declarative_performance_observer\.db(-journal)?$/,
+];
+
+function isAppState(name) {
+  return appStateEntries.has(name) || appStatePatterns.some(pattern => pattern.test(name));
+}
+
+// 列出 roots 下每个条目的 [相对路径, 类型, mtimeMs, 大小]（目录递归），比对用；目录本身也算，新增文件能看出来。
+async function listSnapshot(dir, roots) {
+  const entries = [];
+  const walk = async relative => {
+    const path = join(dir, relative);
+    const info = await stat(path);
+    entries.push([relative, info.isDirectory() ? 'd' : 'f', info.mtimeMs, info.isDirectory() ? null : info.size]);
+    if (info.isDirectory()) for (const name of (await readdir(path)).sort()) await walk(join(relative, name));
+  };
+  for (const root of roots) await walk(root);
+  return entries;
+}
+
+// own：应用自有状态（参与断言）；cache：已知 Chromium 缓存（只做诊断）；
+// unknown：两边都不认识的条目，按应用自有状态处理，保证新文件不会被悄悄放过。
 async function snapshot(dir) {
   try {
-    const entries = await Promise.all((await readdir(dir)).sort().map(async name => {
-      const info = await stat(join(dir, name));
-      return [name, info.mtimeMs, info.isDirectory() ? null : info.size];
-    }));
-    return JSON.stringify(entries);
-  } catch (error) { return error.code; }
+    const names = (await readdir(dir)).sort();
+    const own = names.filter(isAppState);
+    const cache = names.filter(name => !isAppState(name) && chromiumCachePatterns.some(pattern => pattern.test(name)));
+    const unknown = names.filter(name => !isAppState(name) && !chromiumCachePatterns.some(pattern => pattern.test(name)));
+    const [ownState, cacheState] = await Promise.all([
+      listSnapshot(dir, [...own, ...unknown]).then(JSON.stringify),
+      listSnapshot(dir, cache).then(JSON.stringify),
+    ]);
+    return { ownState, cacheState, unknown };
+  } catch (error) { return { error: error.code ?? String(error) }; }
+}
+
+function diff(before, after) {
+  if (before.ownState === undefined || after.ownState === undefined) return { ownChanged: JSON.stringify(before) !== JSON.stringify(after), cacheChanged: false };
+  return { ownChanged: before.ownState !== after.ownState, cacheChanged: before.cacheState !== after.cacheState };
 }
 
 // 向窗口服务器查询该进程在上屏的窗口；隐藏模式下一个都不该有。
@@ -142,6 +192,12 @@ test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'v
     await exited;
     clearTimeout(stop);
     await rm(root, { recursive: true, force: true });
-    assert.deepEqual(await Promise.all(realUserData.map(snapshot)), before, '真实用户配置目录被修改');
+    const after = await Promise.all(realUserData.map(snapshot));
+    for (const [index, dir] of realUserData.entries()) {
+      const { ownChanged, cacheChanged } = diff(before[index], after[index]);
+      // 只提示不失败：缓存变化来自本机其他 Electron 实例，不是打包产物写的。
+      if (cacheChanged) console.error(`提示：真实目录的 Chromium 缓存有变化，通常是本机另有开发版 Electron 在运行：${dir}`);
+      assert.equal(ownChanged, false, `真实用户配置目录的应用自有状态被修改：${dir}\n前：${before[index].ownState ?? JSON.stringify(before[index])}\n后：${after[index].ownState ?? JSON.stringify(after[index])}`);
+    }
   }
 });

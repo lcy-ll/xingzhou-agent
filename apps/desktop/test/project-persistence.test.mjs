@@ -33,7 +33,7 @@ const projectsFile = root => join(root, 'userData', 'projects.json');
 
 /** 启动一次桌面端；step 和 payload 决定这次启动里做什么检查。 */
 async function launch(root, step, payload = {}) {
-  const env = { ...process.env, HOME: root, TMPDIR: root, TEMP: root, TMP: root };
+  const env = { ...process.env, HOME: root, CFFIXED_USER_HOME: root, TMPDIR: root, TEMP: root, TMP: root };
   for (const name of Object.keys(env)) {
     if (name.startsWith('XINGZHOU_') || name === 'ELECTRON_RUN_AS_NODE') delete env[name];
   }

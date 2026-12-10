@@ -28,7 +28,7 @@ for (const scenario of ['engine', 'demo', 'commands', 'commands-custom', 'comman
   test(`Electron main → preload → renderer: ${scenario} [${visibleUi ? 'visible' : 'hidden'} window]`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'xingzhou-electron-'));
     try {
-      const env = { ...process.env, HOME: root, TMPDIR: root, TEMP: root, TMP: root };
+      const env = { ...process.env, HOME: root, CFFIXED_USER_HOME: root, TMPDIR: root, TEMP: root, TMP: root };
       for (const name of Object.keys(env)) {
         if (name.startsWith('XINGZHOU_') || name === 'ELECTRON_RUN_AS_NODE') delete env[name];
       }

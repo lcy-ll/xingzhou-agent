@@ -114,6 +114,6 @@ npm run test:e2e:persistence --workspace @xingzhou/desktop
 npm run test:e2e:file-draft --workspace @xingzhou/desktop
 ```
 
-用例名结尾会标出 `[hidden window]` 或 `[visible window]`，方便确认当前模式。确需人工观察界面时才用 `XINGZHOU_VISIBLE_UI=1 npm run test:e2e --workspace @xingzhou/desktop`，这会真的打开「行舟」窗口，先征得用户同意。隐藏模式下测试夹具会断言窗口 `isVisible() === false`，一旦隐藏失效会立即关窗并报错。
+用例名结尾会标出 `[hidden window]` 或 `[visible window]`，方便确认当前模式。确需人工观察界面时才用 `XINGZHOU_VISIBLE_UI=1 npm run test:e2e --workspace @xingzhou/desktop`，这会真的打开「行舟」窗口，先征得用户同意。隐藏模式下测试夹具会断言窗口 `isVisible() === false`，一旦隐藏失效会立即关窗并报错。测试启动 Electron 前通过 `CFFIXED_USER_HOME` 把 macOS 用户目录指向临时目录。
 
 Electron 测试启动实际 main、隔离 preload 与 renderer，用本机 SSE 服务和临时项目验证真实修改、diff、检查、父子目录双向排队、同前缀兄弟目录并行、停止、失败和看板返回。真实任务撤销覆盖只读预览、确认恢复、保留预览后的手改、重复撤销、与同目录及父子目录任务互斥，以及拒绝访问失效或已解绑的目录。文件视图覆盖编辑、保存预览、撤销和冲突保护。目录选择器由测试夹具提供选定路径，并验证绑定的持久化、解绑和越界拒绝。演示场景验证未配置模型时仍可打开撤销预览。命令场景覆盖默认与自定义授权、无效配置、直接传递参数、危险调用被拒绝、日志截断，以及超时和取消。引擎回归另验证同进程组的后代清理。

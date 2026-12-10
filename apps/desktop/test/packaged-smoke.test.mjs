@@ -74,7 +74,7 @@ test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'v
     if (name.startsWith('XINGZHOU_') || name === 'ELECTRON_RUN_AS_NODE') delete env[name];
   }
   env.XINGZHOU_TEST_HIDDEN = '1';
-  const child = spawn(executable, ['--remote-debugging-port=0'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(executable, ['--remote-debugging-port=0', '--use-mock-keychain'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.on('data', chunk => { output += chunk; });
   child.stderr.on('data', chunk => { output += chunk; });
@@ -110,7 +110,10 @@ test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'v
     }))()`);
       return value.settings && value.text.length > 20 ? value : undefined;
     });
+    const projectDir = state.settings.projects[0]?.dir ?? root;
+    const history = await probe(`window.desktopTasks.listTasks(${JSON.stringify({ projectDir })})`);
     socket.close();
+    assert.deepEqual(history, { tasks: [] }, '打包版无法读取空的任务历史');
     assert.equal(state.bridge, 'object');
     assert.equal(state.require, 'undefined', '渲染进程不能拿到 require');
     assert.ok(state.brand || /项目|演示/.test(state.text), `渲染层没有渲染出应用界面：${JSON.stringify({ text: state.text, title: state.title })}`);
@@ -118,15 +121,19 @@ test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'v
     // 没有模型配置：主进程如实报告，不会连接任何模型服务；项目列表来自空的临时 userData。
     assert.equal(typeof state.settings.modelIssue, 'string');
     assert.equal(state.settings.concurrency, 3);
+    assert.deepEqual(state.settings.allowedCommands, ['node', 'npm', 'git', 'tsc']);
+    assert.equal(state.settings.commandIssue, null);
     // 空的首启 userData 下，现有逻辑只会自动补绑代码里写死的默认项目；除此之外不能出现别的项目。
     const defaultProject = { dir: '/Users/lcy/code/xingzhou-agent', name: 'xingzhou-agent' };
     assert.ok(state.settings.projects.length <= 1 && (state.settings.projects.length === 0 || state.settings.projects[0].dir === defaultProject.dir), JSON.stringify(state.settings.projects));
-    const isolated = JSON.parse(await readFile(join(root, 'Library', 'Application Support', '@xingzhou', 'desktop', 'projects.json'), 'utf8'));
+    const userData = join(root, 'Library', 'Application Support', '@xingzhou', 'desktop');
+    const isolated = JSON.parse(await readFile(join(userData, 'projects.json'), 'utf8'));
     assert.deepEqual(isolated, { version: 1, projects: state.settings.projects.map(project => project.dir) });
+    const database = await readFile(join(userData, 'tasks.sqlite'));
+    assert.equal(database.subarray(0, 16).toString(), 'SQLite format 3\0');
     // 窗口创建后稍等，再向窗口服务器确认没有上屏窗口。
     await delay(500);
     assert.deepEqual(await onScreenWindows(child.pid), [], '应用有上屏窗口');
-    assert.deepEqual(await Promise.all(realUserData.map(snapshot)), before, '真实用户配置目录被修改');
   } catch (error) {
     throw new Error(`${error.message}\n--- 应用输出 ---\n${output.slice(-4000)}`);
   } finally {
@@ -135,5 +142,6 @@ test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'v
     await exited;
     clearTimeout(stop);
     await rm(root, { recursive: true, force: true });
+    assert.deepEqual(await Promise.all(realUserData.map(snapshot)), before, '真实用户配置目录被修改');
   }
 });

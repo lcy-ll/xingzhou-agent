@@ -34,7 +34,7 @@ if (!process.versions.electron) {
   test('bounded task history, cursors, undo and renderer cleanup [hidden window]', async () => {
     const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'xingzhou-history-')));
     try {
-      const env = { ...process.env, TMPDIR: root, TEMP: root, TMP: root };
+      const env = { ...process.env, HOME: root, CFFIXED_USER_HOME: root, TMPDIR: root, TEMP: root, TMP: root };
       for (const name of Object.keys(env)) {
         if (name.startsWith('XINGZHOU_') || name === 'ELECTRON_RUN_AS_NODE') delete env[name];
       }

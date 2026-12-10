@@ -1,4 +1,4 @@
-// 把 apps/desktop/dist 打成当前主机架构的 macOS .app（未签名、仅本机使用）。
+// 把 apps/desktop/dist 打成当前主机架构的 macOS .app（adhoc 签名、仅本机使用）。
 // 只暂存运行所需文件：package.json + dist/。引擎、协议和 React 都已由 esbuild 打进
 // dist 的产物，因此不需要 node_modules；开发依赖和测试夹具不会进入 .app。
 // 产物显示名（bundle 名、输出目录名）只在这里的 bundleName 改；应用包内 package.json

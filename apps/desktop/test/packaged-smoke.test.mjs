@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
@@ -14,9 +14,11 @@ import { visibleUi } from './visible-ui-guard.mjs';
 
 const app = fileURLToPath(new URL(`../release/Xingzhou-darwin-${process.arch}/Xingzhou.app`, import.meta.url));
 const executable = join(app, 'Contents/MacOS/Xingzhou');
+// 应用名与 npm start 相同（@xingzhou/desktop），userData 目录因此一致。
 // Electron 在 macOS 上按系统目录解析 userData，不认 HOME 和 --user-data-dir；
 // CFFIXED_USER_HOME 让 CoreFoundation 把「用户目录」指到临时目录。
-const realUserData = join(homedir(), 'Library', 'Application Support', '行舟');
+// 冒烟测试前后，这两个真实目录都不该有任何变化：前者是 npm start 的 userData，后者是早先打包尝试留下的。
+const realUserData = [join(homedir(), 'Library', 'Application Support', '@xingzhou', 'desktop'), join(homedir(), 'Library', 'Application Support', '行舟')];
 
 async function until(description, predicate) {
   const deadline = Date.now() + 30_000;
@@ -61,7 +63,10 @@ test(`打包产物 Xingzhou.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 
     throw new Error(`找不到 ${executable}，请先运行 npm run package:mac --workspace @xingzhou/desktop。`, { cause: error });
   }
   const root = await mkdtemp(join(tmpdir(), 'xingzhou-packaged-'));
-  const before = await snapshot(realUserData);
+  const before = await Promise.all(realUserData.map(snapshot));
+  // Electron 预编译包的签名在改名后失效，打包脚本必须重签；这里校验的是真实签名状态。
+  const signature = spawnSync('codesign', ['--verify', '--deep', '--strict', app], { encoding: 'utf8' });
+  assert.equal(signature.status, 0, `签名校验失败：${signature.stderr}`);
   const env = { ...process.env, HOME: root, CFFIXED_USER_HOME: root, TMPDIR: root, TEMP: root, TMP: root };
   for (const name of Object.keys(env)) {
     if (name.startsWith('XINGZHOU_') || name === 'ELECTRON_RUN_AS_NODE') delete env[name];
@@ -113,12 +118,12 @@ test(`打包产物 Xingzhou.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 
     // 空的首启 userData 下，现有逻辑只会自动补绑代码里写死的默认项目；除此之外不能出现别的项目。
     const defaultProject = { dir: '/Users/lcy/code/xingzhou-agent', name: 'xingzhou-agent' };
     assert.ok(state.settings.projects.length <= 1 && (state.settings.projects.length === 0 || state.settings.projects[0].dir === defaultProject.dir), JSON.stringify(state.settings.projects));
-    const isolated = JSON.parse(await readFile(join(root, 'Library', 'Application Support', '行舟', 'projects.json'), 'utf8'));
+    const isolated = JSON.parse(await readFile(join(root, 'Library', 'Application Support', '@xingzhou', 'desktop', 'projects.json'), 'utf8'));
     assert.deepEqual(isolated, { version: 1, projects: state.settings.projects.map(project => project.dir) });
     // 窗口创建后稍等，再向窗口服务器确认没有上屏窗口。
     await delay(500);
     assert.deepEqual(await onScreenWindows(child.pid), [], '应用有上屏窗口');
-    assert.equal(await snapshot(realUserData), before, '真实用户配置目录被修改');
+    assert.deepEqual(await Promise.all(realUserData.map(snapshot)), before, '真实用户配置目录被修改');
   } catch (error) {
     throw new Error(`${error.message}\n--- 应用输出 ---\n${output.slice(-4000)}`);
   } finally {

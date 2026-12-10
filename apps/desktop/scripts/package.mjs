@@ -2,6 +2,7 @@
 // 只暂存运行所需文件：package.json + dist/。引擎、协议和 React 都已由 esbuild 打进
 // dist 的产物，因此不需要 node_modules；开发依赖和测试夹具不会进入 .app。
 import { createRequire, isBuiltin } from 'node:module';
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -68,8 +69,8 @@ async function main() {
   try {
     await mkdir(join(stage, 'dist'), { recursive: true });
     const { name, version, main: entry } = JSON.parse(await readFile(join(desktop, 'package.json'), 'utf8'));
-    // 应用名与开发启动时一致，userData 目录因此保持不变。
-    await writeFile(join(stage, 'package.json'), `${JSON.stringify({ name, productName: '行舟', version, main: entry }, null, 2)}\n`);
+    // 只保留与 npm start 相同的应用名，打包后的 userData 目录因此与开发启动一致。
+    await writeFile(join(stage, 'package.json'), `${JSON.stringify({ name, version, main: entry }, null, 2)}\n`);
     for (const file of files) await writeFile(join(stage, 'dist', file), await readFile(join(desktop, 'dist', file)));
     await rm(dirname(bundle), { recursive: true, force: true });
     await packager({
@@ -78,13 +79,22 @@ async function main() {
       extendInfo: { CFBundleDisplayName: '行舟' },
     });
     await checkProduct(bundle, arch);
+    // Electron 预编译包的签名在改名、替换 Info.plist 后失效；本机自用只需 adhoc 重签。
+    const signed = spawnSync('codesign', ['--force', '--deep', '--sign', '-', bundle], { encoding: 'utf8' });
+    if (signed.status !== 0 || signed.error) {
+      throw new Error(`codesign 重签失败：${signed.error?.message ?? signed.stderr}`);
+    }
+    const verified = spawnSync('codesign', ['--verify', '--deep', '--strict', bundle], { encoding: 'utf8' });
+    if (verified.status !== 0 || verified.error) {
+      throw new Error(`重签后的签名校验失败：${verified.error?.message ?? verified.stderr}`);
+    }
   } catch (error) {
     await rm(dirname(bundle), { recursive: true, force: true });
     await rm(stage, { recursive: true, force: true });
     throw new Error(`打包失败，已清理输出目录，没有可用的 .app。原因：${error.message}`, { cause: error });
   }
   await rm(stage, { recursive: true, force: true });
-  console.log(`已生成 ${bundle}（Electron ${electronVersion}，darwin-${arch}，未签名）`);
+  console.log(`已生成 ${bundle}（Electron ${electronVersion}，darwin-${arch}，adhoc 签名）`);
 }
 
 await main();

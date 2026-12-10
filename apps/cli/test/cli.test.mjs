@@ -112,3 +112,84 @@ test("未知参数返回参数错误退出码", () => {
   assert.equal(result.status, 2);
   assert.match(result.stderr, /未知参数/);
 });
+
+test("replay 用独立进程回放 run --json 的协议事件", async (t) => {
+  const project = await makeProject({ "script.json": JSON.stringify([{ text: "回放验收。" }]) });
+  t.after(() => fs.rm(project, { recursive: true, force: true }));
+  const file = path.join(project, "run output.jsonl");
+  const run = runCli([
+    "run", "-p", project, "--prompt", "输出一条消息",
+    "--script", path.join(project, "script.json"),
+    "--artifacts-dir", path.join(project, "artifacts"), "--json",
+  ]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /\n$/);
+  const lines = run.stdout.trimEnd().split("\n");
+  const result = JSON.parse(lines.pop());
+  const events = lines.map((line) => JSON.parse(line));
+  assert.ok(events.length > 2);
+  assert.deepEqual(events.map((event) => event.seq), events.map((_, index) => index + 1));
+  assert.equal(events.at(-1).type, "terminal");
+  assert.equal(result.task.status, "completed");
+  assert.equal(result.task.id, events[0].taskId);
+  assert.equal(result.seq, undefined);
+
+  await fs.writeFile(file, run.stdout);
+  const assertReplay = (expected, ...args) => {
+    const replay = runCli(["replay", "--file", file, ...args]);
+    assert.equal(replay.status, 0, replay.stderr);
+    assert.equal(replay.stderr, "");
+    assert.equal(replay.stdout, expected);
+  };
+  const allEvents = lines.join("\n") + "\n";
+  assertReplay(allEvents);
+  assertReplay(allEvents, "--after-seq", "0");
+  assertReplay(lines.slice(1).join("\n") + "\n", "--after-seq", "1");
+  assertReplay("", "--after-seq", String(events.at(-1).seq));
+  assertReplay("", "--after-seq", String(events.at(-1).seq + 1));
+
+  // 中断时可能只有事件前缀，且最后一条完整事件没有换行。
+  const prefix = lines.slice(0, 2);
+  await fs.writeFile(file, prefix.join("\n"));
+  assertReplay(prefix.join("\n") + "\n");
+});
+
+test("replay 将读取、格式与游标错误报告给 stderr", async (t) => {
+  const project = await makeProject({});
+  t.after(() => fs.rm(project, { recursive: true, force: true }));
+  const file = path.join(project, "run.jsonl");
+  const assertError = (status, diagnostic, ...args) => {
+    const replay = runCli(["replay", ...args]);
+    assert.equal(replay.status, status, replay.stderr);
+    assert.equal(replay.stdout, "");
+    assert.match(replay.stderr, diagnostic);
+  };
+
+  assertError(2, /缺少 --file/);
+  assertError(1, /无法读取回放文件.*run\.jsonl/, "--file", file);
+  for (const args of [
+    ["--after-seq"], ["--after-seq="], ["--after-seq", "-1"],
+    ["--after-seq", "1.5"], ["--after-seq", "NaN"],
+    ["--after-seq", "0x10"], ["--after-seq", "9007199254740992"],
+  ]) {
+    assertError(2, /--after-seq.*非负十进制安全整数/, "--file", file, ...args);
+  }
+
+  await fs.writeFile(file, "");
+  assertError(1, /没有事件/, "--file", file);
+
+  const event = { taskId: "task", seq: 2, at: "2026-01-01T00:00:00Z", type: "status", data: { status: "running" } };
+  const first = JSON.stringify(event);
+  for (const [second, diagnostic] of [
+    ["{broken", /第 2 行.*合法 JSON/],
+    ["[]", /第 2 行.*JSON 对象/],
+    [JSON.stringify({ seq: 3 }), /第 2 行.*事件字段/],
+    ...[undefined, 0, -1, 1, 2, 2.5, "3", 9007199254740992].map((seq) => [
+      JSON.stringify({ ...event, seq }),
+      /第 2 行.*事件 seq/,
+    ]),
+  ]) {
+    await fs.writeFile(file, `${first}\n${second}\n`);
+    assertError(1, diagnostic, "--file", file);
+  }
+});

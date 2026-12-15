@@ -16,6 +16,7 @@ const changed = 'export const seed = 42;\n';
 let server;
 let window;
 let copied;
+let finishMetadataReply;
 
 const shellText = 'literal; touch shell-ran';
 const commandBatches = {
@@ -95,6 +96,26 @@ function model(request, response) {
     }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (delta, finish_reason) => response.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`);
+    if (prompt === 'sidebar-start') {
+      send({ content: '回复 sidebar-start<ds_' });
+      send({ content: 'safety>[判定]内部分类' });
+      finishMetadataReply = () => {
+        for (const content of ['</ds_', 'safety>S', 'a', 'fe']) send({ content });
+        send({}, 'stop');
+        response.write('data: {"usage":{"prompt_tokens":17,"completion_tokens":12}}\n\n');
+        response.end('data: [DONE]\n\n');
+      };
+      return;
+    }
+    if (prompt === 'sidebar-second-project') {
+      send({ content: '回复 sidebar-second-project<ds_safety>[分类]其他</ds_safety>Safe' });
+      send({ content: ' handling 是普通正文。' }, 'stop');
+      response.end('data: [DONE]\n\n');
+      return;
+    }
+    if (prompt === 'sidebar-followup') {
+      assert.deepEqual(messages.filter(message => message.role === 'assistant').map(message => message.content), ['回复 sidebar-start']);
+    }
     if (prompt.startsWith('sidebar-') && (!prompt.startsWith('sidebar-edit-') || hasToolResult)) {
       send({ content: `回复 ${prompt}` }, 'stop');
       response.end('data: [DONE]\n\n');
@@ -830,10 +851,19 @@ async function verifySidebar() {
   await newChat();
   await expectChatProject('选择项目');
   await send('sidebar-start');
-  await send('sidebar-followup');
   const { tasks } = await invoke('listTasks', {});
   const chat = tasks.find(task => task.kind === 'chat');
   assert(chat);
+  assert.equal(await script("document.querySelector('.thread .bubble.assistant')?.textContent"), '回复 sidebar-start');
+  assert.equal((await events(chat.id)).events.filter(event => event.type === 'text_delta').map(event => event.data.text).join(''), '回复 sidebar-start');
+  finishMetadataReply();
+  await terminal(chat.id);
+  await until('token accounting is available outside tool steps', async () =>
+    (await events(chat.id)).events.some(event => event.type === 'usage'));
+  assert.equal(await script("document.querySelector('.thread .steps')"), null);
+  const { events: transcript } = await invoke('getTranscript', { taskId: chat.id, afterSeq: 0 });
+  assert.equal(transcript.filter(event => event.type === 'text_delta').map(event => event.data.text).join(''), '回复 sidebar-start');
+  await send('sidebar-followup');
   assert.equal(chat.projectDir, '');
   assert.deepEqual(seen.filter(request => request.prompt.startsWith('sidebar-')).map(request => request.tools), [[], []]);
   assert.deepEqual(seen.at(-1).userMessages, ['sidebar-start', 'sidebar-followup']);
@@ -874,6 +904,7 @@ async function verifySidebar() {
   await menuItem('复制');
   await menuItem('复制聊天记录');
   await until('copy contains the whole conversation', () => copied?.includes('回复 sidebar-followup'));
+  assert.doesNotMatch(copied, /ds_safety|内部分类|Safe/);
 
   await rightClick(rows, '聊天回归');
   await menuItem('分享…');
@@ -945,6 +976,9 @@ async function verifySidebar() {
     (await invoke('listTasks', {})).tasks.find(task => task.prompt === 'sidebar-second-project'));
   assert.equal(second.projectDir, secondProjectDir);
   assert.equal((await terminal(second.id)).data.status, 'completed');
+  await until('ordinary prose after a metadata block remains visible', () => script(
+    "document.querySelector('.thread .bubble.assistant')?.textContent === '回复 sidebar-second-projectSafe handling 是普通正文。'",
+  ));
   await until('two projects can remain expanded', () => script("document.querySelectorAll('.project-toggle[aria-expanded=true]').length === 2"));
   await until('collapse the other project without changing active context', () => click('收起演示项目的会话', '.projects'));
   await until('recent still exposes the collapsed project conversation', () => script(`

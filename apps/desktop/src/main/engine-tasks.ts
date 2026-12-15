@@ -6,6 +6,7 @@ import type { DiffFile, PendingInstruction, TaskEvent, TaskEventData, TaskRecord
 import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySidebar, isActive, isTranscriptEvent, type ContextBaseline, type ContextBaselineRequest, type DesktopBridge, type DesktopProject, type DesktopTasks, type SidebarItem, type SidebarLayout, type SidebarTarget, type UndoPreview } from '../shared/desktop';
 import { environmentModelSettings, type createModelSettings } from './model-settings';
 import { taskJournals } from './task-journals';
+import { visibleAssistantText } from '../shared/assistant-text';
 import { openTaskStore, type ConversationTurn, type SavedProjectResult, type TaskSnapshot } from './task-store';
 import { chatRequest, chatSystemMessage, streamChat } from './standalone-chat';
 
@@ -45,12 +46,23 @@ function retainConversation(turns: ConversationTurn[]) {
   return [goal, ...turns.slice(1 - maxConversationMessages)];
 }
 
+function cleanConversation(turns: ConversationTurn[]) {
+  return turns.flatMap(turn => {
+    if (typeof turn.content !== 'string') return [];
+    if (turn.role === 'user') return turn.content.trim() ? [turn] : [];
+    if (turn.role !== 'assistant') return [];
+    const content = visibleAssistantText(turn.content);
+    return content.trim() ? [{ ...turn, content }] : [];
+  });
+}
+
 function recoverUnfinishedConversation(task: TaskSnapshot, events: TranscriptEvent[]) {
   const turns: ConversationTurn[] = task.conversation?.length
-    ? [...task.conversation] : [{ role: 'user', content: task.record.prompt }];
+    ? cleanConversation(task.conversation) : [{ role: 'user', content: task.record.prompt }];
   let assistant = '';
   function flushAssistant() {
-    if (assistant.trim()) turns.push({ role: 'assistant', content: clipSummary(assistant, maxAssistantSummaryChars) });
+    const text = visibleAssistantText(assistant);
+    if (text.trim()) turns.push({ role: 'assistant', content: clipSummary(text, maxAssistantSummaryChars) });
     assistant = '';
   }
   for (const event of events) {
@@ -66,9 +78,7 @@ function recoverUnfinishedConversation(task: TaskSnapshot, events: TranscriptEve
 
 function reconstructConversation(task: Entry): ConversationTurn[] {
   if (Array.isArray(task.conversation)) {
-    return task.conversation.filter(
-      turn => (turn.role === 'user' || turn.role === 'assistant') && typeof turn.content === 'string' && turn.content.trim().length > 0,
-    );
+    return cleanConversation(task.conversation);
   }
   const turns: ConversationTurn[] = [];
   let userText = task.record.prompt;
@@ -77,7 +87,7 @@ function reconstructConversation(task: Entry): ConversationTurn[] {
   const flush = () => {
     if (!userText.trim()) return;
     turns.push({ role: 'user', content: userText.trim() });
-    const reply = assistantText.trim() || (lastError ? `（本轮未完成：${lastError}）` : '（本轮已结束。）');
+    const reply = visibleAssistantText(assistantText).trim() || (lastError ? `（本轮未完成：${lastError}）` : '（本轮已结束。）');
     turns.push({ role: 'assistant', content: clipSummary(reply, maxAssistantSummaryChars) });
   };
   for (const event of task.events) {
@@ -1031,19 +1041,23 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       const task = find(taskId);
       const parts = [`# ${displayName(task)}`, `## 用户\n\n${task.record.prompt}`];
       if (task.legacyConversation?.length) {
-        const summary = task.legacyConversation.map(turn => `**${turn.role === 'user' ? '用户' : '助手'}**\n\n${turn.content}`);
+        const summary = cleanConversation(task.legacyConversation).map(turn => `**${turn.role === 'user' ? '用户' : '助手'}**\n\n${turn.content}`);
         parts.push(`## 升级前保留的对话摘要\n\n${summary.join('\n\n')}`);
       }
       let assistant = '';
+      const flushAssistant = () => {
+        const text = visibleAssistantText(assistant);
+        if (text.trim()) parts.push(`## 助手\n\n${text}`);
+        assistant = '';
+      };
       for (const event of readTranscript(task)) {
         if (event.type === 'text_delta') assistant += event.data.text;
         else {
-          if (assistant) parts.push(`## 助手\n\n${assistant}`);
-          assistant = '';
+          flushAssistant();
           if (event.type === 'user_message') parts.push(`## 用户\n\n${event.data.text}`);
         }
       }
-      if (assistant) parts.push(`## 助手\n\n${assistant}`);
+      flushAssistant();
       return `${parts.join('\n\n')}\n`;
     },
     async revealableProject(dir: string) {

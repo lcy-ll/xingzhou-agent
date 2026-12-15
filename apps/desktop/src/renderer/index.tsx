@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { DiffFile, GetTranscriptResponse, TaskEvent, TaskRecord, TaskStatus, TranscriptEvent } from '@xingzhou/protocol';
+import { visibleAssistantText } from '../shared/assistant-text';
 import { contextBudgetPresets, demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySidebar, isActive, type ContextBaseline, type DesktopBridge, type DesktopProject, type SidebarLayout, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
 import { ContextUsagePopover, fallbackChatBaseline, fallbackProjectBaseline } from './ContextUsagePopover';
 import { ModelSettingsDialog, type SettingsTab } from './ModelSettingsDialog';
@@ -81,7 +82,7 @@ function buildBlocks(events: TaskEvent[], finalTerminalSeq?: number): Block[] {
       }
       continue;
     }
-    if (event.type === 'status') continue;
+    if (event.type === 'status' || event.type === 'usage') continue;
     let current = blocks.at(-1);
     if (current?.kind !== 'steps') {
       current = { kind: 'steps', key: event.seq, steps: [] };
@@ -102,12 +103,13 @@ function buildBlocks(events: TaskEvent[], finalTerminalSeq?: number): Block[] {
       list.push({ key: event.seq, tool: { added: '新增', modified: '修改', deleted: '删除' }[event.data.change], text: event.data.path });
     } else if (event.type === 'check_result') {
       list.push({ key: event.seq, tool: event.data.name, text: event.data.detail ?? (event.data.passed ? '通过' : '失败'), state: event.data.passed ? 'ok' : 'bad' });
-    } else if (event.type === 'usage') {
-      const tokens = (event.data.inputTokens ?? 0) + (event.data.outputTokens ?? 0);
-      list.push({ key: event.seq, tool: '用量', text: `${tokens} tokens${event.data.costUsd ? ` · $${event.data.costUsd.toFixed(4)}` : ''}` });
     }
   }
-  return blocks;
+  return blocks.flatMap<Block>(block => {
+    if (block.kind !== 'text') return [block];
+    const text = visibleAssistantText(block.text);
+    return text.trim() ? [{ ...block, text }] : [];
+  });
 }
 
 function logDetail(event: TaskEvent) {
@@ -240,7 +242,7 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
         <summary>升级前保留的对话摘要</summary>
         <p className="empty">这个任务的部分早期原文曾随旧日志裁剪。</p>
         {legacySummary.map(({ role, content }, index) =>
-          <p key={index} className={`bubble ${role}`}>{content}</p>)}
+          <p key={index} className={`bubble ${role}`}>{role === 'assistant' ? visibleAssistantText(content) : content}</p>)}
       </details> : <p className="empty">这个任务的部分早期对话在升级前已随旧日志裁剪。</p>)}
       {blocks.map(block => block.kind === 'user'
         ? <div key={block.key} className="bubble user">{block.text}</div>

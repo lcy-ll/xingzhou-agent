@@ -1,4 +1,5 @@
 import { EngineError, OpenAICompatibleModelAdapter, type ModelAdapter, type OpenAICompatibleOptions } from '@xingzhou/engine';
+import { createAssistantTextFilter } from '../shared/assistant-text';
 
 export function createTaskModel(options: OpenAICompatibleOptions & { apiKey: string }): ModelAdapter {
   const model = new OpenAICompatibleModelAdapter(options);
@@ -38,12 +39,15 @@ export function createTaskModel(options: OpenAICompatibleOptions & { apiKey: str
     id: model.id,
     async *stream(request) {
       let pending = '';
+      const assistantText = createAssistantTextFilter();
       const args = new Map<number, string>();
       try {
         for await (const event of model.stream(request)) {
           if (event.type === 'text_delta') {
+            const content = assistantText.push(event.text);
+            if (!content) continue;
             // Retain a suffix only while it can be the start of a credential split across SSE chunks.
-            const text = redact(pending + event.text);
+            const text = redact(pending + content);
             let suffix = Math.min(text.length, key.length - 1);
             while (suffix > 0 && !text.endsWith(key.slice(0, suffix))) suffix--;
             const visible = text.slice(0, text.length - suffix);
@@ -54,7 +58,8 @@ export function createTaskModel(options: OpenAICompatibleOptions & { apiKey: str
           } else if (event.type === 'tool_call_start') {
             yield { ...event, id: redact(event.id), name: redact(event.name) };
           } else if (event.type === 'finish') {
-            if (pending) yield { type: 'text_delta', text: pending };
+            const cleaned = redact(pending + assistantText.finish());
+            if (cleaned) yield { type: 'text_delta', text: cleaned };
             for (const [index, raw] of args) {
               yield { type: 'tool_call_arguments_delta', index, delta: redactArguments(raw) };
             }

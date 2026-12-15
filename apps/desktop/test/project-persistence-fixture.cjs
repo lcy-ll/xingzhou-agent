@@ -65,6 +65,7 @@ async function taskModel() {
     calls++;
     const { messages } = JSON.parse(body);
     const prompt = messages.findLast(message => message.role === 'user').content;
+    if (prompt === 'context-resume') assert.doesNotMatch(JSON.stringify(messages), /ds_safety|内部分类/);
     const hadTool = messages.some(message => message.role === 'tool');
     response.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders();
     const send = (delta, finish_reason) => response.write(
@@ -126,11 +127,32 @@ async function verifyTasks(model) {
       await finished();
       assert.equal((await invoke('previewUndo', { taskId: task.id })).kind, 'ready');
       await invoke('setConversationProject', { taskId: task.id, projectDir: null });
+      // 模拟旧版把供应方附加块同时写入正文、日志及模型上下文。
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(join(app.getPath('userData'), 'tasks.sqlite'));
+      const legacyText = 'fixture finished<ds_safety>[判定]内部分类</ds_safety>Safe';
+      try {
+        const { events } = await invoke('getTranscript', { taskId: task.id, afterSeq: 0 });
+        const firstReply = events.find(event => event.type === 'text_delta');
+        for (const table of ['task_events', 'task_transcript']) {
+          db.prepare(`UPDATE ${table} SET event = json_set(event, '$.data.text', ?) WHERE task_id = ? AND seq = ?`)
+            .run(legacyText, task.id, firstReply.seq);
+        }
+        db.prepare("UPDATE tasks SET snapshot = json_set(snapshot, '$.conversation[1].content', ?) WHERE id = ?").run(legacyText, task.id);
+      } finally {
+        db.close();
+      }
     } else {
       const task = await findChat();
       assert.equal(task?.projectDir, '');
       const { events } = await invoke('getTranscript', { taskId: task.id, afterSeq: 0 });
       assert(events.some(event => event.type === 'user_message' && event.data.text === 'completed-edit'));
+      await until('reopen old conversation', () => click('context-start', '.recent .task-list button'));
+      await until('old response renders without provider metadata', () => script(
+        "document.querySelector('.thread .bubble.assistant')?.textContent === 'fixture finished'",
+      ));
+      await invoke('replyToTask', { taskId: task.id, message: 'context-resume', expectedProjectDir: '' });
+      await finished();
       assert.deepEqual((await result(task.id)).files, []);
       await invoke('setConversationProject', { taskId: task.id, projectDir });
       assert.equal((await findChat()).id, task.id);

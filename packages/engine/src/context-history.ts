@@ -5,7 +5,7 @@ import type { ToolContext } from "./tools/index.js";
 import type { JournalEntry } from "./types.js";
 import { Workspace } from "./workspace.js";
 
-type FactKind = "命令检查" | "失败线索" | "观察位置" | "先前助手记录（未核验）";
+type FactKind = "命令检查" | "失败线索" | "观察位置" | "先前助手记录（未核验）" | "用户补充指令";
 export interface HistoryFact {
   kind: FactKind;
   text: string;
@@ -123,12 +123,14 @@ export class ContextHistory {
     maxBytes: number,
     recentToolTurns: number,
     journal: readonly JournalEntry[],
+    latestInstructions: ModelMessage[] = [],
   ): Promise<{ messages: ModelMessage[]; bytes: number }> {
     for (;;) {
       const messages = [
         ...prefix,
         ...(this.archive && this.archivedThrough ? [this.summary(this.archive, journal)] : []),
         ...this.recent.flatMap((turn) => turn.messages),
+        ...latestInstructions,
       ];
       const bytes = jsonBytes({ messages, tools });
       if (bytes <= maxBytes || this.recent.length <= recentToolTurns) return { messages, bytes };

@@ -195,6 +195,9 @@ async function verifyDesktop() {
     return entries.length === 2 && entries[0].includes('chunk-4') && entries[1].includes('chunk-5')
       && document.querySelector('.review [role=status]')?.textContent.includes('早期事件已裁剪');
   })()`));
+  await until('full assistant reply remains visible after event trimming', () => script(
+    "document.querySelector('.thread .bubble.assistant')?.textContent === 'chunk-1;chunk-2;chunk-3;chunk-4;chunk-5;'",
+  ));
 
   await open('hold-a');
   const queued = await start(a, 'queued-a');
@@ -213,6 +216,7 @@ async function verifyDesktop() {
   await until('retained diff visible after switch', () => script(`
     document.querySelector('h1')?.textContent === 'edit-b'
       && document.querySelector('.review .diff')?.textContent.includes('seed = 42')
+      && document.querySelector('.thread .bubble.assistant')?.textContent === 'finished edit-b'
       && !document.querySelector('.thread')?.textContent.includes('chunk-5')
   `));
   assert(await click('.tabs button', '检查'));

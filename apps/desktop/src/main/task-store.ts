@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { DiffFile, TaskEvent, TaskRecord } from '@xingzhou/protocol';
-import type { DesktopProject, TaskCheckEvent } from '../shared/desktop';
+import type { DiffFile, TaskEvent, TaskRecord, TranscriptEvent } from '@xingzhou/protocol';
+import { isTranscriptEvent, type DesktopProject, type TaskCheckEvent } from '../shared/desktop';
 
 export type ConversationTurn = { role: 'user' | 'assistant'; content: string };
 
@@ -17,6 +17,8 @@ export type TaskSnapshot = {
   journalKey?: string;
   /** 已结算轮次的精简对话历史，用于跨重启继续同任务追问。 */
   conversation?: ConversationTurn[];
+  legacyTranscriptTruncated?: boolean;
+  legacyConversation?: ConversationTurn[] | null;
 };
 
 const version = 1;
@@ -68,6 +70,23 @@ export function openTaskStore(path: string, eventLimit: number) {
       throw new Error('无法为任务数据库启用 WAL。');
     }
 
+    if (!db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_transcript'").get()) {
+      transaction(db, () => db.exec(`
+        CREATE TABLE task_transcript (
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          seq INTEGER NOT NULL CHECK (seq > 0),
+          event TEXT NOT NULL CHECK (json_valid(event)),
+          PRIMARY KEY (task_id, seq)
+        ) STRICT, WITHOUT ROWID;
+        INSERT INTO task_transcript (task_id, seq, event)
+          SELECT task_id, seq, event FROM task_events
+          WHERE json_extract(event, '$.type') IN ('user_message', 'text_delta', 'terminal');
+        UPDATE tasks SET snapshot = json_set(snapshot,
+          '$.legacyTranscriptTruncated', json('true'), '$.legacyConversation', json_extract(snapshot, '$.conversation'))
+        WHERE (SELECT min(seq) FROM task_events WHERE task_id = tasks.id) > 1;
+      `));
+    }
+
     const list = db.prepare('SELECT id, snapshot FROM tasks ORDER BY rowid');
     const readEvents = db.prepare('SELECT event FROM task_events WHERE task_id = ? ORDER BY seq');
     const upsert = db.prepare(`
@@ -75,6 +94,13 @@ export function openTaskStore(path: string, eventLimit: number) {
       ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot
     `);
     const insertEvent = db.prepare('INSERT INTO task_events (task_id, seq, event) VALUES (?, ?, ?)');
+    const insertTranscript = db.prepare('INSERT INTO task_transcript (task_id, seq, event) VALUES (?, ?, ?)');
+    const readTranscript = db.prepare('SELECT event FROM task_transcript WHERE task_id = ? AND seq > ? ORDER BY seq LIMIT ?');
+    const unfinishedTranscript = db.prepare(`
+      SELECT event FROM task_transcript WHERE task_id = ? AND seq > COALESCE((
+        SELECT max(seq) FROM task_transcript WHERE task_id = ? AND json_extract(event, '$.type') = 'terminal'
+      ), 0) ORDER BY seq
+    `);
     const trimEvents = db.prepare('DELETE FROM task_events WHERE task_id = ? AND seq <= ?');
     const deleteTask = db.prepare('DELETE FROM tasks WHERE id = ?');
 
@@ -91,13 +117,25 @@ export function openTaskStore(path: string, eventLimit: number) {
           return { ...task, events };
         });
       },
-      save({ project, record, lastSeq, resultRevision, latestCheck, files, journalKey, conversation }: TaskSnapshot, events: TaskEvent[]) {
+      transcript(taskId: string, afterSeq: number, limit: number) {
+        return readTranscript.all(taskId, afterSeq, limit).map(({ event }) => JSON.parse(event as string) as TranscriptEvent);
+      },
+      unfinishedTranscript(taskId: string) {
+        return unfinishedTranscript.all(taskId, taskId).map(({ event }) => JSON.parse(event as string) as TranscriptEvent);
+      },
+      save(snapshot: TaskSnapshot, events: TaskEvent[]) {
+        const { project, record, lastSeq, resultRevision, latestCheck, files, journalKey, conversation,
+          legacyTranscriptTruncated, legacyConversation } = snapshot;
         transaction(db, () => {
           upsert.run(record.id, JSON.stringify({
-            project, record, lastSeq, resultRevision, latestCheck, files, journalKey,
-            ...(conversation ? { conversation } : {}),
+            project, record, lastSeq, resultRevision, latestCheck, files, journalKey, conversation,
+            legacyTranscriptTruncated, legacyConversation,
           } satisfies TaskSnapshot));
-          for (const event of events) insertEvent.run(record.id, event.seq, JSON.stringify(event));
+          for (const event of events) {
+            const json = JSON.stringify(event);
+            insertEvent.run(record.id, event.seq, json);
+            if (isTranscriptEvent(event)) insertTranscript.run(record.id, event.seq, json);
+          }
           trimEvents.run(record.id, lastSeq - eventLimit);
         });
       },

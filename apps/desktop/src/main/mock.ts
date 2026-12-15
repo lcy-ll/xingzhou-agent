@@ -1,5 +1,5 @@
 import type { DiffFile, TaskEvent, TaskEventData, TaskRecord, TaskStatus } from '@xingzhou/protocol';
-import { demoConcurrency, demoProjects, isActive, type DesktopTasks, type UndoPreview } from '../shared/desktop';
+import { demoConcurrency, demoProjects, isActive, isTranscriptEvent, type DesktopTasks, type UndoPreview } from '../shared/desktop';
 
 type MockTask = {
   record: TaskRecord;
@@ -163,6 +163,14 @@ export function createMockTasks(): DesktopTasks {
     async getEvents({ taskId, afterSeq }) {
       const task = find(taskId);
       return { events: task.events.filter(event => event.seq > afterSeq), nextSeq: task.events.length };
+    },
+    async getTranscript({ taskId, afterSeq, limit = 100 }) {
+      const matching = find(taskId).events.filter(isTranscriptEvent).filter(event => event.seq > afterSeq);
+      const events = matching.slice(0, limit);
+      return { events, nextSeq: events.at(-1)?.seq ?? afterSeq, hasMore: matching.length > events.length };
+    },
+    async updatePendingInstruction() {
+      throw new Error('演示任务没有可编辑的排队指令。');
     },
     async getDiff({ taskId }) {
       const task = find(taskId);

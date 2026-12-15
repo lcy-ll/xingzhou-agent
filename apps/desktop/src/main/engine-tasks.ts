@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
 import { startTask, Workspace, type CommandAuthorization, type FileJournal, type ModelAdapter, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
-import type { DiffFile, TaskEvent, TaskEventData, TaskRecord } from '@xingzhou/protocol';
-import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks, type UndoPreview } from '../shared/desktop';
+import type { DiffFile, PendingInstruction, TaskEvent, TaskEventData, TaskRecord, TranscriptEvent } from '@xingzhou/protocol';
+import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, isTranscriptEvent, type DesktopBridge, type DesktopProject, type DesktopTasks, type UndoPreview } from '../shared/desktop';
 import { environmentModelSettings, type createModelSettings } from './model-settings';
 import { taskJournals } from './task-journals';
 import { openTaskStore, type ConversationTurn, type TaskSnapshot } from './task-store';
@@ -12,6 +12,7 @@ type Project = TaskSnapshot['project'];
 type Terminal = TaskEventData['terminal'];
 type Entry = TaskSnapshot & {
   events: TaskEvent[];
+  transcript?: TranscriptEvent[];
   restored?: boolean;
   stopRequested?: boolean;
   session?: TaskSession;
@@ -23,10 +24,35 @@ type Entry = TaskSnapshot & {
 };
 
 const maxConversationMessages = 40;
-const maxAssistantSummaryChars = 6_000;
+const maxAssistantSummaryChars = 24_000;
 
 function clipSummary(text: string, maxChars: number) {
   return text.length <= maxChars ? text : `${text.slice(0, maxChars)}…`;
+}
+
+function retainConversation(turns: ConversationTurn[]) {
+  if (turns.length <= maxConversationMessages) return turns;
+  const [goal] = turns;
+  return [goal, ...turns.slice(1 - maxConversationMessages)];
+}
+
+function recoverUnfinishedConversation(task: TaskSnapshot, events: TranscriptEvent[]) {
+  const turns: ConversationTurn[] = task.conversation?.length
+    ? [...task.conversation] : [{ role: 'user', content: task.record.prompt }];
+  let assistant = '';
+  function flushAssistant() {
+    if (assistant.trim()) turns.push({ role: 'assistant', content: clipSummary(assistant, maxAssistantSummaryChars) });
+    assistant = '';
+  }
+  for (const event of events) {
+    if (event.type === 'text_delta') assistant += event.data.text;
+    else if (event.type === 'user_message') {
+      flushAssistant();
+      turns.push({ role: 'user', content: event.data.text });
+    }
+  }
+  flushAssistant();
+  return retainConversation(turns);
 }
 
 function reconstructConversation(task: Entry): ConversationTurn[] {
@@ -58,7 +84,7 @@ function reconstructConversation(task: Entry): ConversationTurn[] {
     }
   }
   flush();
-  return turns.slice(-maxConversationMessages);
+  return retainConversation(turns);
 }
 
 function summarizeAssistantTurn(result: RunTaskResult, terminal?: Terminal): string {
@@ -184,6 +210,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         const task: Entry = { ...loaded, restored: true, events: loaded.events.slice(-eventLimit) };
         tasks.set(task.record.id, task);
         if (isActive(task.record.status)) {
+          task.conversation = recoverUnfinishedConversation(task, store.unfinishedTranscript(task.record.id));
           finish(task, { status: 'interrupted', error: '上次退出时任务尚未结算，已中断。任务不会自动重跑，退出前的文件改动可能仍然存在。' });
         } else if (loaded.events.length > eventLimit) {
           saveTask(task);
@@ -304,6 +331,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     const event = { taskId: task.record.id, seq: ++task.lastSeq, at, type, data } as TaskEvent;
     if (task.events.length === eventLimit) task.events.shift();
     task.events.push(event);
+    if (!store && isTranscriptEvent(event)) (task.transcript ??= []).push(event);
     // 桌面当前每个任务最多配置一项语法检查。检查页也要能显示已离开事件窗口的结果。
     if (event.type === 'check_result') {
       task.latestCheck = event;
@@ -328,6 +356,13 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
 
   async function execute(task: Entry, activeModel: ModelAdapter, turnPrompt: string, planOnly?: boolean) {
     const priorMessages = reconstructConversation(task);
+    const appliedInstructions: ConversationTurn[] = [];
+    const remember = (assistant: string) => retainConversation([
+      ...priorMessages,
+      { role: 'user', content: turnPrompt },
+      ...appliedInstructions,
+      { role: 'assistant', content: assistant },
+    ]);
     try {
       const workspace = await openProject(task.project);
       let checks;
@@ -366,6 +401,18 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         projectDir: workspace.root,
         prompt: turnPrompt,
         priorMessages,
+        steering: {
+          pending: () => task.record.pendingInstructions,
+          apply(instructions) {
+            task.record.pendingInstructions = undefined;
+            const events = instructions.map(({ text }) => {
+              appliedInstructions.push({ role: 'user', content: text });
+              return appendEvent(task, 'user_message', { text });
+            });
+            saveTask(task, ...events);
+            requireTaskStorage();
+          },
+        },
         planOnly,
         model: activeModel,
         authorization,
@@ -385,22 +432,14 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       if (!persistentJournal) {
         task.undo = { previewUndo: result.previewUndo, undoDetailed: result.undoDetailed };
       }
-      task.conversation = ([
-        ...priorMessages,
-        { role: 'user', content: turnPrompt },
-        { role: 'assistant', content: summarizeAssistantTurn(result, finalTerminal) },
-      ] satisfies ConversationTurn[]).slice(-maxConversationMessages);
+      task.conversation = remember(summarizeAssistantTurn(result, finalTerminal));
       finish(task, finalTerminal);
     } catch (error) {
       const errorText = error instanceof Error ? error.message : String(error);
       const finalTerminal: Terminal = task.stopRequested
         ? { status: 'cancelled' }
         : { status: 'failed', error: errorText };
-      task.conversation = ([
-        ...priorMessages,
-        { role: 'user', content: turnPrompt },
-        { role: 'assistant', content: `本轮未完成：${finalTerminal.status === 'cancelled' ? '任务已取消' : errorText}` },
-      ] satisfies ConversationTurn[]).slice(-maxConversationMessages);
+      task.conversation = remember(`本轮未完成：${finalTerminal.status === 'cancelled' ? '任务已取消' : errorText}`);
       finish(task, finalTerminal);
     } finally {
       task.session = undefined;
@@ -581,6 +620,21 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       const nextSeq = page.at(-1)?.seq ?? afterSeq;
       return { events: page, nextSeq, firstAvailableSeq, hasMore: nextSeq < lastSeq, resultRevision };
     },
+    async getTranscript({ taskId, afterSeq, limit = 100 }) {
+      if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || !Number.isSafeInteger(limit) || limit < 1) {
+        throw new Error('对话分页参数无效。');
+      }
+      const task = find(taskId);
+      const pageSize = Math.min(limit, 200);
+      const batch = store?.transcript(taskId, afterSeq, pageSize + 1)
+        ?? (task.transcript ?? []).filter(event => event.seq > afterSeq).slice(0, pageSize + 1);
+      const events = batch.slice(0, pageSize);
+      return {
+        events, nextSeq: events.at(-1)?.seq ?? afterSeq, hasMore: batch.length > pageSize,
+        legacyTruncated: task.legacyTranscriptTruncated,
+        legacySummary: afterSeq === 0 ? task.legacyConversation ?? undefined : undefined,
+      };
+    },
     async getDiff({ taskId }) {
       const { files, latestCheck, resultRevision } = find(taskId);
       return { files, checks: latestCheck ? [latestCheck] : [], resultRevision };
@@ -596,28 +650,55 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     async replyToTask({ taskId, message, planOnly }) {
       if (closing) throw new Error('桌面端正在退出。');
       requireTaskStorage();
-      if (commandIssue) throw new Error(commandIssue);
-      const model = modelSettings.active();
-      if (!model) throw new Error(modelSettings.status().modelIssue ?? '模型未配置。');
       const task = find(taskId);
       if (typeof message !== 'string' || !message.trim()) throw new Error('请填写追问指令。');
-      if (isActive(task.record.status)) throw new Error('任务正在执行中，请等本轮结束或停止后再继续追问。');
-      if ([...occupied.values()].some(item => item.taskId === taskId)) throw new Error('该任务正在执行撤销，请稍后再试。');
       const bound = projects.get(task.project.dir);
       if (!bound || bound.directoryKey !== task.project.directoryKey) {
         throw new Error('项目已解绑或目录已更换，无法继续此任务。');
       }
       const text = message.trim();
+      const pending = task.record.pendingInstructions ?? [];
+      if (isActive(task.record.status)) {
+        task.record.pendingInstructions = [...pending, { id: randomUUID(), text }];
+        task.record.updatedAt = new Date().toISOString();
+        saveTask(task);
+        requireTaskStorage();
+        return { task: task.record };
+      }
+
+      if (commandIssue) throw new Error(commandIssue);
+      const model = modelSettings.active();
+      if (!model) throw new Error(modelSettings.status().modelIssue ?? '模型未配置。');
+      if ([...occupied.values()].some(item => item.taskId === taskId)) throw new Error('该任务尚未释放项目目录，请稍后再试。');
       task.conversation = reconstructConversation(task);
       task.stopRequested = false;
       task.queuedModel = model;
-      task.queuedPrompt = text;
+      const [first, ...remaining] = pending;
+      task.queuedPrompt = first?.text ?? text;
+      task.record.pendingInstructions = first ? [...remaining, { id: randomUUID(), text }] : undefined;
       task.queuedPlanOnly = planOnly === true;
       task.undoOutcome = undefined;
-      const userEvent = appendEvent(task, 'user_message', { text });
+      const userEvent = appendEvent(task, 'user_message', { text: task.queuedPrompt });
       const statusEvent = setStatus(task, 'queued');
       saveTask(task, userEvent, statusEvent);
       dispatch();
+      requireTaskStorage();
+      return { task: task.record };
+    },
+    async updatePendingInstruction({ taskId, instructionId, text }) {
+      if (closing) throw new Error('桌面端正在退出。');
+      const task = find(taskId);
+      const pending = task.record.pendingInstructions;
+      if (!pending?.some(instruction => instruction.id === instructionId)) throw new Error('这条指令已发送或已移除。');
+      if (text !== undefined && (typeof text !== 'string' || !text.trim())) throw new Error('请填写补充指令。');
+      const next: PendingInstruction[] = [];
+      for (const instruction of pending) {
+        if (instruction.id !== instructionId) next.push(instruction);
+        else if (text !== undefined) next.push({ id: instructionId, text: text.trim() });
+      }
+      task.record.pendingInstructions = next.length ? next : undefined;
+      task.record.updatedAt = new Date().toISOString();
+      saveTask(task);
       requireTaskStorage();
       return { task: task.record };
     },

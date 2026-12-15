@@ -15,7 +15,10 @@ export interface TaskRecord {
   workspaceDir: string;
   createdAt: string;
   updatedAt: string;
+  pendingInstructions?: PendingInstruction[];
 }
+
+export interface PendingInstruction { id: string; text: string }
 
 export type TaskEventData = {
   status: { status: TaskStatus };
@@ -57,6 +60,15 @@ export interface GetEventsResponse {
   firstAvailableSeq?: number;
   hasMore?: boolean;
 }
+export type TranscriptEvent = Extract<TaskEvent, { type: "user_message" | "text_delta" | "terminal" }>;
+export interface GetTranscriptRequest { taskId: string; afterSeq: number; limit?: number }
+export interface GetTranscriptResponse {
+  events: TranscriptEvent[];
+  nextSeq: number;
+  hasMore: boolean;
+  legacyTruncated?: boolean;
+  legacySummary?: { role: "user" | "assistant"; content: string }[];
+}
 export interface CancelTaskRequest { taskId: string }
 export interface CancelTaskResponse { task: TaskRecord }
 export interface GetDiffRequest { taskId: string }
@@ -66,6 +78,7 @@ export interface UndoTaskRequest { taskId: string }
 export interface UndoTaskResponse { taskId: string; undone: boolean }
 export interface ReplyToTaskRequest { taskId: string; message: string; planOnly?: boolean }
 export interface ReplyToTaskResponse { task: TaskRecord }
+export interface UpdatePendingInstructionRequest { taskId: string; instructionId: string; text?: string }
 
 export interface TaskProtocol {
   startTask(request: StartTaskRequest): Promise<StartTaskResponse>;

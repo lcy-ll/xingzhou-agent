@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { DiffFile, TaskEvent, TaskRecord, TaskStatus } from "@xingzhou/protocol";
+import type { DiffFile, PendingInstruction, TaskEvent, TaskRecord, TaskStatus } from "@xingzhou/protocol";
 import { runChecks } from "./checks.js";
 import { assistantFact, ContextHistory, jsonBytes, toolFacts, type HistoryTurn } from "./context-history.js";
 import { diffFromJournal } from "./diff.js";
@@ -31,6 +31,11 @@ export interface RunTaskOptions {
   systemPrompt?: string;
   /** 同一任务先前轮次的对话消息（用于多轮追问） */
   priorMessages?: ModelMessage[];
+  /** pending 返回不可变快照，apply 在发送该次模型请求前确认消息。 */
+  steering?: {
+    pending(): readonly PendingInstruction[] | undefined;
+    apply(instructions: readonly PendingInstruction[]): void;
+  };
   /** 本轮仅提供只读工具，跳过项目检查命令。 */
   planOnly?: boolean;
   /** 任务结束后执行的检查项 */
@@ -115,6 +120,7 @@ async function collectTurn(
   requestBytes: number,
   usage: Usage,
   budgetUsage: Usage,
+  collectedText: string[],
 ): Promise<AssembledTurn> {
   const calls = new Map<number, { id: string; name: string; args: string }>();
   let text = "";
@@ -177,6 +183,7 @@ async function collectTurn(
       }
     }
   } finally {
+    if (text.trim()) collectedText.push(text);
     // 缺失项按序列化 UTF-8 字节与固定余量计数，最终仍由步数封顶。
     if (!hasInput) budgetUsage.inputTokens = addCount(budgetUsage.inputTokens, requestBytes + 64);
     if (!hasOutput) {
@@ -245,7 +252,10 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
   const usage: Usage = { inputTokens: 0, outputTokens: 0 };
   const budgetUsage: Usage = { inputTokens: 0, outputTokens: 0 };
   const history = new ContextHistory(artifactsDir);
+  const collectedText: string[] = [];
   let executedTurns = 0;
+  const noInstructions: readonly PendingInstruction[] = [];
+  const pendingInstructions = () => options.steering?.pending() ?? noInstructions;
 
   function stopForBudget(reason: string): never {
     text = [
@@ -280,8 +290,9 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
     );
     const maxPriorBytes = Math.floor(maxContextBytes * 0.45);
     const prior = [...rawPrior];
-    while (prior.length > 0 && jsonBytes(prior) > maxPriorBytes) {
-      prior.splice(0, prior[0].role === "user" && prior[1]?.role === "assistant" ? 2 : 1);
+    const pinned = prior[0]?.role === "user" && jsonBytes([prior[0]]) <= maxPriorBytes ? 1 : 0;
+    while (prior.length > pinned && jsonBytes(prior) > maxPriorBytes) {
+      prior.splice(pinned, prior[pinned].role === "user" && prior[pinned + 1]?.role === "assistant" ? 2 : 1);
     }
 
     const systemPrompt =
@@ -293,21 +304,32 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
       ...prior,
       { role: "user", content: options.prompt },
     ];
-    const collectedText: string[] = [];
     let validationFailures = 0;
     let completed = false;
 
     for (let step = 1; step <= limits.maxSteps; step += 1) {
       throwIfCancelled(signal);
 
-      const { messages, bytes } = await history.prepare(prefix, specs, maxContextBytes, recentToolTurns, journal.entries);
+      let pending: readonly PendingInstruction[];
+      let instructionMessages: ModelMessage[];
+      let request: Awaited<ReturnType<ContextHistory["prepare"]>>;
+      do {
+        pending = pendingInstructions();
+        instructionMessages = pending.map(instruction => ({ role: "user", content: instruction.text }));
+        request = await history.prepare(prefix, specs, maxContextBytes, recentToolTurns, journal.entries, instructionMessages);
+        throwIfCancelled(signal);
+      } while (pending !== pendingInstructions());
+      const { messages, bytes } = request;
       throwIfCancelled(signal);
       if (bytes > maxContextBytes) {
         stopForBudget(`达到上下文预算，请求需 ${bytes} 字节，上限 ${maxContextBytes} 字节`);
       }
-      const turn = await collectTurn(options.model, messages, specs, signal, bus, bytes, usage, budgetUsage);
+      if (pending.length) {
+        options.steering?.apply(pending);
+        validationFailures = 0;
+      }
+      const turn = await collectTurn(options.model, messages, specs, signal, bus, bytes, usage, budgetUsage, collectedText);
       throwIfCancelled(signal);
-      if (turn.text.trim().length > 0) collectedText.push(turn.text);
 
       if (turn.finish === "cancelled") throw new CancelledError();
       if (turn.finish === "error") {
@@ -316,29 +338,25 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
       if (turn.finish === "tool_calls" && turn.calls.length === 0) {
         throw new EngineError("model_error", "模型声明了工具调用，但没有下发完整调用");
       }
-      if (turn.calls.length === 0) {
-        if (turn.finish === "length") throw new EngineError("model_error", "模型输出被长度限制截断，任务未完成");
-        completed = true;
-        break;
-      }
-
-      if (budgetUsage.inputTokens >= maxTaskTokens - budgetUsage.outputTokens) {
+      if (turn.calls.length && budgetUsage.inputTokens >= maxTaskTokens - budgetUsage.outputTokens) {
         stopForBudget(`达到累计 token 预算（输入 ${budgetUsage.inputTokens}、输出 ${budgetUsage.outputTokens}，上限 ${maxTaskTokens}）；本轮 ${turn.calls.length} 项调用未执行`);
       }
 
       const group: HistoryTurn = {
         step,
-        messages: [{
-          role: "assistant",
-          content: turn.text || null,
-          ...(turn.reasoningContent ? { reasoningContent: turn.reasoningContent } : {}),
-          toolCalls: turn.calls,
-        }],
-        facts: assistantFact(turn.text),
+        messages: [...instructionMessages],
+        facts: [
+          ...pending.map(({ text }) => ({ kind: "用户补充指令" as const, text: text.slice(0, 300) })),
+          ...assistantFact(turn.text),
+        ],
       };
 
+      const executedCalls: ModelToolCall[] = [];
       for (const call of turn.calls) {
         throwIfCancelled(signal);
+        // 已收到的补充优先于模型这次下发、但尚未启动的剩余调用。
+        if (pendingInstructions().length) break;
+        executedCalls.push(call);
         const tool = findTool(tools, call.name);
         const parsed = tool ? parseAndValidate(tool.parameters, call.arguments) : null;
         bus.emit("tool_started", {
@@ -385,9 +403,16 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
         record({ output });
         validationFailures = 0;
       }
-      history.add(group);
-      executedTurns += 1;
+      if (turn.text || executedCalls.length) group.messages.splice(instructionMessages.length, 0, {
+        role: "assistant",
+        content: turn.text || null,
+        ...(turn.reasoningContent ? { reasoningContent: turn.reasoningContent } : {}),
+        ...(executedCalls.length ? { toolCalls: executedCalls } : {}),
+      });
+      if (group.messages.length) history.add(group);
+      if (executedCalls.length) executedTurns += 1;
 
+      if (pendingInstructions().length) continue;
       if (validationFailures >= maxValidationRetries) {
         throw new EngineError(
           "validation_error",
@@ -397,39 +422,35 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
       if (turn.finish === "length") {
         throw new EngineError("model_error", "模型输出被长度限制截断，任务未完成");
       }
+      if (turn.calls.length) continue;
+
+      if (!options.planOnly && options.checks?.length) {
+        checkResults = await runChecks(options.checks, {
+          workspace,
+          policy,
+          limits,
+          signal,
+          onResult: ({ name, passed, detail }) => bus.emit("check_result", { name, passed, detail }),
+        });
+        throwIfCancelled(signal);
+        if (pendingInstructions().length) continue;
+        const failed = checkResults.filter(result => result.required && !result.passed);
+        if (failed.length) {
+          throw new EngineError("check_failed", `检查未通过：${failed.map(result => result.name).join("、")}`);
+        }
+      }
+      completed = true;
+      break;
     }
 
     if (!completed) {
       stopForBudget(`达到最大步数 ${limits.maxSteps}`);
     }
 
-    if (!options.planOnly && options.checks && options.checks.length > 0) {
-      throwIfCancelled(signal);
-      checkResults = await runChecks(options.checks, {
-        workspace,
-        policy,
-        limits,
-        signal,
-        onResult: (result) => {
-          bus.emit("check_result", {
-            name: result.name,
-            passed: result.passed,
-            detail: result.detail,
-          });
-        },
-      });
-      const failed = checkResults.filter((result) => result.required && !result.passed);
-      if (failed.length > 0) {
-        throw new EngineError(
-          "check_failed",
-          `检查未通过：${failed.map((result) => result.name).join("、")}`,
-        );
-      }
-    }
-
     text = collectedText.join("\n").trim();
     status = "completed";
   } catch (error) {
+    if (!text) text = collectedText.join("\n").trim();
     if (isCancelled(error) || signal.aborted) {
       status = "cancelled";
       terminalError = errorMessage(error) || "任务已取消";

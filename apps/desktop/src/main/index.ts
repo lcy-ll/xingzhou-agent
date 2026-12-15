@@ -81,6 +81,8 @@ const adapter: DesktopBridge = {
     return { tasks: [...actual.tasks, ...examples.tasks] };
   },
   getEvents: request => taskAdapter(request.taskId).getEvents(request),
+  getTranscript: request => taskAdapter(request.taskId).getTranscript(request),
+  updatePendingInstruction: request => taskAdapter(request.taskId).updatePendingInstruction(request),
   getDiff: request => taskAdapter(request.taskId).getDiff(request),
   cancelTask: request => taskAdapter(request.taskId).cancelTask(request),
   replyToTask: request => taskAdapter(request.taskId).replyToTask(request),

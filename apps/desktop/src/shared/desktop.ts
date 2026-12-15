@@ -1,4 +1,5 @@
 import type { DiffFile, GetDiffRequest, GetDiffResponse, GetEventsRequest, GetEventsResponse, TaskEvent, TaskProtocol, TaskStatus, UndoTaskRequest } from '@xingzhou/protocol';
+import type { GetTranscriptRequest, GetTranscriptResponse, ReplyToTaskResponse, TranscriptEvent, UpdatePendingInstructionRequest } from '@xingzhou/protocol';
 
 export type UndoPreview =
   | { kind: 'ready'; files: DiffFile[] }
@@ -11,6 +12,8 @@ export type DesktopTasks = Pick<TaskProtocol,
   'startTask' | 'listTasks' | 'cancelTask' | 'replyToTask' | 'undoTask'
 > & {
   getEvents(request: GetEventsRequest): Promise<GetEventsResponse & { resultRevision?: number }>;
+  getTranscript(request: GetTranscriptRequest): Promise<GetTranscriptResponse>;
+  updatePendingInstruction(request: UpdatePendingInstructionRequest): Promise<ReplyToTaskResponse>;
   getDiff(request: GetDiffRequest): Promise<GetDiffResponse & { resultRevision?: number; checks?: TaskCheckEvent[] }>;
   previewUndo(request: UndoTaskRequest): Promise<UndoPreview>;
 };
@@ -114,6 +117,8 @@ export const channels = {
   startTask: 'tasks:start',
   listTasks: 'tasks:list',
   getEvents: 'tasks:events',
+  getTranscript: 'tasks:transcript',
+  updatePendingInstruction: 'tasks:update-pending-instruction',
   getDiff: 'tasks:diff',
   cancelTask: 'tasks:cancel',
   replyToTask: 'tasks:reply',
@@ -146,6 +151,10 @@ export const demoProjects: DesktopProject[] = [
 export const demoConcurrency = 3;
 export const desktopTaskHistoryLimit = 100;
 export const desktopTaskEventLimit = 500;
+
+export function isTranscriptEvent(event: TaskEvent): event is TranscriptEvent {
+  return event.type === 'user_message' || event.type === 'text_delta' || event.type === 'terminal';
+}
 
 export function isActive(status: TaskStatus) {
   return status === 'queued' || status === 'running' || status === 'waiting_input';

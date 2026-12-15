@@ -6,7 +6,7 @@
 
 | 参考产品 | 行舟已经有 | 离同类工作方式还差 |
 | --- | --- | --- |
-| Codex | 项目侧栏、任务历史、diff、结算后追问、提交时选模型和停止任务 | 状态清晰的任务列表、逐行审查、运行中补充指令、中断后恢复执行、命令审批、同仓库任务的独立 worktree、Skills 和定时任务。 [Codex 工作流](https://openai.com/index/introducing-the-codex-app/) |
+| Codex | 项目侧栏、任务历史、diff、运行中和结算后追问、提交时选模型和停止任务 | 状态清晰的任务列表、逐行审查、中断后恢复执行、命令审批、同仓库任务的独立 worktree、Skills 和定时任务。 [Codex 工作流](https://openai.com/index/introducing-the-codex-app/) |
 | Gemini | OpenAI 兼容文本和工具调用接口、任务上下文压缩、受管文件备份、输入区引用项目路径和只读计划 | 原生 Gemini 接入、截图与图片理解、审阅计划后明确批准执行。检查点还要包含可恢复的会话上下文。 [计划模式](https://geminicli.com/docs/cli/plan-mode/) · [Gemini 图像理解](https://aistudio.google.com/docs/image-understanding) · [检查点](https://geminicli.com/docs/cli/checkpointing/) |
 | Antigravity | 对话内的文件入口、任务结果、diff、检查和日志 | 可审阅的实施计划、项目级验收命令、浏览器预览和交互验证、截图或录屏证据、结果内反馈。 [Artifacts](https://antigravity.google/docs/artifacts/) · [验收报告](https://antigravity.google/docs/walkthrough/) |
 | T3 Code | 跨项目看板、任务开关、单套模型连接 | 每个任务的引擎和工作区都可识别，能管理多套连接、在独立 worktree 开任务、切换线程、跨引擎交接，并接上分支、Issue、PR 和 CI。 [T3 Code 工作流](https://t3.codes/docs) · [任务委派](https://t3.codes/docs/subagents) |
@@ -31,7 +31,7 @@
 
 | 顺序 | 任务 | 完成条件 |
 | --- | --- | --- |
-| 1 | 可恢复的任务执行与按回合归档 | 在已支持结算后追问的基础上，支持运行时补充指令并查看每回合结果。重启后能识别上次未完成的操作，并安全地恢复或重跑。涉及命令审批时显示对应的可复核请求和决定。 |
+| 1 | 可恢复的任务执行与按回合归档 | 已支持运行中补充指令，并单独保存聊天正文。接下来要能查看每回合结果，在重启后识别上次未完成的操作并安全地恢复或重跑。涉及命令审批时显示对应的可复核请求和决定。 |
 | 2 | 独立工作区与 Git 审查 | 同仓库两个线程使用不同 worktree。线程的 diff 包括命令引起的变更，可按文件或代码块应用。手动修改和冲突有明确处理路径。 |
 | 3 | 原生引擎与跨引擎交接 | 同一项目可选择行舟内置引擎或已连接的 Codex，随后接 Antigravity ACP 和 Gemini API。切换时带上目标、工作区、已经尝试的步骤和当前 diff，界面注明执行者、审查者和剩余检查。 [Codex App Server](https://learn.chatgpt.com/docs/app-server) · [Antigravity ACP](https://antigravity.google/docs/cli/acp/) |
 | 4 | 计划与浏览器验收 | 能在只读规划阶段审阅步骤，针对项目的本地开发地址做验证，结果里可以定位到测试命令、页面步骤、截图和相关改动。 [Antigravity 浏览器工作流](https://antigravity.google/docs/browser/) |

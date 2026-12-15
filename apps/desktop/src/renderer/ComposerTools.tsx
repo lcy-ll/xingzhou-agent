@@ -105,8 +105,8 @@ function GoalDialog({ initial, close, confirm }: { initial: string; close: () =>
   </dialog>;
 }
 
-export function ComposerTools({ value, onChange, projectDir, disabled }: {
-  value: ComposerContext; onChange: (next: ComposerContext) => void; projectDir?: string; disabled: boolean;
+export function ComposerTools({ value, onChange, projectDir, disabled, planLocked }: {
+  value: ComposerContext; onChange: (next: ComposerContext) => void; projectDir?: string; disabled: boolean; planLocked?: boolean;
 }) {
   const [panel, setPanel] = useState<'add' | 'references' | 'goal'>();
   const container = useRef<HTMLDivElement>(null);
@@ -152,8 +152,8 @@ export function ComposerTools({ value, onChange, projectDir, disabled }: {
       <button type="button" onClick={() => setPanel('goal')}>
         <span>任务目标</span><small>{value.goal ? '编辑目标' : '随指令发送'}</small>
       </button>
-      <button type="button" aria-pressed={value.planOnly} onClick={() => { onChange({ ...value, planOnly: !value.planOnly }); close(); }}>
-        <span>计划模式</span><small>{value.planOnly ? '已启用 · 只读' : '只读分析项目'}</small>
+      <button type="button" aria-pressed={value.planOnly} disabled={planLocked} onClick={() => { onChange({ ...value, planOnly: !value.planOnly }); close(); }}>
+        <span>计划模式</span><small>{planLocked ? '本轮模式已固定' : value.planOnly ? '已启用 · 只读' : '只读分析项目'}</small>
       </button>
     </div>}
     {panel === 'references' && projectDir && <ReferencePicker projectDir={projectDir} selected={value.references} close={close}

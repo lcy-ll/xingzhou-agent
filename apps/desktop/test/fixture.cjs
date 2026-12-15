@@ -107,6 +107,23 @@ function model(request, response) {
       response.end('data: [DONE]\n\n');
       return;
     }
+    if (prompt === 'steer-start') {
+      send({ tool_calls: [
+        { index: 0, id: 'steer-in-flight', function: { name: 'run_command', arguments: JSON.stringify({ command: 'node', args: ['pause-steer.mjs'] }) } },
+        { index: 1, id: 'steer-stale', function: { name: 'create_file', arguments: JSON.stringify({ path: 'stale.txt', content: '不应写入' }) } },
+      ] }, 'tool_calls');
+      response.end('data: [DONE]\n\n');
+      return;
+    }
+    if (prompt === 'steer-final' && !messages.some(message => message.tool_call_id === 'steer-new')) {
+      assert(messages.some(message => message.tool_call_id === 'steer-in-flight'), 'next model request sees the completed tool result');
+      assert(messages.every(message => !message.tool_calls?.some(call => call.id === 'steer-stale')), 'unstarted calls do not enter context');
+      send({ tool_calls: [
+        { index: 0, id: 'steer-new', function: { name: 'create_file', arguments: JSON.stringify({ path: 'steered.txt', content: '已按补充指令执行' }) } },
+      ] }, 'tool_calls');
+      response.end('data: [DONE]\n\n');
+      return;
+    }
     if (hasToolResult || prompt.startsWith('next-')) {
       send({ content: '确定性模型已完成。' }, 'stop');
     } else if (Object.hasOwn(commandBatches, prompt)) {
@@ -194,7 +211,8 @@ async function verifyEngine() {
   assert.equal((await previewUndo(first.id)).kind, 'ready', 'cancelled tasks can retain edits');
   const held = await start(b, 'hold-for-undo');
   await until('same-project task holds its directory', () => seen.some(item => item.prompt === held.prompt));
-  await assert.rejects(invoke('replyToTask', { taskId: held.id, message: '运行中不能追问' }), /正在执行中/);
+  const supplement = await invoke('replyToTask', { taskId: held.id, message: '等待工具结束' });
+  assert.equal(supplement.task.pendingInstructions[0].text, '等待工具结束');
   assert.match((await previewUndo(parallel.id)).reason, /正在运行任务/);
   assert.deepEqual(await undoTask(parallel.id), { taskId: parallel.id, undone: false });
   assert.equal(await readFile(join(b, 'target.mjs'), 'utf8'), changed);
@@ -551,6 +569,64 @@ async function verifyComposerMenu() {
   assert.equal(await readFile(source, 'utf8'), before);
 }
 
+async function verifyRuntimeSteering() {
+  const projectDir = join(await realpath(root), 'project-a');
+  const release = join(projectDir, 'steer-release');
+  await writeFile(join(projectDir, 'pause-steer.mjs'), [
+    "import { existsSync, writeFileSync } from 'node:fs';",
+    "import { setTimeout as delay } from 'node:timers/promises';",
+    "writeFileSync('steer-started', 'started');",
+    "while (!existsSync('steer-release')) await delay(20);",
+  ].join('\n'));
+  const task = await start(projectDir, 'steer-start');
+  try {
+    await until('tool is actually running', () => readFile(join(projectDir, 'steer-started'), 'utf8').catch(() => ''));
+    await until('open the running task', () => click('steer-start', '.task-list'));
+    const send = async text => {
+      await until('running task still accepts typing', () => script("document.querySelector('#prompt')?.disabled === false"));
+      await script(`(() => {
+        const input = document.querySelector('#prompt');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(text)});
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await until('queue instruction from the composer', () => click('发送', '.composer'));
+      await until('composer is ready for another instruction', () => script(
+        "document.activeElement?.id === 'prompt' && !document.activeElement.disabled && !document.activeElement.value",
+      ));
+    };
+    await send('steer-edit');
+    await send('steer-remove');
+    await until('instructions sit immediately above the enabled composer', () => script(`(() => {
+      const queue = document.querySelector('.pending-instructions');
+      const composer = document.querySelector('.composer');
+      return queue?.querySelectorAll('.pending-instruction').length === 2 && queue.nextElementSibling === composer
+        && !composer.querySelector('#prompt').disabled;
+    })()`));
+    await script("document.querySelector('.pending-instruction button').click()");
+    await script(`(() => {
+      const input = document.querySelector('.pending-editor textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'steer-final');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await until('save the edited instruction', () => click('保存', '.pending-editor'));
+    await until('edited message is still queued', () => script("document.querySelector('.pending-instruction')?.textContent.includes('steer-final')"));
+    await script("document.querySelectorAll('.pending-instruction')[1].querySelectorAll('button')[1].click()");
+    await until('removed message is gone from the queue', () => script("document.querySelectorAll('.pending-instruction').length === 1"));
+    assert(!seen.some(request => request.prompt === 'steer-final'), 'instruction waits for the current tool');
+  } finally {
+    await writeFile(release, 'release');
+  }
+  assert.equal((await terminal(task.id)).data.status, 'completed');
+  await assert.rejects(readFile(join(projectDir, 'stale.txt')), { code: 'ENOENT' });
+  assert.equal(await readFile(join(projectDir, 'steered.txt'), 'utf8'), '已按补充指令执行');
+  const request = seen.find(item => item.prompt === 'steer-final');
+  assert.deepEqual(request?.userMessages, ['steer-start', 'steer-final']);
+  await until('applied instruction moves from the queue into this conversation', () => script(`
+    !document.querySelector('.pending-instructions') &&
+    [...document.querySelectorAll('.thread .bubble.user')].some(message => message.textContent === 'steer-final')
+  `));
+}
+
 async function verifyCommands() {
   const projectDir = await realpath(join(root, 'project-a'));
   await until('bind the command project', () => click('＋ 选择项目目录'));
@@ -762,6 +838,7 @@ async function main() {
     await verifyEngine();
     await verifyNestedScheduling();
     await verifyComposerMenu();
+    await verifyRuntimeSteering();
   } else if (commands) {
     await verifyCommands();
   } else {

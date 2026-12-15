@@ -133,6 +133,7 @@ test('活动任务保留，SQLite 裁剪终态历史及事件，重启保留绝�
     assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
     assert.equal(db.prepare('SELECT count(*) AS n FROM tasks').get().n, 5);
     assert.equal(db.prepare('SELECT count(*) AS n FROM task_events WHERE task_id = ?').get(expired).n, 0);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM task_transcript WHERE task_id = ?').get(expired).n, 0);
     assert.deepEqual(db.prepare('SELECT seq FROM task_events WHERE task_id = ? ORDER BY seq').all(held)
       .map(({ seq }) => seq), [6, 7, 8]);
   } finally {
@@ -176,6 +177,29 @@ test('活动任务保留，SQLite 裁剪终态历史及事件，重启保留绝�
   } finally {
     pruned.close();
   }
+});
+
+test('旧库迁移保留事件窗口内的聊天原文，并标记已裁剪的内容', async t => {
+  const { dirs: [a], tasksFile, start } = await fixture(t);
+  const real = await start();
+  const id = await startTask(real.operations, a, '旧版保存的任务目标');
+  await terminal(real.operations, id);
+  await real.shutdown();
+
+  const db = new DatabaseSync(tasksFile);
+  try {
+    db.exec('DROP TABLE task_transcript');
+  } finally {
+    db.close();
+  }
+
+  const restored = (await start()).operations;
+  const page = await restored.getTranscript({ taskId: id, afterSeq: 0 });
+  assert.equal(page.legacyTruncated, true);
+  assert.deepEqual(page.events.map(event => event.type), ['text_delta', 'terminal']);
+  assert.equal(page.events[0].data.text, 'done');
+  assert.equal(page.legacySummary[0].content, '旧版保存的任务目标');
+  assert.match(page.legacySummary[1].content, /done/);
 });
 
 test('结束事件写入失败时保留上一事务，并在重启后标为中断', async t => {
@@ -470,4 +494,40 @@ test('重启后可对历史任务继续追问，并复用同一份改动记录�
   assert.equal(preview.kind, 'ready');
   assert.deepEqual(await real.operations.undoTask({ taskId }), { taskId, undone: true });
   assert.equal(await readFile(join(a, 'target.txt'), 'utf8'), 'before');
+});
+
+test('聊天正文独立于工具日志裁剪，待处理指令与对话均可跨重启恢复', async t => {
+  const { dirs: [a], requests, sends, start } = await fixture(t);
+  let real = await start({ XINGZHOU_DESKTOP_TASK_EVENT_LIMIT: '2' });
+  const id = await startTask(real.operations, a, 'hold');
+  const send = await until(() => sends.get('hold'));
+  for (let i = 0; i < 6; i++) send(`正文-${i}。`);
+  const archive = await until(async () => {
+    const page = await real.operations.getTranscript({ taskId: id, afterSeq: 0, limit: 1 });
+    const remaining = await real.operations.getTranscript({ taskId: id, afterSeq: page.nextSeq });
+    return remaining.events.length === 5 ? { page, remaining } : false;
+  });
+  assert.equal(archive.page.hasMore, true);
+  assert.equal(archive.page.events[0].data.text, '正文-0。');
+  assert.equal(archive.remaining.events.at(-1).data.text, '正文-5。');
+  assert.equal((await eventsFor(real.operations, id)).events.length, 2);
+  const queued = await real.operations.replyToTask({ taskId: id, message: '停止后仍然保留' });
+  const pending = queued.task.pendingInstructions[0];
+  await real.operations.cancelTask({ taskId: id });
+  await terminal(real.operations, id);
+  await real.shutdown();
+
+  real = await start({ XINGZHOU_DESKTOP_TASK_EVENT_LIMIT: '1' });
+  const restored = (await real.operations.listTasks({})).tasks.find(task => task.id === id);
+  assert.deepEqual(restored.pendingInstructions, [pending]);
+  const transcript = await real.operations.getTranscript({ taskId: id, afterSeq: 0 });
+  assert.deepEqual(transcript.events.filter(event => event.type === 'text_delta').map(event => event.data.text),
+    Array.from({ length: 6 }, (_, i) => `正文-${i}。`));
+  const after = transcript.nextSeq;
+  await real.operations.replyToTask({ taskId: id, message: '现在继续' });
+  await until(async () => (await eventsFor(real.operations, id, after)).events.find(event => event.type === 'terminal'));
+  const next = requests.find(request => request.prompt === '现在继续');
+  assert.deepEqual(next.messages.filter(message => message.role === 'user').map(message => message.content),
+    ['hold', '停止后仍然保留', '现在继续']);
+  assert(next.messages.some(message => message.role === 'assistant' && message.content.includes('正文-0。')));
 });

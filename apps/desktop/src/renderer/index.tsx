@@ -56,14 +56,15 @@ type Block =
 function buildBlocks(events: TaskEvent[], finalTerminalSeq?: number): Block[] {
   const blocks: Block[] = [];
   const toolSteps = new Map<string, Step>();
-  for (const event of events) {
+  for (const [index, event] of events.entries()) {
     const last = blocks.at(-1);
     if (event.type === 'user_message') {
       blocks.push({ kind: 'user', key: event.seq, text: event.data.text });
       continue;
     }
     if (event.type === 'text_delta') {
-      if (last?.kind === 'text') last.text += event.data.text;
+      const previous = events[index - 1];
+      if (last?.kind === 'text' && previous?.type === 'text_delta' && previous.seq === event.seq - 1) last.text += event.data.text;
       else blocks.push({ kind: 'text', key: event.seq, text: event.data.text });
       continue;
     }
@@ -188,8 +189,8 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
     for (const event of events) bySequence.set(event.seq, event);
     return [...bySequence.values()].sort((a, b) => a.seq - b.seq);
   }, [events, transcript]);
-  const last = displayEvents.at(-1);
-  const terminal = !isActive(task.status) && last?.type === 'terminal' ? last : undefined;
+  const terminal = useMemo(() => !isActive(task.status)
+    ? [...displayEvents].reverse().find(event => event.type === 'terminal') : undefined, [displayEvents, task.status]);
   const blocks = useMemo(() => buildBlocks(displayEvents, terminal?.seq), [displayEvents, terminal?.seq]);
   useLayoutEffect(() => {
     if (following.current && thread.current) thread.current.scrollTop = thread.current.scrollHeight;
@@ -609,6 +610,10 @@ function App() {
       }
       setPrompt('');
       setComposerContext(previous => ({ ...previous, references: [] }));
+      if (followUpActive) {
+        focusRequest.current = true;
+        setFocusTick(tick => tick + 1);
+      }
     });
   }
 

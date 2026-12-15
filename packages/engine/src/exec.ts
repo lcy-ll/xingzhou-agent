@@ -114,7 +114,7 @@ export async function execCommand(
 ): Promise<CommandResult> {
   const startedAt = Date.now();
   const maxOutputBytes = options.maxOutputBytes ?? 64 * 1024;
-  const timeoutMs = options.timeoutMs ?? 20_000;
+  const timeoutMs = options.timeoutMs ?? 60_000;
   const graceMs = options.graceMs ?? 500;
   const killWaitMs = options.killWaitMs ?? 2_000;
   const closeGraceMs = options.closeGraceMs ?? 1_000;

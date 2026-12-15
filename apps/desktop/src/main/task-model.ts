@@ -3,7 +3,22 @@ import { EngineError, OpenAICompatibleModelAdapter, type ModelAdapter, type Open
 export function createTaskModel(options: OpenAICompatibleOptions & { apiKey: string }): ModelAdapter {
   const model = new OpenAICompatibleModelAdapter(options);
   const key = options.apiKey;
-  const redact = (text: string) => text.replaceAll(key, '已隐藏');
+  const encodedKey = encodeURIComponent(key);
+  const redact = (text: string) => {
+    let clean = text.replaceAll(key, '已隐藏');
+    if (encodedKey !== key) clean = clean.replaceAll(encodedKey, '已隐藏');
+    return clean;
+  };
+  const safeProviderDetail = (value: unknown): string | undefined => {
+    if (typeof value !== 'string') return undefined;
+    const sanitized = redact(value)
+      .replace(/Bearer\s+\S+/gi, 'Bearer 已隐藏')
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!sanitized || sanitized.includes(key)) return undefined;
+    return sanitized.length <= 240 ? sanitized : `${sanitized.slice(0, 240)}…`;
+  };
 
   function redactArguments(raw: string) {
     try {
@@ -51,7 +66,11 @@ export function createTaskModel(options: OpenAICompatibleOptions & { apiKey: str
       } catch (error) {
         // Provider error bodies may reflect authorization headers, including escaped copies.
         if (error instanceof EngineError && typeof error.details.status === 'number') {
-          throw new EngineError('model_error', `模型接口返回 HTTP ${error.details.status}。请检查「设置 → 模型连接」中的地址、模型名称和 API Key。`);
+          const detail = safeProviderDetail(error.details.providerMessage);
+          throw new EngineError(
+            'model_error',
+            `模型接口返回 HTTP ${error.details.status}${detail ? `（${detail}）` : ''}。请检查「设置 → 模型连接」中的地址、模型名称和 API Key。`,
+          );
         }
         if (error instanceof EngineError && (error.code === 'timeout' || error.code === 'cancelled')) throw error;
         throw new EngineError('model_error', '模型请求失败。请检查「设置 → 模型连接」中的地址以及网络连接。');

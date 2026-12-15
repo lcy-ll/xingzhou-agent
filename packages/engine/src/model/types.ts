@@ -12,6 +12,8 @@ export interface ModelToolCall {
 export interface ModelMessage {
   role: ModelRole;
   content: string | null;
+  /** 仅 assistant：思考模型的推理内容，多轮工具调用时按需回传 */
+  reasoningContent?: string;
   /** 仅 assistant：本轮发起的工具调用 */
   toolCalls?: ModelToolCall[];
   /** 仅 tool：对应的调用 id */
@@ -35,6 +37,7 @@ export type ModelFinishReason = "stop" | "tool_calls" | "length" | "error" | "ca
  */
 export type ModelStreamEvent =
   | { type: "text_delta"; text: string }
+  | { type: "reasoning_delta"; text: string }
   | { type: "tool_call_start"; index: number; id: string; name: string }
   | { type: "tool_call_arguments_delta"; index: number; delta: string }
   | { type: "usage"; inputTokens?: number; outputTokens?: number }

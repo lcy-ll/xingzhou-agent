@@ -32,11 +32,11 @@ export const DEFAULT_LIMITS = {
   maxListEntries: 200,
   maxFileBytes: 2_000_000,
   maxOutputBytes: 64 * 1024,
-  commandTimeoutMs: 20_000,
-  maxSteps: 16,
-  maxToolResultChars: 6_000,
-  maxContextBytes: 64 * 1024,
-  maxTaskTokens: 512_000,
+  commandTimeoutMs: 60_000,
+  maxSteps: 40,
+  maxToolResultChars: 24_000,
+  maxContextBytes: 256 * 1024,
+  maxTaskTokens: 1_000_000,
   recentToolTurns: 2,
 } satisfies Limits;
 

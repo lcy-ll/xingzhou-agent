@@ -186,6 +186,8 @@ async function main() {
     assert.match(events.filter(event => event.type === 'text_delta').map(event => event.data.text).join(''), /已隐藏/);
     const failure = await finish((await start('rejected-by-provider')).id, 'failed');
     assert.match(failure.at(-1).data.error, /HTTP 401/);
+    const notFound = await finish((await start('unknown-model-404')).id, 'failed');
+    assert.match(notFound.at(-1).data.error, /HTTP 404.*does not exist.*已隐藏/);
     const file = await readFile(settingsFile, 'utf8');
     checkNoKeys(file);
     assert.equal(typeof JSON.parse(file).connection.ciphertext, 'string');

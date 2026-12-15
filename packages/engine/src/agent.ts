@@ -46,6 +46,7 @@ export interface RunTaskOptions {
 
 interface AssembledTurn {
   text: string;
+  reasoningContent: string;
   calls: ModelToolCall[];
   finish: ModelFinishReason;
   error?: string;
@@ -113,6 +114,7 @@ async function collectTurn(
 ): Promise<AssembledTurn> {
   const calls = new Map<number, { id: string; name: string; args: string }>();
   let text = "";
+  let reasoningContent = "";
   let finish: ModelFinishReason = "stop";
   let error: string | undefined;
   let hasInput = false;
@@ -124,6 +126,10 @@ async function collectTurn(
         case "text_delta": {
           text += event.text;
           bus.emit("text_delta", { text: event.text });
+          break;
+        }
+        case "reasoning_delta": {
+          reasoningContent += event.text;
           break;
         }
         case "tool_call_start": {
@@ -170,13 +176,14 @@ async function collectTurn(
     // 缺失项按序列化 UTF-8 字节与固定余量计数，最终仍由步数封顶。
     if (!hasInput) budgetUsage.inputTokens = addCount(budgetUsage.inputTokens, requestBytes + 64);
     if (!hasOutput) {
-      const outputBytes = jsonBytes({ text, calls: [...calls.values()] });
+      const outputBytes = jsonBytes({ text, reasoningContent, calls: [...calls.values()] });
       budgetUsage.outputTokens = addCount(budgetUsage.outputTokens, outputBytes + 64);
     }
   }
 
   return {
     text,
+    reasoningContent,
     calls: [...calls.values()].map((call) => ({ id: call.id, name: call.name, arguments: call.args })),
     finish,
     error,
@@ -297,7 +304,12 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
 
       const group: HistoryTurn = {
         step,
-        messages: [{ role: "assistant", content: turn.text || null, toolCalls: turn.calls }],
+        messages: [{
+          role: "assistant",
+          content: turn.text || null,
+          ...(turn.reasoningContent ? { reasoningContent: turn.reasoningContent } : {}),
+          toolCalls: turn.calls,
+        }],
         facts: assistantFact(turn.text),
       };
 

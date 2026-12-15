@@ -273,3 +273,27 @@ test("FileJournal 记录同一文件的净改动", async () => {
     await cleanup(dir, artifacts);
   }
 });
+
+test("read_lines 在工具内按字符上限分页，不截断 nextStartLine", async () => {
+  const lines = Array.from({ length: 40 }, (_, i) => `line-${i + 1}-${"x".repeat(120)}`);
+  const dir = await makeProject({ "long.txt": `${lines.join("\n")}\n` });
+  const { context, artifacts, tool } = await makeContext(dir, {
+    limits: { maxToolResultChars: 1_200, maxReadLines: 400 },
+  });
+  try {
+    const first = await tool("read_lines").execute({ path: "long.txt", startLine: 1 }, context);
+    assert.equal(first.truncated, true);
+    assert.ok(first.endLine >= 1 && first.endLine < 40);
+    assert.equal(first.nextStartLine, first.endLine + 1);
+    assert.ok(JSON.stringify({ ok: true, result: first }).length <= 1_200);
+
+    const second = await tool("read_lines").execute(
+      { path: "long.txt", startLine: first.nextStartLine },
+      context,
+    );
+    assert.equal(second.startLine, first.nextStartLine);
+    assert.match(second.content, new RegExp(`line-${first.nextStartLine}-`));
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});

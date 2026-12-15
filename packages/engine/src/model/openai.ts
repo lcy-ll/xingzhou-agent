@@ -24,6 +24,12 @@ export interface OpenAICompatibleOptions {
   maxOutputTokens?: number;
   /** 单轮请求超时，默认 120000ms */
   timeoutMs?: number;
+  /** 对 429/5xx 和瞬时网络错误的最大重试次数，默认 2（不含首次） */
+  maxRetries?: number;
+  /** 重试基础退避毫秒数，默认 500ms */
+  retryDelayMs?: number;
+  /** 是否在流式请求中发送 stream_options.include_usage，默认 true；网关不支持时自动降级关闭 */
+  includeStreamUsage?: boolean;
 }
 
 interface ApiToolCallDelta {
@@ -38,12 +44,16 @@ interface ApiStreamChunk {
     delta?: {
       role?: string;
       content?: string | null;
+      reasoning_content?: string | null;
       tool_calls?: ApiToolCallDelta[];
     };
     finish_reason?: string | null;
   }>;
   usage?: { prompt_tokens?: number; completion_tokens?: number };
 }
+
+const RETRYABLE_HTTP_STATUS = new Set([408, 429, 500, 502, 503, 504]);
+const MAX_RETRY_DELAY_MS = 10_000;
 
 function toApiMessages(messages: ModelMessage[]): unknown[] {
   return messages.map((message) => {
@@ -56,6 +66,9 @@ function toApiMessages(messages: ModelMessage[]): unknown[] {
     }
     if (message.role === "assistant") {
       const payload: Record<string, unknown> = { role: "assistant", content: message.content ?? null };
+      if (message.reasoningContent) {
+        payload.reasoning_content = message.reasoningContent;
+      }
       if (message.toolCalls && message.toolCalls.length > 0) {
         payload.tool_calls = message.toolCalls.map((call) => ({
           id: call.id,
@@ -82,15 +95,78 @@ function mapFinishReason(reason: string | null | undefined): ModelFinishReason {
   return "stop";
 }
 
+function extractProviderMessage(rawBody: string): string | undefined {
+  const trimmed = rawBody.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object") return undefined;
+  const record = parsed as Record<string, unknown>;
+  const errorObj = record.error && typeof record.error === "object" ? (record.error as Record<string, unknown>) : undefined;
+  const candidate =
+    typeof errorObj?.message === "string"
+      ? errorObj.message
+      : typeof record.error === "string"
+        ? record.error
+        : typeof record.message === "string"
+          ? record.message
+          : typeof record.detail === "string"
+            ? record.detail
+            : undefined;
+  if (!candidate) return undefined;
+  const clean = candidate.replace(/\s+/g, " ").trim();
+  if (!clean) return undefined;
+  return clean.length <= 300 ? clean : `${clean.slice(0, 300)}…`;
+}
+
+function parseRetryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(Math.ceil(seconds * 1000), MAX_RETRY_DELAY_MS);
+  }
+  const timestamp = Date.parse(header);
+  if (Number.isFinite(timestamp)) {
+    const delta = timestamp - Date.now();
+    if (delta > 0) return Math.min(delta, MAX_RETRY_DELAY_MS);
+  }
+  return undefined;
+}
+
+function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export class OpenAICompatibleModelAdapter implements ModelAdapter {
   readonly id: string;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly retryDelayMs: number;
+  private includeStreamUsage: boolean;
 
   constructor(private readonly options: OpenAICompatibleOptions) {
     this.id = `openai-compatible:${options.model}`;
     this.baseUrl = (options.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
     this.timeoutMs = options.timeoutMs ?? 120_000;
+    this.maxRetries = Math.max(0, Math.floor(options.maxRetries ?? 2));
+    this.retryDelayMs = Math.max(0, Math.floor(options.retryDelayMs ?? 500));
+    this.includeStreamUsage = options.includeStreamUsage ?? true;
   }
 
   private endpoint(): string {
@@ -106,6 +182,25 @@ export class OpenAICompatibleModelAdapter implements ModelAdapter {
     return value && value.length > 0 ? value : undefined;
   }
 
+  private buildBody(request: ModelRequest, includeStreamUsage: boolean): Record<string, unknown> {
+    const body: Record<string, unknown> = {
+      model: this.options.model,
+      messages: toApiMessages(request.messages),
+      stream: true,
+    };
+    if (includeStreamUsage) {
+      body.stream_options = { include_usage: true };
+    }
+    const tools = toApiTools(request.tools);
+    if (tools) {
+      body.tools = tools;
+      body.tool_choice = "auto";
+    }
+    if (this.options.temperature !== undefined) body.temperature = this.options.temperature;
+    if (this.options.maxOutputTokens !== undefined) body.max_tokens = this.options.maxOutputTokens;
+    return body;
+  }
+
   async *stream(request: ModelRequest): AsyncGenerator<ModelStreamEvent> {
     const apiKey = this.apiKey();
     if (!apiKey) {
@@ -117,6 +212,7 @@ export class OpenAICompatibleModelAdapter implements ModelAdapter {
 
     const controller = new AbortController();
     let timedOut = false;
+    const startedAt = Date.now();
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
@@ -124,53 +220,92 @@ export class OpenAICompatibleModelAdapter implements ModelAdapter {
     const onAbort = () => controller.abort();
     request.signal?.addEventListener("abort", onAbort, { once: true });
 
-    const body: Record<string, unknown> = {
-      model: this.options.model,
-      messages: toApiMessages(request.messages),
-      stream: true,
-      stream_options: { include_usage: true },
-    };
-    const tools = toApiTools(request.tools);
-    if (tools) {
-      body.tools = tools;
-      body.tool_choice = "auto";
-    }
-    if (this.options.temperature !== undefined) body.temperature = this.options.temperature;
-    if (this.options.maxOutputTokens !== undefined) body.max_tokens = this.options.maxOutputTokens;
-
     try {
-      let response: Response;
-      try {
-        response = await fetch(this.endpoint(), {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "text/event-stream",
-            authorization: `Bearer ${apiKey}`,
-            ...this.options.headers,
-          },
-          body: JSON.stringify(body),
-          signal: controller.signal,
-        });
-      } catch (error) {
-        if (timedOut) {
-          throw new EngineError("timeout", `模型请求超时（${this.timeoutMs}ms）`, { model: this.options.model });
-        }
-        if (request.signal?.aborted) throw new EngineError("cancelled", "模型请求已取消");
-        throw new EngineError("model_error", `模型请求失败：${errorMessage(error)}`, {
-          model: this.options.model,
-        });
-      }
+      let response: Response | undefined;
+      let retriedWithoutStreamOptions = false;
 
-      if (!response.ok) {
+      for (let attempt = 0; ; attempt += 1) {
+        const sentStreamOptions = this.includeStreamUsage;
+        const body = this.buildBody(request, sentStreamOptions);
+
+        try {
+          response = await fetch(this.endpoint(), {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "text/event-stream",
+              authorization: `Bearer ${apiKey}`,
+              ...this.options.headers,
+            },
+            body: JSON.stringify(body),
+            signal: controller.signal,
+          });
+        } catch (error) {
+          if (timedOut) {
+            throw new EngineError("timeout", `模型请求超时（${this.timeoutMs}ms）`, { model: this.options.model });
+          }
+          if (request.signal?.aborted) throw new EngineError("cancelled", "模型请求已取消");
+          if (attempt < this.maxRetries) {
+            const remaining = this.timeoutMs - (Date.now() - startedAt);
+            if (remaining > 50) {
+              const delay = Math.min(this.retryDelayMs * 2 ** attempt, MAX_RETRY_DELAY_MS, remaining - 50);
+              await sleepWithSignal(delay, controller.signal);
+              if (timedOut) {
+                throw new EngineError("timeout", `模型请求超时（${this.timeoutMs}ms）`, { model: this.options.model });
+              }
+              if (request.signal?.aborted) throw new EngineError("cancelled", "模型请求已取消");
+              continue;
+            }
+          }
+          throw new EngineError("model_error", `模型请求失败：${errorMessage(error)}`, {
+            model: this.options.model,
+          });
+        }
+
+        if (response.ok) break;
+
         const detail = (await response.text().catch(() => "")).slice(0, 800);
+        // 某些兼容网关不支持 stream_options，自动降级一次并记住该偏好。
+        if (
+          sentStreamOptions &&
+          !retriedWithoutStreamOptions &&
+          (response.status === 400 || response.status === 422) &&
+          /stream_options/i.test(detail)
+        ) {
+          this.includeStreamUsage = false;
+          retriedWithoutStreamOptions = true;
+          attempt -= 1;
+          continue;
+        }
+
+        if (RETRYABLE_HTTP_STATUS.has(response.status) && attempt < this.maxRetries) {
+          const retryAfter = parseRetryAfterMs(response.headers.get("retry-after"));
+          const backoff = Math.min(this.retryDelayMs * 2 ** attempt, MAX_RETRY_DELAY_MS);
+          const remaining = this.timeoutMs - (Date.now() - startedAt);
+          if (remaining > 50) {
+            const delay = Math.min(retryAfter ?? backoff, remaining - 50);
+            await sleepWithSignal(delay, controller.signal);
+            if (timedOut) {
+              throw new EngineError("timeout", `模型请求超时（${this.timeoutMs}ms）`, { model: this.options.model });
+            }
+            if (request.signal?.aborted) throw new EngineError("cancelled", "模型请求已取消");
+            continue;
+          }
+        }
+
+        const providerMessage = extractProviderMessage(detail);
         throw new EngineError(
           "model_error",
           `模型接口返回 HTTP ${response.status}${detail ? `：${detail}` : ""}`,
-          { status: response.status, model: this.options.model },
+          {
+            status: response.status,
+            model: this.options.model,
+            ...(providerMessage ? { providerMessage } : {}),
+          },
         );
       }
-      if (!response.body) {
+
+      if (!response || !response.body) {
         throw new EngineError("model_error", "模型接口没有返回可读流", { model: this.options.model });
       }
 
@@ -202,7 +337,7 @@ export class OpenAICompatibleModelAdapter implements ModelAdapter {
           newline = buffer.indexOf("\n");
           if (!line.startsWith("data:")) continue;
           const payload = line.slice("data:".length).trim();
-          if (payload === "" ) continue;
+          if (payload === "") continue;
           if (payload === "[DONE]") {
             finishReason = finishReason ?? "stop";
             continue;
@@ -223,6 +358,10 @@ export class OpenAICompatibleModelAdapter implements ModelAdapter {
 
           const choice = chunk.choices?.[0];
           if (!choice) continue;
+          const reasoning = choice.delta?.reasoning_content;
+          if (typeof reasoning === "string" && reasoning.length > 0) {
+            yield { type: "reasoning_delta", text: reasoning };
+          }
           const content = choice.delta?.content;
           if (typeof content === "string" && content.length > 0) {
             yield { type: "text_delta", text: content };

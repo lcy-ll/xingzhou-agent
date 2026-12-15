@@ -1,7 +1,8 @@
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent } from 'electron';
+import { execFileSync } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { channels, demoProjects, type DesktopBridge } from '../shared/desktop';
 import { createEngineTasks } from './engine-tasks';
@@ -109,6 +110,32 @@ function handle<K extends keyof DesktopBridge>(key: K) {
 // 仅当测试夹具显式设置 XINGZHOU_TEST_HIDDEN=1 时生效，正常启动不受影响。
 const hiddenTestWindow = process.env.XINGZHOU_TEST_HIDDEN === '1';
 const packagedWindowProbe = app.isPackaged && hiddenTestWindow && process.env.XINGZHOU_TEST_WINDOW_STATE === '1';
+
+/**
+ * macOS 从 Finder 双击启动 .app 时不会加载用户 shell 配置（~/.zshrc 等），
+ * 导致 Homebrew / nvm / fnm 安装的 node、npm、tsc 不在 PATH 里。
+ * 仅在非隐藏测试的 macOS 图形启动下补齐可信的绝对路径条目，不覆盖现有前置目录。
+ */
+function ensureMacGuiPath() {
+  if (process.platform !== 'darwin' || hiddenTestWindow || (!app.isPackaged && process.env.TERM)) return;
+  const current = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute);
+  const extras: string[] = [];
+  const shell = process.env.SHELL && isAbsolute(process.env.SHELL) ? process.env.SHELL : '/bin/zsh';
+  try {
+    const shellPath = execFileSync(shell, ['-lc', 'printf %s "$PATH"'], {
+      timeout: 1_500,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    extras.push(...shellPath.split(delimiter).filter(isAbsolute));
+  } catch {
+    // 忽略 shell 读取超时或失败，退回到常见本机工具路径。
+  }
+  extras.push('/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin');
+  const merged = [...new Set([...current, ...extras])];
+  if (merged.length > 0) process.env.PATH = merged.join(delimiter);
+}
+ensureMacGuiPath();
 
 function openWindow() {
   window = new BrowserWindow({

@@ -40,13 +40,29 @@ export function createReadLinesTool() {
         throw new ToolError("invalid_argument", `endLine(${requestedEnd}) 不能小于 startLine(${startLine})`);
       }
       const maxLines = context.limits.maxReadLines;
-      const endLine = Math.min(requestedEnd, totalLines, startLine + maxLines - 1);
-      const truncated = endLine < Math.min(requestedEnd, totalLines);
+      const lineLimitEnd = Math.min(requestedEnd, totalLines, startLine + maxLines - 1);
+      // 预留 JSON 包装与元数据字符，避免外层 safeJson 截断 truncated / nextStartLine 字段。
+      const maxContentChars = Math.max(512, Math.floor(context.limits.maxToolResultChars * 0.8));
 
-      const selected = lines.slice(startLine - 1, endLine);
-      const content = selected
-        .map((line, offset) => `${String(startLine + offset).padStart(4, " ")} | ${line}`)
-        .join("\n");
+      const formatted: string[] = [];
+      let usedChars = 0;
+      let endLine = startLine - 1;
+      for (let lineNo = startLine; lineNo <= lineLimitEnd; lineNo += 1) {
+        let formattedLine = `${String(lineNo).padStart(4, " ")} | ${lines[lineNo - 1]}`;
+        const separator = formatted.length > 0 ? 1 : 0;
+        if (formatted.length > 0 && usedChars + separator + formattedLine.length > maxContentChars) {
+          break;
+        }
+        if (formatted.length === 0 && formattedLine.length > maxContentChars) {
+          formattedLine = `${formattedLine.slice(0, maxContentChars - 24)}…（单行过长已截断）`;
+        }
+        formatted.push(formattedLine);
+        usedChars += separator + formattedLine.length;
+        endLine = lineNo;
+      }
+
+      const truncated = endLine < Math.min(requestedEnd, totalLines);
+      const content = formatted.join("\n");
 
       return {
         path: input.path,

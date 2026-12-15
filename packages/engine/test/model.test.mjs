@@ -96,12 +96,106 @@ test("HTTP 错误映射为 model_error", async () => {
       model: "fake-model",
       baseUrl: addressOf(server),
       apiKey: "test-key",
+      retryDelayMs: 10,
     });
     await assert.rejects(collect(adapter), (error) => {
       assert.equal(error.code, "model_error");
       assert.match(error.message, /HTTP 429/);
+      assert.equal(error.details.providerMessage, "rate limited");
       return true;
     });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("429/503 瞬时错误自动重试后成功", async () => {
+  let attempts = 0;
+  const server = await startServer((_req, res) => {
+    attempts += 1;
+    if (attempts === 1) {
+      res.writeHead(429, { "content-type": "application/json", "retry-after": "0" });
+      res.end('{"error":{"message":"slow down"}}');
+      return;
+    }
+    if (attempts === 2) {
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end('{"error":{"message":"overloaded"}}');
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write('data: {"choices":[{"delta":{"content":"recovered"},"finish_reason":"stop"}]}\n\n');
+    res.write("data: [DONE]\n\n");
+    res.end();
+  });
+  try {
+    const adapter = new OpenAICompatibleModelAdapter({
+      model: "fake-model",
+      baseUrl: addressOf(server),
+      apiKey: "test-key",
+      maxRetries: 2,
+      retryDelayMs: 10,
+    });
+    const events = await collect(adapter);
+    assert.equal(attempts, 3);
+    const text = events.filter((event) => event.type === "text_delta").map((event) => event.text).join("");
+    assert.equal(text, "recovered");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("网关拒绝 stream_options 时自动降级并记住偏好，同时支持 reasoning_content", async () => {
+  const bodies = [];
+  const server = await startServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+    });
+    req.on("end", () => {
+      const parsed = JSON.parse(raw);
+      bodies.push(parsed);
+      if (parsed.stream_options) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end('{"error":{"message":"Unknown parameter: stream_options"}}');
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write('data: {"choices":[{"delta":{"reasoning_content":"think"}}]}\n\n');
+      res.write('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n');
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+  });
+  try {
+    const adapter = new OpenAICompatibleModelAdapter({
+      model: "fake-model",
+      baseUrl: addressOf(server),
+      apiKey: "test-key",
+    });
+    const first = [];
+    for await (const event of adapter.stream({
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: null, reasoningContent: "prev-thought", toolCalls: [{ id: "c1", name: "list_dir", arguments: "{}" }] },
+        { role: "tool", toolCallId: "c1", name: "list_dir", content: "{}" },
+      ],
+      tools: [],
+    })) {
+      first.push(event);
+    }
+    assert.equal(bodies.length, 2);
+    assert.ok(bodies[0].stream_options);
+    assert.equal(bodies[1].stream_options, undefined);
+    assert.equal(bodies[1].messages[1].reasoning_content, "prev-thought");
+    assert.equal(
+      first.filter((event) => event.type === "reasoning_delta").map((event) => event.text).join(""),
+      "think",
+    );
+
+    await collect(adapter);
+    assert.equal(bodies.length, 3);
+    assert.equal(bodies[2].stream_options, undefined);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

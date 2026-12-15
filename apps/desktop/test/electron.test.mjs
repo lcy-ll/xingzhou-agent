@@ -93,6 +93,11 @@ test('Electron model settings lifecycle [hidden window]', { skip: !['darwin', 'w
     const endpoint = request.url.split('/')[1];
     const key = keys[endpoint];
     seen.push({ endpoint, prompt, model, valid: !!key && request.headers.authorization === `Bearer ${key}` });
+    if (prompt === 'unknown-model-404') {
+      response.writeHead(404, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { message: `The model '${model}' does not exist for key ${key}` } }));
+      return;
+    }
     if (prompt === 'rejected-by-provider' || !key) {
       response.writeHead(401).end(request.headers.authorization);
       return;
@@ -126,6 +131,7 @@ test('Electron model settings lifecycle [hidden window]', { skip: !['darwin', 'w
       { endpoint: 'first', prompt: 'queued-first', model: 'fixture-a', valid: true },
       { endpoint: 'second', prompt: 'uses-second', model: 'fixture-b', valid: true },
       { endpoint: 'second', prompt: 'rejected-by-provider', model: 'fixture-b', valid: true },
+      { endpoint: 'second', prompt: 'unknown-model-404', model: 'fixture-b', valid: true },
       { endpoint: 'second', prompt: 'restored-second', model: 'fixture-b', valid: true },
     ]);
   } finally {

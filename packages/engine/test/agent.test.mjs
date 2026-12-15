@@ -333,3 +333,42 @@ test("存在 AGENTS.md 时自动注入系统提示，显式传 systemPrompt 时�
     await cleanup(dir);
   }
 });
+
+test("run_command 喂给模型的消息省略重复 summary，且连续失败时附带防死循环提示", async () => {
+  const dir = await makeProject({
+    ...projectFiles(),
+    "fail.mjs": "console.error('boom-error');\nprocess.exit(1);\n",
+  });
+  try {
+    const receivedToolMessages = [];
+    const inner = new ScriptedModelAdapter([
+      { toolCalls: [{ name: "run_command", arguments: { command: "node", args: ["fail.mjs"] } }] },
+      { toolCalls: [{ name: "run_command", arguments: { command: "node", args: ["fail.mjs"] } }] },
+      { text: "已停止重试并总结原因。" },
+    ]);
+    const model = {
+      id: inner.id,
+      stream(request) {
+        const lastTool = [...request.messages].reverse().find((m) => m.role === "tool");
+        if (lastTool) receivedToolMessages.push(JSON.parse(lastTool.content));
+        return inner.stream(request);
+      },
+    };
+    const result = await runTaskNow({
+      projectDir: dir,
+      prompt: "测试失败命令处理",
+      model,
+      authorization: { allowedCommands: ["node"] },
+    });
+    assert.equal(result.task.status, "completed");
+    assert.equal(receivedToolMessages.length, 2);
+    assert.equal(Object.hasOwn(receivedToolMessages[0].result, "summary"), false);
+    assert.equal(receivedToolMessages[0].result.hint, undefined);
+    assert.match(receivedToolMessages[1].result.hint, /已失败 2 次/);
+    // 发给界面的 tool_result 事件仍然保留完整 summary
+    const toolEvents = result.events.filter((event) => event.type === "tool_result");
+    assert.equal(typeof toolEvents[0].data.output.summary, "string");
+  } finally {
+    await cleanup(dir);
+  }
+});

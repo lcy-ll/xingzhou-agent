@@ -168,6 +168,10 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   const checkFile = env.XINGZHOU_DESKTOP_CHECK_JS?.trim();
   const historyLimit = positiveLimit(env.XINGZHOU_DESKTOP_TASK_HISTORY_LIMIT, desktopTaskHistoryLimit);
   const eventLimit = positiveLimit(env.XINGZHOU_DESKTOP_TASK_EVENT_LIMIT, desktopTaskEventLimit);
+  const configuredTokenLimit = Number(env.XINGZHOU_DESKTOP_MAX_TASK_TOKENS);
+  const maxTaskTokens = Number.isSafeInteger(configuredTokenLimit) && configuredTokenLimit > 0
+    ? configuredTokenLimit
+    : null;
   const projects = new Map<string, Project>();
   const tasks = new Map<string, Entry>();
   const occupied = new Map<string, { project: Project; taskSlot: boolean; taskId?: string; done: Promise<unknown> }>();
@@ -416,6 +420,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         planOnly,
         model: activeModel,
         authorization,
+        limits: { maxTaskTokens },
         checks,
         retainEvents: false,
         onEvent(event) {

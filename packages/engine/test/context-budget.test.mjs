@@ -228,3 +228,40 @@ test("模型在上报用量后断流，已取得的计数仍保留", async (t) =
   assert.ok(result.budgetUsage.outputTokens > 0);
   assert.match(result.events.at(-1).data.error, /脚本断流/);
 });
+
+test("maxTaskTokens 设为 null 时取消累计 token 熔断，且高低水位批量压缩保持轮间前缀稳定", async (t) => {
+  const projectDir = await makeProject({
+    "a.txt": Array.from({ length: 40 }, (_, i) => `row-${i + 1}-${"数据".repeat(20)}\n`).join(""),
+  });
+  const artifactsDir = await makeProject({});
+  t.after(() => Promise.all([cleanup(projectDir), cleanup(artifactsDir)]));
+
+  const turns = [
+    ...Array.from({ length: 12 }, (_, index) => ({
+      text: `第 ${index + 1} 轮检查。`,
+      toolCalls: [call("read_lines", { path: "a.txt", startLine: 1, endLine: 25 })],
+      usage: { inputTokens: 200_000, outputTokens: 5_000 },
+    })),
+    { text: "全部完成。", usage: { inputTokens: 200_000, outputTokens: 1_000 } },
+  ];
+  const { model, requests } = capture(turns);
+  const result = await runTaskNow({
+    model,
+    projectDir,
+    artifactsDir,
+    prompt: "持续完成检查",
+    systemPrompt: "固定系统提示",
+    limits: { maxContextBytes: 22_000, maxTaskTokens: null, recentToolTurns: 2 },
+  });
+
+  assert.equal(result.task.status, "completed");
+  assert.ok(result.usage.inputTokens > 2_000_000);
+  // 统计摘要实际发生变化的次数：批量压到低水位后，多轮之间摘要保持稳定以利于 Prompt Cache 命中。
+  const summaries = requests.map((req) => summaryIn(req)?.content ?? null);
+  let summaryChanges = 0;
+  for (let i = 1; i < summaries.length; i += 1) {
+    if (summaries[i] !== summaries[i - 1]) summaryChanges += 1;
+  }
+  assert.ok(summaryChanges > 0, "长任务应触发批量压缩");
+  assert.ok(summaryChanges < 6, `批量压缩应显著少于逐轮改写，实际变化 ${summaryChanges} 次`);
+});

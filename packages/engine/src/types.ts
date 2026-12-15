@@ -18,24 +18,24 @@ export interface Limits {
   maxSteps: number;
   /** 回填给模型的单条工具结果最大字符数 */
   maxToolResultChars: number;
-  /** 模型请求中 messages 与 tools 的 JSON UTF-8 字节上限，默认 65,536 */
+  /** 模型请求中 messages 与 tools 的 JSON UTF-8 字节上限，默认 114,688（112 KiB） */
   maxContextBytes?: number;
-  /** 每次任务累计模型输入和输出 token 上限，默认 512,000 */
-  maxTaskTokens?: number;
+  /** 每次任务累计模型输入和输出 token 上限；传 null 表示不限制 */
+  maxTaskTokens?: number | null;
   /** 压缩时完整保留最近几轮工具调用，默认 2，最少 1 */
   recentToolTurns?: number;
 }
 
 export const DEFAULT_LIMITS = {
-  maxReadLines: 400,
+  maxReadLines: 250,
   maxSearchResults: 50,
   maxListEntries: 200,
   maxFileBytes: 2_000_000,
   maxOutputBytes: 64 * 1024,
   commandTimeoutMs: 60_000,
   maxSteps: 40,
-  maxToolResultChars: 24_000,
-  maxContextBytes: 256 * 1024,
+  maxToolResultChars: 12_000,
+  maxContextBytes: 112 * 1024,
   maxTaskTokens: 1_000_000,
   recentToolTurns: 2,
 } satisfies Limits;

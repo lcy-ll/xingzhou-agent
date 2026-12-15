@@ -78,7 +78,7 @@ export function toolFacts(
 }
 
 export function assistantFact(text: string): HistoryFact[] {
-  return text.trim() ? [{ kind: "先前助手记录（未核验）", text: quote(text, 250) }] : [];
+  return text.trim() ? [{ kind: "先前助手记录（未核验）", text: quote(text, 400) }] : [];
 }
 
 function fileProgress(journal: readonly JournalEntry[]): string {
@@ -125,17 +125,29 @@ export class ContextHistory {
     journal: readonly JournalEntry[],
     latestInstructions: ModelMessage[] = [],
   ): Promise<{ messages: ModelMessage[]; bytes: number }> {
-    for (;;) {
+    const build = () => {
       const messages = [
         ...prefix,
         ...(this.archive && this.archivedThrough ? [this.summary(this.archive, journal)] : []),
         ...this.recent.flatMap((turn) => turn.messages),
         ...latestInstructions,
       ];
-      const bytes = jsonBytes({ messages, tools });
-      if (bytes <= maxBytes || this.recent.length <= recentToolTurns) return { messages, bytes };
-      await this.archiveOldest();
+      return { messages, bytes: jsonBytes({ messages, tools }) };
+    };
+
+    let current = build();
+    if (current.bytes <= maxBytes || this.recent.length <= recentToolTurns) {
+      return current;
     }
+
+    // 高低水位批量压缩：到达高水位 maxBytes 后一次性压到低水位（约 60%），
+    // 避免随后每轮都挤掉 1 轮导致顶部摘要轮轮变化、破坏服务端 Prompt Cache。
+    const lowWaterBytes = Math.floor(maxBytes * 0.6);
+    while (this.recent.length > recentToolTurns && current.bytes > lowWaterBytes) {
+      await this.archiveOldest();
+      current = build();
+    }
+    return current;
   }
 
   progress(journal: readonly JournalEntry[]): string {
@@ -184,7 +196,8 @@ export class ContextHistory {
     for (const fact of turn.facts) {
       const facts = this.archivedFacts.get(fact.kind) ?? [];
       facts.push(`第 ${turn.step} 轮 ${fact.text}`);
-      if (facts.length > 4) facts.splice(1, 1); // 保留首条与最近三条；全量见归档。
+      // 用户补充指令全部保留以防曲解意图；其余事实保留首条与最近四条，全量见归档。
+      if (fact.kind !== "用户补充指令" && facts.length > 5) facts.splice(1, 1);
       this.archivedFacts.set(fact.kind, facts);
     }
   }

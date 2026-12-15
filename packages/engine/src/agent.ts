@@ -7,6 +7,7 @@ import { assistantFact, ContextHistory, jsonBytes, toolFacts, type HistoryTurn }
 import { diffFromJournal } from "./diff.js";
 import { CancelledError, EngineError, errorMessage, isCancelled } from "./errors.js";
 import { TaskEventBus } from "./events.js";
+import { truncateText } from "./exec.js";
 import { FileJournal } from "./journal.js";
 import { CommandPolicy, type CommandAuthorization } from "./policy.js";
 import { buildSystemPrompt, loadProjectInstructions } from "./prompt.js";
@@ -105,6 +106,67 @@ function safeJson(value: unknown, maxChars: number): string {
   }
   if (text.length <= maxChars) return text;
   return `${text.slice(0, maxChars)}\n…（结果已截断，共 ${text.length} 字符）`;
+}
+
+/**
+ * 为模型生成无冗余的工具观察结果（不影响发往事件总线与界面的完整 tool_result）：
+ * - run_command 去掉与 stdout/stderr 重复的 summary；成功输出适度收紧首尾，失败保留完整报错堆栈。
+ * - 同一命令连续失败时附带防死循环提示，不改写原始输出内容。
+ */
+function buildModelObservation(
+  toolName: string,
+  outcome: { output: unknown } | { error: string },
+  commandFailureTracker: {
+    lastFailedKey: string | null;
+    consecutiveFailures: number;
+    totalFailuresByKey: Map<string, number>;
+  },
+): unknown {
+  if ("error" in outcome) {
+    return { ok: false, error: outcome.error };
+  }
+  if (toolName !== "run_command" || !outcome.output || typeof outcome.output !== "object") {
+    return { ok: true, result: outcome.output };
+  }
+  const raw = outcome.output as Record<string, unknown>;
+  const { summary: _omitSummary, ...rest } = raw;
+  const succeeded = raw.exitCode === 0 && !raw.timedOut && !raw.cancelled;
+  const commandKey = `${String(raw.command ?? "")} ${Array.isArray(raw.args) ? raw.args.join(" ") : ""}`.trim();
+
+  let loopHint: string | undefined;
+  if (succeeded) {
+    commandFailureTracker.lastFailedKey = null;
+    commandFailureTracker.consecutiveFailures = 0;
+  } else {
+    const total = (commandFailureTracker.totalFailuresByKey.get(commandKey) ?? 0) + 1;
+    commandFailureTracker.totalFailuresByKey.set(commandKey, total);
+    if (commandFailureTracker.lastFailedKey === commandKey) {
+      commandFailureTracker.consecutiveFailures += 1;
+    } else {
+      commandFailureTracker.lastFailedKey = commandKey;
+      commandFailureTracker.consecutiveFailures = 1;
+    }
+    if (commandFailureTracker.consecutiveFailures >= 2 || total >= 3) {
+      loopHint = `命令「${commandKey}」已失败 ${total} 次（连续 ${commandFailureTracker.consecutiveFailures} 次）。请先根据报错定位根因并做针对性修改，不要重复运行相同命令；若受当前环境限制无法通过，请如实总结现状后结束本轮。`;
+    }
+  }
+
+  const maxStreamChars = succeeded ? 4_000 : 10_000;
+  const slimmed: Record<string, unknown> = { ...rest };
+  let streamTrimmed = false;
+  if (typeof rest.stdout === "string" && rest.stdout.length > maxStreamChars) {
+    const clipped = truncateText(rest.stdout, maxStreamChars);
+    slimmed.stdout = clipped.text;
+    streamTrimmed = streamTrimmed || clipped.truncated;
+  }
+  if (typeof rest.stderr === "string" && rest.stderr.length > maxStreamChars) {
+    const clipped = truncateText(rest.stderr, maxStreamChars);
+    slimmed.stderr = clipped.text;
+    streamTrimmed = streamTrimmed || clipped.truncated;
+  }
+  if (streamTrimmed) slimmed.truncated = true;
+  if (loopHint) slimmed.hint = loopHint;
+  return { ok: true, result: slimmed };
 }
 
 /**
@@ -210,7 +272,9 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
   const maxSteps = options.maxSteps ?? limits.maxSteps;
   limits.maxSteps = Number.isFinite(maxSteps) ? Math.min(maxSteps, MAX_COUNT) : DEFAULT_LIMITS.maxSteps;
   const maxContextBytes = positiveLimit(limits.maxContextBytes, DEFAULT_LIMITS.maxContextBytes);
-  const maxTaskTokens = positiveLimit(limits.maxTaskTokens, DEFAULT_LIMITS.maxTaskTokens);
+  const maxTaskTokens = limits.maxTaskTokens === null
+    ? null
+    : positiveLimit(limits.maxTaskTokens, DEFAULT_LIMITS.maxTaskTokens);
   const recentToolTurns = positiveLimit(limits.recentToolTurns, DEFAULT_LIMITS.recentToolTurns);
 
   const workspace = await Workspace.open(options.projectDir);
@@ -253,6 +317,11 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
   const budgetUsage: Usage = { inputTokens: 0, outputTokens: 0 };
   const history = new ContextHistory(artifactsDir);
   const collectedText: string[] = [];
+  const commandFailureTracker = {
+    lastFailedKey: null as string | null,
+    consecutiveFailures: 0,
+    totalFailuresByKey: new Map<string, number>(),
+  };
   let executedTurns = 0;
   const noInstructions: readonly PendingInstruction[] = [];
   const pendingInstructions = () => options.steering?.pending() ?? noInstructions;
@@ -338,7 +407,11 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
       if (turn.finish === "tool_calls" && turn.calls.length === 0) {
         throw new EngineError("model_error", "模型声明了工具调用，但没有下发完整调用");
       }
-      if (turn.calls.length && budgetUsage.inputTokens >= maxTaskTokens - budgetUsage.outputTokens) {
+      if (
+        maxTaskTokens !== null &&
+        turn.calls.length &&
+        budgetUsage.inputTokens >= maxTaskTokens - budgetUsage.outputTokens
+      ) {
         stopForBudget(`达到累计 token 预算（输入 ${budgetUsage.inputTokens}、输出 ${budgetUsage.outputTokens}，上限 ${maxTaskTokens}）；本轮 ${turn.calls.length} 项调用未执行`);
       }
 
@@ -368,7 +441,7 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
         const record = (outcome: { output: unknown } | { error: string }) => {
           bus.emit("tool_result", { toolCallId: call.id, ...outcome });
           group.facts.push(...toolFacts(call.name, parsed?.ok ? parsed.value : call.arguments, outcome));
-          const observation = "output" in outcome ? { ok: true, result: outcome.output } : { ok: false, error: outcome.error };
+          const observation = buildModelObservation(call.name, outcome, commandFailureTracker);
           group.messages.push({
             role: "tool",
             toolCallId: call.id,

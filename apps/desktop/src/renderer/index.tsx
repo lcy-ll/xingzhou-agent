@@ -719,7 +719,9 @@ function App() {
             <span>设置</span>
             {settings?.modelIssue && <i className="settings-warn-dot" aria-hidden="true" />}
           </button>
-          <div className="foot-stat"><span>执行 {running} / {demo ? demoConcurrency : settings?.concurrency ?? '—'}</span>{queued > 0 && <span>排队 {queued}</span>}</div>
+          {(running > 0 || queued > 0) && (
+            <div className="foot-stat"><span>执行 {running} / {demo ? demoConcurrency : settings?.concurrency ?? '—'}</span>{queued > 0 && <span>排队 {queued}</span>}</div>
+          )}
         </div>
       </footer>
       {view === 'files' && (error || settingsError) && <p role="alert" className="bubble error sidebar-error">{error || settingsError}</p>}

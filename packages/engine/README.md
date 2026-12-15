@@ -73,9 +73,9 @@ src/
 
 | 字段 | 默认 | 含义 |
 | --- | ---: | --- |
-| `maxContextBytes` | 262,144 | 每次交给模型适配器的 `JSON.stringify({ messages, tools })` 的 UTF-8 字节上限（256 KiB） |
+| `maxContextBytes` | 114,688 | 每次交给模型适配器的 `JSON.stringify({ messages, tools })` 的 UTF-8 字节上限（112 KiB）；触发时批量压到约 60% 低水位以保持轮间 Prompt Cache 命中 |
 | `recentToolTurns` | 2 | 压缩时至少完整保留的近期工具轮数，最少 1 |
-| `maxTaskTokens` | 1,000,000 | 单任务累计模型输入与输出的用量上限 |
+| `maxTaskTokens` | 1,000,000 | 单任务累计模型输入与输出的用量上限；传 `null` 表示不限制（桌面端默认不限制） |
 | `maxSteps` | 40 | 单任务的模型调用步数上限，也可用顶层 `maxSteps` |
 
 三个新增字段接受正的安全整数，省略或无效时使用默认值。正常请求保留原始 system prompt、用户目标和工具 schema。待发请求超过字节上限时，引擎从最早一轮开始归档，整组处理 assistant 调用和对应 tool 结果。若固定前缀、摘要和受保护的近期轮仍放不下，引擎在发请求前停止。

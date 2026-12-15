@@ -12,7 +12,7 @@ type KeyStorage = {
 };
 type Connection = { name: string; baseUrl: string; apiKey: string };
 type StoredSettings = { version: 1; connection: null | { name: string; baseUrl: string; ciphertext: string } };
-type State = ModelSettingsStatus & { apiKey?: string; taskModel?: ReturnType<typeof createTaskModel> };
+type State = ModelSettingsStatus & { apiKey?: string; ciphertext?: string; taskModel?: ReturnType<typeof createTaskModel> };
 
 const missingIssue = '请打开「设置 → 模型连接」，填写模型名称和 API Key 后保存。也可以切换到演示模式。';
 const storageIssue = '系统加密不可用。应用内保存需要 macOS 钥匙串或 Windows DPAPI。请检查系统密钥库及访问权限后重试。';
@@ -120,14 +120,14 @@ function parseModelIds(payload: unknown, apiKey?: string): string[] {
   return [...unique].sort((left, right) => left.localeCompare(right));
 }
 
-function configured(source: 'environment' | 'application', { name, baseUrl, apiKey }: Connection): State {
+function configured(source: 'environment' | 'application', { name, baseUrl, apiKey }: Connection, ciphertext?: string): State {
   let decodedUrl = baseUrl;
   try { decodedUrl = decodeURIComponent(baseUrl); } catch { /* an endpoint may have a literal percent escape */ }
   if ([name, baseUrl, decodedUrl].some(value => value.includes(apiKey))) {
     throw new Error('模型名称和 Base URL 中不能包含 API Key。');
   }
   return {
-    model: { source, name, baseUrl, hasApiKey: true }, modelIssue: null, apiKey,
+    model: { source, name, baseUrl, hasApiKey: true }, modelIssue: null, apiKey, ciphertext,
     taskModel: createTaskModel({ model: name, baseUrl, apiKey }),
   };
 }
@@ -226,12 +226,13 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
         return;
       }
       const connection = { name: nameField(name), baseUrl: baseUrlField(baseUrl), apiKey: keyField(decrypted.result) };
-      state = configured('application', connection);
+      state = configured('application', connection, ciphertext);
       if (decrypted.shouldReEncrypt) {
         // Rotation failure leaves the previously committed configuration intact.
         try {
           const encrypted = await encrypt(connection.apiKey);
           await persist({ version: 1, connection: { name: connection.name, baseUrl: connection.baseUrl, ciphertext: encrypted } });
+          state = { ...state, ciphertext: encrypted };
         } catch { /* the decrypted key remains usable in this session */ }
       }
     } catch {
@@ -258,10 +259,28 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
       const submittedKey = Object.hasOwn(input, 'apiKey') ? keyField(input.apiKey) : undefined;
       return update(async () => {
         const apiKey = submittedKey ?? keyField(state.model.source === 'application' ? state.apiKey : undefined);
-        const next = configured('application', { name, baseUrl, apiKey });
         const ciphertext = await encrypt(apiKey);
+        const next = configured('application', { name, baseUrl, apiKey }, ciphertext);
         await persist({ version: 1, connection: { name, baseUrl, ciphertext } });
         state = next;
+      });
+    },
+    async select(request: unknown) {
+      const input = fields(request, ['name']);
+      const name = nameField(input.name);
+      return update(async () => {
+        if (!state.apiKey || state.modelIssue || state.model.source === 'none') {
+          throw new Error(state.modelIssue ?? missingIssue);
+        }
+        const { source, baseUrl } = state.model;
+        if (source === 'application') {
+          const ciphertext = state.ciphertext ?? await encrypt(state.apiKey);
+          const next = configured('application', { name, baseUrl, apiKey: state.apiKey }, ciphertext);
+          await persist({ version: 1, connection: { name, baseUrl, ciphertext } });
+          state = next;
+        } else {
+          state = configured('environment', { name, baseUrl, apiKey: state.apiKey });
+        }
       });
     },
     async clear() {
@@ -275,7 +294,9 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
       const input = fields(request, ['baseUrl', 'apiKey']);
       const baseUrl = baseUrlField(input.baseUrl);
       const submittedKey = Object.hasOwn(input, 'apiKey') ? keyField(input.apiKey) : undefined;
-      const apiKey = submittedKey ?? (state.model.source === 'application' ? state.apiKey : undefined);
+      const canReuseSavedKey = state.model.source === 'application'
+        || (state.model.source === 'environment' && baseUrl === state.model.baseUrl);
+      const apiKey = submittedKey ?? (canReuseSavedKey ? state.apiKey : undefined);
       if (apiKey) {
         let decodedUrl = baseUrl;
         try { decodedUrl = decodeURIComponent(baseUrl); } catch { /* literal percent escape */ }

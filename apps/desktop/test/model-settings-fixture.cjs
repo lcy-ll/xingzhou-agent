@@ -104,6 +104,9 @@ async function main() {
     assert.throws(() => handler({ sender: window.webContents, senderFrame: {} }, configA), /请求来源无效/);
     const listHandler = ipcMain._invokeHandlers.get('desktop:list-models');
     assert.throws(() => listHandler({ sender: window.webContents, senderFrame: {} }, { baseUrl: configA.baseUrl }), /请求来源无效/);
+    const selectHandler = ipcMain._invokeHandlers.get('desktop:select-model');
+    assert.throws(() => selectHandler({ sender: window.webContents, senderFrame: {} }, { name: 'fixture-z' }), /请求来源无效/);
+    await assert.rejects(invoke('selectModel', { name: 'fixture-z' }), /模型连接/);
     await assert.rejects(invoke('listModels', { baseUrl: 'file:///tmp/model' }), /Base URL/);
     await assert.rejects(invoke('listModels', { baseUrl: configA.baseUrl, apiKey: keyB }), /HTTP 401/);
 
@@ -150,6 +153,18 @@ async function main() {
     await until('composer enabled', () => script('!document.querySelector("#prompt").disabled'));
     assert.deepEqual((await settings()).model, { source: 'application', name: configA.name, baseUrl: configA.baseUrl, hasApiKey: true });
     assert.deepEqual(await invoke('listModels', { baseUrl: configA.baseUrl }), { models: ['fixture-a', 'fixture-z'] });
+    await until('composer model switcher shows active model', () => script('document.querySelector(".model-switcher-name")?.textContent === "fixture-a"'));
+    await click('.model-switcher-trigger');
+    await until('composer switcher lists models', () => script('document.querySelectorAll(".model-switcher-option").length === 2'));
+    await click('.model-switcher-option:nth-of-type(2)');
+    await until('composer switcher closed and updated to fixture-z', () => script(
+      '!document.querySelector(".model-switcher-popover") && document.querySelector(".model-switcher-name")?.textContent === "fixture-z"',
+    ));
+    assert.equal((await settings()).model.name, 'fixture-z');
+    assert.equal(JSON.parse(await readFile(settingsFile, 'utf8')).connection.name, 'fixture-z');
+    await click('.model-switcher-trigger');
+    await click('.model-switcher-option:nth-of-type(1)');
+    await until('composer switcher updated back to fixture-a', () => script('document.querySelector(".model-switcher-name")?.textContent === "fixture-a"'));
     available = false;
     await rejectSave(configB, /系统加密不可用/);
     assert.equal((await settings()).model.name, configA.name);

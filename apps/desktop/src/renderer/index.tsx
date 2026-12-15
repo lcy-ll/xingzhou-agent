@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import type { DiffFile, TaskEvent, TaskRecord, TaskStatus } from '@xingzhou/protocol';
 import { demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
 import { ModelSettingsDialog } from './ModelSettingsDialog';
+import { ModelSwitcher } from './ModelSwitcher';
 import { TaskBoard } from './board/TaskBoard';
 import { ProjectFiles } from './files/ProjectFiles';
 import { clip, errorText, time } from './format';
@@ -572,9 +573,14 @@ function App() {
           onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); } }}
           placeholder="例如：给任务队列加上排队位置提示，并跑一下相关测试" />
         <div className="composer-foot">
-          <span>{!demo && realTaskIssue ? realTaskIssue : canSend
-            ? demo ? 'Enter 发送 · Shift+Enter 换行' : `Enter 发送 · Shift+Enter 换行 · 授权命令 ${settings?.allowedCommands.join('、')}`
-            : '请选择真实项目目录。'}</span>
+          <div className="composer-meta">
+            {!demo && settings && <ModelSwitcher settings={settings} disabled={busy}
+              onChange={next => setSettings(previous => previous && { ...previous, ...next })}
+              onOpenSettings={() => setSettingsOpen(true)} />}
+            <span className="composer-hint">{!demo && realTaskIssue ? realTaskIssue : canSend
+              ? demo ? 'Enter 发送 · Shift+Enter 换行' : `授权命令 ${settings?.allowedCommands.join('、')}`
+              : '请选择真实项目目录。'}</span>
+          </div>
           <button className="primary" disabled={busy || !canSend || !prompt.trim()}>发送</button>
         </div>
       </form>

@@ -38,6 +38,7 @@ const taskAdapter = (id: string) => typeof id === 'string' && id.startsWith('XZ-
 const adapter: DesktopBridge = {
   getSettings: real.getSettings,
   saveModelSettings: modelSettings.save,
+  selectModel: modelSettings.select,
   clearModelSettings: modelSettings.clear,
   listModels: modelSettings.listModels,
   async chooseProject() {

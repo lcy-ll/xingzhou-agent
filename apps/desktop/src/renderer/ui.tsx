@@ -4,9 +4,12 @@ import type { UndoPreview } from '../shared/desktop';
 import { fileName } from './format';
 
 export function diffStats(diff: string) {
-  let added = 0; let removed = 0;
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('+++') || line.startsWith('---')) continue;
+  let added = 0;
+  let removed = 0;
+  const lines = diff.split('\n');
+  const start = lines.findIndex(line => line.startsWith('@@ '));
+  if (start < 0) return { added, removed };
+  for (const line of lines.slice(start + 1)) {
     if (line.startsWith('+')) added += 1;
     else if (line.startsWith('-')) removed += 1;
   }

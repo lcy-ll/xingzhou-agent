@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { DiffFile, GetTranscriptResponse, TaskEvent, TaskRecord, TaskStatus, TranscriptEvent } from '@xingzhou/protocol';
 import { demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySidebar, isActive, type DesktopBridge, type DesktopProject, type SidebarLayout, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
@@ -10,7 +10,7 @@ import { PendingInstructions } from './PendingInstructions';
 import { SidebarDialog, SidebarMenu, sidebarMenuAnchor, type SidebarDialogState, type SidebarMenuAnchor } from './SidebarMenu';
 import { TaskBoard } from './board/TaskBoard';
 import { ProjectFiles } from './files/ProjectFiles';
-import { clip, errorText, fileName, time } from './format';
+import { clip, dateTimeText, errorText, fileName, relativeTime, time } from './format';
 import { Diff, DiscardPrompt, UndoDialog, diffStats } from './ui';
 import './style.css';
 
@@ -255,18 +255,48 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
   </div>;
 }
 
+let clockNow = Date.now();
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+const clockListeners = new Set<() => void>();
+
+function subscribeMinuteClock(listener: () => void) {
+  clockListeners.add(listener);
+  if (!clockTimer) {
+    clockNow = Date.now();
+    clockTimer = setInterval(() => {
+      clockNow = Date.now();
+      for (const notify of clockListeners) notify();
+    }, 60_000);
+  }
+  return () => {
+    clockListeners.delete(listener);
+    if (!clockListeners.size && clockTimer) {
+      clearInterval(clockTimer);
+      clockTimer = undefined;
+    }
+  };
+}
+
+const useMinuteClock = () => useSyncExternalStore(subscribeMinuteClock, () => clockNow);
+
 function TaskList({ tasks, selectedId, disabled, open, layout, contextMenu, showPaths = false }: {
   tasks: TaskRecord[]; selectedId?: string; disabled: boolean; open: (taskId: string) => void; showPaths?: boolean;
   layout: SidebarLayout; contextMenu?: (anchor: SidebarMenuAnchor) => void;
 }) {
+  const now = useMinuteClock();
   return <div className="task-list">
     {tasks.map(task => {
       const item = layout.conversations[task.id];
       const name = item?.name ?? task.prompt;
+      const lastChatAt = task.updatedAt || task.createdAt;
+      const lastChatText = lastChatAt ? relativeTime(lastChatAt, now) : '';
+      const lastChatFull = lastChatAt ? dateTimeText(lastChatAt) : '';
       return <button key={task.id} className={`${selectedId === task.id ? 'chosen' : ''}${item?.unread ? ' unread' : ''}`}
         aria-pressed={selectedId === task.id} disabled={disabled} onClick={() => open(task.id)}
         onContextMenu={contextMenu && (event => contextMenu(sidebarMenuAnchor(event, { kind: 'conversation', id: task.id })))}>
         <span className="task-title" title={showPaths && task.projectDir ? `${name}\n${task.projectDir}` : name}>{name}</span>
+        {lastChatText && <time className="task-time" dateTime={lastChatAt} data-time={lastChatText}
+          title={`上次聊天：${lastChatFull}`} aria-label={`上次聊天 ${lastChatText}`} />}
         {item?.unread && <i className="dot unread-dot" aria-label="未读" />}
         {isActive(task.status) && <i className={`dot ${task.status}`} aria-hidden="true" />}
       </button>;

@@ -914,7 +914,10 @@ async function verifySidebar() {
   }
   await until('project preview and recent history are both visible', () => script(`
     document.querySelectorAll('.project-conversations .task-list button').length === 4 &&
-    [...document.querySelectorAll('.recent .task-list button')].some(button => button.textContent === 'sidebar-project')
+    [...document.querySelectorAll('.recent .task-list button')].some(button =>
+      button.textContent === 'sidebar-project' &&
+      button.querySelector('.task-time')?.dataset.time === '刚刚' &&
+      button.querySelector('.task-time')?.title.startsWith('上次聊天：'))
   `));
   await until('open full project history', () => click('查看全部 5 个会话', '.projects'));
   await until('full project history includes its earliest task', () => script(`

@@ -100,6 +100,9 @@ h1, h2, p, figure { margin: 0; }
 .task-list { display: flex; flex-direction: column; gap: 1px; }
 .task-list button.chosen, .task-list button.chosen:hover:not(:disabled) { background: var(--side-active); color: var(--text); font-weight: 600; }
 .task-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-time { flex: none; font-size: 11px; font-weight: 400; color: var(--dimmer); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.task-time::after { content: attr(data-time); }
+.task-list button.chosen .task-time { color: var(--dim); }
 .task-list button.unread .task-title { font-weight: 650; color: var(--text); }
 .task-list .unread-dot { background: var(--accent); }
 .archived-chats > summary { cursor: pointer; padding: 14px 9px 6px; color: var(--dimmer); font-size: .88rem; }

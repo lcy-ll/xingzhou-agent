@@ -76,8 +76,8 @@ h1, h2, p, figure { margin: 0; }
 .nav-item, .project-button, .task-list button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 31px; text-align: left; padding: 5px 9px; border-radius: 7px; color: var(--dim); font-size: 1rem; line-height: 1.35; }
 .nav-item:hover:not(:disabled), .project-button:hover:not(:disabled), .task-list button:hover:not(:disabled) { background: var(--side-hover); }
 .nav-item .ico, .project-button .ico { width: 16px; height: 16px; color: var(--dimmer); }
-.nav-item.new-task { color: var(--text); font-weight: 600; }
-.nav-item.new-task .ico, .nav-item[aria-pressed=true] .ico, .project-button[aria-pressed=true] .ico { color: var(--accent); }
+.nav-item.new-chat { color: var(--text); font-weight: 600; }
+.nav-item.new-chat .ico, .nav-item[aria-pressed=true] .ico, .project-button[aria-pressed=true] .ico { color: var(--accent); }
 .nav-item[aria-current], .nav-item[aria-pressed=true] { color: var(--text); background: var(--side-active); }
 .side-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0 11px 14px; }
 .sidebar-block + .sidebar-block { margin-top: 17px; }
@@ -216,6 +216,19 @@ input, textarea { width: 100%; border: 1px solid var(--line-strong); border-radi
 input::placeholder, textarea::placeholder { color: var(--dimmer); }
 .composer { position: relative; flex: none; margin-block: 10px 20px; border: 1px solid var(--line-strong); border-radius: 17px; background: var(--composer-bg); padding: 12px 13px 9px; box-shadow: 0 8px 24px #0003; }
 .composer:focus-within { border-color: #575757; }
+.chat-project-picker { position: relative; width: fit-content; max-width: 100%; margin-bottom: 8px; }
+.chat-project-trigger { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 8px; border: 1px solid #5a5a5a; border-radius: 7px; color: var(--dim); font-size: .92rem; }
+.chat-project-trigger:hover:not(:disabled), .chat-project-trigger[aria-expanded=true] { background: var(--panel); color: var(--text); }
+.chat-project-trigger span, .chat-project-options button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-project-picker .ico { width: 15px; height: 15px; }
+.chat-project-options { position: absolute; z-index: 7; bottom: calc(100% + 8px); left: 0; width: 300px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--panel); box-shadow: 0 14px 30px #0008; }
+.chat-project-options input { margin-bottom: 5px; }
+.chat-project-list { max-height: min(220px, 32vh); overflow: auto; padding-block: 4px; border-block: 1px solid var(--line-strong); margin-bottom: 4px; }
+.chat-project-list .empty { padding: 5px 8px; }
+.chat-project-options button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 7px; border-radius: 6px; text-align: left; }
+.chat-project-options button:hover, .chat-project-options button:focus-visible { background: var(--raised); }
+.chat-project-options button[aria-pressed=true] { color: var(--accent); }
+.chat-project-options button span { flex: 1; }
 .composer textarea { border: 0; background: transparent; padding: 1px 2px; resize: none; min-height: 53px; display: block; font-size: 14px; line-height: 1.55; }
 .composer textarea:focus-visible { outline: none; }
 .composer-foot { display: flex; align-items: center; gap: 9px; margin-top: 7px; }

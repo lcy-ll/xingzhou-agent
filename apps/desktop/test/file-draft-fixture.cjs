@@ -119,17 +119,17 @@ async function main() {
   assert.equal(await draft(), original, 'discarded draft does not come back');
   await barGone();
 
-  // 2. 侧栏「新任务」。
+  // 2. 侧栏「新聊天」。
   await setDraft(edited);
-  await clickButton('新任务', '.nav-primary button');
+  await clickButton('新聊天', '.nav-primary button');
   await discardBar();
   await clickButton('继续编辑', '.sidebar > .files-discard button');
   await barGone();
   assert.equal(await draft(), edited);
-  await clickButton('新任务', '.nav-primary button');
+  await clickButton('新聊天', '.nav-primary button');
   await discardBar();
   await clickButton('放弃修改', '.sidebar > .files-discard button');
-  await until('chat view after discarding from new task', () => script(
+  await until('chat view after discarding from new chat', () => script(
     `!!document.querySelector('#prompt') && !document.querySelector('.files-area')`));
 
   // 3. 切换项目。

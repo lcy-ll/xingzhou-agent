@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { hiddenWindowEnv, visibleUi } from './visible-ui-guard.mjs';
 
 /**
- * 文件编辑器的未保存草稿：切换视图、新任务、切换项目、切换模式、解绑当前项目
+ * 文件编辑器的未保存草稿：切换视图、新聊天、切换项目、切换模式、解绑当前项目
  * 都要先问「放弃修改 / 继续编辑」。真实 Electron 链路，默认隐藏窗口。
  */
 const run = promisify(execFile);

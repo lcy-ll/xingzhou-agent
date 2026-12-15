@@ -43,6 +43,7 @@ const icons = {
   file: <><path d="M5 2.8h6.2l3.8 4v10.4H5zM11.2 2.8v4h3.8" /><path d="M7.5 10h5M7.5 13h3.5" /></>,
   send: <path d="M10 15.8V4.2m-4.8 4.8L10 4.2 14.8 9" />,
   close: <path d="m5.5 5.5 9 9m0-9-9 9" />,
+  check: <path d="m4.5 10 3.5 3.5 7.5-7.5" />,
 };
 
 function Icon({ name }: { name: keyof typeof icons }) {
@@ -296,6 +297,61 @@ function ProjectGroup({ project, current, expanded, tasks, selectedId, disabled,
   </div>;
 }
 
+function ChatProjectPicker({ project, projects, disabled, choose, browse }: {
+  project?: DesktopProject;
+  projects: DesktopProject[];
+  disabled: boolean;
+  choose: (item?: DesktopProject) => void;
+  browse: () => void;
+}) {
+  const optionsId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const keyword = query.trim().toLowerCase();
+  const matches = projects.filter(item => item.name.toLowerCase().includes(keyword) || item.dir.toLowerCase().includes(keyword));
+  const noProject = '不在项目中工作';
+
+  function close() {
+    setOpen(false);
+    trigger.current?.focus();
+  }
+
+  return <div className="chat-project-picker" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
+  }} onKeyDown={event => {
+    if (open && event.key === 'Escape' && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      close();
+    }
+  }}>
+    <button ref={trigger} type="button" className="chat-project-trigger" disabled={disabled} aria-expanded={open}
+      aria-controls={open ? optionsId : undefined} aria-label={`聊天项目：${project?.name ?? noProject}`}
+      title={project?.dir} onClick={() => { setQuery(''); setOpen(!open); }}>
+      <Icon name={project ? 'folder' : 'chat'} /><span>{project?.name ?? noProject}</span><Icon name="chevron" />
+    </button>
+    {open && <div id={optionsId} className="chat-project-options" role="group" aria-label="选择聊天项目">
+      <input autoFocus value={query} aria-label="搜索项目" placeholder="搜索项目"
+        onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault();
+        }} />
+      <div className="chat-project-list">
+        {matches.map(item => <button key={item.dir} type="button" title={item.dir}
+          aria-pressed={item.dir === project?.dir} onClick={() => { close(); choose(item); }}>
+          <Icon name="folder" /><span>{item.name}</span>{item.dir === project?.dir && <Icon name="check" />}
+        </button>)}
+        {!matches.length && <p className="empty">{keyword ? '没有匹配的项目' : '还没有项目'}</p>}
+      </div>
+      <button type="button" onClick={() => { close(); browse(); }}>
+        <Icon name="plus" /><span>选择项目文件夹…</span>
+      </button>
+      <button type="button" aria-pressed={!project} onClick={() => { close(); choose(); }}>
+        <Icon name="chat" /><span>{noProject}</span>{!project && <Icon name="check" />}
+      </button>
+    </div>}
+  </div>;
+}
+
 type TaskDetail = {
   id: string;
   events: TaskEvent[];
@@ -352,7 +408,8 @@ function App() {
   const focusRequest = useRef(false);
   const [focusTick, setFocusTick] = useState(0);
   const [mode, setMode] = useState<'real' | 'demo'>('real');
-  const [realDir, setRealDir] = useState('');
+  // null 表示主动清除项目，空字符串仍可在项目加载后带入默认目录。
+  const [realDir, setRealDir] = useState<string | null>('');
   const [demoDir, setDemoDir] = useState(demoProjects[0].dir);
   const [settings, setSettings] = useState<Awaited<ReturnType<DesktopBridge['getSettings']>>>();
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -364,7 +421,6 @@ function App() {
   const taskUpdates = useRef(0);
   const [selection, setSelection] = useState<string | null | undefined>(initialConversation ?? undefined);
   const initialOwner = useRef(initialConversation);
-  const [standaloneDraft, setStandaloneDraft] = useState(false);
   const [projectExpansion, setProjectExpansion] = useState<Record<string, boolean>>({});
   const [layout, setLayout] = useState(emptySidebar);
   const layoutUpdates = useRef(0);
@@ -410,7 +466,7 @@ function App() {
   const selectionExpired = tasksLoaded && typeof selection === 'string' && !chosenTask;
   const selected = selection === null ? undefined : chosenTask ?? visibleTasks[0];
   const id = selected?.id;
-  const standalone = selected?.kind === 'chat' || (!selected && standaloneDraft && !demo);
+  const standalone = selected?.kind === 'chat' || (!selected && !project && !demo);
   const selectedTitle = selected && (layout.conversations[selected.id]?.name ?? selected.prompt);
   const conversationProject = standalone ? undefined : selected ? projects.find(item => item.dir === selected.projectDir) : project;
   const conversationProjectName = standalone ? '独立聊天' : conversationProject?.name ?? selected?.projectDir ?? '项目未绑定';
@@ -505,8 +561,14 @@ function App() {
   }, [settings, chosenTask]);
 
   useEffect(() => {
-    if (settings && !settings.projects.some(item => item.dir === realDir)) setRealDir(settings.projects[0]?.dir ?? '');
-  }, [settings, realDir]);
+    if (!settings || realDir === null || settings.projects.some(item => item.dir === realDir)) return;
+    if (realDir && view === 'chat' && selection === null) {
+      setRealDir(null);
+      setComposerContext(emptyComposerContext);
+    } else {
+      setRealDir(settings.projects[0]?.dir ?? '');
+    }
+  }, [settings, realDir, view, selection]);
 
   useEffect(() => {
     const previous = automaticSelection.current;
@@ -592,10 +654,10 @@ function App() {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [detailId]);
 
-  // 看板和文件视图里输入框还没挂载，所以「新任务」的焦点请求要等这次渲染提交之后再落。
   // 草稿在提问期间被保存或撤销掉了，问题也就不存在了。
   useEffect(() => { if (!fileDraftDirty) setFileDraftPrompt(undefined); }, [fileDraftDirty]);
 
+  // 看板和文件视图里输入框还没挂载，「新聊天」切回对话视图后再聚焦。
   useEffect(() => {
     if (!focusRequest.current) return;
     focusRequest.current = false;
@@ -662,12 +724,18 @@ function App() {
     else setRealDir(item.dir);
     setProjectExpanded(item.dir, true);
     select(undefined);
-    setStandaloneDraft(false);
     setPrompt('');
     setComposerContext(emptyComposerContext);
   }
 
-  function chooseProject() {
+  function chooseDraftProject(item?: DesktopProject) {
+    if (item?.dir !== project?.dir) setComposerContext(emptyComposerContext);
+    setRealDir(item?.dir ?? null);
+    if (item) setProjectExpanded(item.dir, true);
+    select(null);
+  }
+
+  function chooseProject(onChoose: (item: DesktopProject) => void) {
     void run(async () => {
       const candidate = await api.chooseProject();
       if (!candidate) return;
@@ -677,7 +745,7 @@ function App() {
         layoutUpdates.current++;
         setSettings(previous => !previous || previous.projects.some(item => item.dir === chosen.dir) ? previous
           : { ...previous, projects: [...previous.projects, chosen] });
-        switchProject(chosen);
+        onChoose(chosen);
       };
       if (view === 'files' && fileDraftDirty) keepFileDraft(draftMessages.project, () => void run(bind));
       else await bind();
@@ -694,28 +762,17 @@ function App() {
     });
   }
 
-  // 新任务：清掉当前选中、切回对话视图，等输入框挂载后把光标放到末尾，可以直接打字。
-  function startNewTask() {
-    keepFileDraft(draftMessages.task, startNewTaskUnchecked);
-  }
-
-  function startNewTaskUnchecked() {
-    if (standalone) setPrompt('');
-    setStandaloneDraft(false);
-    select(null);
-    setComposerContext(emptyComposerContext);
-    setView('chat');
-    setReviewOpen(false);
-    focusRequest.current = true;
-    setFocusTick(tick => tick + 1);
-  }
-
   function startNewChat() {
     keepFileDraft(draftMessages.task, () => {
-      setMode('real');
-      startNewTaskUnchecked();
-      setPrompt('');
-      setStandaloneDraft(true);
+      if (selected) {
+        setPrompt('');
+        setComposerContext(emptyComposerContext);
+      }
+      select(null);
+      setView('chat');
+      setReviewOpen(false);
+      focusRequest.current = true;
+      setFocusTick(tick => tick + 1);
     });
   }
 
@@ -736,7 +793,6 @@ function App() {
       if (taskId !== id) setComposerContext(emptyComposerContext);
       select(taskId);
       setView('chat');
-      setStandaloneDraft(false);
       if (!demo && layout.conversations[taskId]?.unread) {
         void api.updateSidebarItem({ kind: 'conversation', id: taskId, changes: { unread: false } })
           .then(saveLayout, cause => setError(errorText(cause)));
@@ -750,12 +806,16 @@ function App() {
     layoutUpdates.current++;
     setSettings(previous => previous ? { ...previous, projects: remaining } : previous);
     if (dir === project?.dir) {
-      if (!standalone) {
-        select(undefined);
-        setPrompt('');
-        setComposerContext(emptyComposerContext);
+      if (view === 'chat' && selection === null) {
+        chooseDraftProject();
+      } else {
+        if (!standalone) {
+          select(undefined);
+          setPrompt('');
+          setComposerContext(emptyComposerContext);
+        }
+        setRealDir(remaining[0]?.dir ?? '');
       }
-      setRealDir(remaining[0]?.dir ?? '');
     }
   }
 
@@ -791,7 +851,6 @@ function App() {
         const { task } = await api.startChat({ prompt: text });
         updateTask(task);
         select(task.id);
-        setStandaloneDraft(false);
       } else if (project) {
         const { task } = await api.startTask({ projectDir: project.dir, prompt: text, planOnly });
         updateTask(task);
@@ -866,13 +925,9 @@ function App() {
         onChange={event => setQuery(event.target.value)}
         onKeyDown={event => { if (event.key === 'Escape') { setSearching(false); setQuery(''); } }} />}
       <nav className="nav-primary" aria-label="快捷入口">
-        <button className="nav-item new-task" disabled={busy} onClick={startNewTask}
-          aria-current={view === 'chat' && selection === null && !standalone ? 'page' : undefined}>
-          <Icon name="new" />新任务
-        </button>
-        <button className="nav-item" disabled={busy} onClick={startNewChat}
-          aria-current={view === 'chat' && selection === null && standalone ? 'page' : undefined}>
-          <Icon name="chat" />新建聊天
+        <button className="nav-item new-chat" disabled={busy} onClick={startNewChat}
+          aria-current={view === 'chat' && !selected ? 'page' : undefined}>
+          <Icon name="new" />新聊天
         </button>
         <button className="nav-item" disabled={busy || !selected || standalone} aria-pressed={reviewVisible} onClick={toggleReview}
           title={selected ? '查看任务的改动、检查和日志' : '先选择一个任务'}>
@@ -883,7 +938,7 @@ function App() {
         <nav className="projects sidebar-block" aria-label="项目">
           <div className="sidebar-block-head">
             <h2>项目</h2>
-            {!demo && <button className="icon project-add" disabled={busy || !settings} onClick={chooseProject}
+            {!demo && <button className="icon project-add" disabled={busy || !settings} onClick={() => chooseProject(switchProject)}
               aria-label="选择项目目录" title="选择项目目录"><Icon name="plus" /></button>}
           </div>
           {projects.filter(item => !layout.projects[item.dir]?.sectionId).map(projectRow)}
@@ -941,7 +996,7 @@ function App() {
     {view === 'files' ? <main className="files-pane" aria-label="项目文件">
       <ProjectFiles project={project} demo={demo} onDirtyChange={setFileDraftDirty} />
     </main> : view === 'board' ? <main className="board-pane" aria-label="任务看板">
-      <TaskBoard key={mode} tasks={boardTasks} projects={projects} demo={demo} busy={busy} onOpen={openTask} onStop={stopTask} onNew={startNewTaskUnchecked} />
+      <TaskBoard key={mode} tasks={boardTasks} projects={projects} demo={demo} busy={busy} onOpen={openTask} onStop={stopTask} onNew={startNewChat} />
       {(listError || settingsError || error) && <p role="alert" className="bubble error board-error">{listError || settingsError || error}</p>}
     </main> : <>
       <main className="center" aria-label="指令与进度">
@@ -976,10 +1031,9 @@ function App() {
           </form>}
         </> : <div className="blank">
           <div className="blank-mark"><Icon name="sail" /></div>
-          <h1>{standalone ? '开始聊天' : '开始一个任务'}</h1>
-          <p>{standalone ? '直接提问、讨论想法或起草内容。' : composerContext.planOnly && project ? `本轮将在「${project.name}」中做只读分析。`
-            : demo ? '体验模拟任务、答复和检查结果。'
-              : project ? `新任务会归属到「${project.name}」，并在这个目录里直接修改文件。` : '请从左侧选择要操作的项目目录。'}</p>
+          <h1>新聊天</h1>
+          <p>{demo ? '体验模拟任务、答复和检查结果。' : standalone ? '直接提问、讨论想法或起草内容。'
+            : composerContext.planOnly ? '本轮将在项目中做只读分析。' : '行舟可以读取和修改所选项目中的文件。'}</p>
         </div>}
         {followUpTarget && <PendingInstructions key={followUpTarget.id} instructions={followUpTarget.pendingInstructions ?? []}
           update={async (instructionId, text) => {
@@ -987,8 +1041,10 @@ function App() {
             updateTask(task);
           }} />}
         <form className="composer" onSubmit={submit}>
+          {!selected && !demo && <ChatProjectPicker project={project} projects={projects} disabled={busy || !settings}
+            choose={chooseDraftProject} browse={() => chooseProject(chooseDraftProject)} />}
           {!standalone && <ComposerContextChips value={composerContext} onChange={setComposerContext} disabled={busy} />}
-          <textarea ref={promptInput} id="prompt" aria-label="任务指令" rows={2} value={prompt} disabled={busy || !canSend}
+          <textarea ref={promptInput} id="prompt" aria-label="聊天消息" rows={2} value={prompt} disabled={busy || !canSend}
             onChange={event => setPrompt(event.target.value)}
             onKeyDown={event => {
               if (event.nativeEvent.isComposing) return;
@@ -1003,12 +1059,12 @@ function App() {
             placeholder={standalone ? (selected ? '继续聊天' : '给行舟发消息') : followUpActive
               ? '补充指令，发送后先进入待处理队列'
               : composerContext.planOnly ? '例如：分析任务队列，给出改动计划和验收办法'
-                : followUpTarget ? '继续追问或补充修改要求，点左侧「新任务」开启新对话'
+                : followUpTarget ? '继续追问或补充修改要求，点左侧「新聊天」开启新对话'
                   : '例如：给任务队列加上排队位置提示，并跑一下相关测试'} />
           <div className="composer-foot">
             {!standalone && <ComposerTools key={project?.dir} value={composerContext} onChange={setComposerContext}
               projectDir={!demo ? project?.dir : undefined} disabled={busy || !project} planLocked={followUpActive} />}
-            <span className="composer-hint">{standalone ? (realTaskIssue || (followUpActive ? '当前回复结束后会继续处理排队消息' : '独立聊天')) : followUpActive ? '当前工具完成后，Agent 会按补充指令继续'
+            <span className="composer-hint">{standalone ? (realTaskIssue || (followUpActive && '当前回复结束后会继续处理排队消息')) : followUpActive ? '当前工具完成后，Agent 会按补充指令继续'
               : !demo && realTaskIssue ? realTaskIssue
                 : canSend
                   ? composerContext.planOnly ? '本轮只读 · 可调查和制定计划'
@@ -1018,8 +1074,8 @@ function App() {
             {!demo && settings && <ModelSwitcher settings={settings} disabled={busy}
               onChange={next => setSettings(previous => previous && { ...previous, ...next })}
               onOpenSettings={() => { setSettingsTab('model'); setSettingsOpen(true); }} />}
-            <button className="primary send-task" aria-label="发送任务"
-              title={preferences.sendKey === 'mod-enter' ? '发送任务（⌘/Ctrl+Enter）' : '发送任务（Enter）'}
+            <button className="primary send-task" aria-label="发送消息"
+              title={preferences.sendKey === 'mod-enter' ? '发送消息（⌘/Ctrl+Enter）' : '发送消息（Enter）'}
               disabled={busy || !canSend || !prompt.trim()}>
               发送<Icon name="send" />
             </button>

@@ -60,7 +60,7 @@ export function TaskBoard({ tasks, projects = [], demo = false, busy = false, on
     <header className="board-head">
       <div className="board-title">
         <h2>任务看板</h2>
-        {onNew && <button type="button" className="board-new" disabled={busy} onClick={onNew} aria-label="新建任务">＋ 新任务</button>}
+        {onNew && <button type="button" className="board-new" disabled={busy} onClick={onNew} aria-label="新聊天">＋ 新聊天</button>}
       </div>
       <div className="board-filters" role="group" aria-label="按项目筛选">
         <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>

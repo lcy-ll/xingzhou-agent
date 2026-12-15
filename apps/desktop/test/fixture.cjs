@@ -506,7 +506,7 @@ async function verifyComposerMenu() {
   const before = await readFile(source, 'utf8');
   await mkdir(join(projectDir, 'notes'));
   await until('select project for attachments', () => click('project-a', '.projects'));
-  await until('start a new task for the attachment menu', () => click('新任务', '.nav-primary'));
+  await until('start a new chat for the attachment menu', () => click('新聊天', '.nav-primary'));
   await until('finish leaving the unsaved editor', () => click('放弃修改', '.sidebar .files-discard'));
   await until('show add menu', () => click('＋', '.composer-tools'));
   await until('open project file picker', () => click('文件和文件夹引用项目路径', '.composer-add-options'));
@@ -818,9 +818,22 @@ async function verifySidebar() {
     await until('submit chat message', () => click('发送', '.composer'));
     await until('streamed chat reply', () => script(`document.querySelector('.thread')?.textContent.includes(${JSON.stringify(`回复 ${text}`)})`));
   };
+  const newChat = () => until('open new chat', () => click('新聊天', '.nav-primary'));
+  const openProjectPicker = () => until('open chat project picker', () => script(`(() => {
+    const button = document.querySelector('.chat-project-trigger');
+    if (!button || button.disabled) return false;
+    if (button.getAttribute('aria-expanded') === 'false') button.click();
+    return true;
+  })()`));
+  const expectChatProject = name => until(`chat project is ${name}`, () => script(
+    `document.querySelector('.chat-project-trigger span')?.textContent === ${JSON.stringify(name)}`,
+  ));
 
   assert.deepEqual((await invoke('getSettings')).projects, []);
-  await until('new chat entry', () => click('新建聊天', '.nav-primary'));
+  assert.deepEqual(await script("[...document.querySelectorAll('.nav-primary button')].map(button => button.textContent.trim())"),
+    ['新聊天', '代码审查']);
+  await newChat();
+  await expectChatProject('不在项目中工作');
   await send('sidebar-start');
   await send('sidebar-followup');
   const { tasks } = await invoke('listTasks', {});
@@ -911,10 +924,27 @@ async function verifySidebar() {
 
   assert.equal((await invoke('chooseProject')).dir, projectDir, 'the next choice is the alias of project A');
   const secondProjectDir = await realpath(join(root, 'project-b'));
-  await until('bind the second project through the header', () => click('选择项目目录', '.projects'));
+  await newChat();
+  await expectChatProject('演示项目');
+  await fill('#prompt', 'sidebar-second-project');
+  await openProjectPicker();
+  await until('bind the second project from the chat picker', () => click('选择项目文件夹…', '.chat-project-options'));
   await until('second project becomes active', () => script(`document.querySelector('.brand span').textContent === ${JSON.stringify(secondProjectDir)}`));
-  const second = await start(secondProjectDir, 'sidebar-second-project');
-  await terminal(second.id);
+  await expectChatProject('project-b');
+  await openProjectPicker();
+  await fill('[aria-label="搜索项目"]', '演示');
+  assert.deepEqual(await script("[...document.querySelectorAll('.chat-project-list button')].map(button => button.textContent.trim())"), ['演示项目']);
+  await until('select an existing project from search', () => click('演示项目', '.chat-project-options'));
+  await expectChatProject('演示项目');
+  await openProjectPicker();
+  await until('switch back to the second project', () => click('project-b', '.chat-project-options'));
+  await expectChatProject('project-b');
+  assert.equal(await script("document.querySelector('#prompt').value"), 'sidebar-second-project');
+  await until('send the existing draft to the selected project', () => click('发送', '.composer'));
+  const second = await until('project chat is saved in the selected folder', async () =>
+    (await invoke('listTasks', {})).tasks.find(task => task.prompt === 'sidebar-second-project'));
+  assert.equal(second.projectDir, secondProjectDir);
+  assert.equal((await terminal(second.id)).data.status, 'completed');
   await until('two projects can remain expanded', () => script("document.querySelectorAll('.project-toggle[aria-expanded=true]').length === 2"));
   await until('collapse the other project without changing active context', () => click('收起演示项目的会话', '.projects'));
   await until('recent still exposes the collapsed project conversation', () => script(`
@@ -948,6 +978,22 @@ async function verifySidebar() {
     return projects.length === 1 && projects[0].dir === secondProjectDir;
   });
   assert.equal(await readFile(join(projectDir, 'target.mjs'), 'utf8'), seed);
+  await until('removal dialog has closed and the remaining project is active', () => script(`
+    !document.querySelector('.sidebar-dialog[open]') &&
+    document.querySelector('.project-button[aria-pressed=true]')?.title === ${JSON.stringify(secondProjectDir)}
+  `));
+
+  await newChat();
+  await expectChatProject('project-b');
+  await openProjectPicker();
+  await until('clear the selected project', () => click('不在项目中工作', '.chat-project-options'));
+  await expectChatProject('不在项目中工作');
+  assert.equal(await script("document.querySelector('.project-button[aria-pressed=true]')"), null);
+  await send('sidebar-without-project');
+  const standalone = (await invoke('listTasks', {})).tasks.find(task => task.prompt === 'sidebar-without-project');
+  assert.equal(standalone?.kind, 'chat');
+  assert.equal(standalone.projectDir, '');
+  assert.deepEqual(seen.find(request => request.prompt === 'sidebar-without-project').tools, []);
 }
 
 async function main() {

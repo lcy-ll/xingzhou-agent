@@ -6,11 +6,15 @@ import type { DiffFile, PendingInstruction, TaskEvent, TaskEventData, TaskRecord
 import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySidebar, isActive, isTranscriptEvent, type DesktopBridge, type DesktopProject, type DesktopTasks, type SidebarItem, type SidebarLayout, type SidebarTarget, type UndoPreview } from '../shared/desktop';
 import { environmentModelSettings, type createModelSettings } from './model-settings';
 import { taskJournals } from './task-journals';
-import { openTaskStore, type ConversationTurn, type TaskSnapshot } from './task-store';
+import { openTaskStore, type ConversationTurn, type SavedProjectResult, type TaskSnapshot } from './task-store';
 import { chatRequest, streamChat } from './standalone-chat';
 
 type Project = TaskSnapshot['project'];
 type Terminal = TaskEventData['terminal'];
+type ProjectUndo = {
+  undo?: Pick<RunTaskResult, 'previewUndo' | 'undoDetailed'>;
+  undoOutcome?: UndoPreview;
+};
 type Entry = TaskSnapshot & {
   events: TaskEvent[];
   transcript?: TranscriptEvent[];
@@ -20,9 +24,12 @@ type Entry = TaskSnapshot & {
   queuedModel?: ModelAdapter;
   queuedPrompt?: string;
   queuedPlanOnly?: boolean;
-  undo?: Pick<RunTaskResult, 'previewUndo' | 'undoDetailed'>;
-  undoOutcome?: UndoPreview;
-};
+  previousUndos?: Map<Project, ProjectUndo>;
+} & ProjectUndo;
+
+function noProject(taskId: string): Project {
+  return { dir: '', name: '', directoryKey: taskId };
+}
 
 const maxConversationMessages = 40;
 const maxAssistantSummaryChars = 24_000;
@@ -313,7 +320,8 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     let settled = 0;
     for (const task of [...tasks.values()].reverse()) {
       const item = sidebar.conversations[task.record.id];
-      if (occupiedTaskIds.has(task.record.id) || isActive(task.record.status) || task.record.kind === 'chat' || item?.pinned || item?.archived) continue;
+      if (occupiedTaskIds.has(task.record.id) || isActive(task.record.status) || !task.project.dir
+          || task.previousProjects?.some(result => !result.project.dir) || item?.pinned || item?.archived) continue;
       if (++settled > historyLimit) expired.push(task.record.id);
     }
     if (!expired.length) return;
@@ -332,8 +340,12 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     for (const id of ids) {
       const task = tasks.get(id);
       tasks.delete(id);
-      if (journals && task && typeof task.journalKey === 'string' && deleted.has(id)) {
-        removals.push(journals.remove(task, task.journalKey));
+      if (journals && task && deleted.has(id)) {
+        for (const result of [task, ...(task.previousProjects ?? [])]) {
+          if (typeof result.journalKey === 'string') {
+            removals.push(journals.remove({ ...result, record: task.record }, result.journalKey));
+          }
+        }
       }
     }
     if (!removals.length) return;
@@ -371,6 +383,10 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     task.queuedModel = undefined;
     task.queuedPrompt = undefined;
     const end = appendEvent(task, 'terminal', terminal);
+    if (task.project.dir) {
+      task.projectTerminalSeq = end.seq;
+      task.resultRevision++;
+    }
     saveTask(task, status, end);
   }
 
@@ -669,7 +685,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       status: 'queued', workspaceDir: project?.dir ?? '', createdAt: now, updatedAt: now,
     };
     const task: Entry = {
-      project: project ?? { dir: '', name: '独立聊天', directoryKey: id }, record, queuedModel: model,
+      project: project ?? noProject(id), record, queuedModel: model,
       queuedPrompt: trimmed, queuedPlanOnly: workspace?.planOnly === true,
       conversation: [], events: [], lastSeq: 0, files: [], resultRevision: 0,
     };
@@ -719,8 +735,8 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       };
     },
     async getDiff({ taskId }) {
-      const { files, latestCheck, resultRevision } = find(taskId);
-      return { files, checks: latestCheck ? [latestCheck] : [], resultRevision };
+      const { project, files, latestCheck, resultRevision, projectTerminalSeq } = find(taskId);
+      return { files, checks: latestCheck ? [latestCheck] : [], resultRevision, projectDir: project.dir, projectTerminalSeq };
     },
     async cancelTask({ taskId }) {
       const task = find(taskId);
@@ -730,11 +746,14 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       requireTaskStorage();
       return { task: task.record };
     },
-    async replyToTask({ taskId, message, planOnly }) {
+    async replyToTask({ taskId, message, planOnly, expectedProjectDir }) {
       if (closing) throw new Error('桌面端正在退出。');
       requireTaskStorage();
       const task = find(taskId);
       if (typeof message !== 'string' || !message.trim()) throw new Error('请填写追问指令。');
+      if (expectedProjectDir !== undefined && expectedProjectDir !== task.project.dir) {
+        throw new Error('会话的项目已切换，请确认当前项目后重新发送。');
+      }
       const bound = projects.get(task.project.dir);
       if (task.record.kind !== 'chat' && (!bound || bound.directoryKey !== task.project.directoryKey)) {
         throw new Error('项目已解绑或目录已更换，无法继续此任务。');
@@ -787,13 +806,19 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     },
     async previewUndo({ taskId }) {
       const task = find(taskId);
-      if (task.record.kind === 'chat') return unavailable('独立聊天没有文件改动。');
+      if (task.record.kind === 'chat') return unavailable('请先选择要审查的项目。');
       if (directoryBusy(task.project, sameDirectory)) return unavailable('该项目正在运行任务或写入文件，请稍后重试。');
+      const resultRevision = task.resultRevision;
       const access = await undoAccess(task);
-      return 'kind' in access ? access : preview(access);
+      const result = 'kind' in access ? access : await preview(access);
+      if (task.resultRevision !== resultRevision) return unavailable('会话的项目或改动已更新，请重新预览。');
+      return result.kind === 'ready' ? { ...result, resultRevision } : result;
     },
-    async undoTask({ taskId }) {
+    async undoTask({ taskId, expectedResultRevision }) {
       const task = find(taskId);
+      if (expectedResultRevision !== undefined && expectedResultRevision !== task.resultRevision) {
+        return { taskId, undone: false };
+      }
       if (task.record.kind === 'chat' || closing || isActive(task.record.status) || directoryBusy(task.project) || queuedOverlap(task.project)) return { taskId, undone: false };
       return { taskId, undone: await occupy(task.project, true, () => applyUndo(task), taskId) };
     },
@@ -813,6 +838,52 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       if (reason.includes('请重新选择项目目录')) throw error;
       throw new Error(`项目目录已失效，请重新选择项目目录。（${reason}）`);
     }
+  }
+
+  async function setConversationProject({ taskId, projectDir }: Parameters<DesktopBridge['setConversationProject']>[0]) {
+    const task = find(taskId);
+    const project = projectDir === null ? noProject(taskId) : boundProject(projectDir);
+    if (project.dir && (project.dir !== task.project.dir || project.directoryKey !== task.project.directoryKey)) {
+      await projectWorkspace(project);
+      if (projects.get(project.dir)?.directoryKey !== project.directoryKey) throw new Error('项目目录已变更，请重新选择。');
+    }
+    if (closing) throw new Error('桌面端正在退出。');
+    if (find(taskId) !== task) throw new Error('会话已更新，请重试。');
+    if (project.dir === task.project.dir && project.directoryKey === task.project.directoryKey) return { task: task.record };
+    if (isActive(task.record.status) || [...occupied.values()].some(item => item.taskId === taskId)) {
+      throw new Error('请在当前回复或撤销操作结束后切换项目。');
+    }
+
+    const previousProjects = [...(task.previousProjects ?? [])];
+    const previousIndex = previousProjects.findIndex(result =>
+      result.project.dir === project.dir && result.project.directoryKey === project.directoryKey);
+    const [next] = previousIndex < 0 ? [] : previousProjects.splice(previousIndex, 1);
+    const { files, latestCheck, journalId, journalKey, projectTerminalSeq, undo, undoOutcome } = task;
+    const saved: SavedProjectResult = {
+      project: task.project, files, latestCheck, journalId, journalKey,
+      projectTerminalSeq: projectTerminalSeq === undefined && task.project.dir ? task.lastSeq : projectTerminalSeq,
+      pendingInstructions: task.record.pendingInstructions,
+    };
+    previousProjects.push(saved);
+    const previousUndos = new Map(task.previousUndos);
+    if (undo || undoOutcome) previousUndos.set(task.project, { undo, undoOutcome });
+    const nextUndo = next && previousUndos.get(next.project);
+    if (next) previousUndos.delete(next.project);
+
+    const changed: Entry = {
+      ...task, project: next?.project ?? project, files: next?.files ?? [], latestCheck: next?.latestCheck,
+      journalId: next ? next.journalId : project.dir ? `task_${randomUUID()}` : undefined, journalKey: next?.journalKey,
+      projectTerminalSeq: next?.projectTerminalSeq ?? null, previousProjects, previousUndos,
+      undo: nextUndo?.undo, undoOutcome: nextUndo?.undoOutcome, resultRevision: task.resultRevision + 1,
+      record: {
+        ...task.record, projectDir: project.dir, workspaceDir: project.dir, kind: project.dir ? undefined : 'chat',
+        pendingInstructions: next?.pendingInstructions, updatedAt: new Date().toISOString(),
+      },
+    };
+    saveTask(changed);
+    requireTaskStorage();
+    Object.assign(task, changed);
+    return { task: task.record };
   }
 
   function checkSidebarTarget(target: SidebarTarget) {
@@ -1000,6 +1071,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     },
     loadProjects,
     loadTasks,
+    setConversationProject,
     async shutdown() {
       closing = true;
       for (const task of tasks.values()) cancel(task);

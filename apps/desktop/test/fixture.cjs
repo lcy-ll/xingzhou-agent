@@ -95,7 +95,7 @@ function model(request, response) {
     }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (delta, finish_reason) => response.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`);
-    if (prompt.startsWith('sidebar-')) {
+    if (prompt.startsWith('sidebar-') && (!prompt.startsWith('sidebar-edit-') || hasToolResult)) {
       send({ content: `回复 ${prompt}` }, 'stop');
       response.end('data: [DONE]\n\n');
       return;
@@ -833,7 +833,7 @@ async function verifySidebar() {
   assert.deepEqual(await script("[...document.querySelectorAll('.nav-primary button')].map(button => button.textContent.trim())"),
     ['新聊天', '代码审查']);
   await newChat();
-  await expectChatProject('不在项目中工作');
+  await expectChatProject('选择项目');
   await send('sidebar-start');
   await send('sidebar-followup');
   const { tasks } = await invoke('listTasks', {});
@@ -843,6 +843,8 @@ async function verifySidebar() {
   assert.deepEqual(seen.filter(request => request.prompt.startsWith('sidebar-')).map(request => request.tools), [[], []]);
   assert.deepEqual(seen.at(-1).userMessages, ['sidebar-start', 'sidebar-followup']);
   assert.equal(await script("document.querySelector('.center [aria-label=\"打开项目文件\"]')"), null);
+  assert.deepEqual(await script("[...document.querySelectorAll('.sidebar h2')].map(heading => heading.textContent)"), ['项目', '最近']);
+  assert.equal(await script("document.querySelector('.recent button[aria-pressed=true]')?.textContent"), 'sidebar-start');
 
   const rows = '.task-list button';
   await rightClick(rows, 'sidebar-start');
@@ -990,13 +992,55 @@ async function verifySidebar() {
   await expectChatProject('project-b');
   await openProjectPicker();
   await until('clear the selected project', () => click('不在项目中工作', '.chat-project-options'));
-  await expectChatProject('不在项目中工作');
+  await expectChatProject('选择项目');
   assert.equal(await script("document.querySelector('.project-button[aria-pressed=true]')"), null);
   await send('sidebar-without-project');
-  const standalone = (await invoke('listTasks', {})).tasks.find(task => task.prompt === 'sidebar-without-project');
-  assert.equal(standalone?.kind, 'chat');
-  assert.equal(standalone.projectDir, '');
+  const continuingChat = (await invoke('listTasks', {})).tasks.find(task => task.prompt === 'sidebar-without-project');
+  assert.equal(continuingChat?.projectDir, '');
   assert.deepEqual(seen.find(request => request.prompt === 'sidebar-without-project').tools, []);
+
+  const chooseChatProject = async (option, label = option) => {
+    await openProjectPicker();
+    await until(`choose chat project option ${option}`, () => click(option, '.chat-project-options'));
+    await expectChatProject(label);
+  };
+  await fill('#prompt', 'sidebar-edit-b');
+  await chooseChatProject('project-b');
+  assert.equal(await script("document.querySelector('#prompt').value"), 'sidebar-edit-b');
+  assert.equal((await invoke('listTasks', { projectDir: secondProjectDir })).tasks.find(task => task.id === continuingChat.id)?.id, continuingChat.id);
+  await send('sidebar-edit-b');
+  assert(seen.find(request => request.prompt === 'sidebar-edit-b').tools.includes('edit_file'));
+  assert.deepEqual(seen.find(request => request.prompt === 'sidebar-edit-b').userMessages, ['sidebar-without-project', 'sidebar-edit-b']);
+  assert.equal(await readFile(join(secondProjectDir, 'target.mjs'), 'utf8'), changed);
+  const readyB = await until('project B changes can be undone', async () => {
+    const result = await previewUndo(continuingChat.id);
+    return result.kind === 'ready' && result;
+  });
+
+  await chooseChatProject('不在项目中工作', '选择项目');
+  assert.deepEqual((await invoke('getDiff', { taskId: continuingChat.id })).files, []);
+  await assert.rejects(invoke('replyToTask', {
+    taskId: continuingChat.id, message: 'stale project reply', expectedProjectDir: secondProjectDir,
+  }), /会话的项目已切换/);
+  await send('sidebar-detached');
+  assert.deepEqual(seen.find(request => request.prompt === 'sidebar-detached').tools, []);
+
+  selections.push(projectDir);
+  await chooseChatProject('选择项目文件夹…', '演示项目');
+  assert.deepEqual((await invoke('getDiff', { taskId: continuingChat.id })).files, []);
+  await send('sidebar-edit-a');
+  assert.equal(await readFile(join(projectDir, 'target.mjs'), 'utf8'), changed);
+  await until('project A changes can be undone', async () => (await previewUndo(continuingChat.id)).kind === 'ready');
+  assert.deepEqual(await invoke('undoTask', { taskId: continuingChat.id, expectedResultRevision: readyB.resultRevision }),
+    { taskId: continuingChat.id, undone: false }, 'a preview from project B cannot undo changes in project A');
+
+  await chooseChatProject('project-b');
+  assert(await until('project B results are restored', async () => (await previewUndo(continuingChat.id)).kind === 'ready'));
+  assert.equal((await undoTask(continuingChat.id)).undone, true);
+  assert.equal(await readFile(join(secondProjectDir, 'target.mjs'), 'utf8'), seed);
+  assert.equal(await readFile(join(projectDir, 'target.mjs'), 'utf8'), changed);
+  assert((await invoke('getTranscript', { taskId: continuingChat.id, afterSeq: 0 })).events
+    .some(event => event.type === 'user_message' && event.data.text === 'sidebar-detached'));
 }
 
 async function main() {

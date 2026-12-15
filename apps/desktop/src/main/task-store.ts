@@ -1,20 +1,29 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { DiffFile, TaskEvent, TaskRecord, TranscriptEvent } from '@xingzhou/protocol';
+import type { DiffFile, PendingInstruction, TaskEvent, TaskRecord, TranscriptEvent } from '@xingzhou/protocol';
 import { emptySidebar, isTranscriptEvent, type DesktopProject, type SidebarLayout, type TaskCheckEvent } from '../shared/desktop';
 
 export type ConversationTurn = { role: 'user' | 'assistant'; content: string };
 
-export type TaskSnapshot = {
+export type ProjectResult = {
   project: DesktopProject & { directoryKey: string };
+  latestCheck?: TaskCheckEvent;
+  files: DiffFile[];
+  /** 切换项目后，同一会话的其他项目使用各自的备份目录。旧任务沿用任务 ID。 */
+  journalId?: string;
+  /** 新版任务备份目录的 dev:ino。目录路径只按本机 userData 与任务 ID 推导。 */
+  journalKey?: string;
+  projectTerminalSeq?: number | null;
+};
+
+export type SavedProjectResult = ProjectResult & { pendingInstructions?: PendingInstruction[] };
+
+export type TaskSnapshot = ProjectResult & {
   record: TaskRecord;
   lastSeq: number;
   resultRevision: number;
-  latestCheck?: TaskCheckEvent;
-  files: DiffFile[];
-  /** 新版任务备份目录的 dev:ino。目录路径只按本机 userData 与任务 ID 推导。 */
-  journalKey?: string;
+  previousProjects?: SavedProjectResult[];
   /** 已结算轮次的精简对话历史，用于跨重启继续同任务追问。 */
   conversation?: ConversationTurn[];
   legacyTranscriptTruncated?: boolean;
@@ -136,11 +145,11 @@ export function openTaskStore(path: string, eventLimit: number) {
         return unfinishedTranscript.all(taskId, taskId).map(({ event }) => JSON.parse(event as string) as TranscriptEvent);
       },
       save(snapshot: TaskSnapshot, events: TaskEvent[], layout?: SidebarLayout) {
-        const { project, record, lastSeq, resultRevision, latestCheck, files, journalKey, conversation,
+        const { project, record, lastSeq, resultRevision, latestCheck, files, journalId, journalKey, projectTerminalSeq, previousProjects, conversation,
           legacyTranscriptTruncated, legacyConversation } = snapshot;
         transaction(db, () => {
           upsert.run(record.id, JSON.stringify({
-            project, record, lastSeq, resultRevision, latestCheck, files, journalKey, conversation,
+            project, record, lastSeq, resultRevision, latestCheck, files, journalId, journalKey, projectTerminalSeq, previousProjects, conversation,
             legacyTranscriptTruncated, legacyConversation,
           } satisfies TaskSnapshot));
           for (const event of events) {

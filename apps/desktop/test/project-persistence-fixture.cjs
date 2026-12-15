@@ -64,7 +64,7 @@ async function taskModel() {
     for await (const chunk of request) body += chunk;
     calls++;
     const { messages } = JSON.parse(body);
-    const prompt = messages.find(message => message.role === 'user').content;
+    const prompt = messages.findLast(message => message.role === 'user').content;
     const hadTool = messages.some(message => message.role === 'tool');
     response.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders();
     const send = (delta, finish_reason) => response.write(
@@ -115,6 +115,32 @@ async function verifyTasks(model) {
   const list = async () => (await invoke('listTasks', { projectDir })).tasks;
   await expectProjects(payload.expected);
 
+  if (step === 'tasks-context-save' || step === 'tasks-context-restore') {
+    const findChat = async () => (await invoke('listTasks', {})).tasks.find(task => task.prompt === 'context-start');
+    const finished = () => until('conversation completed', async () => (await findChat())?.status === 'completed');
+    if (step === 'tasks-context-save') {
+      const { task } = await invoke('startChat', { prompt: 'context-start' });
+      await finished();
+      await invoke('setConversationProject', { taskId: task.id, projectDir });
+      await invoke('replyToTask', { taskId: task.id, message: 'completed-edit', expectedProjectDir: projectDir });
+      await finished();
+      assert.equal((await invoke('previewUndo', { taskId: task.id })).kind, 'ready');
+      await invoke('setConversationProject', { taskId: task.id, projectDir: null });
+    } else {
+      const task = await findChat();
+      assert.equal(task?.projectDir, '');
+      const { events } = await invoke('getTranscript', { taskId: task.id, afterSeq: 0 });
+      assert(events.some(event => event.type === 'user_message' && event.data.text === 'completed-edit'));
+      assert.deepEqual((await result(task.id)).files, []);
+      await invoke('setConversationProject', { taskId: task.id, projectDir });
+      assert.equal((await findChat()).id, task.id);
+      assert.equal((await result(task.id)).checks[0].data.passed, true);
+      assert.equal((await invoke('previewUndo', { taskId: task.id })).kind, 'ready');
+      assert.equal((await invoke('undoTask', { taskId: task.id })).undone, true);
+      assert.equal(await readFile(target, 'utf8'), 'export const value = 0;\n');
+    }
+    return;
+  }
   if (step === 'tasks-save') {
     const task = await start('completed-edit');
     const page = await until('completed task', async () => {

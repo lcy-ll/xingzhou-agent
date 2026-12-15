@@ -192,9 +192,10 @@ function TaskResult({ terminal, files, checks, checksKnown, eventCount, openRevi
   </details>;
 }
 
-function Conversation({ task, events, transcript, legacySummary, legacyTruncated, files, checks, checksKnown, expandToolSteps, openReview, openHtml }: {
+function Conversation({ task, events, transcript, legacySummary, legacyTruncated, files, checks, checksKnown, projectTerminalSeq, expandToolSteps, openReview, openHtml }: {
   task: TaskRecord; events: TaskEvent[]; files: DiffFile[]; checks: TaskCheckEvent[]; checksKnown: boolean;
   transcript: TranscriptEvent[]; legacySummary?: GetTranscriptResponse['legacySummary']; legacyTruncated?: boolean;
+  projectTerminalSeq?: number | null;
   expandToolSteps: boolean; openReview: (tab: ReviewTab, path?: string) => void; openHtml?: (path: string) => void;
 }) {
   const thread = useRef<HTMLDivElement>(null);
@@ -207,7 +208,7 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
   }, [events, transcript]);
   const terminal = useMemo(() => !isActive(task.status)
     ? [...displayEvents].reverse().find(event => event.type === 'terminal') : undefined, [displayEvents, task.status]);
-  const resultTerminal = task.kind === 'chat' ? undefined : terminal;
+  const resultTerminal = task.projectDir && (projectTerminalSeq === undefined || terminal?.seq === projectTerminalSeq) ? terminal : undefined;
   const blocks = useMemo(() => buildBlocks(displayEvents, resultTerminal?.seq), [displayEvents, resultTerminal?.seq]);
   useLayoutEffect(() => {
     if (following.current && thread.current) thread.current.scrollTop = thread.current.scrollHeight;
@@ -341,10 +342,12 @@ function ProjectGroup({ project, current, expanded, tasks, selectedId, disabled,
   </div>;
 }
 
-function ChatProjectPicker({ project, projects, disabled, choose, browse }: {
+function ChatProjectPicker({ project, projectDir, projects, busy, active, choose, browse }: {
   project?: DesktopProject;
+  projectDir?: string;
   projects: DesktopProject[];
-  disabled: boolean;
+  busy: boolean;
+  active: boolean;
   choose: (item?: DesktopProject) => void;
   browse: () => void;
 }) {
@@ -355,6 +358,11 @@ function ChatProjectPicker({ project, projects, disabled, choose, browse }: {
   const keyword = query.trim().toLowerCase();
   const matches = projects.filter(item => item.name.toLowerCase().includes(keyword) || item.dir.toLowerCase().includes(keyword));
   const noProject = '不在项目中工作';
+  const label = project?.name ?? '选择项目';
+
+  useEffect(() => {
+    if (busy || active) setOpen(false);
+  }, [busy, active]);
 
   function close() {
     setOpen(false);
@@ -369,12 +377,12 @@ function ChatProjectPicker({ project, projects, disabled, choose, browse }: {
       close();
     }
   }}>
-    <button ref={trigger} type="button" className="chat-project-trigger" disabled={disabled} aria-expanded={open}
-      aria-controls={open ? optionsId : undefined} aria-label={`聊天项目：${project?.name ?? noProject}`}
-      title={project?.dir} onClick={() => { setQuery(''); setOpen(!open); }}>
-      <Icon name={project ? 'folder' : 'chat'} /><span>{project?.name ?? noProject}</span><Icon name="chevron" />
+    <button ref={trigger} type="button" className="chat-project-trigger" disabled={busy || active} aria-expanded={open}
+      aria-controls={open ? optionsId : undefined} aria-label={`聊天项目：${label}`}
+      title={active ? '当前回复结束后可以切换项目' : project?.dir} onClick={() => { setQuery(''); setOpen(!open); }}>
+      <Icon name="folder" /><span>{label}</span><Icon name="chevron" />
     </button>
-    {open && <div id={optionsId} className="chat-project-options" role="group" aria-label="选择聊天项目">
+    {open && !busy && !active && <div id={optionsId} className="chat-project-options" role="group" aria-label="选择聊天项目">
       <input autoFocus value={query} aria-label="搜索项目" placeholder="搜索项目"
         onChange={event => setQuery(event.target.value)} onKeyDown={event => {
           if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault();
@@ -389,8 +397,8 @@ function ChatProjectPicker({ project, projects, disabled, choose, browse }: {
       <button type="button" onClick={() => { close(); browse(); }}>
         <Icon name="plus" /><span>选择项目文件夹…</span>
       </button>
-      <button type="button" aria-pressed={!project} onClick={() => { close(); choose(); }}>
-        <Icon name="chat" /><span>{noProject}</span>{!project && <Icon name="check" />}
+      <button type="button" aria-pressed={!projectDir} onClick={() => { close(); choose(); }}>
+        <Icon name="chat" /><span>{noProject}</span>{!projectDir && <Icon name="check" />}
       </button>
     </div>}
   </div>;
@@ -404,12 +412,15 @@ type TaskDetail = {
   legacySummary?: GetTranscriptResponse['legacySummary'];
   files: DiffFile[];
   checks?: TaskCheckEvent[];
+  resultProjectDir?: string;
+  projectTerminalSeq?: number | null;
   firstAvailableSeq: number;
 };
 
 const emptyEvents: TaskEvent[] = [];
 const emptyTranscript: TranscriptEvent[] = [];
 const emptyFiles: DiffFile[] = [];
+const emptyChecks: TaskCheckEvent[] = [];
 const expiredTaskMessage = '所选任务已超出历史保留范围，无法查看详情或撤销。';
 
 function retainedTasks(tasks: TaskRecord[]) {
@@ -510,31 +521,31 @@ function App() {
   const selectionExpired = tasksLoaded && typeof selection === 'string' && !chosenTask;
   const selected = selection === null ? undefined : chosenTask ?? visibleTasks[0];
   const id = selected?.id;
-  const standalone = selected?.kind === 'chat' || (!selected && !project && !demo);
+  const withoutProject = selected ? !selected.projectDir : !project && !demo;
   const selectedTitle = selected && (layout.conversations[selected.id]?.name ?? selected.prompt);
-  const conversationProject = standalone ? undefined : selected ? projects.find(item => item.dir === selected.projectDir) : project;
-  const conversationProjectName = standalone ? '独立聊天' : conversationProject?.name ?? selected?.projectDir ?? '项目未绑定';
-  const standaloneTasks = unsectionedTasks.filter(task => task.kind === 'chat');
-  const selectionGrouped = !!selected && (!!layout.conversations[selected.id]?.sectionId || selected.kind === 'chat'
+  const conversationProject = withoutProject ? undefined : selected ? projects.find(item => item.dir === selected.projectDir) : project;
+  const conversationProjectName = conversationProject?.name ?? (selected?.projectDir || '未选项目');
+  const selectionGrouped = !!selected && (!!layout.conversations[selected.id]?.sectionId
     || (!!conversationProject && projectExpanded(conversationProject.dir)));
-  const reviewVisible = view === 'chat' && !!selected && !standalone && reviewOpen;
+  const reviewVisible = view === 'chat' && !!selected && !withoutProject && reviewOpen;
   const reviewTarget = reviewSelection?.taskId === id ? reviewSelection : undefined;
   const detailId = view === 'chat' ? id : undefined;
   const current = detail?.id === detailId ? detail : undefined;
   const events = current?.events ?? emptyEvents;
-  const files = current?.files ?? emptyFiles;
+  const matchingResult = demo || current?.resultProjectDir === selected?.projectDir;
+  const files = (matchingResult && current?.files) || emptyFiles;
   const firstAvailableSeq = current?.firstAvailableSeq ?? 1;
-  const savedChecks = current?.checks;
+  const savedChecks = matchingResult ? current?.checks : emptyChecks;
   const checks = useMemo(() => savedChecks ?? events.filter(event => event.type === 'check_result'), [savedChecks, events]);
   const checksKnown = savedChecks !== undefined || firstAvailableSeq === 1;
   const preview = undoPreview && tasks.some(task => task.id === undoPreview.id) ? undoPreview : undefined;
   const conversationError = listError || settingsError || (!reviewVisible && detailError) || (!preview && error);
   const running = modeTasks.filter(task => task.status === 'running' || task.status === 'waiting_input').length;
   const queued = modeTasks.filter(task => task.status === 'queued').length;
-  const realTaskIssue = standalone ? settings?.modelIssue : settings?.commandIssue ?? settings?.modelIssue;
-  const followUpTarget = !demo && selected && (standalone || selected.projectDir === project?.dir) ? selected : undefined;
+  const realTaskIssue = withoutProject ? settings?.modelIssue : settings?.commandIssue ?? settings?.modelIssue;
+  const followUpTarget = demo ? undefined : selected;
   const followUpActive = !!followUpTarget && isActive(followUpTarget.status);
-  const canSend = (standalone || !!project) && (followUpActive || demo || realTaskIssue === null);
+  const canSend = (withoutProject || !!conversationProject) && (followUpActive || demo || realTaskIssue === null);
 
   useEffect(() => {
     applyUiPreferences(preferences);
@@ -585,6 +596,7 @@ function App() {
           setTasksLoaded(true);
           setTasks(previous => previous.length === next.length && previous.every((task, index) =>
             task.id === next[index].id && task.updatedAt === next[index].updatedAt && task.status === next[index].status
+            && task.projectDir === next[index].projectDir
             && JSON.stringify(task.pendingInstructions) === JSON.stringify(next[index].pendingInstructions))
             ? previous : next);
           setListError('');
@@ -637,6 +649,12 @@ function App() {
   }, [undoPreview, preview]);
 
   useEffect(() => {
+    setComposerContext(emptyComposerContext);
+    setReviewSelection(undefined);
+    setLastUndone(undefined);
+  }, [conversationProject?.dir]);
+
+  useEffect(() => {
     setDetail(undefined);
     setDetailError('');
     if (!detailId) return;
@@ -673,6 +691,8 @@ function App() {
               ? [...snapshot.events, ...received].filter(event => event.seq >= first) : snapshot.events,
             files: result?.files ?? snapshot.files,
             checks: result?.checks ?? snapshot.checks,
+            resultProjectDir: result ? result.projectDir : snapshot.resultProjectDir,
+            projectTerminalSeq: result ? result.projectTerminalSeq : snapshot.projectTerminalSeq,
             transcript: transcript?.events.length ? [...snapshot.transcript, ...transcript.events] : snapshot.transcript,
             legacyTruncated: transcript?.legacyTruncated ?? snapshot.legacyTruncated,
             legacySummary: transcript?.legacySummary ?? snapshot.legacySummary,
@@ -779,7 +799,20 @@ function App() {
     select(null);
   }
 
-  function chooseProject(onChoose: (item: DesktopProject) => void) {
+  async function changeChatProject(item?: DesktopProject) {
+    if (!selected) {
+      chooseDraftProject(item);
+      return;
+    }
+    const { task } = await api.setConversationProject({ taskId: selected.id, projectDir: item?.dir ?? null });
+    updateTask(task);
+    select(task.id);
+    setRealDir(item?.dir ?? null);
+    if (item) setProjectExpanded(item.dir, true);
+    setPreview(undefined);
+  }
+
+  function chooseProject(onChoose: (item: DesktopProject) => void | Promise<void>) {
     void run(async () => {
       const candidate = await api.chooseProject();
       if (!candidate) return;
@@ -789,7 +822,7 @@ function App() {
         layoutUpdates.current++;
         setSettings(previous => !previous || previous.projects.some(item => item.dir === chosen.dir) ? previous
           : { ...previous, projects: [...previous.projects, chosen] });
-        onChoose(chosen);
+        await onChoose(chosen);
       };
       if (view === 'files' && fileDraftDirty) keepFileDraft(draftMessages.project, () => void run(bind));
       else await bind();
@@ -833,7 +866,7 @@ function App() {
     const show = () => {
       if (owner && owner.dir !== project?.dir) switchProject(owner);
       else if (owner) setProjectExpanded(owner.dir, true);
-      if ((task.kind === 'chat') !== standalone) setPrompt('');
+      if ((task.kind === 'chat') !== withoutProject) setPrompt('');
       if (taskId !== id) setComposerContext(emptyComposerContext);
       select(taskId);
       setView('chat');
@@ -853,7 +886,7 @@ function App() {
       if (view === 'chat' && selection === null) {
         chooseDraftProject();
       } else {
-        if (!standalone) {
+        if (!withoutProject) {
           select(undefined);
           setPrompt('');
           setComposerContext(emptyComposerContext);
@@ -884,14 +917,16 @@ function App() {
   function submit(event?: FormEvent) {
     event?.preventDefault();
     if (busy || !canSend || !prompt.trim()) return;
-    const text = standalone ? prompt.trim() : buildTaskPrompt(prompt, composerContext);
+    const text = withoutProject ? prompt.trim() : buildTaskPrompt(prompt, composerContext);
     const { planOnly } = composerContext;
     void run(async () => {
       if (followUpTarget) {
-        const { task } = await api.replyToTask({ taskId: followUpTarget.id, message: text, planOnly });
+        const { task } = await api.replyToTask({
+          taskId: followUpTarget.id, message: text, planOnly, expectedProjectDir: followUpTarget.projectDir,
+        });
         updateTask(task);
         if (lastUndone === task.id) setLastUndone(undefined);
-      } else if (standalone) {
+      } else if (withoutProject) {
         const { task } = await api.startChat({ prompt: text });
         updateTask(task);
         select(task.id);
@@ -912,9 +947,8 @@ function App() {
   function sendReply(event: FormEvent) {
     event.preventDefault();
     if (busy || !id || !reply.trim()) return;
-    const taskId = id;
     void run(async () => {
-      const { task } = await api.replyToTask({ taskId, message: reply });
+      const { task } = await api.replyToTask({ taskId: id, message: reply, expectedProjectDir: selected?.projectDir });
       updateTask(task);
       setReply('');
     });
@@ -933,7 +967,7 @@ function App() {
     return <ProjectGroup key={item.dir} project={item} current={currentProject} expanded={expanded} tasks={items}
       selectedId={id} disabled={busy} taskList={taskList} contextMenu={demo ? undefined : setSideMenu} toggle={toggle}
       activate={() => {
-        if (currentProject && !standalone) {
+        if (currentProject && !withoutProject) {
           if (items.length) toggle();
           return;
         }
@@ -973,7 +1007,7 @@ function App() {
           aria-current={view === 'chat' && !selected ? 'page' : undefined}>
           <Icon name="new" />新聊天
         </button>
-        <button className="nav-item" disabled={busy || !selected || standalone} aria-pressed={reviewVisible} onClick={toggleReview}
+        <button className="nav-item" disabled={busy || !selected || withoutProject} aria-pressed={reviewVisible} onClick={toggleReview}
           title={selected ? '查看任务的改动、检查和日志' : '先选择一个任务'}>
           <Icon name="review" />代码审查
         </button>
@@ -988,9 +1022,6 @@ function App() {
           {projects.filter(item => !layout.projects[item.dir]?.sectionId).map(projectRow)}
           {!projects.length && <p className="empty">还没有项目</p>}
         </nav>
-        {!demo && standaloneTasks.length > 0 && <section className="sidebar-block standalone-chats">
-          <h2>独立聊天</h2>{taskList(standaloneTasks)}
-        </section>}
         {!demo && layout.sections.map(section => {
           const sectionProjects = projects.filter(item => layout.projects[item.dir]?.sectionId === section.id);
           const sectionTasks = matchingTasks.filter(task => {
@@ -1017,7 +1048,7 @@ function App() {
             onClick={() => (view === 'files' ? keepFileDraft(draftMessages.view, () => setView('board')) : setView('board'))}>
             看板<small>{boardTasks.length}</small>
           </button>
-          <button className={view === 'files' ? 'chosen' : ''} disabled={standalone} aria-pressed={view === 'files'} onClick={() => setView('files')}>文件</button>
+          <button className={view === 'files' ? 'chosen' : ''} disabled={withoutProject} aria-pressed={view === 'files'} onClick={() => setView('files')}>文件</button>
         </div>
         <div className="sidebar-foot-row">
           <button className="ghost settings-button" aria-haspopup="dialog" disabled={!settings}
@@ -1047,7 +1078,7 @@ function App() {
         <header className="task-head-bar">
           <div className="task-heading">
             <div className="task-location" title={conversationProject?.dir ?? selected?.projectDir}>
-              <Icon name={standalone ? 'chat' : 'folder'} /><span>{conversationProjectName}</span>
+              <Icon name={withoutProject ? 'chat' : 'folder'} /><span>{conversationProjectName}</span>
             </div>
             {selected && <h1 title={`${selectedTitle}\n${selected.id}${selected.workspaceDir ? ` · ${selected.workspaceDir}` : ''}`}>{selectedTitle}</h1>}
             {demo && <span className="mode-label">{selected ? '模拟结果' : '演示模式'}</span>}
@@ -1055,8 +1086,14 @@ function App() {
           <div className="actions">
             {selected && <Status status={selected.status} />}
             {selected && isActive(selected.status) && <button className="ghost danger" disabled={busy} onClick={() => stopTask(selected.id)}>停止</button>}
-            {!standalone && <><button className="icon toolbar-icon" disabled={busy || !conversationProject} aria-label="打开项目文件" title="打开项目文件"
-              onClick={() => setView('files')}><Icon name="file" /></button>
+            {!withoutProject && <><button className="icon toolbar-icon" disabled={busy || !conversationProject} aria-label="打开项目文件" title="打开项目文件"
+              onClick={() => {
+                if (conversationProject) {
+                  if (demo) setDemoDir(conversationProject.dir);
+                  else setRealDir(conversationProject.dir);
+                  setView('files');
+                }
+              }}><Icon name="file" /></button>
             <button ref={reviewToggle} className="icon toolbar-icon" disabled={busy || !selected} aria-label="切换代码审查" title="切换代码审查"
               aria-controls="task-review" aria-expanded={reviewVisible} onClick={toggleReview}><Icon name="review" /></button></>}
           </div>
@@ -1064,6 +1101,7 @@ function App() {
         {selected ? <>
           <Conversation key={selected.id} task={selected} events={events} transcript={current?.transcript ?? emptyTranscript}
             legacySummary={current?.legacySummary} legacyTruncated={current?.legacyTruncated} files={files} checks={checks} checksKnown={checksKnown}
+            projectTerminalSeq={matchingResult ? current?.projectTerminalSeq : null}
             expandToolSteps={preferences.expandToolSteps}
             openHtml={!demo && conversationProject ? (path => void run(() => api.openHtmlFile({ projectDir: conversationProject.dir, path }))) : undefined}
             openReview={(tab, path) => {
@@ -1078,7 +1116,7 @@ function App() {
         </> : <div className="blank">
           <div className="blank-mark"><Icon name="sail" /></div>
           <h1>新聊天</h1>
-          <p>{demo ? '体验模拟任务、答复和检查结果。' : standalone ? '直接提问、讨论想法或起草内容。'
+          <p>{demo ? '体验模拟任务、答复和检查结果。' : withoutProject ? '直接提问、讨论想法或起草内容。'
             : composerContext.planOnly ? '本轮将在项目中做只读分析。' : '行舟可以读取和修改所选项目中的文件。'}</p>
         </div>}
         {followUpTarget && <PendingInstructions key={followUpTarget.id} instructions={followUpTarget.pendingInstructions ?? []}
@@ -1087,9 +1125,10 @@ function App() {
             updateTask(task);
           }} />}
         <form className="composer" onSubmit={submit}>
-          {!selected && !demo && <ChatProjectPicker project={project} projects={projects} disabled={busy || !settings}
-            choose={chooseDraftProject} browse={() => chooseProject(chooseDraftProject)} />}
-          {!standalone && <ComposerContextChips value={composerContext} onChange={setComposerContext} disabled={busy} />}
+          {!demo && <ChatProjectPicker key={id} project={conversationProject} projectDir={selected?.projectDir ?? project?.dir}
+            projects={projects} busy={busy || !settings} active={followUpActive}
+            choose={item => void run(() => changeChatProject(item))} browse={() => chooseProject(changeChatProject)} />}
+          {!withoutProject && <ComposerContextChips value={composerContext} onChange={setComposerContext} disabled={busy} />}
           <textarea ref={promptInput} id="prompt" aria-label="聊天消息" rows={2} value={prompt} disabled={busy || !canSend}
             onChange={event => setPrompt(event.target.value)}
             onKeyDown={event => {
@@ -1102,15 +1141,15 @@ function App() {
                 submit();
               }
             }}
-            placeholder={standalone ? (selected ? '继续聊天' : '给行舟发消息') : followUpActive
+            placeholder={withoutProject ? (selected ? '继续聊天' : '给行舟发消息') : followUpActive
               ? '补充指令，发送后先进入待处理队列'
               : composerContext.planOnly ? '例如：分析任务队列，给出改动计划和验收办法'
                 : followUpTarget ? '继续追问或补充修改要求，点左侧「新聊天」开启新对话'
                   : '例如：给任务队列加上排队位置提示，并跑一下相关测试'} />
           <div className="composer-foot">
-            {!standalone && <ComposerTools key={project?.dir} value={composerContext} onChange={setComposerContext}
-              projectDir={!demo ? project?.dir : undefined} disabled={busy || !project} planLocked={followUpActive} />}
-            <span className="composer-hint">{standalone ? (realTaskIssue || (followUpActive && '当前回复结束后会继续处理排队消息')) : followUpActive ? '当前工具完成后，Agent 会按补充指令继续'
+            {!withoutProject && <ComposerTools key={conversationProject?.dir} value={composerContext} onChange={setComposerContext}
+              projectDir={!demo ? conversationProject?.dir : undefined} disabled={busy || !conversationProject} planLocked={followUpActive} />}
+            <span className="composer-hint">{withoutProject ? (realTaskIssue || (followUpActive && '当前回复结束后会继续处理排队消息')) : followUpActive ? '当前工具完成后，Agent 会按补充指令继续'
               : !demo && realTaskIssue ? realTaskIssue
                 : canSend
                   ? composerContext.planOnly ? '本轮只读 · 可调查和制定计划'
@@ -1179,7 +1218,8 @@ function App() {
 
     {preview && <UndoDialog preview={preview.value} busy={busy} error={error} close={() => { setPreview(undefined); setError(''); }}
       confirm={() => void run(async () => {
-        const result = await api.undoTask({ taskId: preview.id });
+        const result = await api.undoTask({ taskId: preview.id,
+          expectedResultRevision: preview.value.kind === 'ready' ? preview.value.resultRevision : undefined });
         if (!result.undone) {
           setPreview({ id: preview.id, value: await api.previewUndo({ taskId: preview.id }) });
           throw new Error('撤销未全部完成，请查看当前撤销状态。');

@@ -45,6 +45,7 @@ const adapter: DesktopBridge = {
   forkConversation: real.forkConversation,
   deleteConversation: real.deleteConversation,
   startChat: real.operations.startChat,
+  setConversationProject: real.setConversationProject,
   async revealProject({ dir }) {
     const error = await shell.openPath(await real.revealableProject(dir));
     if (error) throw new Error('文件管理器无法打开这个项目目录。');

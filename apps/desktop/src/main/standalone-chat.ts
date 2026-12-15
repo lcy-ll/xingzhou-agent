@@ -4,7 +4,7 @@ import type { ConversationTurn } from './task-store';
 const chatContextBytes = 256 * 1024;
 const chatSystemMessage: ModelMessage = {
   role: 'system',
-  content: '你是行舟的聊天助手。当前会话仅支持文本对话，不连接项目、文件或命令。直接回答用户的问题。',
+  content: '你是行舟。当前未选择项目，本轮通过文本回复，不使用项目文件或命令。直接回答用户的问题。',
 };
 
 export function chatRequest(previous: ConversationTurn[], instructions: ConversationTurn[]): ModelMessage[] {

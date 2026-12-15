@@ -1,5 +1,5 @@
 import type { DiffFile, GetDiffRequest, GetDiffResponse, GetEventsRequest, GetEventsResponse, TaskEvent, TaskProtocol, TaskStatus, UndoTaskRequest } from '@xingzhou/protocol';
-import type { GetTranscriptRequest, GetTranscriptResponse, ReplyToTaskResponse, StartTaskResponse, TranscriptEvent, UpdatePendingInstructionRequest } from '@xingzhou/protocol';
+import type { GetTranscriptRequest, GetTranscriptResponse, ReplyToTaskRequest, ReplyToTaskResponse, StartTaskResponse, TranscriptEvent, UpdatePendingInstructionRequest } from '@xingzhou/protocol';
 
 export type UndoPreview =
   | { kind: 'ready'; files: DiffFile[]; resultRevision?: number }
@@ -9,13 +9,16 @@ export type UndoPreview =
 export type TaskCheckEvent = Extract<TaskEvent, { type: 'check_result' }>;
 
 export type DesktopTasks = Pick<TaskProtocol,
-  'startTask' | 'listTasks' | 'cancelTask' | 'replyToTask'
+  'startTask' | 'listTasks' | 'cancelTask'
 > & {
   startChat(request: { prompt: string }): Promise<StartTaskResponse>;
+  replyToTask(request: ReplyToTaskRequest & { expectedProjectDir?: string }): Promise<ReplyToTaskResponse>;
   getEvents(request: GetEventsRequest): Promise<GetEventsResponse & { resultRevision?: number }>;
   getTranscript(request: GetTranscriptRequest): Promise<GetTranscriptResponse>;
   updatePendingInstruction(request: UpdatePendingInstructionRequest): Promise<ReplyToTaskResponse>;
-  getDiff(request: GetDiffRequest): Promise<GetDiffResponse & { resultRevision?: number; checks?: TaskCheckEvent[]; projectTerminalSeq?: number | null }>;
+  getDiff(request: GetDiffRequest): Promise<GetDiffResponse & {
+    resultRevision?: number; checks?: TaskCheckEvent[]; projectDir?: string; projectTerminalSeq?: number | null;
+  }>;
   previewUndo(request: UndoTaskRequest): Promise<UndoPreview>;
   undoTask(request: UndoTaskRequest & { expectedResultRevision?: number }): ReturnType<TaskProtocol['undoTask']>;
 };

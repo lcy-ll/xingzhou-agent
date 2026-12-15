@@ -29,7 +29,8 @@ function invoke(method, request) {
   return script(`window.desktopTasks[${JSON.stringify(method)}](${JSON.stringify(request) ?? ''})`);
 }
 const text = (selector, label) => script(`(() => {
-  const node = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => item.textContent.trim() === ${JSON.stringify(label)});
+  const node = [...document.querySelectorAll(${JSON.stringify(selector)})]
+    .find(item => item.textContent.trim() === ${JSON.stringify(label)} || item.getAttribute('aria-label') === ${JSON.stringify(label)});
   if (!node || node.disabled) return false;
   node.click();
   return true;
@@ -168,29 +169,34 @@ async function main() {
   await chooseMode('真实执行');
   await until('back to real mode', () => script(`document.querySelector('.brand span')?.textContent === ${JSON.stringify(a)} && !document.querySelector('.files-discard')`));
 
-  // 5. 解绑当前项目。
+  // 5. 在项目右键菜单中解除绑定。
   await openEditor();
   await setDraft(edited);
-  await clickButton('解绑当前项目', '.projects button');
+  const removeProject = async () => {
+    await script(`document.querySelector('.project-button[aria-pressed=true]').dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))`);
+    await clickButton('移除项目', '.sidebar-menu button');
+  };
+  await removeProject();
   await discardBar();
   await clickButton('继续编辑', '.sidebar > .files-discard button');
   await barGone();
   assert.equal((await invoke('getSettings')).projects.length, 2, 'project still bound');
   assert.equal(await draft(), edited);
-  await clickButton('解绑当前项目', '.projects button');
+  await removeProject();
   await discardBar();
   await clickButton('放弃修改', '.sidebar > .files-discard button');
+  await clickButton('移除项目', 'dialog[open] button');
   await until('project A unbound', async () => (await invoke('getSettings')).projects.length === 1);
   await until('project B becomes current after unbinding', () => script(`document.querySelector('.brand span')?.textContent === ${JSON.stringify(b)}`));
   assert(!(await invoke('getSettings')).projects.some(item => item.dir === a));
-  // 6. 「＋ 选择项目目录」：选目录只是选出候选，确认放弃草稿后才绑定并落盘。
+  // 6. 项目标题旁的加号只选出候选目录，确认放弃草稿后才绑定并落盘。
   await openEditor();
   await setDraft(edited);
   selection = a;
   const bound = async () => (await invoke('getSettings')).projects.map(item => item.dir);
-  const chooser = () => until('choose project directory', () => text('.projects button', '＋ 选择项目目录'));
-  const chooserReady = () => until('directory chooser enabled again', () => script(
-    `[...document.querySelectorAll('.projects button')].find(item => item.textContent.trim() === '＋ 选择项目目录')?.disabled === false`));
+  const chooser = () => clickButton('选择项目目录', '.projects button');
+  const chooserReady = () => until('directory chooser enabled again', () => script("document.querySelector('.project-add')?.disabled === false"));
   await chooser(); await chooserReady();
   await discardBar();
   await clickButton('继续编辑', '.sidebar > .files-discard button');

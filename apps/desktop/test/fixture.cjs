@@ -69,7 +69,7 @@ const terminal = taskId => until(`terminal ${taskId}`, async () => {
 function click(label, container = 'body') {
   return script(`(() => {
     const button = [...document.querySelectorAll(${JSON.stringify(`${container} button`)})]
-      .find(item => item.textContent.trim() === ${JSON.stringify(label)});
+      .find(item => item.textContent.trim() === ${JSON.stringify(label)} || item.getAttribute('aria-label') === ${JSON.stringify(label)});
     if (!button || button.disabled) return false;
     button.click();
     return true;
@@ -160,10 +160,10 @@ async function verifyEngine() {
   assert.equal(await script('typeof window.require'), 'undefined');
   await assert.rejects(invoke('startTask', { projectDir: a, prompt: 'unauthorized-directory' }), /选择项目目录/);
 
-  await until('native chooser button', () => click('＋ 选择项目目录'));
+  await until('native chooser button', () => click('选择项目目录', '.projects'));
   await until('real project shown in sidebar', () => script(`document.querySelector('.brand span').textContent === ${JSON.stringify(a)}`));
   assert.equal((await invoke('chooseProject')).dir, a, 'symlink resolves to the selected project');
-  await until('choose second project through the sidebar', () => click('＋ 选择项目目录'));
+  await until('choose second project through the sidebar', () => click('选择项目目录', '.projects'));
   await until('second project shown in sidebar', () => script(`document.querySelector('.brand span').textContent === ${JSON.stringify(b)}`));
   assert.equal((await invoke('getSettings')).projects.length, 2);
   await until('switch to project A', () => click('project-a', '.projects'));
@@ -355,7 +355,6 @@ async function verifyEngine() {
   // ---------- 项目绑定与文件编辑 ----------
   await assert.rejects(invoke('listFiles', { projectDir: join(root, 'unbound'), dir: '.' }), /绑定/);
   await assert.rejects(invoke('readFile', { projectDir: a, path: '../project-b/target.mjs' }));
-  assert(await script(`[...document.querySelectorAll('.projects button')].some(item => item.textContent.trim() === '解绑当前项目')`));
 
   await until('switch back to project A', () => click('project-a', '.projects'));
   await until('files view opens', () => click('文件', '.views'));
@@ -635,7 +634,7 @@ async function verifyRuntimeSteering() {
 
 async function verifyCommands() {
   const projectDir = await realpath(join(root, 'project-a'));
-  await until('bind the command project', () => click('＋ 选择项目目录'));
+  await until('bind the command project', () => click('选择项目目录', '.projects'));
   await until('bound project shown', () => script(`document.querySelector('.brand span').textContent === ${JSON.stringify(projectDir)}`));
 
   const settings = await invoke('getSettings');
@@ -887,7 +886,7 @@ async function verifySidebar() {
   await until('fork is deleted', async () => !(await invoke('listTasks', {})).tasks.some(task => task.id === branch.id));
   assert((await invoke('listTasks', {})).tasks.some(task => task.id === chat.id));
 
-  await until('bind a project for the project menu', () => click('＋ 选择项目目录'));
+  await until('bind a project for the project menu', () => click('选择项目目录', '.projects'));
   await rightClick('.project-group > button', 'project-a');
   await menuItem('编辑');
   await until('project editor', () => script("Boolean(document.querySelector('dialog[open] input'))"));
@@ -896,6 +895,39 @@ async function verifySidebar() {
   const projectDir = await realpath(join(root, 'project-a'));
   const projectTask = await start(projectDir, 'sidebar-project');
   await terminal(projectTask.id);
+  for (let index = 1; index <= 4; index++) {
+    const task = await start(projectDir, `sidebar-project-${index}`);
+    await terminal(task.id);
+  }
+  await until('project preview and recent history are both visible', () => script(`
+    document.querySelectorAll('.project-conversations .task-list button').length === 4 &&
+    [...document.querySelectorAll('.recent .task-list button')].some(button => button.textContent === 'sidebar-project')
+  `));
+  await until('open full project history', () => click('查看全部 5 个会话', '.projects'));
+  await until('full project history includes its earliest task', () => script(`
+    document.querySelectorAll('.project-conversations .task-list button').length === 5 &&
+    [...document.querySelectorAll('.project-conversations .task-list button')].some(button => button.textContent === 'sidebar-project')
+  `));
+
+  assert.equal((await invoke('chooseProject')).dir, projectDir, 'the next choice is the alias of project A');
+  const secondProjectDir = await realpath(join(root, 'project-b'));
+  await until('bind the second project through the header', () => click('选择项目目录', '.projects'));
+  await until('second project becomes active', () => script(`document.querySelector('.brand span').textContent === ${JSON.stringify(secondProjectDir)}`));
+  const second = await start(secondProjectDir, 'sidebar-second-project');
+  await terminal(second.id);
+  await until('two projects can remain expanded', () => script("document.querySelectorAll('.project-toggle[aria-expanded=true]').length === 2"));
+  await until('collapse the other project without changing active context', () => click('收起演示项目的会话', '.projects'));
+  await until('recent still exposes the collapsed project conversation', () => script(`
+    document.querySelectorAll('.project-toggle[aria-expanded=false]').length === 1 &&
+    document.querySelector('.brand span').textContent === ${JSON.stringify(secondProjectDir)} &&
+    [...document.querySelectorAll('.recent button')].some(button => button.textContent === 'sidebar-project')
+  `));
+  await until('open the collapsed project conversation from recent', () => click('sidebar-project', '.recent'));
+  await until('recent restores the conversation and its project', () => script(`
+    document.querySelector('.task-heading h1')?.textContent === 'sidebar-project' &&
+    document.querySelector('.project-toggle[aria-label="收起演示项目的会话"][aria-expanded=true]') !== null &&
+    document.querySelectorAll('.side-scroll .task-list button[aria-pressed=true]').length === 1
+  `));
   await rightClick('.project-group > button', '演示项目');
   const revealLabel = process.platform === 'darwin' ? '在 Finder 中显示' : '在文件管理器中显示';
   await menuItem(revealLabel);
@@ -911,7 +943,10 @@ async function verifySidebar() {
   await rightClick('.project-group > button', '演示项目');
   await menuItem('移除项目');
   await until('confirm removing the binding', () => click('移除项目', 'dialog'));
-  await until('project unbound', async () => !(await invoke('getSettings')).projects.length);
+  await until('only the removed project is unbound', async () => {
+    const { projects } = await invoke('getSettings');
+    return projects.length === 1 && projects[0].dir === secondProjectDir;
+  });
   assert.equal(await readFile(join(projectDir, 'target.mjs'), 'utf8'), seed);
 }
 

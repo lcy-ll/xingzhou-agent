@@ -262,7 +262,7 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
     <p className="empty">演示模式不读写真实文件。请切到「真实执行」并绑定一个项目目录。</p>
   </section>;
   if (!project) return <section className="files-layout single" aria-label="项目文件">
-    <p className="empty">先在左侧用「＋ 选择项目目录」绑定一个项目，再浏览和编辑它的文件。</p>
+    <p className="empty">点左侧「项目」旁的加号绑定目录，就能浏览和编辑项目文件。</p>
   </section>;
 
   const segments = dir === '.' ? [] : dir.split('/');

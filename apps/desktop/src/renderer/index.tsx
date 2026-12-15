@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { DiffFile, GetTranscriptResponse, TaskEvent, TaskRecord, TaskStatus, TranscriptEvent } from '@xingzhou/protocol';
 import { demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySidebar, isActive, type DesktopBridge, type DesktopProject, type SidebarLayout, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
@@ -35,7 +35,8 @@ const icons = {
   filter: <path d="M3.5 6h13M3.5 10h9M3.5 14h5" />,
   search: <><circle cx="9" cy="9" r="5.2" /><path d="M13 13l3.6 3.6" /></>,
   folder: <path d="M2.8 6a2 2 0 0 1 2-2h2.7l1.7 1.9h6a2 2 0 0 1 2 2v6.1a2 2 0 0 1-2 2H4.8a2 2 0 0 1-2-2z" />,
-  folderPlus: <><path d="M2.8 6a2 2 0 0 1 2-2h2.7l1.7 1.9h6a2 2 0 0 1 2 2v6.1a2 2 0 0 1-2 2H4.8a2 2 0 0 1-2-2z" /><path d="M10 8.6v4.4M7.8 10.8h4.4" /></>,
+  folderOpen: <><path d="M3.1 14.6V6a2 2 0 0 1 2-2h2.7l1.8 1.8h4.6a2 2 0 0 1 2 2v1.1" /><path d="M3.2 14.6l2.3-5a1.5 1.5 0 0 1 1.4-.9h9.6a1 1 0 0 1 .9 1.5l-2.1 4.6a2 2 0 0 1-1.8 1.2H4.1a1 1 0 0 1-.9-1.4Z" /></>,
+  plus: <path d="M10 5v10M5 10h10" />,
   settings: <><circle cx="10" cy="10" r="2.6" /><path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1" /></>,
   sail: <path d="M10 2.5v11H3.5L10 2.5Zm3 4.5 3.5 6.5H13M2.5 16h15l-2.1 2H4.6l-2.1-2Z" />,
   review: <><rect x="2.5" y="4" width="15" height="12" rx="2" /><path d="M12 4v12M5.4 8h3.4M5.4 11h3.4" /></>,
@@ -258,6 +259,43 @@ function TaskList({ tasks, selectedId, disabled, open, layout, contextMenu, show
   </div>;
 }
 
+const projectPreviewLimit = 4;
+
+function ProjectGroup({ project, current, expanded, tasks, selectedId, disabled, activate, toggle, taskList, contextMenu }: {
+  project: DesktopProject;
+  current: boolean;
+  expanded: boolean;
+  tasks: TaskRecord[];
+  selectedId?: string;
+  disabled: boolean;
+  activate: () => void;
+  toggle: () => void;
+  taskList: (tasks: TaskRecord[]) => ReactNode;
+  contextMenu?: (anchor: SidebarMenuAnchor) => void;
+}) {
+  const contentId = useId();
+  const [showAll, setShowAll] = useState(false);
+  const visible = showAll ? tasks : tasks.slice(0, projectPreviewLimit);
+  const selectedTask = tasks.find(task => task.id === selectedId);
+  if (!showAll && selectedTask && !visible.includes(selectedTask)) visible[projectPreviewLimit - 1] = selectedTask;
+
+  return <div className="project-group">
+    <button className="project-button" title={project.dir} disabled={disabled} aria-pressed={current} onClick={activate}
+      onContextMenu={contextMenu && (event => contextMenu(sidebarMenuAnchor(event, { kind: 'project', id: project.dir })))}>
+      <Icon name={expanded && tasks.length ? 'folderOpen' : 'folder'} /><span className="task-title">{project.name}</span>
+    </button>
+    {tasks.length > 0 && <button type="button" className="project-toggle" disabled={disabled} aria-expanded={expanded}
+      aria-controls={contentId} aria-label={`${expanded ? '收起' : '展开'}${project.name}的会话`} onClick={toggle}>
+      <Icon name="chevron" />
+    </button>}
+    <div id={contentId} className="project-conversations" hidden={!expanded || !tasks.length}>
+      {expanded && tasks.length > 0 && taskList(visible)}
+      {expanded && tasks.length > projectPreviewLimit && <button className="project-more" type="button" disabled={disabled}
+        onClick={() => setShowAll(all => !all)}>{showAll ? '收起更多会话' : `查看全部 ${tasks.length} 个会话`}</button>}
+    </div>
+  </div>;
+}
+
 type TaskDetail = {
   id: string;
   events: TaskEvent[];
@@ -327,6 +365,7 @@ function App() {
   const [selection, setSelection] = useState<string | null | undefined>(initialConversation ?? undefined);
   const initialOwner = useRef(initialConversation);
   const [standaloneDraft, setStandaloneDraft] = useState(false);
+  const [projectExpansion, setProjectExpansion] = useState<Record<string, boolean>>({});
   const [layout, setLayout] = useState(emptySidebar);
   const layoutUpdates = useRef(0);
   const [sideMenu, setSideMenu] = useState<SidebarMenuAnchor>();
@@ -362,8 +401,10 @@ function App() {
   const keyword = query.trim().toLowerCase();
   const matchingTasks = modeTasks.filter(task => (!onlyActive || isActive(task.status))
     && (!keyword || (layout.conversations[task.id]?.name ?? task.prompt).toLowerCase().includes(keyword)))
-    .sort((a, b) => Number(!!layout.conversations[b.id]?.pinned) - Number(!!layout.conversations[a.id]?.pinned));
-  const recentTasks = matchingTasks.filter(task => !layout.conversations[task.id]?.archived && !layout.conversations[task.id]?.sectionId);
+    .sort((a, b) => Number(!!layout.conversations[b.id]?.pinned) - Number(!!layout.conversations[a.id]?.pinned)
+      || b.updatedAt.localeCompare(a.updatedAt));
+  const recentTasks = matchingTasks.filter(task => !layout.conversations[task.id]?.archived);
+  const unsectionedTasks = matchingTasks.filter(task => !layout.conversations[task.id]?.archived && !layout.conversations[task.id]?.sectionId);
   const archivedTasks = matchingTasks.filter(task => layout.conversations[task.id]?.archived);
   const chosenTask = modeTasks.find(task => task.id === selection);
   const selectionExpired = tasksLoaded && typeof selection === 'string' && !chosenTask;
@@ -373,9 +414,9 @@ function App() {
   const selectedTitle = selected && (layout.conversations[selected.id]?.name ?? selected.prompt);
   const conversationProject = standalone ? undefined : selected ? projects.find(item => item.dir === selected.projectDir) : project;
   const conversationProjectName = standalone ? '独立聊天' : conversationProject?.name ?? selected?.projectDir ?? '项目未绑定';
-  const projectTasks = recentTasks.filter(task => task.projectDir === project?.dir).slice(0, 4);
-  const remainingTasks = recentTasks.filter(task => task.kind !== 'chat' && !projectTasks.some(item => item.id === task.id));
-  const standaloneTasks = recentTasks.filter(task => task.kind === 'chat');
+  const standaloneTasks = unsectionedTasks.filter(task => task.kind === 'chat');
+  const selectionGrouped = !!selected && (!!layout.conversations[selected.id]?.sectionId || selected.kind === 'chat'
+    || (!!conversationProject && projectExpanded(conversationProject.dir)));
   const reviewVisible = view === 'chat' && !!selected && !standalone && reviewOpen;
   const reviewTarget = reviewSelection?.taskId === id ? reviewSelection : undefined;
   const detailId = view === 'chat' ? id : undefined;
@@ -608,13 +649,39 @@ function App() {
     else action();
   }
 
+  function projectExpanded(dir: string) {
+    return projectExpansion[dir] ?? (project?.dir === dir);
+  }
+
+  function setProjectExpanded(dir: string, expanded: boolean) {
+    setProjectExpansion(previous => previous[dir] === expanded ? previous : { ...previous, [dir]: expanded });
+  }
+
   function switchProject(item: DesktopProject) {
     if (demo) setDemoDir(item.dir);
     else setRealDir(item.dir);
+    setProjectExpanded(item.dir, true);
     select(undefined);
     setStandaloneDraft(false);
     setPrompt('');
     setComposerContext(emptyComposerContext);
+  }
+
+  function chooseProject() {
+    void run(async () => {
+      const candidate = await api.chooseProject();
+      if (!candidate) return;
+      // 选择目录只返回候选项，放弃文件草稿后才绑定并切换项目。
+      const bind = async () => {
+        const chosen = await api.addProject({ token: candidate.token });
+        layoutUpdates.current++;
+        setSettings(previous => !previous || previous.projects.some(item => item.dir === chosen.dir) ? previous
+          : { ...previous, projects: [...previous.projects, chosen] });
+        switchProject(chosen);
+      };
+      if (view === 'files' && fileDraftDirty) keepFileDraft(draftMessages.project, () => void run(bind));
+      else await bind();
+    });
   }
 
   function changeMode(next: 'real' | 'demo') {
@@ -664,6 +731,7 @@ function App() {
     const owner = projects.find(item => item.dir === task.projectDir);
     const show = () => {
       if (owner && owner.dir !== project?.dir) switchProject(owner);
+      else if (owner) setProjectExpanded(owner.dir, true);
       if ((task.kind === 'chat') !== standalone) setPrompt('');
       if (taskId !== id) setComposerContext(emptyComposerContext);
       select(taskId);
@@ -749,21 +817,25 @@ function App() {
     });
   }
 
-  function taskList(items: TaskRecord[], showPaths = false) {
-    return <TaskList tasks={items} selectedId={id} disabled={busy} open={openTask} layout={layout}
+  function taskList(items: TaskRecord[], showPaths = false, highlightSelection = true) {
+    return <TaskList tasks={items} selectedId={highlightSelection ? id : undefined} disabled={busy} open={openTask} layout={layout}
       contextMenu={demo ? undefined : setSideMenu} showPaths={showPaths} />;
   }
 
   function projectRow(item: DesktopProject) {
     const currentProject = project?.dir === item.dir;
-    return <div className="project-group" key={item.dir}>
-      <button title={item.dir} disabled={busy} className={currentProject ? 'chosen' : ''}
-        aria-pressed={currentProject} onClick={() => keepFileDraft(draftMessages.project, () => switchProject(item))}
-        onContextMenu={demo ? undefined : event => setSideMenu(sidebarMenuAnchor(event, { kind: 'project', id: item.dir }))}>
-        <Icon name="folder" /><span className="task-title">{item.name}</span>
-      </button>
-      {currentProject && projectTasks.length > 0 && taskList(projectTasks)}
-    </div>;
+    const expanded = projectExpanded(item.dir);
+    const items = unsectionedTasks.filter(task => task.projectDir === item.dir);
+    const toggle = () => setProjectExpanded(item.dir, !expanded);
+    return <ProjectGroup key={item.dir} project={item} current={currentProject} expanded={expanded} tasks={items}
+      selectedId={id} disabled={busy} taskList={taskList} contextMenu={demo ? undefined : setSideMenu} toggle={toggle}
+      activate={() => {
+        if (currentProject && !standalone) {
+          if (items.length) toggle();
+          return;
+        }
+        keepFileDraft(draftMessages.project, () => switchProject(item));
+      }} />;
   }
 
   const sideTask = sideMenu?.kind === 'conversation' ? modeTasks.find(task => task.id === sideMenu.id) : undefined;
@@ -793,11 +865,13 @@ function App() {
       {searching && <input className="side-search" value={query} autoFocus aria-label="搜索任务标题" placeholder="搜索任务标题"
         onChange={event => setQuery(event.target.value)}
         onKeyDown={event => { if (event.key === 'Escape') { setSearching(false); setQuery(''); } }} />}
-      <nav className="nav-primary">
-        <button className="nav-item new-task" disabled={busy} onClick={startNewTask}>
+      <nav className="nav-primary" aria-label="快捷入口">
+        <button className="nav-item new-task" disabled={busy} onClick={startNewTask}
+          aria-current={view === 'chat' && selection === null && !standalone ? 'page' : undefined}>
           <Icon name="new" />新任务
         </button>
-        <button className="nav-item" disabled={busy} onClick={startNewChat}>
+        <button className="nav-item" disabled={busy} onClick={startNewChat}
+          aria-current={view === 'chat' && selection === null && standalone ? 'page' : undefined}>
           <Icon name="chat" />新建聊天
         </button>
         <button className="nav-item" disabled={busy || !selected || standalone} aria-pressed={reviewVisible} onClick={toggleReview}
@@ -806,28 +880,16 @@ function App() {
         </button>
       </nav>
       <div className="side-scroll">
-        <nav className="projects" aria-label="项目">
-          <h2>项目</h2>
+        <nav className="projects sidebar-block" aria-label="项目">
+          <div className="sidebar-block-head">
+            <h2>项目</h2>
+            {!demo && <button className="icon project-add" disabled={busy || !settings} onClick={chooseProject}
+              aria-label="选择项目目录" title="选择项目目录"><Icon name="plus" /></button>}
+          </div>
           {projects.filter(item => !layout.projects[item.dir]?.sectionId).map(projectRow)}
-          {!demo && <button className="bind" disabled={busy || !settings} onClick={() => void run(async () => {
-            const candidate = await api.chooseProject();
-            if (!candidate) return;
-            // 选目录本身不绑定：点了「继续编辑」就什么都不发生，确认放弃后才绑定、落盘并切换过去。
-            const bind = async () => {
-              const chosen = await api.addProject({ token: candidate.token });
-              layoutUpdates.current++;
-              setSettings(previous => !previous || previous.projects.some(item => item.dir === chosen.dir) ? previous
-                : { ...previous, projects: [...previous.projects, chosen] });
-              switchProject(chosen);
-            };
-            // 没有草稿时留在这次 run 里等绑定完成，期间侧栏入口保持禁用；有草稿则等用户确认后再跑。
-            if (view === 'files' && fileDraftDirty) keepFileDraft(draftMessages.project, () => void run(bind));
-            else await bind();
-          })}><Icon name="folderPlus" />＋ 选择项目目录</button>}
-          {!demo && project && <button className="unbind" disabled={busy} title={project.dir}
-            onClick={() => keepFileDraft(draftMessages.unbind, () => void run(() => removeProject(project.dir)))}>解绑当前项目</button>}
+          {!projects.length && <p className="empty">还没有项目</p>}
         </nav>
-        {!demo && standaloneTasks.length > 0 && <section className="standalone-chats">
+        {!demo && standaloneTasks.length > 0 && <section className="sidebar-block standalone-chats">
           <h2>独立聊天</h2>{taskList(standaloneTasks)}
         </section>}
         {!demo && layout.sections.map(section => {
@@ -836,15 +898,15 @@ function App() {
             const item = layout.conversations[task.id];
             return item?.sectionId === section.id && !item.archived;
           });
-          return (sectionProjects.length > 0 || sectionTasks.length > 0) && <section className="projects sidebar-section" key={section.id}>
+          return (sectionProjects.length > 0 || sectionTasks.length > 0) && <section className="projects sidebar-block sidebar-section" key={section.id}>
             <h2>{section.name}</h2>{sectionProjects.map(projectRow)}{taskList(sectionTasks, true)}
           </section>;
         })}
-        {(remainingTasks.length > 0 || recentTasks.length === 0) && <section className="recent">
-          <h2>最近任务</h2>
-          {taskList(remainingTasks, true)}
-          {!matchingTasks.length && <p className="empty">{modeTasks.length ? '没有匹配的任务' : '还没有任务'}</p>}
-        </section>}
+        <section className="sidebar-block recent">
+          <h2>最近</h2>
+          {taskList(recentTasks, true, !selectionGrouped)}
+          {!recentTasks.length && <p className="empty">{modeTasks.length ? '没有近期会话' : '还没有会话'}</p>}
+        </section>
         {!demo && archivedTasks.length > 0 && <details className="archived-chats">
           <summary>已归档 <span>{archivedTasks.length}</span></summary>{taskList(archivedTasks, true)}
         </details>}

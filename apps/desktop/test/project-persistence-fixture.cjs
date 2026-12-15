@@ -29,10 +29,10 @@ function invoke(method, request) {
   return script(`window.desktopTasks[${JSON.stringify(method)}](${JSON.stringify(request) ?? ''})`);
 }
 
-async function click(label) {
+async function click(label, selector = '.projects button') {
   return script(`(() => {
-    const node = [...document.querySelectorAll('.projects button')]
-      .find(item => item.textContent.trim() === ${JSON.stringify(label)});
+    const node = [...document.querySelectorAll(${JSON.stringify(selector)})]
+      .find(item => item.textContent.trim() === ${JSON.stringify(label)} || item.getAttribute('aria-label') === ${JSON.stringify(label)});
     if (!node || node.disabled) return false;
     node.click();
     return true;
@@ -45,14 +45,13 @@ async function expectProjects(expected, activeIndex = 0) {
   assert.deepEqual(settings.projects.map(item => item.dir), expected, '主进程恢复的项目列表');
   assert.equal(typeof settings.concurrency, 'number');
   await until('renderer shows restored projects', () => script(`(() => {
-    const labels = [...document.querySelectorAll('.projects button[title]:not(.unbind)')].map(item => item.textContent.trim());
+    const labels = [...document.querySelectorAll('.projects .project-button')].map(item => item.textContent.trim());
     const names = ${JSON.stringify(settings.projects.map(item => item.name))};
     return JSON.stringify(labels) === JSON.stringify(names)
       && document.querySelector('.brand span').textContent === ${JSON.stringify(expected[activeIndex] ?? '尚未选择真实目录')};
   })()`));
-  const pressed = await script(`[...document.querySelectorAll('.projects button[title]:not(.unbind)')].map(item => item.getAttribute('aria-pressed'))`);
+  const pressed = await script(`[...document.querySelectorAll('.projects .project-button')].map(item => item.getAttribute('aria-pressed'))`);
   assert.deepEqual(pressed, expected.map((_, index) => index === activeIndex ? 'true' : 'false'), '当前项目与预期一致');
-  assert.equal(await script(`!!document.querySelector('.projects .unbind')`), expected.length > 0, '有项目才有解绑按钮');
   assert.equal(await script('typeof window.require'), 'undefined');
   return settings;
 }
@@ -281,11 +280,10 @@ async function main() {
     for (const [index, dir] of payload.selections.entries()) {
       const count = (await invoke('getSettings')).projects.map(item => item.dir);
       const calls = dialogCalls;
-      await until('choose project through the sidebar', () => click('＋ 选择项目目录'));
+      await until('choose project through the sidebar', () => click('选择项目目录'));
       await until(`directory chooser opened for ${dir}`, () => dialogCalls > calls);
       // 渲染层在 run() 期间禁用「选择项目目录」，重新可用即表示这次选择已处理完。
-      await until('directory chooser enabled again', () => script(`[...document.querySelectorAll('.projects button')]
-        .find(item => item.textContent.trim() === '＋ 选择项目目录')?.disabled === false`));
+      await until('directory chooser enabled again', () => script("document.querySelector('.project-add')?.disabled === false"));
       await delay(100);
       const after = (await invoke('getSettings')).projects.map(item => item.dir);
       if (count.includes(await realpath(dir))) {
@@ -306,7 +304,10 @@ async function main() {
   } else if (step === 'unbind') {
     await expectProjects(payload.expected);
     assert(payload.expected.length > 0, '解绑前必须有已绑定项目');
-    await until('unbind current project through the sidebar', () => click('解绑当前项目'));
+    await script(`document.querySelector('.project-button[aria-pressed=true]').dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))`);
+    await until('remove current project through its menu', () => click('移除项目', '.sidebar-menu button'));
+    await until('confirm removing current project', () => click('移除项目', 'dialog[open] button'));
     const remaining = await until('project removed from sidebar', async () => {
       const current = (await invoke('getSettings')).projects;
       return current.length === payload.expected.length - 1 ? current : undefined;

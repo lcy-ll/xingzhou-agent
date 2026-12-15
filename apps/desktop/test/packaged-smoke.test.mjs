@@ -99,7 +99,8 @@ test(`打包产物 行舟.app 隐藏窗口启动与 IPC 探针 [${visibleUi ? 'v
     // 没有模型配置：主进程如实报告，不会连接任何模型服务；项目列表来自空的临时 userData。
     assert.equal(typeof state.settings.modelIssue, 'string');
     assert.equal(state.settings.concurrency, 3);
-    assert.deepEqual(state.settings.allowedCommands, ['node', 'npm', 'git', 'tsc']);
+    assert.equal(state.settings.allowAnyCommand, true);
+    assert.deepEqual(state.settings.allowedCommands, []);
     assert.equal(state.settings.commandIssue, null);
     // 空的首启 userData 下，现有逻辑只会自动补绑代码里写死的默认项目；除此之外不能出现别的项目。
     const defaultProject = { dir: '/Users/lcy/code/xingzhou-agent', name: 'xingzhou-agent' };

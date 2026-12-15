@@ -111,7 +111,7 @@ src/
 { allowedCommands: ["node", "npm"], deniedPatterns: ["danger"], maxTimeoutMs: 15_000, allowOutsideProjectPaths: false }
 ```
 
-- 未提供授权时 `run_command` 直接拒绝（`command_not_authorized`），不会退回默认放行。
+- 未提供授权时 `run_command` 返回 `command_not_authorized`。调用方可设置 `allowAnyCommand: true`，允许按下列规则运行 `PATH` 中的命令。
 - 始终禁止：`sudo`、`rm`、`chmod`、`kill` 等。
 - 默认拒绝正则：`git push/commit/reset/checkout/...`、`npm install/publish/...`、`curl/wget/ssh`、`node -e`。
 - 参数中的绝对路径默认拒绝；`..` 逃逸会被解析后检查。

@@ -1163,7 +1163,7 @@ export function ModelSettingsDialog({
         {tab === 'runtime' && <div className="settings-panel" role="tabpanel" aria-label="运行与命令">
           <header className="settings-panel-head">
             <h3>运行与命令</h3>
-            <p>当前桌面端生效的任务并发与本地命令白名单配置。</p>
+            <p>当前桌面端生效的任务并发与本地命令授权。</p>
           </header>
           <div className="setting-cards">
             <div className="setting-card runtime-card">
@@ -1176,10 +1176,11 @@ export function ModelSettingsDialog({
             <div className="setting-card runtime-card vertical">
               <div className="setting-card-info">
                 <strong>授权开发命令</strong>
-                <span>通过 <code>XINGZHOU_DESKTOP_ALLOWED_COMMANDS</code> 覆盖，修改后需重启桌面端</span>
+                <span>可用 <code>XINGZHOU_DESKTOP_ALLOWED_COMMANDS</code> 指定命令名单，修改后需重启桌面端</span>
               </div>
               <div className="command-chips">
-                {settings.allowedCommands.length > 0
+                {settings.allowAnyCommand ? <span className="model-message">使用系统 PATH 中的命令</span>
+                  : settings.allowedCommands.length > 0
                   ? settings.allowedCommands.map(cmd => <code key={cmd}>{cmd}</code>)
                   : <span className="model-message">未授权任何命令</span>}
               </div>

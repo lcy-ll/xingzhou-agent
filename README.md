@@ -13,7 +13,7 @@
 
 - **真实任务需要模型连接**。可在桌面端「模型连接」中配置 OpenAI 兼容服务；没有可用配置时可切换到「演示模式」。
 - **任务历史、真实任务和手动保存的撤销记录随桌面端重启保留**。在历史保留期内，可预览和撤销有持久备份的任务文件改动与手动文件保存。重启时未结算的任务显示「中断」，需要用户发起新任务才能继续工作。
-- **命令默认授权受限**。桌面端默认只允许 `node`、`npm`、`git`、`tsc`，单条命令 60 秒超时，`git push`、`npm publish` 等危险调用始终拒绝；模型只能改绑定项目内的文件，仍需人工核对结果。
+- **桌面端可以运行 PATH 中的命令**。命令在所选项目目录内启动，默认单条 60 秒超时。`git push`、`npm publish` 等调用受拒绝规则约束，文件工具以绑定的项目目录为范围。
 - **预算使用引擎默认值**：单任务累计 1,000,000 tokens、单次请求的上下文载荷不超过 256 KiB、最多 40 步。超限时任务失败并说明已落地的进度，已写入的文件仍可查看 diff 和撤销；桌面端暂不提供预算设置入口。
 - **打包只验证了 macOS Apple 芯片本机使用**。产物是 adhoc 签名、未公证，没有自动更新；Windows 不在本次打包验证范围。
 
@@ -56,10 +56,10 @@ npm start --workspace @xingzhou/desktop
 
 任务记录保存在 `userData/tasks.sqlite`（macOS 为 `~/Library/Application Support/@xingzhou/desktop/tasks.sqlite`），默认保留最近 100 条已结算任务、每个任务 500 条事件，可用 `XINGZHOU_DESKTOP_TASK_HISTORY_LIMIT`、`XINGZHOU_DESKTOP_TASK_EVENT_LIMIT` 调整。桌面端当前每个任务只支持配置一项 JavaScript 语法检查（`XINGZHOU_DESKTOP_CHECK_JS`）。
 
-命令授权默认是 `node,npm,git,tsc`，用逗号分隔的 `XINGZHOU_DESKTOP_ALLOWED_COMMANDS` 可整份替换，改后需重启：
+可用逗号分隔的 `XINGZHOU_DESKTOP_ALLOWED_COMMANDS` 将命令限定为指定名单，修改后需要重启。
 
 ```sh
-export XINGZHOU_DESKTOP_ALLOWED_COMMANDS=node,npm,git,tsc,pwd
+export XINGZHOU_DESKTOP_ALLOWED_COMMANDS=node,npm,git,tsc,python3
 ```
 
 ## CLI

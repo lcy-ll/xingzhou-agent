@@ -2,12 +2,14 @@ import * as path from "node:path";
 import { EngineError } from "./errors.js";
 
 /**
- * 命令授权：模型只能运行用户在任务开始时显式授权过的本地开发命令。
+ * 命令授权：调用方可指定允许的命令，也可授权使用 PATH 中的命令。
  * 未提供授权时 run_command 直接拒绝，而不是退回默认放行。
  */
 export interface CommandAuthorization {
   /** 允许的可执行文件名（不含路径），如 ["node", "npm", "git"] */
   allowedCommands: string[];
+  /** 跳过命令名称名单校验，继续应用拒绝规则和路径校验。 */
+  allowAnyCommand?: boolean;
   /** 追加的拒绝正则（匹配 "command args"） */
   deniedPatterns?: string[];
   /** 单次命令最长超时上限 */
@@ -63,7 +65,7 @@ export class CommandPolicy {
   readonly enabled: boolean;
 
   constructor(private readonly authorization?: CommandAuthorization) {
-    this.enabled = Boolean(authorization && authorization.allowedCommands.length > 0);
+    this.enabled = Boolean(authorization && (authorization.allowAnyCommand === true || authorization.allowedCommands.length > 0));
     this.allowed = new Set((authorization?.allowedCommands ?? []).map((name) => name.trim()).filter(Boolean));
     const extra = (authorization?.deniedPatterns ?? []).map((source) => new RegExp(source));
     this.denied = [...DEFAULT_DENIED_PATTERNS.map((source) => new RegExp(source)), ...extra];
@@ -91,7 +93,7 @@ export class CommandPolicy {
     if (ALWAYS_DENIED.has(command)) {
       throw new EngineError("command_denied", `命令属于始终禁止列表：${command}`, { command });
     }
-    if (!this.allowed.has(command)) {
+    if (this.authorization?.allowAnyCommand !== true && !this.allowed.has(command)) {
       throw new EngineError(
         "command_denied",
         `命令 ${command} 不在授权列表内（允许：${this.allowedCommands.join(", ")}）`,

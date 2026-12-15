@@ -26,7 +26,7 @@ const commandBatches = {
     ['git', { command: 'git', args: ['status', '--short'] }],
     ['tsc', { command: 'tsc', args: ['--noEmit', 'types.ts'], cwd: 'nested' }],
     ['nonzero', { command: 'node', args: ['missing.mjs'] }],
-    ['unlisted', { command: 'pwd' }],
+    ['pwd', { command: 'pwd', cwd: 'nested' }],
     ['destructive', { command: 'git', args: ['clean', '-n'] }],
     ['remote', { command: 'git', args: ['-C', '.', 'push', '--dry-run'] }],
     ['publish', { command: 'npm', args: ['pub', '--dry-run'] }],
@@ -36,7 +36,7 @@ const commandBatches = {
   'command-custom': [
     ['pwd', { command: 'pwd', cwd: 'nested' }],
     ['removed', { command: 'node', args: ['--version'] }],
-    ['model-override', { command: 'node', args: ['--version'], authorization: { allowedCommands: ['node'] } }],
+    ['model-override', { command: 'node', args: ['--version'], authorization: { allowedCommands: ['node'], allowAnyCommand: true } }],
   ],
   'command-timeout': [['wait', { command: 'node', args: ['wait.mjs', 'timeout.pid'], timeoutMs: 1_500 }]],
   'command-cancel': [['wait', { command: 'node', args: ['wait.mjs', 'cancel.pid'], timeoutMs: 8_000 }]],
@@ -672,6 +672,7 @@ async function verifyCommands() {
   const settings = await invoke('getSettings');
   assert.equal(settings.modelIssue, null);
   if (scenario === 'commands-invalid') {
+    assert.equal(settings.allowAnyCommand, false);
     assert.deepEqual(settings.allowedCommands, []);
     assert.match(settings.commandIssue, /XINGZHOU_DESKTOP_ALLOWED_COMMANDS.*修正后重启/);
     await until('actionable command configuration error', () => script(
@@ -684,10 +685,12 @@ async function verifyCommands() {
   }
 
   const custom = scenario === 'commands-custom';
-  const allowed = custom ? ['pwd', 'npm'] : ['node', 'npm', 'git', 'tsc'];
+  const allowed = custom ? ['pwd', 'npm'] : [];
+  assert.equal(settings.allowAnyCommand, !custom);
   assert.deepEqual(settings.allowedCommands, allowed);
   assert.equal(settings.commandIssue, null);
-  await until('current allowlist rendered', () => script(`document.querySelector('.composer-foot').textContent.includes(${JSON.stringify(allowed.join('、'))})`));
+  const commandHint = custom ? '授权命令 pwd、npm' : '可运行本机命令';
+  await until('command authorization rendered', () => script(`document.querySelector('.composer-foot').textContent.includes(${JSON.stringify(commandHint)})`));
 
   async function results(taskId, status = 'completed') {
     assert.equal((await terminal(taskId)).data.status, status);
@@ -699,7 +702,7 @@ async function verifyCommands() {
 
   if (custom) {
     const { task } = await invoke('startTask', {
-      projectDir, prompt: 'command-custom', authorization: { allowedCommands: ['node'] },
+      projectDir, prompt: 'command-custom', authorization: { allowedCommands: ['node'], allowAnyCommand: true },
     });
     const result = await results(task.id);
     assert.equal(result.pwd.output.exitCode, 0);
@@ -717,7 +720,7 @@ async function verifyCommands() {
   await until('send command task through the composer', () => click('发送', '.composer'));
   const task = await until('command task submitted', async () => (await invoke('listTasks', { projectDir })).tasks[0]);
   const result = await results(task.id);
-  for (const name of allowed) assert.equal(result[name].output.exitCode, 0);
+  for (const name of ['node', 'npm', 'git', 'tsc', 'pwd']) assert.equal(result[name].output.exitCode, 0);
   assert.equal(result.node.output.cwd, 'nested');
   assert.match(result.node.output.stdout, /literal; touch shell-ran/);
   assert.match(result.node.output.stdout, /model key present: false/);
@@ -728,7 +731,7 @@ async function verifyCommands() {
   assert.match(result.git.output.stdout, /nested/);
   assert.equal(result.nonzero.output.exitCode, 1);
   assert.match(result.nonzero.output.stderr, /Cannot find module/);
-  assert.match(result.unlisted.error, /pwd 不在授权列表/);
+  assert.equal(result.pwd.output.stdout.trim(), join(projectDir, 'nested'));
   for (const id of ['destructive', 'remote', 'publish', 'eval']) assert.match(result[id].error, /命中禁止规则/);
   assert.match(result.absolute.error, /绝对路径/);
 
@@ -739,7 +742,7 @@ async function verifyCommands() {
   })()`));
   await until('command output, status, truncation and rejection visible', () => script(`(() => {
     const log = document.querySelector('.log')?.textContent ?? '';
-    return ['fixture node output', 'fixture npm test', '退出码 0', '退出码 1', 'Cannot find module', '命令输出已截断', 'pwd 不在授权列表', '命中禁止规则']
+    return ['fixture node output', 'fixture npm test', '退出码 0', '退出码 1', 'Cannot find module', '命令输出已截断', '命中禁止规则']
       .every(text => log.includes(text));
   })()`));
 

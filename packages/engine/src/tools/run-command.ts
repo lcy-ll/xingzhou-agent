@@ -16,7 +16,7 @@ interface RunCommandInput {
 const parameters: JsonSchema = {
   type: "object",
   properties: {
-    command: { type: "string", minLength: 1, description: "可执行文件名，不含路径，如 node、npm" },
+    command: { type: "string", minLength: 1, description: "可执行文件名，不含路径，如 node、python3" },
     args: { type: "array", items: { type: "string" }, maxItems: 64, description: "参数数组（不经 shell 解释）" },
     cwd: { type: "string", description: "相对项目根的工作目录，默认 ." },
     timeoutMs: { type: "integer", minimum: 100, maximum: 600000, description: "超时毫秒数，受策略上限约束" },

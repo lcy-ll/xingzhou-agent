@@ -156,7 +156,6 @@ const unavailable = (reason: string): UndoPreview => ({ kind: 'unavailable', rea
  * 就以 projects.json 为准，不再自动补回默认目录。
  */
 const defaultProjectDir = '/Users/lcy/code/xingzhou-agent';
-const defaultAllowedCommands = ['node', 'npm', 'git', 'tsc'];
 const commandConfigName = 'XINGZHOU_DESKTOP_ALLOWED_COMMANDS';
 
 async function identifyDirectory(dir: string) {
@@ -191,11 +190,13 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     const { model, modelIssue, providers, activeProviderId, taskModel } = environmentModelSettings(env);
     return { active: () => taskModel, status: () => ({ model, modelIssue, providers, activeProviderId }) };
   })();
-  const commandNames = env[commandConfigName]?.split(',').map(name => name.trim()) ?? defaultAllowedCommands;
-  const commandIssue = commandNames.every(name => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name))
-    ? null
-    : `${commandConfigName} 必须是逗号分隔的可执行文件名（如 node,npm,git,tsc），不要填写空项、路径或参数。修正后重启桌面端。`;
+  const commandNames = env[commandConfigName]?.split(',').map(name => name.trim());
+  const allowAnyCommand = commandNames === undefined;
+  const commandIssue = commandNames?.some(name => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name))
+    ? `${commandConfigName} 必须是逗号分隔的可执行文件名（如 node,npm,git,tsc），不要填写空项、路径或参数。修正后重启桌面端。`
+    : null;
   const authorization: CommandAuthorization = {
+    allowAnyCommand,
     allowedCommands: commandIssue ? [] : [...new Set(commandNames)],
     deniedPatterns: [
       // 拦截前置 Git 全局选项，防止跳过引擎对子命令的检查。
@@ -1128,7 +1129,10 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       return (await projectWorkspace(boundProject(dir))).root;
     },
     async getSettings(): ReturnType<DesktopBridge['getSettings']> {
-      return { concurrency, ...modelSettings.status(), commandIssue, allowedCommands: [...authorization.allowedCommands], projects: [...projects.values()].map(({ name, dir }) => ({ name, dir })) };
+      return {
+        concurrency, ...modelSettings.status(), commandIssue, allowAnyCommand,
+        allowedCommands: [...authorization.allowedCommands], projects: projectList(),
+      };
     },
     async addProject(path: string): Promise<DesktopProject> {
       const project = await register(path);

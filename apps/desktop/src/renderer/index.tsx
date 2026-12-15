@@ -589,6 +589,7 @@ function App() {
   const running = modeTasks.filter(task => task.status === 'running' || task.status === 'waiting_input').length;
   const queued = modeTasks.filter(task => task.status === 'queued').length;
   const realTaskIssue = withoutProject ? settings?.modelIssue : settings?.commandIssue ?? settings?.modelIssue;
+  const commandHint = settings?.allowAnyCommand ? '可运行本机命令' : `授权命令 ${settings?.allowedCommands.join('、') ?? ''}`;
   const followUpTarget = demo ? undefined : selected;
   const followUpActive = !!followUpTarget && isActive(followUpTarget.status);
   const canSend = (withoutProject || !!conversationProject) && (followUpActive || demo || realTaskIssue === null);
@@ -1192,7 +1193,7 @@ function App() {
                 : canSend
                   ? composerContext.planOnly ? '本轮只读 · 可调查和制定计划'
                     : demo ? (preferences.sendKey === 'mod-enter' ? '⌘/Ctrl+Enter 发送 · Enter 换行' : 'Enter 发送 · Shift+Enter 换行')
-                      : `${followUpTarget ? '继续当前对话 · ' : ''}授权命令 ${settings?.allowedCommands.join('、')}`
+                      : `${followUpTarget ? '继续当前对话 · ' : ''}${commandHint}`
                   : '请选择真实项目目录。'}</span>
             {!demo && settings && <ModelSwitcher settings={settings} disabled={busy}
               onChange={next => setSettings(previous => previous && { ...previous, ...next })}

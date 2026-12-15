@@ -72,14 +72,14 @@ npm run test:packaged --workspace @xingzhou/desktop   # 可选：隐藏窗口冒
 
 ### 本地命令
 
-模型可以用 `run_command` 在已绑定的项目根目录或项目内的子目录运行开发检查。默认授权 `node`、`npm`、`git`、`tsc`。要替换整份列表，从启动桌面端的终端设置以下环境变量并重启。取消设置后恢复默认列表。
+模型可以用 `run_command` 在已绑定的项目目录中运行 `PATH` 里的命令，包括已安装的 `python3`。如需将可用命令限定为指定名单，从启动桌面端的终端设置以下环境变量并重启。
 
 ```sh
-export XINGZHOU_DESKTOP_ALLOWED_COMMANDS=node,npm,git,tsc,pwd
+export XINGZHOU_DESKTOP_ALLOWED_COMMANDS=node,npm,git,tsc,python3
 npm start --workspace @xingzhou/desktop
 ```
 
-列表以英文逗号分隔，填可执行文件名（字母或数字开头，可含 `.`、`_`、`-`），可在逗号两侧留空格。空列表、空项、文件路径或带参数的写法会暂停真实任务，输入区会提示修正配置后重启。配置由主进程读取，输入区显示生效的授权列表。命令需要能从启动环境的 `PATH` 找到，模型工具会忽略其中的相对目录和空项。项目内安装的 TypeScript 可通过已存在的 npm 脚本运行，例如 `npm run typecheck`。
+名单以英文逗号分隔，填可执行文件名（字母或数字开头，可含 `.`、`_`、`-`），可在逗号两侧留空格。空列表、空项、文件路径或带参数的写法会让项目会话提示修正配置后重启。输入区和「运行与命令」设置会显示当前授权。命令需要能从启动环境的 `PATH` 找到，模型工具会忽略其中的相对目录和空项。项目内安装的 TypeScript 可通过已有的 npm 脚本运行，例如 `npm run typecheck`。
 
 工具接收命令名、参数数组和项目内相对工作目录，直接启动进程。默认禁止规则仍拦截 `git push`、`git clean`、`npm publish` 等。桌面要求 Git 子命令紧接在 `git` 之后（支持单独查询版本和帮助），npm 入口限 `test`、`run`、`run-script` 及版本和帮助查询。项目外的工作目录、直接传入的绝对路径及常见的选项内绝对路径会被拒绝。
 

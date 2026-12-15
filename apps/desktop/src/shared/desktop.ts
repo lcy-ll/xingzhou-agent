@@ -152,6 +152,7 @@ export type ContextBaseline = {
 export type DesktopSettings = ModelSettingsStatus & {
   concurrency: number;
   commandIssue: string | null;
+  allowAnyCommand: boolean;
   allowedCommands: string[];
   projects: DesktopProject[];
 };

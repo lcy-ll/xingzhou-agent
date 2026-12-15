@@ -18,7 +18,7 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
   const { model, modelIssue, providers, activeProviderId } = settings;
   const container = useRef<HTMLDivElement>(null);
   const requestId = useRef(0);
-  const [open, setOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<'none' | 'model' | 'reasoning'>('none');
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [loadedKey, setLoadedKey] = useState('');
   const [filter, setFilter] = useState('');
@@ -53,33 +53,35 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
     [mergedModels, model.name],
   );
 
-  const activeReasoningLevels = activeModelConfig?.reasoningEnabled
-    ? (activeModelConfig.reasoningLevels?.length ? activeModelConfig.reasoningLevels : defaultReasoningEffortLevels)
-    : [];
+  const activeReasoningLevels = activeModelConfig?.reasoningLevels?.length
+    ? activeModelConfig.reasoningLevels
+    : defaultReasoningEffortLevels;
+
+  const currentEffortValue = activeModelConfig?.reasoningEnabled
+    ? (activeModelConfig.reasoningEffort ?? '')
+    : '';
 
   const activeReasoningLabel = useMemo(() => {
-    if (!activeModelConfig?.reasoningEnabled) return '';
-    const effort = activeModelConfig.reasoningEffort ?? '';
-    if (!effort) return '';
-    const found = activeReasoningLevels.find(level => level.value === effort);
-    return found?.label || effort;
-  }, [activeModelConfig, activeReasoningLevels]);
+    const found = activeReasoningLevels.find(level => level.value === currentEffortValue);
+    if (found) return found.label;
+    return currentEffortValue || 'off';
+  }, [activeReasoningLevels, currentEffortValue]);
 
   useEffect(() => {
     setFetchedModels([]);
     setLoadedKey('');
     setFilter('');
     setError('');
-    if (!configured) setOpen(false);
+    if (!configured) setOpenMenu('none');
   }, [connectionKey, configured]);
 
   useEffect(() => {
-    if (!open) return;
+    if (openMenu === 'none') return;
     function onPointerDown(event: MouseEvent) {
-      if (!container.current?.contains(event.target as Node | null)) setOpen(false);
+      if (!container.current?.contains(event.target as Node | null)) setOpenMenu('none');
     }
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') setOpenMenu('none');
     }
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -87,7 +89,7 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open]);
+  }, [openMenu]);
 
   async function loadModels(targetBaseUrl = model.baseUrl, targetProviderId = activeProviderId, key = connectionKey) {
     const id = ++requestId.current;
@@ -111,18 +113,23 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
     }
   }
 
-  function toggle() {
+  function toggleModelMenu() {
     if (disabled) return;
     if (!configured) {
       onOpenSettings();
       return;
     }
-    const nextOpen = !open;
-    setOpen(nextOpen);
-    // 只有尚未保存多模型列表且本次还没拉取过时才自动请求 /models；已配置的列表立即可用，也可点「刷新」补充拉取。
-    if (nextOpen && savedModels.length <= 1 && loadedKey !== connectionKey && !loading) {
+    const nextOpen = openMenu === 'model' ? 'none' : 'model';
+    setOpenMenu(nextOpen);
+    if (nextOpen === 'model' && savedModels.length <= 1 && loadedKey !== connectionKey && !loading) {
       void loadModels();
     }
+  }
+
+  function toggleReasoningMenu() {
+    if (disabled || !configured) return;
+    setError('');
+    setOpenMenu(current => current === 'reasoning' ? 'none' : 'reasoning');
   }
 
   async function switchProvider(providerId: string) {
@@ -147,7 +154,7 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
   async function choose(nextName: string) {
     if (selecting) return;
     if (nextName === model.name) {
-      setOpen(false);
+      setOpenMenu('none');
       return;
     }
     setSelecting(true);
@@ -155,7 +162,7 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
     try {
       const next = await window.desktopTasks.selectModel({ name: nextName });
       onChange(next);
-      setOpen(false);
+      setOpenMenu('none');
     } catch (caught) {
       setError(errorText(caught));
     } finally {
@@ -163,13 +170,14 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
     }
   }
 
-  async function chooseReasoning(effort: string) {
+  async function chooseReasoning(effort: string, closeAfter = false) {
     if (selecting || !configured) return;
     setSelecting(true);
     setError('');
     try {
       const next = await window.desktopTasks.selectModel({ name: model.name, reasoningEffort: effort });
       onChange(next);
+      if (closeAfter) setOpenMenu('none');
     } catch (caught) {
       setError(errorText(caught));
     } finally {
@@ -189,31 +197,80 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
     : '选择模型';
 
   return <div className="model-switcher" ref={container}>
-    <button type="button" className={`model-switcher-trigger ${!configured ? 'warn' : ''}`}
-      aria-haspopup="listbox" aria-expanded={open} disabled={disabled}
-      title={configured ? `当前模型：${model.name}${activeReasoningLabel ? ` · 推理 ${activeReasoningLabel}` : ''}（点击切换）` : '尚未配置模型，点击打开设置'}
-      onClick={toggle}>
-      <svg className="ico" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor"
-        strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M10 2.8l6.2 3.6v7.2L10 17.2l-6.2-3.6V6.4z" />
-        <path d="M10 10l6.2-3.6M10 10v7.2M10 10L3.8 6.4" />
-      </svg>
-      <span className="model-switcher-name">{triggerLabel}</span>
-      {activeReasoningLabel && <small className="model-switcher-effort">{activeReasoningLabel}</small>}
-      <svg className="ico chevron" viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor"
-        strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M6 12l4-4 4 4" />
-      </svg>
-    </button>
+    <div className="model-switcher-triggers">
+      <button type="button" className={`model-switcher-trigger ${!configured ? 'warn' : ''}`}
+        aria-haspopup="listbox" aria-expanded={openMenu === 'model'} disabled={disabled}
+        title={configured ? `当前模型：${model.name}（点击切换）` : '尚未配置模型，点击打开设置'}
+        onClick={toggleModelMenu}>
+        <svg className="ico" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor"
+          strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M10 2.8l6.2 3.6v7.2L10 17.2l-6.2-3.6V6.4z" />
+          <path d="M10 10l6.2-3.6M10 10v7.2M10 10L3.8 6.4" />
+        </svg>
+        <span className="model-switcher-name">{triggerLabel}</span>
+        <svg className="ico chevron" viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor"
+          strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6 12l4-4 4 4" />
+        </svg>
+      </button>
 
-    {open && <div className="model-switcher-popover" role="dialog" aria-label="选择模型">
+      {configured && (
+        <button
+          type="button"
+          className={`reasoning-switcher-trigger ${currentEffortValue ? 'active' : ''}`}
+          aria-haspopup="listbox"
+          aria-expanded={openMenu === 'reasoning'}
+          aria-label={`推理等级：${activeReasoningLabel}`}
+          title={`推理等级：${activeReasoningLabel}${currentEffortValue ? `（reasoning_effort=${currentEffortValue}）` : '（未开启）'}，点击切换`}
+          disabled={disabled || selecting}
+          onClick={toggleReasoningMenu}
+        >
+          <svg className="ico" viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor"
+            strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M10 3.2a4.6 4.6 0 0 1 2.7 8.3c-.5.4-.8 1-.8 1.6v.4H8.1v-.4c0-.6-.3-1.2-.8-1.6A4.6 4.6 0 0 1 10 3.2z" />
+            <path d="M8.3 15.8h3.4M9 17.5h2" />
+          </svg>
+          <span className="model-switcher-effort">{activeReasoningLabel}</span>
+          <svg className="ico chevron" viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor"
+            strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M6 12l4-4 4 4" />
+          </svg>
+        </button>
+      )}
+    </div>
+
+    {openMenu === 'reasoning' && <div className="reasoning-switcher-popover" role="dialog" aria-label="选择推理等级">
+      <div className="model-switcher-head">
+        <span>推理等级</span>
+        <button type="button" className="ghost" disabled={selecting}
+          onClick={() => { setOpenMenu('none'); onOpenSettings(); }}>配置档位</button>
+      </div>
+      {error && <p className="model-error model-switcher-inline-error">{error}</p>}
+      <div className="model-switcher-list" role="listbox" aria-label="可用推理等级">
+        {activeReasoningLevels.map((level, index) => {
+          const selected = currentEffortValue === level.value;
+          return <button key={`${level.label}-${index}`} type="button"
+            className={`model-switcher-option ${selected ? 'selected' : ''}`}
+            aria-pressed={selected} disabled={selecting}
+            onClick={() => { void chooseReasoning(level.value, true); }}>
+            <span className="model-switcher-option-main">
+              <span>{level.label}</span>
+              <small>{level.value ? `reasoning_effort: ${level.value}` : '不传推理参数'}</small>
+            </span>
+            {selected && <i aria-hidden="true">✓</i>}
+          </button>;
+        })}
+      </div>
+    </div>}
+
+    {openMenu === 'model' && <div className="model-switcher-popover" role="dialog" aria-label="选择模型">
       <div className="model-switcher-head">
         <span>选择模型{mergedModels.length > 0 ? `（${mergedModels.length}）` : ''}</span>
         <div className="model-switcher-actions">
           <button type="button" className="ghost" disabled={loading || selecting}
             onClick={() => { void loadModels(); }}>{loading ? '拉取中…' : '刷新'}</button>
           <button type="button" className="ghost" disabled={selecting}
-            onClick={() => { setOpen(false); onOpenSettings(); }}>设置</button>
+            onClick={() => { setOpenMenu('none'); onOpenSettings(); }}>设置</button>
         </div>
       </div>
 
@@ -226,22 +283,20 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
         </button>)}
       </div>}
 
-      {activeModelConfig?.reasoningEnabled && activeReasoningLevels.length > 0 && (
-        <div className="model-switcher-reasoning" role="group" aria-label="切换推理等级">
-          <span>推理</span>
-          <div className="model-switcher-reasoning-chips">
-            {activeReasoningLevels.map((level, index) => {
-              const selected = (activeModelConfig.reasoningEffort ?? '') === level.value;
-              return <button key={`${level.label}-${index}`} type="button"
-                className={`provider-chip ${selected ? 'selected' : ''}`}
-                aria-pressed={selected} disabled={selecting}
-                onClick={() => { void chooseReasoning(level.value); }}>
-                {level.label}
-              </button>;
-            })}
-          </div>
+      <div className="model-switcher-reasoning" role="group" aria-label="切换推理等级">
+        <span>推理</span>
+        <div className="model-switcher-reasoning-chips">
+          {activeReasoningLevels.map((level, index) => {
+            const selected = currentEffortValue === level.value;
+            return <button key={`${level.label}-${index}`} type="button"
+              className={`provider-chip ${selected ? 'selected' : ''}`}
+              aria-pressed={selected} disabled={selecting}
+              onClick={() => { void chooseReasoning(level.value); }}>
+              {level.label}
+            </button>;
+          })}
         </div>
-      )}
+      </div>
 
       {mergedModels.length > 6 && <input className="model-switcher-filter" type="search" value={filter} autoFocus
         aria-label="搜索模型" placeholder="搜索模型…" disabled={selecting}
@@ -255,7 +310,7 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
           </div>
             : mergedModels.length === 0 ? <div className="model-switcher-state">
               <p className="model-switcher-empty">接口未返回模型列表。</p>
-              <button type="button" className="ghost" onClick={() => { setOpen(false); onOpenSettings(); }}>打开设置手动填写</button>
+              <button type="button" className="ghost" onClick={() => { setOpenMenu('none'); onOpenSettings(); }}>打开设置手动填写</button>
             </div>
               : <div className="model-switcher-list" role="listbox" aria-label="可用模型">
                 {error && <p className="model-error model-switcher-inline-error">{error}</p>}

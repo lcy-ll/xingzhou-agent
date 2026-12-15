@@ -196,6 +196,15 @@ async function main() {
     await until('composer switcher closed and updated to fixture-z', () => script(
       '!document.querySelector(".model-switcher-popover") && document.querySelector(".model-switcher-name")?.textContent === "fixture-z"',
     ));
+    // 直接从输入框底部的独立推理等级按钮为 fixture-z 选择 high，无需先去设置里开开关
+    await click('.reasoning-switcher-trigger');
+    await until('reasoning popover open', () => script('document.querySelectorAll(".reasoning-switcher-popover .model-switcher-option").length === 4'));
+    await click('.reasoning-switcher-popover .model-switcher-option:nth-of-type(4)');
+    await until('fixture-z reasoning effort updated to high', () => script(
+      '!document.querySelector(".reasoning-switcher-popover") && document.querySelector(".model-switcher-effort")?.textContent === "high"',
+    ));
+    assert.equal((await settings()).providers[0].models[1].reasoningEnabled, true);
+    assert.equal((await settings()).providers[0].models[1].reasoningEffort, 'high');
     assert.equal((await settings()).model.name, 'fixture-z');
     assert.equal(JSON.parse(await readFile(settingsFile, 'utf8')).connection.name, 'fixture-z');
     await click('.model-switcher-trigger');

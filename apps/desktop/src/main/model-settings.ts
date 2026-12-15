@@ -290,10 +290,21 @@ function mergeActiveModel(existing: ProviderModelConfig[] | undefined, activeNam
   if (index === -1) {
     list.unshift({
       id: activeName,
-      ...(reasoningEffort !== undefined ? { reasoningEnabled: true, reasoningEffort, reasoningLevels: [...defaultReasoningEffortLevels] } : {}),
+      ...(reasoningEffort !== undefined ? {
+        reasoningEnabled: true,
+        reasoningEffort,
+        reasoningLevels: [...defaultReasoningEffortLevels],
+      } : {}),
     });
   } else if (reasoningEffort !== undefined) {
-    list[index] = { ...list[index], reasoningEffort };
+    list[index] = {
+      ...list[index],
+      reasoningEffort,
+      ...(reasoningEffort ? {
+        reasoningEnabled: true,
+        reasoningLevels: list[index].reasoningLevels?.length ? list[index].reasoningLevels : [...defaultReasoningEffortLevels],
+      } : {}),
+    };
   }
   return list;
 }
@@ -681,7 +692,12 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
           activeProviderId = id;
           state = nextState;
         } else {
-          state = configured('environment', { name, baseUrl, apiKey: state.apiKey });
+          state = configured(
+            'environment',
+            { name, baseUrl, apiKey: state.apiKey },
+            undefined,
+            reasoningEffort ? { id: name, reasoningEnabled: true, reasoningEffort } : undefined,
+          );
         }
       });
     },

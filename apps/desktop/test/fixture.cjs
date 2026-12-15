@@ -281,13 +281,14 @@ async function verifyEngine() {
   await until('recent item opens project B chat with changed-file references', () => script(`
     document.querySelector('.brand span').textContent === ${JSON.stringify(b)} && Boolean(document.querySelector('.file-reference'))
   `));
-  await until('result summarizes saved changes and checks with review closed', () => script(`(() => {
-    const result = document.querySelector('.task-result');
-    return result?.textContent.includes('1 个文件') && result.textContent.includes('1 项通过') && document.querySelector('.review').hidden;
+  await until('outputs summarize saved changes and checks with review closed', () => script(`(() => {
+    const outputs = document.querySelector('.file-references');
+    return Boolean(outputs?.querySelector('.file-reference')) && outputs.textContent.includes('1 项检查通过')
+      && document.querySelector('.review').hidden && !document.querySelector('.task-result');
   })()`));
   await until('open project B diff from its file reference', () => click('target.mjs', '.file-references'));
   await until('project B diff is visible', () => script("document.querySelector('.review:not([hidden]) .diff figcaption')?.textContent === 'target.mjs'"));
-  await script("document.querySelector('.result-actions button:nth-child(2)').click()");
+  await script("document.querySelector('.check-reference').click()");
   await until('real check renders', () => script("document.querySelector('.checks')?.textContent.includes('语法检查')"));
 
   await until('open real undo preview', () => click('撤销改动', '.review'));
@@ -314,7 +315,7 @@ async function verifyEngine() {
   assert.deepEqual((await invoke('getDiff', { taskId: parallel.id })).files, []);
   assert.equal((await terminal(duringUndo.task.id)).data.status, 'completed');
   await until('review shows zero changes', () => script("document.querySelector('.tabs button')?.textContent === '改动0'"));
-  assert.match(await script("document.querySelector('.task-result')?.textContent"), /无待审查改动/);
+  assert.equal(await script("document.querySelectorAll('.file-reference').length"), 0);
   assert.deepEqual(await undoTask(parallel.id), { taskId: parallel.id, undone: false });
   assert.match((await previewUndo(parallel.id)).reason, /已撤销/);
 
@@ -328,10 +329,10 @@ async function verifyEngine() {
   assert(!JSON.stringify(await events(rejected.id)).includes(key));
 
   await until('recent list opens the failed task with edits', () => click('invalid-js', '.recent'));
-  await until('failed result shows its check failure and retained edits', () => script(`(() => {
-    const result = document.querySelector('.task-result');
-    return result?.querySelector('.status.failed') && result.textContent.includes('1 项失败')
-      && result.textContent.includes('1 个文件');
+  await until('failed outputs show check failure and retained edits', () => script(`(() => {
+    const outputs = document.querySelector('.file-references');
+    return document.querySelector('.task-head-bar .status.failed') && outputs?.querySelector('.check-reference.failed')
+      && outputs.textContent.includes('1 项检查失败') && outputs.querySelectorAll('.file-reference').length === 1;
   })()`));
   await until('open the failed task undo preview', () => click('撤销改动', '.review'));
   await until('failed task edits are undoable', () => script("!!document.querySelector('dialog[open] .primary:not(:disabled)')"));
@@ -773,35 +774,21 @@ async function verifyDemo() {
   assert.equal(await script("document.querySelector('.composer .primary').disabled"), true);
   await assert.rejects(invoke('startTask', { projectDir: root, prompt: 'unconfigured' }), /模型连接/);
   await until('demo mode button', () => click('演示模式'));
-  await until('sample conversation opens with the review panel hidden', () => script(`
+  await until('sample conversation opens with outputs only and review hidden', () => script(`
     document.querySelector('.task-head-bar')?.textContent.includes('模拟结果') &&
-    document.querySelector('.review')?.hidden && document.querySelectorAll('.file-reference').length === 2
+    document.querySelector('.review')?.hidden && !document.querySelector('.task-result') &&
+    document.querySelectorAll('.file-reference').length === 2 &&
+    document.querySelector('.check-reference')?.textContent.includes('2 项检查通过')
   `));
-  const result = await script("document.querySelector('.task-result')?.textContent");
-  assert.match(result, /2 个文件\s*\+7−2/);
-  assert.match(result, /2 项通过/);
-  const expandedHeight = await script("document.querySelector('.task-result').getBoundingClientRect().height");
-  await script("document.querySelector('.task-result > summary').click()");
-  const collapsed = await script(`(() => {
-    const card = document.querySelector('.task-result');
-    return { open: card.open, status: card.querySelector('summary .status').textContent,
-      height: card.getBoundingClientRect().height, actionsVisible: card.querySelector('.result-actions').checkVisibility() };
-  })()`);
-  assert.equal(collapsed.open, false);
-  assert.equal(collapsed.status, '完成');
-  assert(collapsed.height < expandedHeight);
-  assert.equal(collapsed.actionsVisible, false);
-  await script("document.querySelector('.task-result > summary').click()");
-  await until('expanded result restores the review actions and file links', () => script(`(() => {
-    const card = document.querySelector('.task-result');
-    return card.open && card.querySelector('.result-actions').checkVisibility()
-      && card.querySelector('.file-references').checkVisibility();
-  })()`));
-  await script("document.querySelector('.result-actions button:nth-child(3)').click()");
-  await until('task result opens the visible log tab', () => script("Boolean(document.querySelector('.review:not([hidden]) .log li'))"));
   const secondPath = await script("document.querySelectorAll('.file-reference')[1].title");
   await script("document.querySelectorAll('.file-reference')[1].click()");
   await until('file reference opens its own diff', () => script(`
+    document.querySelector('.review:not([hidden]) .diff figcaption')?.textContent === ${JSON.stringify(secondPath)}
+  `));
+  await script("document.querySelector('.review .tabs button:nth-child(3)').click()");
+  await until('review log tab displays retained events', () => script("Boolean(document.querySelector('.review:not([hidden]) .log li'))"));
+  await script("document.querySelectorAll('.file-reference')[1].click()");
+  await until('file reference restores its own diff tab', () => script(`
     document.querySelector('.review:not([hidden]) .diff figcaption')?.textContent === ${JSON.stringify(secondPath)}
   `));
   if (process.env.XINGZHOU_TEST_HIDDEN === '1') {
@@ -822,11 +809,11 @@ async function verifyDemo() {
   await until('demo undo conflict renders', () => script("document.querySelector('dialog[open] .conflicts')?.textContent.includes('冲突')"));
   await until('close simulated undo preview', () => click('关闭', 'dialog'));
   await until('open stopped example', () => click('梳理失败任务的日志字段', '.task-list'));
-  await until('stopped task distinguishes missing checks from a passing check', () => script(`(() => {
-    const result = document.querySelector('.task-result');
-    return result?.querySelector('.status.cancelled') && result.textContent.includes('未运行检查')
-      && result.textContent.includes('无待审查改动');
-  })()`));
+  await until('stopped task with no outputs hides empty result card', () => script(`
+    Boolean(document.querySelector('.task-head-bar .status.cancelled')) &&
+    !document.querySelector('.task-result') &&
+    !document.querySelector('.file-references')
+  `));
 }
 
 async function verifySidebar() {

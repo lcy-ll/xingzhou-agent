@@ -147,59 +147,8 @@ function Steps({ steps, defaultOpen }: { steps: Step[]; defaultOpen: boolean }) 
 const tabs = ['改动', '检查', '日志'] as const;
 type ReviewTab = typeof tabs[number];
 
-function TaskResult({ terminal, files, checks, checksKnown, eventCount, openReview, children }: {
-  terminal: Extract<TaskEvent, { type: 'terminal' }>;
-  files: DiffFile[];
-  checks: TaskCheckEvent[];
-  checksKnown: boolean;
-  eventCount: number;
-  openReview: (tab: ReviewTab) => void;
-  children: ReactNode;
-}) {
-  const changes = useMemo(() => files.reduce((total, file) => {
-    const { added, removed } = diffStats(file.diff);
-    return { added: total.added + added, removed: total.removed + removed };
-  }, { added: 0, removed: 0 }), [files]);
-  const passed = checks.filter(check => check.data.passed).length;
-  const failed = checks.length - passed;
-
-  return <details open className="task-result" aria-labelledby="task-result-label">
-    <summary onClick={event => {
-      const result = event.currentTarget.closest('details');
-      if (result && !result.open) requestAnimationFrame(() => {
-        if (result.open) result.scrollIntoView({ block: 'nearest' });
-      });
-    }}>
-      <Icon name="chevron" />
-      <span id="task-result-label">任务结果</span>
-      <Status status={terminal.data.status} />
-    </summary>
-    <div className="task-result-body">
-      {terminal.data.error && <p className="bubble error" role="alert">{terminal.data.error}</p>}
-      <div className="result-actions">
-        <button onClick={() => openReview('改动')}>
-          <span>改动文件</span>
-          {files.length ? <strong>{files.length} 个文件 <span className="delta"><b>+{changes.added}</b><em>−{changes.removed}</em></span></strong>
-            : <strong>无待审查改动</strong>}
-        </button>
-        <button onClick={() => openReview('检查')}>
-          <span>检查记录</span>
-          {checks.length ? <strong><span className="result-passed">{passed} 项通过</span>
-            {failed > 0 && <span className="result-failed">{failed} 项失败</span>}</strong>
-            : <strong>{checksKnown ? '未运行检查' : '无保留检查记录'}</strong>}
-        </button>
-        <button onClick={() => openReview('日志')}>
-          <span>任务日志</span>
-          <strong>{eventCount} 条保留事件</strong>
-        </button>
-      </div>
-      {children}
-    </div>
-  </details>;
-}
-
-function Conversation({ task, events, transcript, legacySummary, legacyTruncated, files, checks, checksKnown, projectTerminalSeq, expandToolSteps, openReview, openHtml }: {
-  task: TaskRecord; events: TaskEvent[]; files: DiffFile[]; checks: TaskCheckEvent[]; checksKnown: boolean;
+function Conversation({ task, events, transcript, legacySummary, legacyTruncated, files, checks, projectTerminalSeq, expandToolSteps, openReview, openHtml }: {
+  task: TaskRecord; events: TaskEvent[]; files: DiffFile[]; checks: TaskCheckEvent[];
   transcript: TranscriptEvent[]; legacySummary?: GetTranscriptResponse['legacySummary']; legacyTruncated?: boolean;
   projectTerminalSeq?: number | null;
   expandToolSteps: boolean; openReview: (tab: ReviewTab, path?: string) => void; openHtml?: (path: string) => void;
@@ -251,12 +200,19 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
       {text && <div>{text}</div>}
     </div>;
   }
-  const fileLinks = files.length > 0 && <div className="file-references" role="group" aria-label="改动文件">
+  const passedChecks = checks.filter(check => check.data.passed).length;
+  const failedChecks = checks.length - passedChecks;
+  const outputChips = (files.length > 0 || checks.length > 0) && <div className="file-references" role="group" aria-label="任务产出">
     {files.map(file => {
+      const { added, removed } = diffStats(file.diff);
       const canOpenHtml = !!openHtml && openableHtmlPattern.test(file.path);
       const reviewButton = <button key={file.path} className="file-reference" title={file.path}
         aria-label={`审查 ${file.path}`} onClick={() => openReview('改动', file.path)}>
         <Icon name="file" /><span>{fileName(file.path)}</span>
+        {(added > 0 || removed > 0) && <span className="delta" aria-hidden="true">
+          {added > 0 && <b data-count={`+${added}`} />}
+          {removed > 0 && <em data-count={`−${removed}`} />}
+        </span>}
       </button>;
       if (!canOpenHtml) return reviewButton;
       return <span key={file.path} className="file-reference-group">
@@ -267,6 +223,10 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
         </button>
       </span>;
     })}
+    {checks.length > 0 && <button className={`check-reference ${failedChecks > 0 ? 'failed' : 'passed'}`}
+      aria-label="查看检查结果" onClick={() => openReview('检查')}>
+      {failedChecks > 0 ? `${failedChecks} 项检查失败` : `${passedChecks} 项检查通过`}
+    </button>}
   </div>;
 
   return <div className="thread-frame">
@@ -298,8 +258,8 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
             : block.kind === 'error'
               ? <p key={block.key} className="bubble error" role="alert">{block.text}</p>
               : <Steps key={block.key} steps={block.steps} defaultOpen={expandToolSteps} />)}
-        {resultTerminal ? <TaskResult terminal={resultTerminal} files={files} checks={checks} checksKnown={checksKnown}
-          eventCount={events.length} openReview={openReview}>{fileLinks}</TaskResult> : fileLinks}
+        {resultTerminal?.data.error && <p className="bubble error" role="alert">{resultTerminal.data.error}</p>}
+        {outputChips}
       </div>
     </div>
   </div>;
@@ -1138,7 +1098,7 @@ function App() {
         </header>
         {selected ? <>
           <Conversation key={selected.id} task={selected} events={events} transcript={current?.transcript ?? emptyTranscript}
-            legacySummary={current?.legacySummary} legacyTruncated={current?.legacyTruncated} files={files} checks={checks} checksKnown={checksKnown}
+            legacySummary={current?.legacySummary} legacyTruncated={current?.legacyTruncated} files={files} checks={checks}
             projectTerminalSeq={matchingResult ? current?.projectTerminalSeq : null}
             expandToolSteps={preferences.expandToolSteps}
             openHtml={!demo && conversationProject ? (path => void run(() => api.openHtmlFile({ projectDir: conversationProject.dir, path }))) : undefined}

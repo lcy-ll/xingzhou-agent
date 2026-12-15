@@ -39,7 +39,7 @@ export type TaskEvent = {
   };
 }[keyof TaskEventData];
 
-export interface StartTaskRequest { projectDir: string; prompt: string }
+export interface StartTaskRequest { projectDir: string; prompt: string; planOnly?: boolean }
 export interface StartTaskResponse { task: TaskRecord }
 export interface ListTasksRequest { projectDir?: string }
 export interface ListTasksResponse { tasks: TaskRecord[] }
@@ -64,7 +64,7 @@ export interface DiffFile { path: string; diff: string }
 export interface GetDiffResponse { files: DiffFile[] }
 export interface UndoTaskRequest { taskId: string }
 export interface UndoTaskResponse { taskId: string; undone: boolean }
-export interface ReplyToTaskRequest { taskId: string; message: string }
+export interface ReplyToTaskRequest { taskId: string; message: string; planOnly?: boolean }
 export interface ReplyToTaskResponse { task: TaskRecord }
 
 export interface TaskProtocol {

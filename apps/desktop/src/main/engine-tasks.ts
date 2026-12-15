@@ -17,6 +17,7 @@ type Entry = TaskSnapshot & {
   session?: TaskSession;
   queuedModel?: ModelAdapter;
   queuedPrompt?: string;
+  queuedPlanOnly?: boolean;
   undo?: Pick<RunTaskResult, 'previewUndo' | 'undoDetailed'>;
   undoOutcome?: UndoPreview;
 };
@@ -325,12 +326,12 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     saveTask(task, status, end);
   }
 
-  async function execute(task: Entry, activeModel: ModelAdapter, turnPrompt: string) {
+  async function execute(task: Entry, activeModel: ModelAdapter, turnPrompt: string, planOnly?: boolean) {
     const priorMessages = reconstructConversation(task);
     try {
       const workspace = await openProject(task.project);
       let checks;
-      if (checkFile) {
+      if (checkFile && !planOnly) {
         const { rel, abs } = await workspace.resolve(checkFile);
         if (!/\.(?:js|cjs|mjs)$/i.test(rel)) throw new Error('XINGZHOU_DESKTOP_CHECK_JS 必须指向项目内的 JavaScript 文件。');
         await workspace.assertRealContained(abs, rel);
@@ -365,6 +366,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         projectDir: workspace.root,
         prompt: turnPrompt,
         priorMessages,
+        planOnly,
         model: activeModel,
         authorization,
         checks,
@@ -449,6 +451,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       if (running >= concurrency) break;
       const model = task.queuedModel;
       const turnPrompt = task.queuedPrompt ?? task.record.prompt;
+      const planOnly = task.queuedPlanOnly;
       if (task.record.status !== 'queued' || !model) continue;
       // 已经排队的任务优先于后到的重叠任务，避免父目录一直被新子任务占住。
       if (directoryBusy(task.project) || waiting.some(project => directoriesOverlap(project, task.project))) {
@@ -459,7 +462,8 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       if (storeIssue) return;
       task.queuedModel = undefined;
       task.queuedPrompt = undefined;
-      void occupy(task.project, true, () => execute(task, model, turnPrompt), task.record.id);
+      task.queuedPlanOnly = undefined;
+      void occupy(task.project, true, () => execute(task, model, turnPrompt, planOnly), task.record.id);
       running++;
     }
   }
@@ -539,7 +543,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   }
 
   const operations: DesktopTasks = {
-    async startTask({ projectDir, prompt }) {
+    async startTask({ projectDir, prompt, planOnly }) {
       if (closing) throw new Error('桌面端正在退出。');
       requireTaskStorage();
       if (commandIssue) throw new Error(commandIssue);
@@ -551,7 +555,10 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       const now = new Date().toISOString();
       const trimmed = prompt.trim();
       const record: TaskRecord = { id, projectDir, prompt: trimmed, status: 'queued', workspaceDir: projectDir, createdAt: now, updatedAt: now };
-      const task: Entry = { project, record, queuedModel: model, queuedPrompt: trimmed, conversation: [], events: [], lastSeq: 0, files: [], resultRevision: 0 };
+      const task: Entry = {
+        project, record, queuedModel: model, queuedPrompt: trimmed, queuedPlanOnly: planOnly === true,
+        conversation: [], events: [], lastSeq: 0, files: [], resultRevision: 0,
+      };
       tasks.set(id, task);
       saveTask(task, setStatus(task, 'queued'));
       dispatch();
@@ -586,7 +593,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       requireTaskStorage();
       return { task: task.record };
     },
-    async replyToTask({ taskId, message }) {
+    async replyToTask({ taskId, message, planOnly }) {
       if (closing) throw new Error('桌面端正在退出。');
       requireTaskStorage();
       if (commandIssue) throw new Error(commandIssue);
@@ -605,6 +612,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       task.stopRequested = false;
       task.queuedModel = model;
       task.queuedPrompt = text;
+      task.queuedPlanOnly = planOnly === true;
       task.undoOutcome = undefined;
       const userEvent = appendEvent(task, 'user_message', { text });
       const statusEvent = setStatus(task, 'queued');

@@ -4,6 +4,7 @@ import type { DiffFile, TaskEvent, TaskRecord, TaskStatus } from '@xingzhou/prot
 import { demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
 import { ModelSettingsDialog } from './ModelSettingsDialog';
 import { ModelSwitcher } from './ModelSwitcher';
+import { ComposerContextChips, ComposerTools, buildTaskPrompt, emptyComposerContext } from './ComposerTools';
 import { TaskBoard } from './board/TaskBoard';
 import { ProjectFiles } from './files/ProjectFiles';
 import { clip, errorText, fileName, time } from './format';
@@ -283,6 +284,7 @@ function App() {
   const [detail, setDetail] = useState<TaskDetail>();
   const [historyNotice, setHistoryNotice] = useState('');
   const [prompt, setPrompt] = useState('');
+  const [composerContext, setComposerContext] = useState(emptyComposerContext);
   const [reply, setReply] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -487,11 +489,17 @@ function App() {
     else setRealDir(item.dir);
     select(undefined);
     setPrompt('');
+    setComposerContext(emptyComposerContext);
   }
 
   function changeMode(next: 'real' | 'demo') {
     if (mode === next) return;
-    keepFileDraft(draftMessages.mode, () => { setMode(next); select(undefined); setPrompt(''); });
+    keepFileDraft(draftMessages.mode, () => {
+      setMode(next);
+      select(undefined);
+      setPrompt('');
+      setComposerContext(emptyComposerContext);
+    });
   }
 
   // 新任务：清掉当前选中、切回对话视图，等输入框挂载后把光标放到末尾，可以直接打字。
@@ -501,6 +509,7 @@ function App() {
 
   function startNewTaskUnchecked() {
     select(null);
+    setComposerContext(emptyComposerContext);
     setView('chat');
     setReviewOpen(false);
     focusRequest.current = true;
@@ -514,6 +523,7 @@ function App() {
     const owner = projects.find(item => item.dir === task.projectDir);
     const show = () => {
       if (owner && owner.dir !== project?.dir) switchProject(owner);
+      if (taskId !== id) setComposerContext(emptyComposerContext);
       select(taskId);
       setView('chat');
     };
@@ -541,19 +551,20 @@ function App() {
   function submit(event?: FormEvent) {
     event?.preventDefault();
     if (busy || !project || !canSend || !prompt.trim()) return;
-    const text = prompt;
+    const text = buildTaskPrompt(prompt, composerContext);
+    const { planOnly } = composerContext;
     void run(async () => {
       if (followUpTarget) {
-        const { task } = await api.replyToTask({ taskId: followUpTarget.id, message: text });
+        const { task } = await api.replyToTask({ taskId: followUpTarget.id, message: text, planOnly });
         updateTask(task);
         if (lastUndone === task.id) setLastUndone(undefined);
-        setPrompt('');
-        return;
+      } else {
+        const { task } = await api.startTask({ projectDir: project.dir, prompt: text, planOnly });
+        updateTask(task);
+        select(task.id);
       }
-      const { task } = await api.startTask({ projectDir: project.dir, prompt: text });
-      updateTask(task);
-      select(task.id);
       setPrompt('');
+      setComposerContext(previous => ({ ...previous, references: [] }));
     });
   }
 
@@ -632,6 +643,7 @@ function App() {
             setSettings(previous => previous ? { ...previous, projects: remaining } : previous);
             select(undefined);
             setPrompt('');
+            setComposerContext(emptyComposerContext);
             setRealDir(remaining[0]?.dir ?? '');
           }))}>解绑当前项目</button>}
         </nav>
@@ -701,23 +713,29 @@ function App() {
         </> : <div className="blank">
           <div className="blank-mark"><Icon name="sail" /></div>
           <h1>开始一个任务</h1>
-          <p>{demo ? '体验模拟任务、答复和检查结果。' : project ? `新任务会归属到「${project.name}」，并在这个目录里直接修改文件。` : '请从左侧选择要操作的项目目录。'}</p>
+          <p>{composerContext.planOnly && project ? `本轮将在「${project.name}」中做只读分析。`
+            : demo ? '体验模拟任务、答复和检查结果。'
+              : project ? `新任务会归属到「${project.name}」，并在这个目录里直接修改文件。` : '请从左侧选择要操作的项目目录。'}</p>
         </div>}
         <form className="composer" onSubmit={submit}>
+          <ComposerContextChips value={composerContext} onChange={setComposerContext} disabled={busy} />
           <textarea ref={promptInput} id="prompt" aria-label="任务指令" rows={2} value={prompt} disabled={busy || !canSend}
             onChange={event => setPrompt(event.target.value)}
             onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); } }}
             placeholder={followUpActive
               ? '本轮执行中，完成后可继续追问；如需新开任务请点左侧「新任务」'
-              : followUpTarget
-                ? '继续追问或补充修改要求，点左侧「新任务」开启新对话'
-                : '例如：给任务队列加上排队位置提示，并跑一下相关测试'} />
+              : composerContext.planOnly ? '例如：分析任务队列，给出改动计划和验收办法'
+                : followUpTarget ? '继续追问或补充修改要求，点左侧「新任务」开启新对话'
+                  : '例如：给任务队列加上排队位置提示，并跑一下相关测试'} />
           <div className="composer-foot">
+            <ComposerTools key={project?.dir} value={composerContext} onChange={setComposerContext}
+              projectDir={!demo ? project?.dir : undefined} disabled={busy || !project} />
             <span className="composer-hint">{!demo && realTaskIssue ? realTaskIssue
               : followUpActive ? '本轮执行中 · 完成后可继续追问'
                 : canSend
-                  ? demo ? 'Enter 发送 · Shift+Enter 换行'
-                    : `${followUpTarget ? '继续当前对话 · ' : ''}授权命令 ${settings?.allowedCommands.join('、')}`
+                  ? composerContext.planOnly ? '本轮只读 · 可调查和制定计划'
+                    : demo ? 'Enter 发送 · Shift+Enter 换行'
+                      : `${followUpTarget ? '继续当前对话 · ' : ''}授权命令 ${settings?.allowedCommands.join('、')}`
                   : '请选择真实项目目录。'}</span>
             {!demo && settings && <ModelSwitcher settings={settings} disabled={busy}
               onChange={next => setSettings(previous => previous && { ...previous, ...next })}

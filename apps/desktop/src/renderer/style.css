@@ -171,12 +171,38 @@ h1, h2, p, figure { margin: 0; }
 .reply > div { display: flex; gap: 8px; }
 input, textarea { width: 100%; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--bg); padding: 7px 10px; }
 input::placeholder, textarea::placeholder { color: var(--dimmer); }
-.composer { flex: none; margin-block: 10px 20px; border: 1px solid var(--line-strong); border-radius: 17px; background: var(--composer-bg); padding: 12px 13px 9px; box-shadow: 0 8px 24px #0003; }
+.composer { position: relative; flex: none; margin-block: 10px 20px; border: 1px solid var(--line-strong); border-radius: 17px; background: var(--composer-bg); padding: 12px 13px 9px; box-shadow: 0 8px 24px #0003; }
 .composer:focus-within { border-color: #575757; }
 .composer textarea { border: 0; background: transparent; padding: 1px 2px; resize: none; min-height: 53px; display: block; font-size: 14px; line-height: 1.55; }
 .composer textarea:focus-visible { outline: none; }
 .composer-foot { display: flex; align-items: center; gap: 9px; margin-top: 7px; }
 .composer-hint { flex: 1; min-width: 0; color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
+.composer-tools { flex: none; }
+.composer-add { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid #5a5a5a; border-radius: 8px; font-size: 17px; line-height: 1; }
+.composer-add:hover:not(:disabled), .composer-add[aria-expanded=true] { background: var(--panel); color: var(--accent); }
+.composer-add-options { position: absolute; z-index: 6; bottom: calc(100% + 8px); left: 12px; width: 276px; padding: 5px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--panel); box-shadow: 0 14px 30px #0008; }
+.composer-add-options button { display: flex; width: 100%; align-items: baseline; justify-content: space-between; gap: 6px; padding: 8px; border-radius: 6px; text-align: left; font-size: 12.5px; }
+.composer-add-options button:hover:not(:disabled), .composer-add-options button:focus-visible { background: var(--raised); }
+.composer-add-options button[aria-pressed=true] { color: var(--accent); }
+.composer-add-options small { color: var(--dimmer); font-size: 11px; }
+.composer-context { display: flex; flex-wrap: wrap; gap: 5px; max-height: 103px; overflow: auto; padding: 2px 1px 5px; }
+.composer-context button { display: flex; align-items: center; gap: 7px; max-width: 240px; padding: 2px 7px; border: 1px solid #5a5a5a; border-radius: 6px; font-size: 11.5px; }
+.composer-context button:hover:not(:disabled) { background: var(--panel); }
+.composer-context button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-context button i { flex: none; color: var(--dimmer); font-style: normal; }
+.composer-context .plan-chip { border-color: #3a6895; color: var(--accent); }
+.composer-dialog-note { margin-bottom: 11px; color: var(--dim); font-size: 12px; }
+.reference-picker, .goal-dialog { width: min(480px, 90vw); }
+.reference-pick-location { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.reference-pick-location code { overflow-wrap: anywhere; color: var(--dim); font: 11.5px var(--mono); }
+.reference-pick-list { max-height: min(330px, 45vh); overflow: auto; border-block: 1px solid var(--line); }
+.reference-pick-row { display: flex; align-items: center; gap: 7px; padding-inline: 6px; }
+.reference-pick-row:hover { background: var(--raised); }
+.reference-pick-row input { flex: none; width: auto; accent-color: var(--action); }
+.reference-pick-row button, .reference-pick-name { display: flex; flex: 1; justify-content: space-between; gap: 6px; padding: 6px 2px; text-align: left; overflow-wrap: anywhere; }
+.reference-pick-row small { flex: none; color: var(--dimmer); }
+.reference-pick-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--red); }
+.reference-pick-count { margin-right: auto; align-self: center; color: var(--dimmer); font-size: 11.5px; }
 .composer .send-task { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px 5px 11px; }
 .send-task .ico { width: 15px; height: 15px; }
 .center > .error { padding-bottom: 10px; }

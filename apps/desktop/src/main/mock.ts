@@ -7,6 +7,7 @@ type MockTask = {
   files: DiffFile[];
   undone: boolean;
   conflict: boolean;
+  planOnly?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -99,6 +100,11 @@ export function createMockTasks(): DesktopTasks {
 
   function begin(task: MockTask) {
     changeStatus(task, 'running');
+    if (task.planOnly) {
+      emit(task, 'text_delta', { text: '模拟计划：先定位相关实现与测试，再列出改动步骤和验收场景。本轮保持只读。' });
+      finish(task, 'completed');
+      return;
+    }
     emit(task, 'text_delta', { text: '已创建模拟工作区，正在分析指令。' });
     emit(task, 'tool_started', { toolCallId: 'scan', tool: '扫描项目文件' });
     task.timer = setTimeout(() => {
@@ -145,11 +151,12 @@ export function createMockTasks(): DesktopTasks {
     async listTasks({ projectDir }) {
       return { tasks: [...tasks.values()].map(task => task.record).filter(record => !projectDir || record.projectDir === projectDir).reverse() };
     },
-    async startTask({ projectDir, prompt }) {
+    async startTask({ projectDir, prompt, planOnly }) {
       if (!demoProjects.some(project => project.dir === projectDir) || typeof prompt !== 'string' || !prompt.trim()) {
         throw new Error('请选择项目并填写任务指令。');
       }
       const task = create(projectDir, prompt.trim());
+      task.planOnly = planOnly === true;
       schedule();
       return { task: task.record };
     },

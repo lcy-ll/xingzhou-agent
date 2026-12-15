@@ -81,13 +81,13 @@ function model(request, response) {
     for await (const chunk of request) body += chunk;
     assert.equal(request.url, '/v1/chat/completions');
     assert.equal(request.headers.authorization, `Bearer ${key}`);
-    const { model, messages, stream } = JSON.parse(body);
+    const { model, messages, stream, tools } = JSON.parse(body);
     assert.equal(model, 'desktop-seed');
     assert.equal(stream, true);
     const userMessages = messages.filter(message => message.role === 'user').map(message => message.content);
     const prompt = userMessages.at(-1);
     const hasToolResult = messages.some(message => message.role === 'tool');
-    seen.push({ prompt, userMessages, hasToolResult });
+    seen.push({ prompt, userMessages, hasToolResult, tools: tools.map(tool => tool.function.name) });
     if (prompt === 'provider-error') {
       response.writeHead(401).end(`Rejected bearer ${key}`);
       return;
@@ -477,6 +477,80 @@ async function verifyNestedScheduling() {
   }
 }
 
+async function verifyComposerMenu() {
+  const projectDir = join(await realpath(root), 'project-a');
+  const source = join(projectDir, 'target.mjs');
+  const before = await readFile(source, 'utf8');
+  await mkdir(join(projectDir, 'notes'));
+  await until('select project for attachments', () => click('project-a', '.projects'));
+  await until('start a new task for the attachment menu', () => click('新任务', '.nav-primary'));
+  await until('finish leaving the unsaved editor', () => click('放弃修改', '.sidebar .files-discard'));
+  await until('show add menu', () => click('＋', '.composer-tools'));
+  await until('open project file picker', () => click('文件和文件夹引用项目路径', '.composer-add-options'));
+  await until('file and directory are available to add', () => script(`(() => {
+    const file = document.querySelector('[aria-label="选择 target.mjs"]');
+    const dir = document.querySelector('[aria-label="选择 notes"]');
+    if (!file || !dir) return false;
+    file.click();
+    dir.click();
+    return true;
+  })()`));
+  await until('confirm task references', () => click('确认引用', '.reference-picker'));
+  await until('reopen add menu', () => click('＋', '.composer-tools'));
+  await until('open task goal', () => click('任务目标随指令发送', '.composer-add-options'));
+  await script(`(() => {
+    const input = document.querySelector('.goal-dialog input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '检查测试覆盖');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until('save task goal', () => click('保存目标', '.goal-dialog'));
+  await until('open add menu for plan mode', () => click('＋', '.composer-tools'));
+  await until('enable read-only plan mode', () => click('计划模式只读分析项目', '.composer-add-options'));
+  await until('references, goal and plan are visible on the draft', () => script(`(() => {
+    const tags = document.querySelector('.composer-context')?.textContent;
+    return tags?.includes('target.mjs') && tags.includes('notes/') && tags.includes('检查测试覆盖') && tags.includes('计划模式');
+  })()`));
+  await script(`(() => {
+    const input = document.querySelector('#prompt');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'plan-add-menu');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until('submit read-only task with context', () => click('发送', '.composer'));
+
+  const planned = await until('plan record', async () =>
+    (await invoke('listTasks', { projectDir })).tasks.find(task => task.prompt.startsWith('plan-add-menu')));
+  assert.equal((await terminal(planned.id)).data.status, 'completed');
+  const request = seen.find(item => item.prompt.startsWith('plan-add-menu'));
+  assert.match(request.prompt, /任务目标：检查测试覆盖/);
+  assert.match(request.prompt, /文件 "target\.mjs"/);
+  assert.match(request.prompt, /文件夹 "notes"/);
+  assert.deepEqual(request.tools.sort(), ['list_dir', 'read_lines', 'search']);
+  const { events: history } = await events(planned.id);
+  assert(history.some(event => event.type === 'tool_result' && event.data.error?.includes('未知工具：edit_file')));
+  assert(!history.some(event => event.type === 'file_changed' || event.type === 'check_result'));
+  assert.equal(await readFile(source, 'utf8'), before);
+
+  await until('same conversation keeps the goal and plan but clears one-time references', () => script(`(() => {
+    const tags = document.querySelector('.composer-context')?.textContent;
+    return tags?.includes('检查测试覆盖') && tags.includes('计划模式') && !tags.includes('notes/') && !tags.includes('target.mjs');
+  })()`));
+  await until('completed plan can be followed up', () => script("document.querySelector('#prompt')?.disabled === false"));
+  await script(`(() => {
+    const input = document.querySelector('#prompt');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'plan-add-followup');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until('continue the same plan conversation', () => click('发送', '.composer'));
+  const continuation = await until('follow-up terminal in the same task', async () =>
+    (await events(planned.id, history.at(-1).seq)).events.find(event => event.type === 'terminal'));
+  assert.equal(continuation.data.status, 'completed');
+  const nextRequest = seen.find(item => item.prompt.startsWith('plan-add-followup'));
+  assert.match(nextRequest.prompt, /任务目标：检查测试覆盖/);
+  assert.doesNotMatch(nextRequest.prompt, /target\.mjs|notes/);
+  assert.deepEqual(nextRequest.tools.sort(), ['list_dir', 'read_lines', 'search']);
+  assert.equal(await readFile(source, 'utf8'), before);
+}
+
 async function verifyCommands() {
   const projectDir = await realpath(join(root, 'project-a'));
   await until('bind the command project', () => click('＋ 选择项目目录'));
@@ -687,6 +761,7 @@ async function main() {
   if (scenario === 'engine') {
     await verifyEngine();
     await verifyNestedScheduling();
+    await verifyComposerMenu();
   } else if (commands) {
     await verifyCommands();
   } else {

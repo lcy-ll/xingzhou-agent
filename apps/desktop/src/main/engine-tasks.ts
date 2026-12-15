@@ -3,10 +3,11 @@ import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
 import { startTask, Workspace, type CommandAuthorization, type FileJournal, type ModelAdapter, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
 import type { DiffFile, PendingInstruction, TaskEvent, TaskEventData, TaskRecord, TranscriptEvent } from '@xingzhou/protocol';
-import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, isTranscriptEvent, type DesktopBridge, type DesktopProject, type DesktopTasks, type UndoPreview } from '../shared/desktop';
+import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySidebar, isActive, isTranscriptEvent, type DesktopBridge, type DesktopProject, type DesktopTasks, type SidebarItem, type SidebarLayout, type SidebarTarget, type UndoPreview } from '../shared/desktop';
 import { environmentModelSettings, type createModelSettings } from './model-settings';
 import { taskJournals } from './task-journals';
 import { openTaskStore, type ConversationTurn, type TaskSnapshot } from './task-store';
+import { chatRequest, streamChat } from './standalone-chat';
 
 type Project = TaskSnapshot['project'];
 type Terminal = TaskEventData['terminal'];
@@ -15,7 +16,7 @@ type Entry = TaskSnapshot & {
   transcript?: TranscriptEvent[];
   restored?: boolean;
   stopRequested?: boolean;
-  session?: TaskSession;
+  session?: Pick<TaskSession, 'cancel'>;
   queuedModel?: ModelAdapter;
   queuedPrompt?: string;
   queuedPlanOnly?: boolean;
@@ -177,10 +178,12 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   const occupied = new Map<string, { project: Project; taskSlot: boolean; taskId?: string; done: Promise<unknown> }>();
   const journalCleanups = new Set<Promise<void>>();
   const projectsFile = options.projectsFile;
+  let projectWrites = Promise.resolve();
   const journals = options.tasksFile ? taskJournals(options.tasksFile) : undefined;
   let closing = false;
   let store: ReturnType<typeof openTaskStore> | undefined;
   let storeIssue: Error | undefined;
+  let sidebar = emptySidebar;
 
   function requireTaskStorage() {
     if (storeIssue) throw storeIssue;
@@ -210,6 +213,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     if (!options.tasksFile) return;
     try {
       store = openTaskStore(options.tasksFile, eventLimit);
+      sidebar = store.loadSidebar();
       for (const loaded of store.load()) {
         const task: Entry = { ...loaded, restored: true, events: loaded.events.slice(-eventLimit) };
         tasks.set(task.record.id, task);
@@ -237,16 +241,19 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   }
 
   /** 绑定列表落盘（原子替换）；失败只影响下次启动，不影响本次会话。 */
-  async function persistProjects() {
-    if (!projectsFile) return;
-    try {
-      await mkdir(dirname(projectsFile), { recursive: true });
-      const temporary = `${projectsFile}.tmp`;
-      await writeFile(temporary, `${JSON.stringify({ version: 1, projects: [...projects.keys()] }, null, 2)}\n`, 'utf8');
-      await rename(temporary, projectsFile);
-    } catch {
-      // 绑定关系在内存里仍然有效，这里不打断当前操作。
-    }
+  function persistProjects() {
+    if (!projectsFile) return projectWrites;
+    projectWrites = projectWrites.then(async () => {
+      try {
+        await mkdir(dirname(projectsFile), { recursive: true });
+        const temporary = `${projectsFile}.tmp`;
+        await writeFile(temporary, `${JSON.stringify({ version: 1, projects: [...projects.keys()] }, null, 2)}\n`, 'utf8');
+        await rename(temporary, projectsFile);
+      } catch {
+        // 绑定关系在内存里仍然有效，这里不打断当前操作。
+      }
+    });
+    return projectWrites;
   }
 
   /**
@@ -305,15 +312,24 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     const expired: string[] = [];
     let settled = 0;
     for (const task of [...tasks.values()].reverse()) {
-      if (occupiedTaskIds.has(task.record.id) || isActive(task.record.status)) continue;
+      const item = sidebar.conversations[task.record.id];
+      if (occupiedTaskIds.has(task.record.id) || isActive(task.record.status) || task.record.kind === 'chat' || item?.pinned || item?.archived) continue;
       if (++settled > historyLimit) expired.push(task.record.id);
     }
     if (!expired.length) return;
+    return removeTasks(expired);
+  }
+
+  function removeTasks(ids: string[]) {
+    const conversations = { ...sidebar.conversations };
+    for (const id of ids) delete conversations[id];
+    const layout = { ...sidebar, conversations };
     let deleted = new Set<string>();
-    writeStore(opened => { deleted = new Set(opened.prune(expired)); });
+    writeStore(opened => { deleted = new Set(opened.prune(ids, layout)); });
     if (storeIssue) return;
+    sidebar = layout;
     const removals: Promise<void>[] = [];
-    for (const id of expired) {
+    for (const id of ids) {
       const task = tasks.get(id);
       tasks.delete(id);
       if (journals && task && typeof task.journalKey === 'string' && deleted.has(id)) {
@@ -358,6 +374,51 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     saveTask(task, status, end);
   }
 
+  async function executeChat(task: Entry, model: ModelAdapter, prompt: string) {
+    const controller = new AbortController();
+    task.session = { cancel: () => controller.abort() };
+    const conversation = [...reconstructConversation(task)];
+    let outgoing: ConversationTurn[] = [{ role: 'user', content: prompt }];
+    let partial = '';
+    let terminal: Terminal = { status: 'completed' };
+    const pending = () => task.record.pendingInstructions ?? [];
+    try {
+      while (true) {
+        if (task.stopRequested) controller.abort();
+        controller.signal.throwIfAborted();
+        const waiting = pending();
+        const instructions: ConversationTurn[] = waiting.map(({ text }) => ({ role: 'user', content: text }));
+        const messages = chatRequest(conversation, [...outgoing, ...instructions]);
+        if (waiting.length) {
+          task.record.pendingInstructions = undefined;
+          const events = waiting.map(({ text }) => appendEvent(task, 'user_message', { text }));
+          writeStore(opened => opened.save(task, events));
+          requireTaskStorage();
+        }
+        conversation.push(...outgoing, ...instructions);
+        outgoing = [];
+        await streamChat(model, messages, controller.signal, text => {
+          partial += text;
+          saveTask(task, appendEvent(task, 'text_delta', { text }));
+          requireTaskStorage();
+        });
+        controller.signal.throwIfAborted();
+        if (partial.trim()) conversation.push({ role: 'assistant', content: clipSummary(partial, maxAssistantSummaryChars) });
+        partial = '';
+        if (!pending().length) break;
+      }
+    } catch (error) {
+      conversation.push(...outgoing);
+      if (partial.trim()) conversation.push({ role: 'assistant', content: clipSummary(partial, maxAssistantSummaryChars) });
+      terminal = controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')
+        ? { status: 'cancelled' } : { status: 'failed', error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      task.session = undefined;
+      task.conversation = retainConversation(conversation);
+      finish(task, terminal);
+    }
+  }
+
   async function execute(task: Entry, activeModel: ModelAdapter, turnPrompt: string, planOnly?: boolean) {
     const priorMessages = reconstructConversation(task);
     const appliedInstructions: ConversationTurn[] = [];
@@ -399,7 +460,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       }
 
       let terminal: Terminal | undefined;
-      task.session = startTask({
+      const session = startTask({
         journal: persistentJournal,
         taskId: task.record.id,
         projectDir: workspace.root,
@@ -430,7 +491,8 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
           }
         },
       });
-      const result = await task.session.done;
+      task.session = session;
+      const result = await session.done;
       const finalTerminal: Terminal = terminal ?? { status: 'failed', error: '引擎没有返回任务结束事件。' };
       task.files = mergeDiffs(task.files, result.diff);
       if (result.diff.length) task.resultRevision++;
@@ -452,7 +514,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   }
 
   function sameDirectory(left: Project, right: Project) {
-    return left.directoryKey === right.directoryKey || left.dir === right.dir;
+    return left.directoryKey === right.directoryKey || (!!left.dir && left.dir === right.dir);
   }
 
   function containsDirectory(parent: string, child: string) {
@@ -461,7 +523,8 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   }
 
   function directoriesOverlap(left: Project, right: Project) {
-    return sameDirectory(left, right) || containsDirectory(left.dir, right.dir) || containsDirectory(right.dir, left.dir);
+    return sameDirectory(left, right) || (!!left.dir && !!right.dir
+      && (containsDirectory(left.dir, right.dir) || containsDirectory(right.dir, left.dir)));
   }
 
   function directoryBusy(project: Project, conflicts = directoriesOverlap) {
@@ -507,7 +570,8 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       task.queuedModel = undefined;
       task.queuedPrompt = undefined;
       task.queuedPlanOnly = undefined;
-      void occupy(task.project, true, () => execute(task, model, turnPrompt, planOnly), task.record.id);
+      const run = task.record.kind === 'chat' ? () => executeChat(task, model, turnPrompt) : () => execute(task, model, turnPrompt, planOnly);
+      void occupy(task.project, true, run, task.record.id);
       running++;
     }
   }
@@ -586,28 +650,42 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     return undone;
   }
 
+  function startConversation(prompt: string, workspace?: { dir: string; planOnly?: boolean }) {
+    if (closing) throw new Error('桌面端正在退出。');
+    requireTaskStorage();
+    if (workspace && commandIssue) throw new Error(commandIssue);
+    const model = modelSettings.active();
+    if (!model) throw new Error(modelSettings.status().modelIssue ?? '模型未配置。');
+    const project = workspace && projects.get(workspace.dir);
+    if (workspace && (!project || typeof prompt !== 'string' || !prompt.trim())) {
+      throw new Error('请先选择项目目录并填写指令。');
+    }
+    if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('请填写消息。');
+    const id = `task_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const trimmed = prompt.trim();
+    const record: TaskRecord = {
+      id, kind: project ? undefined : 'chat', projectDir: project?.dir ?? '', prompt: trimmed,
+      status: 'queued', workspaceDir: project?.dir ?? '', createdAt: now, updatedAt: now,
+    };
+    const task: Entry = {
+      project: project ?? { dir: '', name: '独立聊天', directoryKey: id }, record, queuedModel: model,
+      queuedPrompt: trimmed, queuedPlanOnly: workspace?.planOnly === true,
+      conversation: [], events: [], lastSeq: 0, files: [], resultRevision: 0,
+    };
+    tasks.set(id, task);
+    saveTask(task, setStatus(task, 'queued'));
+    dispatch();
+    requireTaskStorage();
+    return { task: record };
+  }
+
   const operations: DesktopTasks = {
+    async startChat({ prompt }) {
+      return startConversation(prompt);
+    },
     async startTask({ projectDir, prompt, planOnly }) {
-      if (closing) throw new Error('桌面端正在退出。');
-      requireTaskStorage();
-      if (commandIssue) throw new Error(commandIssue);
-      const model = modelSettings.active();
-      if (!model) throw new Error(modelSettings.status().modelIssue ?? '模型未配置。');
-      const project = projects.get(projectDir);
-      if (!project || typeof prompt !== 'string' || !prompt.trim()) throw new Error('请先选择项目目录并填写指令。');
-      const id = `task_${randomUUID()}`;
-      const now = new Date().toISOString();
-      const trimmed = prompt.trim();
-      const record: TaskRecord = { id, projectDir, prompt: trimmed, status: 'queued', workspaceDir: projectDir, createdAt: now, updatedAt: now };
-      const task: Entry = {
-        project, record, queuedModel: model, queuedPrompt: trimmed, queuedPlanOnly: planOnly === true,
-        conversation: [], events: [], lastSeq: 0, files: [], resultRevision: 0,
-      };
-      tasks.set(id, task);
-      saveTask(task, setStatus(task, 'queued'));
-      dispatch();
-      requireTaskStorage();
-      return { task: record };
+      return startConversation(prompt, { dir: projectDir, planOnly });
     },
     async listTasks({ projectDir }) {
       requireTaskStorage();
@@ -658,7 +736,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       const task = find(taskId);
       if (typeof message !== 'string' || !message.trim()) throw new Error('请填写追问指令。');
       const bound = projects.get(task.project.dir);
-      if (!bound || bound.directoryKey !== task.project.directoryKey) {
+      if (task.record.kind !== 'chat' && (!bound || bound.directoryKey !== task.project.directoryKey)) {
         throw new Error('项目已解绑或目录已更换，无法继续此任务。');
       }
       const text = message.trim();
@@ -671,7 +749,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         return { task: task.record };
       }
 
-      if (commandIssue) throw new Error(commandIssue);
+      if (task.record.kind !== 'chat' && commandIssue) throw new Error(commandIssue);
       const model = modelSettings.active();
       if (!model) throw new Error(modelSettings.status().modelIssue ?? '模型未配置。');
       if ([...occupied.values()].some(item => item.taskId === taskId)) throw new Error('该任务尚未释放项目目录，请稍后再试。');
@@ -709,13 +787,14 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     },
     async previewUndo({ taskId }) {
       const task = find(taskId);
+      if (task.record.kind === 'chat') return unavailable('独立聊天没有文件改动。');
       if (directoryBusy(task.project, sameDirectory)) return unavailable('该项目正在运行任务或写入文件，请稍后重试。');
       const access = await undoAccess(task);
       return 'kind' in access ? access : preview(access);
     },
     async undoTask({ taskId }) {
       const task = find(taskId);
-      if (closing || isActive(task.record.status) || directoryBusy(task.project) || queuedOverlap(task.project)) return { taskId, undone: false };
+      if (task.record.kind === 'chat' || closing || isActive(task.record.status) || directoryBusy(task.project) || queuedOverlap(task.project)) return { taskId, undone: false };
       return { taskId, undone: await occupy(task.project, true, () => applyUndo(task), taskId) };
     },
   };
@@ -736,8 +815,148 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     }
   }
 
+  function checkSidebarTarget(target: SidebarTarget) {
+    if (target.kind === 'project') boundProject(target.id);
+    else if (target.kind === 'conversation') find(target.id);
+    else throw new Error('侧栏项目类型无效。');
+  }
+
+  function sidebarName(name: string) {
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 100 || /[\r\n]/.test(name)) {
+      throw new Error('请输入 1–100 字的名称。');
+    }
+    return name.trim();
+  }
+
+  function saveSidebar(layout: SidebarLayout) {
+    if (closing) throw new Error('桌面端正在退出。');
+    requireTaskStorage();
+    writeStore(opened => opened.saveSidebar(layout));
+    requireTaskStorage();
+    sidebar = layout;
+    return sidebar;
+  }
+
+  function placeSidebarItem(layout: SidebarLayout, target: SidebarTarget, changes: SidebarItem): SidebarLayout {
+    const group = target.kind === 'project' ? 'projects' : 'conversations';
+    return { ...layout, [group]: { ...layout[group], [target.id]: { ...layout[group][target.id], ...changes } } };
+  }
+
+  function readTranscript(task: Entry) {
+    return store?.transcript(task.record.id, 0, -1) ?? task.transcript ?? [];
+  }
+
+  function displayName(task: Entry) {
+    return sidebar.conversations[task.record.id]?.name ?? task.record.prompt.split('\n')[0].slice(0, 100);
+  }
+
+  function projectList() {
+    return [...projects.values()].map(({ name, dir }) => ({ name, dir }));
+  }
+
   return {
     operations,
+    async getSidebar(): ReturnType<DesktopBridge['getSidebar']> {
+      requireTaskStorage();
+      return { layout: sidebar, projects: projectList() };
+    },
+    async updateSidebarItem({ kind, id, changes }: Parameters<DesktopBridge['updateSidebarItem']>[0]) {
+      const target = { kind, id };
+      checkSidebarTarget(target);
+      const update: SidebarItem = {};
+      if (changes.name !== undefined) update.name = sidebarName(changes.name);
+      if (typeof changes.pinned === 'boolean') update.pinned = changes.pinned;
+      if (kind === 'conversation') {
+        if (typeof changes.unread === 'boolean') update.unread = changes.unread;
+        if (typeof changes.archived === 'boolean') update.archived = changes.archived;
+      }
+      if (changes.sectionId !== undefined) {
+        if (changes.sectionId !== null && !sidebar.sections.some(section => section.id === changes.sectionId)) throw new Error('分区不存在。');
+        update.sectionId = changes.sectionId;
+      }
+      return saveSidebar(placeSidebarItem(sidebar, target, update));
+    },
+    async createSidebarSection({ kind, id, name }: Parameters<DesktopBridge['createSidebarSection']>[0]) {
+      const target = { kind, id };
+      checkSidebarTarget(target);
+      const title = sidebarName(name);
+      if (sidebar.sections.some(section => section.name === title)) throw new Error('已经有同名分区。');
+      const section = { id: randomUUID(), name: title };
+      const layout = { ...sidebar, sections: [...sidebar.sections, section] };
+      return saveSidebar(placeSidebarItem(layout, target, { sectionId: section.id }));
+    },
+    async archiveProjectChats({ dir }: { dir: string }) {
+      boundProject(dir);
+      const conversations = { ...sidebar.conversations };
+      for (const task of tasks.values()) {
+        if (task.record.projectDir === dir) conversations[task.record.id] = { ...conversations[task.record.id], archived: true };
+      }
+      return saveSidebar({ ...sidebar, conversations });
+    },
+    async forkConversation({ taskId }: { taskId: string }) {
+      if (closing) throw new Error('桌面端正在退出。');
+      const source = find(taskId);
+      const id = `task_${randomUUID()}`;
+      const now = new Date().toISOString();
+      const record: TaskRecord = {
+        ...source.record, id, status: 'completed', pendingInstructions: undefined, createdAt: now, updatedAt: now,
+      };
+      const transcript = readTranscript(source);
+      const lastTerminal = [...transcript].reverse().find(event => event.type === 'terminal')?.seq ?? 0;
+      const conversation = isActive(source.record.status)
+        ? recoverUnfinishedConversation(source, transcript.filter(event => event.seq > lastTerminal))
+        : reconstructConversation(source);
+      const task: Entry = {
+        project: record.kind === 'chat' ? { ...source.project, directoryKey: id } : source.project,
+        record, conversation, events: [], lastSeq: 0, files: [], resultRevision: 0,
+        legacyTranscriptTruncated: source.legacyTranscriptTruncated, legacyConversation: source.legacyConversation,
+      };
+      const events: TaskEvent[] = transcript.map(event => appendEvent(task, event.type, event.data));
+      events.push(setStatus(task, 'completed'), appendEvent(task, 'terminal', { status: 'completed' }));
+      const layout = placeSidebarItem(sidebar, { kind: 'conversation', id }, {
+        name: `${displayName(source).slice(0, 96)}（分支）`, sectionId: sidebar.conversations[taskId]?.sectionId,
+      });
+      writeStore(opened => opened.save(task, events, layout));
+      requireTaskStorage();
+      sidebar = layout;
+      tasks.set(id, task);
+      await trimHistory();
+      return { task: record };
+    },
+    async deleteConversation({ taskId }: { taskId: string }) {
+      if (closing) throw new Error('桌面端正在退出。');
+      const task = find(taskId);
+      if (isActive(task.record.status) || [...occupied.values()].some(item => item.taskId === taskId)) {
+        throw new Error('会话仍在运行，请先停止并等待任务结算。');
+      }
+      await removeTasks([taskId]);
+      requireTaskStorage();
+    },
+    conversationTitle(taskId: string) {
+      return displayName(find(taskId));
+    },
+    conversationMarkdown(taskId: string) {
+      const task = find(taskId);
+      const parts = [`# ${displayName(task)}`, `## 用户\n\n${task.record.prompt}`];
+      if (task.legacyConversation?.length) {
+        const summary = task.legacyConversation.map(turn => `**${turn.role === 'user' ? '用户' : '助手'}**\n\n${turn.content}`);
+        parts.push(`## 升级前保留的对话摘要\n\n${summary.join('\n\n')}`);
+      }
+      let assistant = '';
+      for (const event of readTranscript(task)) {
+        if (event.type === 'text_delta') assistant += event.data.text;
+        else {
+          if (assistant) parts.push(`## 助手\n\n${assistant}`);
+          assistant = '';
+          if (event.type === 'user_message') parts.push(`## 用户\n\n${event.data.text}`);
+        }
+      }
+      if (assistant) parts.push(`## 助手\n\n${assistant}`);
+      return `${parts.join('\n\n')}\n`;
+    },
+    async revealableProject(dir: string) {
+      return (await projectWorkspace(boundProject(dir))).root;
+    },
     async getSettings(): ReturnType<DesktopBridge['getSettings']> {
       return { concurrency, ...modelSettings.status(), commandIssue, allowedCommands: [...authorization.allowedCommands], projects: [...projects.values()].map(({ name, dir }) => ({ name, dir })) };
     },
@@ -785,6 +1004,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       closing = true;
       for (const task of tasks.values()) cancel(task);
       await Promise.allSettled([...occupied.values()].map(({ done }) => done));
+      await projectWrites;
       await Promise.allSettled(journalCleanups);
       try {
         store?.close();

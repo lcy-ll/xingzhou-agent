@@ -1,5 +1,5 @@
 import type { DiffFile, GetDiffRequest, GetDiffResponse, GetEventsRequest, GetEventsResponse, TaskEvent, TaskProtocol, TaskStatus, UndoTaskRequest } from '@xingzhou/protocol';
-import type { GetTranscriptRequest, GetTranscriptResponse, ReplyToTaskResponse, TranscriptEvent, UpdatePendingInstructionRequest } from '@xingzhou/protocol';
+import type { GetTranscriptRequest, GetTranscriptResponse, ReplyToTaskResponse, StartTaskResponse, TranscriptEvent, UpdatePendingInstructionRequest } from '@xingzhou/protocol';
 
 export type UndoPreview =
   | { kind: 'ready'; files: DiffFile[] }
@@ -11,6 +11,7 @@ export type TaskCheckEvent = Extract<TaskEvent, { type: 'check_result' }>;
 export type DesktopTasks = Pick<TaskProtocol,
   'startTask' | 'listTasks' | 'cancelTask' | 'replyToTask' | 'undoTask'
 > & {
+  startChat(request: { prompt: string }): Promise<StartTaskResponse>;
   getEvents(request: GetEventsRequest): Promise<GetEventsResponse & { resultRevision?: number }>;
   getTranscript(request: GetTranscriptRequest): Promise<GetTranscriptResponse>;
   updatePendingInstruction(request: UpdatePendingInstructionRequest): Promise<ReplyToTaskResponse>;
@@ -19,6 +20,14 @@ export type DesktopTasks = Pick<TaskProtocol,
 };
 
 export type DesktopProject = { name: string; dir: string };
+export type SidebarItem = { name?: string; pinned?: boolean; sectionId?: string | null; unread?: boolean; archived?: boolean };
+export type SidebarLayout = {
+  projects: Record<string, SidebarItem>;
+  conversations: Record<string, SidebarItem>;
+  sections: { id: string; name: string }[];
+};
+export const emptySidebar: SidebarLayout = { projects: {}, conversations: {}, sections: [] };
+export type SidebarTarget = { kind: 'project' | 'conversation'; id: string };
 
 /* ---------- 项目绑定与文件编辑 ---------- */
 
@@ -91,6 +100,16 @@ export type DesktopSettings = ModelSettingsStatus & {
 };
 
 export type DesktopBridge = DesktopTasks & {
+  getSidebar(): Promise<{ layout: SidebarLayout; projects: DesktopProject[] }>;
+  updateSidebarItem(request: SidebarTarget & { changes: SidebarItem }): Promise<SidebarLayout>;
+  createSidebarSection(request: SidebarTarget & { name: string }): Promise<SidebarLayout>;
+  archiveProjectChats(request: { dir: string }): Promise<SidebarLayout>;
+  revealProject(request: { dir: string }): Promise<void>;
+  forkConversation(request: { taskId: string }): Promise<StartTaskResponse>;
+  deleteConversation(request: { taskId: string }): Promise<void>;
+  openConversationWindow(request: { taskId: string }): Promise<void>;
+  exportConversation(request: { taskId: string }): Promise<boolean>;
+  copyConversation(request: { taskId: string; part: 'name' | 'transcript' | 'id' }): Promise<void>;
   getSettings(): Promise<DesktopSettings>;
   saveModelSettings(request: SaveModelSettingsRequest): Promise<ModelSettingsStatus>;
   saveModelProvider(request: SaveModelProviderRequest): Promise<ModelSettingsStatus>;
@@ -115,6 +134,17 @@ export type DesktopBridge = DesktopTasks & {
 
 export const channels = {
   startTask: 'tasks:start',
+  startChat: 'tasks:start-chat',
+  getSidebar: 'sidebar:get',
+  updateSidebarItem: 'sidebar:update-item',
+  createSidebarSection: 'sidebar:create-section',
+  archiveProjectChats: 'sidebar:archive-project-chats',
+  revealProject: 'sidebar:reveal-project',
+  forkConversation: 'sidebar:fork-conversation',
+  deleteConversation: 'sidebar:delete-conversation',
+  openConversationWindow: 'sidebar:open-conversation-window',
+  exportConversation: 'sidebar:export-conversation',
+  copyConversation: 'sidebar:copy-conversation',
   listTasks: 'tasks:list',
   getEvents: 'tasks:events',
   getTranscript: 'tasks:transcript',

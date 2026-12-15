@@ -2,6 +2,17 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { channels, type DesktopBridge } from '../shared/desktop';
 
 const tasks: DesktopBridge = {
+  startChat: request => ipcRenderer.invoke(channels.startChat, request),
+  getSidebar: () => ipcRenderer.invoke(channels.getSidebar),
+  updateSidebarItem: request => ipcRenderer.invoke(channels.updateSidebarItem, request),
+  createSidebarSection: request => ipcRenderer.invoke(channels.createSidebarSection, request),
+  archiveProjectChats: request => ipcRenderer.invoke(channels.archiveProjectChats, request),
+  revealProject: request => ipcRenderer.invoke(channels.revealProject, request),
+  forkConversation: request => ipcRenderer.invoke(channels.forkConversation, request),
+  deleteConversation: request => ipcRenderer.invoke(channels.deleteConversation, request),
+  openConversationWindow: request => ipcRenderer.invoke(channels.openConversationWindow, request),
+  exportConversation: request => ipcRenderer.invoke(channels.exportConversation, request),
+  copyConversation: request => ipcRenderer.invoke(channels.copyConversation, request),
   getSettings: () => ipcRenderer.invoke(channels.getSettings),
   saveModelSettings: request => ipcRenderer.invoke(channels.saveModelSettings, request),
   saveModelProvider: request => ipcRenderer.invoke(channels.saveModelProvider, request),

@@ -9,6 +9,7 @@ export type TaskStatus =
 
 export interface TaskRecord {
   id: string;
+  kind?: "chat";
   projectDir: string;
   prompt: string;
   status: TaskStatus;

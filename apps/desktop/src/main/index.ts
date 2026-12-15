@@ -1,6 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type IpcMainInvokeEvent } from 'electron';
 import { execFileSync } from 'node:child_process';
-import { realpath } from 'node:fs/promises';
+import { realpath, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -28,16 +28,50 @@ const real = createEngineTasks(process.env, {
   tasksFile: join(userData, 'tasks.sqlite'),
 });
 // 最近一次选中的目录只能通过它的一次性令牌被绑定；用掉或重新选择后旧令牌失效。
-let chosenDirectory: { token: string; path: string } | undefined;
+const chosenDirectories = new Map<number, { token: string; path: string }>();
 
 const files = createProjectFiles(real, userData);
-let window: BrowserWindow | null = null;
+const windows = new Map<BrowserWindow, string>();
 let quitState: 'open' | 'closing' | 'ready' = 'open';
 
 const isDemoProject = (dir: string) => demoProjects.some(project => project.dir === dir);
 const taskAdapter = (id: string) => typeof id === 'string' && id.startsWith('XZ-') ? demo : real.operations;
 const adapter: DesktopBridge = {
   getSettings: real.getSettings,
+  getSidebar: real.getSidebar,
+  updateSidebarItem: real.updateSidebarItem,
+  createSidebarSection: real.createSidebarSection,
+  archiveProjectChats: real.archiveProjectChats,
+  forkConversation: real.forkConversation,
+  deleteConversation: real.deleteConversation,
+  startChat: real.operations.startChat,
+  async revealProject({ dir }) {
+    const error = await shell.openPath(await real.revealableProject(dir));
+    if (error) throw new Error('文件管理器无法打开这个项目目录。');
+  },
+  async openConversationWindow({ taskId }) {
+    if (quitState !== 'open') throw new Error('桌面端正在退出。');
+    await real.updateSidebarItem({ kind: 'conversation', id: taskId, changes: { unread: false } });
+    openWindow(taskId);
+  },
+  async exportConversation({ taskId }, owner?: BrowserWindow) {
+    if (!owner) throw new Error('窗口已关闭。');
+    const name = real.conversationTitle(taskId).replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').slice(0, 80);
+    const markdown = real.conversationMarkdown(taskId);
+    const { canceled, filePath } = await dialog.showSaveDialog(owner, {
+      title: '导出聊天记录', defaultPath: `${name || '聊天记录'}.md`, filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+    if (canceled || !filePath) return false;
+    await writeFile(filePath, markdown, 'utf8');
+    return true;
+  },
+  async copyConversation({ taskId, part }) {
+    const name = real.conversationTitle(taskId);
+    if (part === 'name') clipboard.writeText(name);
+    else if (part === 'id') clipboard.writeText(taskId);
+    else if (part === 'transcript') clipboard.writeText(real.conversationMarkdown(taskId));
+    else throw new Error('复制内容无效。');
+  },
   saveModelSettings: modelSettings.save,
   saveModelProvider: modelSettings.saveProvider,
   activateModelProvider: modelSettings.activateProvider,
@@ -45,23 +79,25 @@ const adapter: DesktopBridge = {
   selectModel: modelSettings.select,
   clearModelSettings: modelSettings.clear,
   listModels: modelSettings.listModels,
-  async chooseProject() {
-    if (!window) throw new Error('窗口已关闭。');
-    const result = await dialog.showOpenDialog(window, { title: '选择真实项目目录', properties: ['openDirectory'] });
+  async chooseProject(_request?: undefined, owner?: BrowserWindow) {
+    if (!owner) throw new Error('窗口已关闭。');
+    const result = await dialog.showOpenDialog(owner, { title: '选择真实项目目录', properties: ['openDirectory'] });
     if (result.canceled || !result.filePaths[0]) return null;
     // 只选出候选目录：绑定会落盘，要等用户确认放弃草稿之后才做（见渲染层）。
     // 路径留在主进程，渲染层只拿到令牌，不能拿它绑定任意目录。
     const path = result.filePaths[0];
     const token = randomUUID();
-    chosenDirectory = { token, path };
+    if (owner.isDestroyed()) return null;
+    chosenDirectories.set(owner.id, { token, path });
     return { token, dir: await realpath(path) };
   },
-  async addProject(request) {
+  async addProject(request, owner?: BrowserWindow) {
+    const chosenDirectory = owner && chosenDirectories.get(owner.id);
     if (!chosenDirectory || !request || chosenDirectory.token !== request.token) {
       throw new Error('这次选择的项目目录已失效，请重新选择。');
     }
     const path = chosenDirectory.path;
-    chosenDirectory = undefined;
+    if (owner) chosenDirectories.delete(owner.id);
     return real.addProject(path);
   },
   async removeProject(request) {
@@ -92,21 +128,22 @@ const adapter: DesktopBridge = {
 
 function windowForRequest(event: IpcMainInvokeEvent): BrowserWindow {
   const frame = event.senderFrame;
-  if (!window || event.sender !== window.webContents || !frame
-    || frame !== window.webContents.mainFrame || frame.url !== rendererUrl) {
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!window || !frame || frame !== window.webContents.mainFrame || frame.url !== windows.get(window)) {
     throw new Error('请求来源无效。');
   }
   return window;
 }
 
 function handle<K extends keyof DesktopBridge>(key: K) {
-  const operation = adapter[key] as (request: Parameters<DesktopBridge[K]>[0]) => Promise<unknown>;
+  const operation = adapter[key] as (request: Parameters<DesktopBridge[K]>[0], window: BrowserWindow) => Promise<unknown>;
   ipcMain.handle(channels[key], (event, request: Parameters<DesktopBridge[K]>[0]) => {
-    windowForRequest(event);
+    const window = windowForRequest(event);
     if ((key === 'getSettings' || key === 'clearModelSettings') && request !== undefined) {
       throw new Error('此模型配置操作不接受参数。');
     }
-    return operation(request);
+    if (key === 'getSidebar' && request !== undefined) throw new Error('侧栏读取不接受参数。');
+    return operation(request, window);
   });
 }
 
@@ -142,8 +179,8 @@ function ensureMacGuiPath() {
 }
 ensureMacGuiPath();
 
-function openWindow() {
-  window = new BrowserWindow({
+function openWindow(taskId?: string) {
+  const window = new BrowserWindow({
     title: '行舟',
     width: 1440, height: 900, minWidth: 980, minHeight: 650,
     backgroundColor: '#181818',
@@ -159,8 +196,12 @@ function openWindow() {
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
-  window.on('closed', () => { window = null; });
-  void window.loadFile(rendererFile);
+  const url = new URL(rendererUrl);
+  if (taskId) url.searchParams.set('task', taskId);
+  windows.set(window, url.href);
+  const windowId = window.id;
+  window.on('closed', () => { windows.delete(window); chosenDirectories.delete(windowId); });
+  void window.loadFile(rendererFile, taskId ? { query: { task: taskId } } : undefined);
 }
 
 void app.whenReady().then(async () => {
@@ -179,7 +220,7 @@ void app.whenReady().then(async () => {
     });
   }
   openWindow();
-  app.on('activate', () => { if (!window) openWindow(); });
+  app.on('activate', () => { if (!windows.size) openWindow(); });
 });
 
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { DiffFile, TaskEvent, TaskRecord, TranscriptEvent } from '@xingzhou/protocol';
-import { isTranscriptEvent, type DesktopProject, type TaskCheckEvent } from '../shared/desktop';
+import { emptySidebar, isTranscriptEvent, type DesktopProject, type SidebarLayout, type TaskCheckEvent } from '../shared/desktop';
 
 export type ConversationTurn = { role: 'user' | 'assistant'; content: string };
 
@@ -103,8 +103,20 @@ export function openTaskStore(path: string, eventLimit: number) {
     `);
     const trimEvents = db.prepare('DELETE FROM task_events WHERE task_id = ? AND seq <= ?');
     const deleteTask = db.prepare('DELETE FROM tasks WHERE id = ?');
+    db.exec(`CREATE TABLE IF NOT EXISTS sidebar (
+      id INTEGER PRIMARY KEY CHECK (id = 1), layout TEXT NOT NULL CHECK (json_valid(layout))
+    ) STRICT`);
+    const readSidebar = db.prepare('SELECT layout FROM sidebar WHERE id = 1');
+    const writeSidebar = db.prepare('INSERT INTO sidebar VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET layout = excluded.layout');
 
     return {
+      loadSidebar(): SidebarLayout {
+        const row = readSidebar.get();
+        return row ? JSON.parse(row.layout as string) : emptySidebar;
+      },
+      saveSidebar(layout: SidebarLayout) {
+        writeSidebar.run(JSON.stringify(layout));
+      },
       load() {
         return list.all().map(({ id, snapshot }) => {
           const task = JSON.parse(snapshot as string) as TaskSnapshot;
@@ -123,7 +135,7 @@ export function openTaskStore(path: string, eventLimit: number) {
       unfinishedTranscript(taskId: string) {
         return unfinishedTranscript.all(taskId, taskId).map(({ event }) => JSON.parse(event as string) as TranscriptEvent);
       },
-      save(snapshot: TaskSnapshot, events: TaskEvent[]) {
+      save(snapshot: TaskSnapshot, events: TaskEvent[], layout?: SidebarLayout) {
         const { project, record, lastSeq, resultRevision, latestCheck, files, journalKey, conversation,
           legacyTranscriptTruncated, legacyConversation } = snapshot;
         transaction(db, () => {
@@ -137,14 +149,16 @@ export function openTaskStore(path: string, eventLimit: number) {
             if (isTranscriptEvent(event)) insertTranscript.run(record.id, event.seq, json);
           }
           trimEvents.run(record.id, lastSeq - eventLimit);
+          if (layout) writeSidebar.run(JSON.stringify(layout));
         });
       },
-      prune(ids: string[]) {
+      prune(ids: string[], layout?: SidebarLayout) {
         const deleted: string[] = [];
         transaction(db, () => {
           for (const id of ids) {
             if (deleteTask.run(id).changes === 1) deleted.push(id);
           }
+          if (layout) writeSidebar.run(JSON.stringify(layout));
         });
         return deleted;
       },

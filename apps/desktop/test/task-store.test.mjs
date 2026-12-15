@@ -94,6 +94,38 @@ const eventsFor = (tasks, taskId, afterSeq = 0, limit) => tasks.getEvents({ task
 const startTask = async (tasks, projectDir, prompt) => (await tasks.startTask({ projectDir, prompt })).task.id;
 const terminal = (tasks, id) => until(async () => (await eventsFor(tasks, id)).events.find(event => event.type === 'terminal'));
 
+test('无项目也能聊天，归档分区和会话上下文在重启后恢复', async t => {
+  const { dirs, start, requests } = await fixture(t);
+  let real = await start({ XINGZHOU_DESKTOP_ALLOWED_COMMANDS: '/invalid/path' });
+  for (const dir of dirs) await real.removeProject(dir);
+  const { task } = await real.operations.startChat({ prompt: '无项目的聊天目标' });
+  assert.equal((await terminal(real.operations, task.id)).data.status, 'completed');
+  const target = { kind: 'conversation', id: task.id };
+  await real.updateSidebarItem({ ...target, changes: { name: '聊天名称', pinned: true, unread: true, archived: true } });
+  const layout = await real.createSidebarSection({ ...target, name: '研究' });
+  await real.shutdown();
+
+  real = await start({ XINGZHOU_DESKTOP_ALLOWED_COMMANDS: '/invalid/path' });
+  assert.deepEqual(await real.getSidebar(), { projects: [], layout });
+  const baseline = await real.operations.getTranscript({ taskId: task.id, afterSeq: 0 });
+  assert.match(real.conversationMarkdown(task.id), /无项目的聊天目标\n\n## 助手\n\ndone/);
+  await real.updateSidebarItem({ ...target, changes: { archived: false } });
+  await real.operations.replyToTask({ taskId: task.id, message: '重启后继续' });
+  await until(async () => (await eventsFor(real.operations, task.id, baseline.nextSeq)).events.some(event => event.type === 'terminal'));
+  const request = requests.find(item => item.prompt === '重启后继续');
+  assert.deepEqual(request.messages.slice(1), [
+    { role: 'user', content: '无项目的聊天目标' },
+    { role: 'assistant', content: 'done' },
+    { role: 'user', content: '重启后继续' },
+  ]);
+  const { task: branch } = await real.forkConversation({ taskId: task.id });
+  assert.notEqual(branch.id, task.id);
+  assert.match(real.conversationMarkdown(branch.id), /重启后继续/);
+  await real.deleteConversation({ taskId: branch.id });
+  await assert.rejects(real.operations.getTranscript({ taskId: branch.id, afterSeq: 0 }), /任务不存在/);
+  assert.match(real.conversationMarkdown(task.id), /重启后继续/);
+});
+
 test('活动任务保留，SQLite 裁剪终态历史及事件，重启保留绝对游标和失败/取消状态', async t => {
   const { dirs: [a, b], sends, tasksFile, start } = await fixture(t);
   const real = await start();

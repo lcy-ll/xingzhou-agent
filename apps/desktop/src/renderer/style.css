@@ -94,6 +94,25 @@ h1, h2, p, figure { margin: 0; }
 .task-list button.chosen, .task-list button.chosen:hover:not(:disabled) { background: var(--side-active); color: var(--text); }
 .task-list button.chosen { box-shadow: inset 2px 0 var(--accent); }
 .task-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-list button.unread .task-title { font-weight: 650; color: var(--text); }
+.task-list .unread-dot { background: var(--accent); }
+.archived-chats > summary { cursor: pointer; padding: 12px 9px 6px; color: var(--dimmer); font-size: 11.5px; }
+.archived-chats > summary span { margin-left: 4px; font-variant-numeric: tabular-nums; }
+.sidebar-menu-layer { position: fixed; inset: 0; z-index: 30; }
+.sidebar-menu { position: absolute; width: 232px; max-height: calc(100vh - 16px); overflow: auto; padding: 5px;
+  border: 1px solid var(--line-strong); border-radius: 9px; background: #282828; box-shadow: 0 10px 32px #0009; }
+.sidebar-menu-group + .sidebar-menu-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line-strong); }
+.sidebar-menu button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
+  text-align: left; min-height: 29px; padding: 4px 9px; border-radius: 5px; color: var(--dim); }
+.sidebar-menu button > span { overflow-wrap: anywhere; }
+.sidebar-menu button:hover:not(:disabled), .sidebar-menu button:focus-visible { background: var(--raised); color: var(--text); outline-offset: -1px; }
+.sidebar-menu button.danger { color: var(--red); }
+.sidebar-menu small { color: var(--dimmer); font: 11px var(--mono); }
+.sidebar-dialog { width: min(410px, 90vw); }
+.sidebar-dialog form { display: grid; gap: 11px; }
+.sidebar-dialog form footer { margin-top: 3px; }
+.sidebar-notice { position: fixed; left: 16px; bottom: 83px; z-index: 20; padding: 7px 11px; border-radius: 7px;
+  border: 1px solid var(--line-strong); background: var(--raised); color: var(--text); }
 .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--dimmer); }
 .dot.running { background: var(--accent); }
 .dot.waiting_input { background: var(--amber); }

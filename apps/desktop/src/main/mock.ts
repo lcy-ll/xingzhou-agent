@@ -46,7 +46,7 @@ function reverseDiff(file: DiffFile): DiffFile {
   };
 }
 
-export function createMockTasks(): DesktopTasks {
+export function createMockTasks(): Omit<DesktopTasks, 'startChat'> {
   const tasks = new Map<string, MockTask>();
   let counter = 0;
   let dispatchTimer: ReturnType<typeof setTimeout> | undefined;

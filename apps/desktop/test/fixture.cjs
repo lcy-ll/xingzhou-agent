@@ -5,7 +5,7 @@ const { chmod, mkdir, writeFile, readFile, realpath, rename, symlink } = require
 const { createServer } = require('node:http');
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { app, dialog } = require('electron');
+const { app, clipboard, dialog, shell } = require('electron');
 
 const [scenario, root] = process.argv.slice(-2);
 const key = 'desktop-fixture-token';
@@ -15,6 +15,7 @@ const seed = 'export const seed = 0;\n';
 const changed = 'export const seed = 42;\n';
 let server;
 let window;
+let copied;
 
 const shellText = 'literal; touch shell-ran';
 const commandBatches = {
@@ -87,13 +88,18 @@ function model(request, response) {
     const userMessages = messages.filter(message => message.role === 'user').map(message => message.content);
     const prompt = userMessages.at(-1);
     const hasToolResult = messages.some(message => message.role === 'tool');
-    seen.push({ prompt, userMessages, hasToolResult, tools: tools.map(tool => tool.function.name) });
+    seen.push({ prompt, userMessages, hasToolResult, tools: (tools ?? []).map(tool => tool.function.name) });
     if (prompt === 'provider-error') {
       response.writeHead(401).end(`Rejected bearer ${key}`);
       return;
     }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (delta, finish_reason) => response.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`);
+    if (prompt.startsWith('sidebar-')) {
+      send({ content: `回复 ${prompt}` }, 'stop');
+      response.end('data: [DONE]\n\n');
+      return;
+    }
     if (prompt === 'stop-running' && hasToolResult) {
       send({ content: '已落盘，等待取消。' }, null);
       return;
@@ -772,6 +778,126 @@ async function verifyDemo() {
   })()`));
 }
 
+async function verifySidebar() {
+  const menuItem = label => until(`choose ${label}`, () => script(`(() => {
+    const button = [...document.querySelectorAll('.sidebar-menu button')].find(item => item.firstChild.textContent === ${JSON.stringify(label)});
+    if (!button || button.disabled) return false;
+    button.click();
+    return true;
+  })()`));
+  const rightClick = (selector, title) => until(`open menu for ${title}`, () => script(`(() => {
+    const row = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => item.textContent.trim() === ${JSON.stringify(title)});
+    if (!row) return false;
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 160, clientY: 360, button: 2 }));
+    return true;
+  })()`));
+  const fill = (selector, text) => script(`(() => {
+    const input = document.querySelector(${JSON.stringify(selector)});
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, ${JSON.stringify(text)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const send = async text => {
+    await until('chat composer enabled', () => script("document.querySelector('#prompt')?.disabled === false"));
+    await fill('#prompt', text);
+    await until('submit chat message', () => click('发送', '.composer'));
+    await until('streamed chat reply', () => script(`document.querySelector('.thread')?.textContent.includes(${JSON.stringify(`回复 ${text}`)})`));
+  };
+
+  assert.deepEqual((await invoke('getSettings')).projects, []);
+  await until('new chat entry', () => click('新建聊天', '.nav-primary'));
+  await send('sidebar-start');
+  await send('sidebar-followup');
+  const { tasks } = await invoke('listTasks', {});
+  const chat = tasks.find(task => task.kind === 'chat');
+  assert(chat);
+  assert.equal(chat.projectDir, '');
+  assert.deepEqual(seen.filter(request => request.prompt.startsWith('sidebar-')).map(request => request.tools), [[], []]);
+  assert.deepEqual(seen.at(-1).userMessages, ['sidebar-start', 'sidebar-followup']);
+  assert.equal(await script("document.querySelector('.center [aria-label=\"打开项目文件\"]')"), null);
+
+  const rows = '.task-list button';
+  await rightClick(rows, 'sidebar-start');
+  await menuItem('重命名');
+  await until('rename dialog', () => script("Boolean(document.querySelector('dialog[open] input'))"));
+  await fill('dialog input', '聊天回归');
+  await until('save renamed chat', () => click('保存', 'dialog'));
+  await rightClick(rows, '聊天回归');
+  await menuItem('置顶');
+  await rightClick(rows, '聊天回归');
+  await menuItem('标记为未读');
+  await until('unread shown in sidebar', () => script("document.querySelector('.task-list .unread-dot') !== null"));
+  await rightClick(rows, '聊天回归');
+  await menuItem('移至分区');
+  await menuItem('新建分区…');
+  await until('section editor', () => script("Boolean(document.querySelector('dialog[open] input'))"));
+  await fill('dialog input', '研发笔记');
+  await until('save sidebar section', () => click('保存', 'dialog'));
+  await until('chat is in its section', () => script("document.querySelector('.sidebar-section')?.textContent.includes('聊天回归')"));
+
+  await rightClick(rows, '聊天回归');
+  const newWindow = once(app, 'browser-window-created');
+  await menuItem('在新窗口中打开');
+  const [, secondary] = await newWindow;
+  if (process.env.XINGZHOU_TEST_HIDDEN === '1') assert.equal(secondary.isVisible(), false);
+  await until('secondary window opens the same conversation', () => secondary.webContents.executeJavaScript(
+    "document.querySelector('.task-heading h1')?.textContent === '聊天回归' && document.querySelector('.thread')?.textContent.includes('回复 sidebar-followup')",
+  ).catch(() => false));
+  secondary.close();
+
+  await rightClick(rows, '聊天回归');
+  await menuItem('复制');
+  await menuItem('复制聊天记录');
+  await until('copy contains the whole conversation', () => copied?.includes('回复 sidebar-followup'));
+
+  await rightClick(rows, '聊天回归');
+  await menuItem('分享…');
+  const exported = await until('Markdown exported from the menu', () => readFile(join(root, 'exported-chat.md'), 'utf8').catch(() => ''));
+  assert.match(exported, /回复 sidebar-followup/);
+  await rightClick(rows, '聊天回归');
+  await menuItem('创建聊天分支');
+  await until('fork has its own title and transcript', () => script(`
+    document.querySelector('.task-heading h1')?.textContent === '聊天回归（分支）' && document.querySelector('.thread')?.textContent.includes('回复 sidebar-followup')
+  `));
+  const branch = (await invoke('listTasks', {})).tasks.find(task => task.kind === 'chat' && task.id !== chat.id);
+  assert(branch);
+  await rightClick(rows, '聊天回归（分支）');
+  await menuItem('归档');
+  await until('archived area available', () => script("Boolean(document.querySelector('.archived-chats summary'))"));
+  await script("document.querySelector('.archived-chats summary').click()");
+  await rightClick('.archived-chats button', '聊天回归（分支）');
+  await menuItem('永久删除');
+  await until('confirm deleting only the fork', () => click('永久删除', 'dialog'));
+  await until('fork is deleted', async () => !(await invoke('listTasks', {})).tasks.some(task => task.id === branch.id));
+  assert((await invoke('listTasks', {})).tasks.some(task => task.id === chat.id));
+
+  await until('bind a project for the project menu', () => click('＋ 选择项目目录'));
+  await rightClick('.project-group > button', 'project-a');
+  await menuItem('编辑');
+  await until('project editor', () => script("Boolean(document.querySelector('dialog[open] input'))"));
+  await fill('dialog input', '演示项目');
+  await until('save project name', () => click('保存', 'dialog'));
+  const projectDir = await realpath(join(root, 'project-a'));
+  const projectTask = await start(projectDir, 'sidebar-project');
+  await terminal(projectTask.id);
+  await rightClick('.project-group > button', '演示项目');
+  const revealLabel = process.platform === 'darwin' ? '在 Finder 中显示' : '在文件管理器中显示';
+  await menuItem(revealLabel);
+  await until('validated project directory revealed', () => readFile(join(root, 'revealed'), 'utf8').catch(() => ''));
+  await rightClick('.project-group > button', '演示项目');
+  await menuItem('归档聊天');
+  const archived = await until('project conversations archived', async () => {
+    const { layout } = await invoke('getSidebar');
+    return layout.conversations[projectTask.id]?.archived && layout;
+  });
+  assert.equal(archived.conversations[chat.id].pinned, true);
+  assert.equal(archived.sections[0].name, '研发笔记');
+  await rightClick('.project-group > button', '演示项目');
+  await menuItem('移除项目');
+  await until('confirm removing the binding', () => click('移除项目', 'dialog'));
+  await until('project unbound', async () => !(await invoke('getSettings')).projects.length);
+  assert.equal(await readFile(join(projectDir, 'target.mjs'), 'utf8'), seed);
+}
+
 async function main() {
   for (const name of ['userData', 'sessionData', 'logs', 'crashDumps']) {
     await mkdir(join(root, name));
@@ -781,7 +907,7 @@ async function main() {
   // 显式写入空的绑定配置：既不恢复其他运行留下的项目，也不触发首次启动的默认项目绑定。
   await writeFile(join(root, 'userData', 'projects.json'), `${JSON.stringify({ version: 1, projects: [] })}\n`);
   const commands = scenario.startsWith('commands');
-  if (scenario === 'engine' || commands) {
+  if (scenario === 'engine' || scenario === 'sidebar' || commands) {
     for (const name of ['project-a', 'project-b']) {
       const dir = join(root, name);
       await mkdir(dir);
@@ -791,6 +917,11 @@ async function main() {
     await symlink(join(root, 'project-a'), alias, process.platform === 'win32' ? 'junction' : 'dir');
     selections.push(join(root, 'project-a'), alias, join(root, 'project-b'));
     dialog.showOpenDialog = async () => ({ canceled: !selections.length, filePaths: selections.splice(0, 1) });
+    if (scenario === 'sidebar') {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: join(root, 'exported-chat.md') });
+      shell.openPath = async path => { await writeFile(join(root, 'revealed'), path); return ''; };
+      clipboard.writeText = text => { copied = text; };
+    }
     server = createServer(model).listen(0, '127.0.0.1');
     await once(server, 'listening');
     Object.assign(process.env, {
@@ -839,6 +970,8 @@ async function main() {
     await verifyNestedScheduling();
     await verifyComposerMenu();
     await verifyRuntimeSteering();
+  } else if (scenario === 'sidebar') {
+    await verifySidebar();
   } else if (commands) {
     await verifyCommands();
   } else {

@@ -36,7 +36,7 @@ function isolatedEnv(root) {
   return env;
 }
 
-for (const scenario of ['engine', 'demo', 'commands', 'commands-custom', 'commands-invalid']) {
+for (const scenario of ['engine', 'demo', 'sidebar', 'commands', 'commands-custom', 'commands-invalid']) {
   test(`Electron main → preload → renderer: ${scenario} [${visibleUi ? 'visible' : 'hidden'} window]`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'xingzhou-electron-'));
     try {

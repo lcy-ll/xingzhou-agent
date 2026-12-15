@@ -59,7 +59,29 @@ export type RemoveProjectRequest = { dir: string };
 export type AddProjectRequest = { token: string };
 
 export const defaultModelBaseUrl = 'https://api.openai.com/v1';
-export const modelFieldLimits = { label: 64, name: 256, baseUrl: 2048, apiKey: 4096 } as const;
+export const modelFieldLimits = { label: 64, name: 256, displayName: 128, baseUrl: 2048, apiKey: 4096 } as const;
+
+export type ReasoningEffortLevel = {
+  label: string;
+  value: string;
+};
+
+export const defaultReasoningEffortLevels: readonly ReasoningEffortLevel[] = [
+  { label: 'off', value: '' },
+  { label: 'low', value: 'low' },
+  { label: 'medium', value: 'medium' },
+  { label: 'high', value: 'high' },
+];
+
+export type ProviderModelConfig = {
+  id: string;
+  displayName?: string;
+  contextWindow?: number | null;
+  maxOutputTokens?: number | null;
+  reasoningEnabled?: boolean;
+  reasoningEffort?: string;
+  reasoningLevels?: ReasoningEffortLevel[];
+};
 
 export type ModelSettings = {
   source: 'none' | 'environment' | 'application';
@@ -75,6 +97,7 @@ export type ModelProviderSummary = {
   baseUrl: string;
   hasApiKey: boolean;
   active: boolean;
+  models: ProviderModelConfig[];
 };
 
 export type ModelSettingsStatus = {
@@ -92,9 +115,10 @@ export type SaveModelProviderRequest = {
   baseUrl: string;
   apiKey?: string;
   activate?: boolean;
+  models?: ProviderModelConfig[];
 };
 export type ProviderIdRequest = { id: string };
-export type SelectModelRequest = { name: string };
+export type SelectModelRequest = { name: string; reasoningEffort?: string };
 export type ListModelsRequest = { baseUrl: string; apiKey?: string; providerId?: string };
 export type ListModelsResponse = { models: string[] };
 export type ContextBudgetPreset = 'compact' | 'default' | 'extended';

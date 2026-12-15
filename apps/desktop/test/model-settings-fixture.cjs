@@ -158,16 +158,40 @@ async function main() {
     );
     await click('.model-option');
     assert.equal(await script('document.querySelector(\'.model-dialog input[name="modelName"]\').value'), configA.name);
+    // 展开 fixture-a 的参数卡片，设置上下文窗口、最大输出与推理等级并保存
+    await click('[aria-label="配置 fixture-a 参数"]');
+    await until('model card expanded', () => script('Boolean(document.querySelector(".model-card-body"))'));
+    await script(`(() => {
+      const inputs = [...document.querySelectorAll('.model-card-body .model-card-grid input')];
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      // inputs: [0]=ID, [1]=显示名称, [2]=上下文窗口, [3]=最大输出 token 数
+      setValue.call(inputs[2], '1M');
+      inputs[2].dispatchEvent(new Event('input', { bubbles: true }));
+      setValue.call(inputs[3], '128K');
+      inputs[3].dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await click('[aria-label="启用 fixture-a 推理等级"]');
+    await until('reasoning editor visible', () => script('Boolean(document.querySelector(".model-reasoning-editor"))'));
     await click('.model-dialog .primary');
     await until('settings dialog closed after save', () => script('!document.querySelector(".settings-dialog[open]")'));
     await until('composer enabled', () => script('!document.querySelector("#prompt").disabled'));
     assert.deepEqual((await settings()).model, { source: 'application', name: configA.name, baseUrl: configA.baseUrl, hasApiKey: true });
+    const savedProvider = (await settings()).providers[0];
     assert.equal((await settings()).providers.length, 1);
-    assert.equal((await settings()).providers[0].label, '本机');
+    assert.equal(savedProvider.label, '本机');
+    assert.deepEqual(savedProvider.models.map(item => item.id), ['fixture-a', 'fixture-z']);
+    assert.equal(savedProvider.models[0].contextWindow, 1_000_000);
+    assert.equal(savedProvider.models[0].maxOutputTokens, 128_000);
+    assert.equal(savedProvider.models[0].reasoningEnabled, true);
     assert.deepEqual(await invoke('listModels', { baseUrl: configA.baseUrl }), { models: ['fixture-a', 'fixture-z'] });
     await until('composer model switcher shows active model', () => script('document.querySelector(".model-switcher-name")?.textContent === "fixture-a"'));
     await click('.model-switcher-trigger');
-    await until('composer switcher lists models', () => script('document.querySelectorAll(".model-switcher-option").length === 2'));
+    await until('composer switcher lists models and reasoning chips', () => script(
+      'document.querySelectorAll(".model-switcher-option").length === 2 && document.querySelectorAll(".model-switcher-reasoning button").length === 4',
+    ));
+    await click('.model-switcher-reasoning button:nth-of-type(3)');
+    await until('reasoning effort updated to medium', () => script('document.querySelector(".model-switcher-effort")?.textContent === "medium"'));
+    assert.equal((await settings()).providers[0].models[0].reasoningEffort, 'medium');
     await click('.model-switcher-option:nth-of-type(2)');
     await until('composer switcher closed and updated to fixture-z', () => script(
       '!document.querySelector(".model-switcher-popover") && document.querySelector(".model-switcher-name")?.textContent === "fixture-z"',

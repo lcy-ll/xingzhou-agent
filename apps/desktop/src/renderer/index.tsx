@@ -1145,6 +1145,9 @@ function App() {
               transcript={current?.transcript ?? emptyTranscript}
               legacySummary={current?.legacySummary}
               draftPrompt={prompt}
+              modelContextWindow={settings?.providers
+                .find(item => item.id === settings.activeProviderId || item.active)
+                ?.models.find(item => item.id === settings.model.name)?.contextWindow}
               disabled={busy}
             />
             <button className="primary send-task" aria-label="发送消息"

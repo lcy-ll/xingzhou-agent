@@ -22,6 +22,8 @@ export interface OpenAICompatibleOptions {
   headers?: Record<string, string>;
   temperature?: number;
   maxOutputTokens?: number;
+  /** 可选推理强度参数（如 low / medium / high），非空时作为 reasoning_effort 下发给 OpenAI 兼容接口 */
+  reasoningEffort?: string;
   /** 单轮请求超时，默认 120000ms */
   timeoutMs?: number;
   /** 对 429/5xx 和瞬时网络错误的最大重试次数，默认 2（不含首次） */
@@ -198,6 +200,7 @@ export class OpenAICompatibleModelAdapter implements ModelAdapter {
     }
     if (this.options.temperature !== undefined) body.temperature = this.options.temperature;
     if (this.options.maxOutputTokens !== undefined) body.max_tokens = this.options.maxOutputTokens;
+    if (this.options.reasoningEffort) body.reasoning_effort = this.options.reasoningEffort;
     return body;
   }
 

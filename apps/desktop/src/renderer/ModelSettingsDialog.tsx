@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   defaultModelBaseUrl,
+  defaultReasoningEffortLevels,
   modelFieldLimits,
   type DesktopSettings,
   type ModelProviderSummary,
   type ModelSettingsStatus,
+  type ProviderModelConfig,
+  type ReasoningEffortLevel,
 } from '../shared/desktop';
 import { errorText } from './format';
 import {
@@ -18,13 +21,69 @@ import {
 
 export type SettingsTab = 'general' | 'model' | 'runtime';
 
+type ModelItemDraft = {
+  key: string;
+  id: string;
+  displayName: string;
+  contextWindowText: string;
+  maxOutputText: string;
+  reasoningEnabled: boolean;
+  reasoningEffort: string;
+  reasoningLevels: ReasoningEffortLevel[];
+};
+
 type ProviderDraft = {
   id?: string;
   label: string;
   baseUrl: string;
   name: string;
   keepKey: boolean;
+  models: ModelItemDraft[];
 };
+
+let draftKeySeq = 1;
+const nextDraftKey = () => `m_${draftKeySeq++}`;
+
+export function formatTokenCount(value?: number | null): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '';
+  if (value % 1_000_000 === 0) return `${value / 1_000_000}M`;
+  if (value % 1_000 === 0) return `${value / 1_000}K`;
+  if (value % 1_048_576 === 0) return `${value / 1_048_576}M`;
+  if (value >= 1_000_000) return `${Number((value / 1_000_000).toFixed(2))}M`;
+  if (value >= 1_000) return `${Number((value / 1_000).toFixed(1))}K`;
+  return String(value);
+}
+
+function parseTokenCount(raw: string, min: number, max: number, label: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = /^(\d+(?:\.\d+)?)\s*([kKmM])?$/.exec(trimmed);
+  if (!match) throw new Error(`${label}格式无效，请输入数字或如 128K、1M。`);
+  const base = Number(match[1]);
+  const unit = match[2]?.toLowerCase();
+  const multiplier = unit === 'm' ? 1_000_000 : unit === 'k' ? 1_000 : 1;
+  const value = Math.round(base * multiplier);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${label}需在 ${formatTokenCount(min)} 到 ${formatTokenCount(max)} 之间。`);
+  }
+  return value;
+}
+
+function toModelItemDraft(config: ProviderModelConfig): ModelItemDraft {
+  const levels = config.reasoningLevels?.length
+    ? config.reasoningLevels.map(level => ({ ...level }))
+    : defaultReasoningEffortLevels.map(level => ({ ...level }));
+  return {
+    key: nextDraftKey(),
+    id: config.id,
+    displayName: config.displayName ?? '',
+    contextWindowText: formatTokenCount(config.contextWindow),
+    maxOutputText: formatTokenCount(config.maxOutputTokens),
+    reasoningEnabled: config.reasoningEnabled === true,
+    reasoningEffort: config.reasoningEffort ?? '',
+    reasoningLevels: levels,
+  };
+}
 
 const providerPresets: Array<{ title: string; label: string; baseUrl: string }> = [
   { title: 'OpenAI', label: 'OpenAI', baseUrl: defaultModelBaseUrl },
@@ -78,7 +137,7 @@ export function ModelSettingsDialog({
   const keyInput = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? (modelIssue ? 'model' : 'general'));
   const [draft, setDraft] = useState<ProviderDraft | null>(null);
-  const [models, setModels] = useState<string[]>([]);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState('');
   const [fetching, setFetching] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -89,10 +148,12 @@ export function ModelSettingsDialog({
   const disabled = busy || fetching;
 
   const filteredModels = useMemo(() => {
+    const items = draft?.models ?? [];
     const keyword = modelFilter.trim().toLowerCase();
-    if (!keyword) return models;
-    return models.filter(item => item.toLowerCase().includes(keyword));
-  }, [models, modelFilter]);
+    if (!keyword) return items;
+    return items.filter(item =>
+      item.id.toLowerCase().includes(keyword) || item.displayName.toLowerCase().includes(keyword));
+  }, [draft?.models, modelFilter]);
 
   useEffect(() => { dialog.current?.showModal(); }, []);
 
@@ -101,8 +162,8 @@ export function ModelSettingsDialog({
   }
 
   function startAdd() {
-    setDraft({ label: '', baseUrl: '', name: '', keepKey: false });
-    setModels([]);
+    setDraft({ label: '', baseUrl: '', name: '', keepKey: false, models: [] });
+    setExpandedKey(null);
     setModelFilter('');
     setError('');
     setNotice('');
@@ -111,14 +172,18 @@ export function ModelSettingsDialog({
   }
 
   function startEdit(provider: ModelProviderSummary) {
+    const existingModels = provider.models.length > 0
+      ? provider.models.map(toModelItemDraft)
+      : provider.name ? [toModelItemDraft({ id: provider.name })] : [];
     setDraft({
       id: provider.id,
       label: provider.label,
       baseUrl: provider.baseUrl === defaultModelBaseUrl ? '' : provider.baseUrl,
       name: provider.name,
       keepKey: provider.hasApiKey,
+      models: existingModels,
     });
-    setModels([]);
+    setExpandedKey(null);
     setModelFilter('');
     setError('');
     setNotice('');
@@ -129,10 +194,43 @@ export function ModelSettingsDialog({
   function cancelEdit() {
     if (keyInput.current) keyInput.current.value = '';
     setDraft(null);
-    setModels([]);
+    setExpandedKey(null);
     setModelFilter('');
     setError('');
     setNotice('');
+  }
+
+  function updateModelItem(key: string, updater: (item: ModelItemDraft) => ModelItemDraft) {
+    setDraft(current => {
+      if (!current) return current;
+      const before = current.models.find(item => item.key === key);
+      const nextModels = current.models.map(item => item.key === key ? updater(item) : item);
+      const after = nextModels.find(item => item.key === key);
+      const nextName = before && after && current.name === before.id && after.id.trim()
+        ? after.id : current.name;
+      return { ...current, name: nextName, models: nextModels };
+    });
+  }
+
+  function addCustomModel() {
+    const created = toModelItemDraft({ id: '' });
+    setDraft(current => current ? { ...current, models: [...current.models, created] } : current);
+    setExpandedKey(created.key);
+    setModelFilter('');
+    setError('');
+  }
+
+  function removeModelItem(key: string) {
+    setDraft(current => {
+      if (!current) return current;
+      const target = current.models.find(item => item.key === key);
+      const remaining = current.models.filter(item => item.key !== key);
+      const nextName = target && current.name === target.id
+        ? (remaining[0]?.id ?? '')
+        : current.name;
+      return { ...current, name: nextName, models: remaining };
+    });
+    if (expandedKey === key) setExpandedKey(null);
   }
 
   async function saveProvider(event: FormEvent<HTMLFormElement>) {
@@ -140,18 +238,64 @@ export function ModelSettingsDialog({
     const input = keyInput.current;
     if (disabled || !draft || !input) return;
     const apiKey = input.value;
-    input.value = '';
-    setBusy(true);
     setError('');
     setNotice('');
+
+    let serializedModels: ProviderModelConfig[] = [];
+    try {
+      const seenIds = new Set<string>();
+      for (const item of draft.models) {
+        const trimmedId = item.id.trim();
+        if (!trimmedId) {
+          setExpandedKey(item.key);
+          throw new Error('模型列表中存在未填写模型 ID 的条目，请补全或删除该行。');
+        }
+        if (seenIds.has(trimmedId)) continue;
+        seenIds.add(trimmedId);
+        const contextWindow = parseTokenCount(item.contextWindowText, 1024, 10_000_000, `${trimmedId} 上下文窗口`);
+        const maxOutputTokens = parseTokenCount(item.maxOutputText, 1, 1_000_000, `${trimmedId} 最大输出 token 数`);
+        const levels = item.reasoningEnabled
+          ? item.reasoningLevels
+            .map(level => ({ label: level.label.trim(), value: level.value.trim() }))
+            .filter(level => level.label.length > 0)
+          : undefined;
+        serializedModels.push({
+          id: trimmedId,
+          ...(item.displayName.trim() ? { displayName: item.displayName.trim() } : {}),
+          ...(contextWindow !== null ? { contextWindow } : {}),
+          ...(maxOutputTokens !== null ? { maxOutputTokens } : {}),
+          ...(item.reasoningEnabled ? {
+            reasoningEnabled: true,
+            reasoningEffort: item.reasoningEffort.trim(),
+            reasoningLevels: levels && levels.length > 0 ? levels : [...defaultReasoningEffortLevels],
+          } : {}),
+        });
+      }
+    } catch (caught) {
+      setError(errorText(caught));
+      return;
+    }
+
+    const activeName = draft.name.trim() || serializedModels[0]?.id || '';
+    if (!activeName) {
+      setError('请至少添加一个模型，或填写默认模型名称。');
+      return;
+    }
+    if (!serializedModels.some(item => item.id === activeName)) {
+      serializedModels = [{ id: activeName }, ...serializedModels];
+    }
+
+    input.value = '';
+    setBusy(true);
     try {
       const next = await window.desktopTasks.saveModelProvider({
         ...(draft.id ? { id: draft.id } : {}),
         label: draft.label,
-        name: draft.name,
+        name: activeName,
         baseUrl: draft.baseUrl,
         ...(apiKey === '' && draft.keepKey ? {} : { apiKey }),
         activate: true,
+        models: serializedModels,
       });
       onChange(next);
       close();
@@ -208,7 +352,7 @@ export function ModelSettingsDialog({
     try {
       const next = await window.desktopTasks.clearModelSettings();
       setDraft(null);
-      setModels([]);
+      setExpandedKey(null);
       setModelFilter('');
       setNotice('已清除模型配置。演示模式仍可使用。');
       onChange(next);
@@ -230,17 +374,29 @@ export function ModelSettingsDialog({
         baseUrl: draft.baseUrl,
         ...(apiKey !== '' ? { apiKey } : draft.id ? { providerId: draft.id } : {}),
       });
-      setModels(fetched);
       setModelFilter('');
       if (fetched.length === 0) {
-        setNotice('接口未返回可用模型，请手动填写模型名称。');
+        setNotice('接口未返回可用模型，可点击「＋ 添加模型」手动填写。');
       } else {
-        if (!draft.name.trim()) setDraft(current => current ? { ...current, name: fetched[0] } : current);
-        setNotice(`已拉取 ${fetched.length} 个模型，点击下方列表可直接选择。`);
+        setDraft(current => {
+          if (!current) return current;
+          const byId = new Map(current.models.filter(item => item.id.trim()).map(item => [item.id.trim(), item]));
+          const merged: ModelItemDraft[] = [];
+          for (const id of fetched) {
+            merged.push(byId.get(id) ?? toModelItemDraft({ id }));
+            byId.delete(id);
+          }
+          // 保留用户手工添加但接口未返回的模型条目
+          for (const custom of byId.values()) merged.push(custom);
+          return {
+            ...current,
+            name: current.name.trim() || fetched[0],
+            models: merged,
+          };
+        });
+        setNotice(`已拉取 ${fetched.length} 个模型，点击模型可设为默认，展开右侧箭头可设置上下文窗口与推理参数。`);
       }
     } catch (caught) {
-      setModels([]);
-      setModelFilter('');
       setError(errorText(caught));
     } finally {
       setFetching(false);
@@ -321,7 +477,7 @@ export function ModelSettingsDialog({
             <div className="setting-card">
               <div className="setting-card-info">
                 <strong>代码与日志字号</strong>
-                <span>差异对比、工具日志与文件编辑器字号（当前 {preferences.codeFontSize}px）</span>
+                <span>差异对比与工具日志字号（当前 {preferences.codeFontSize}px）</span>
               </div>
               <div className="segmented" role="group" aria-label="代码与日志字号">
                 {codeFontOptions.map(option => <button key={option.value} type="button"
@@ -387,7 +543,7 @@ export function ModelSettingsDialog({
           {draft === null ? <>
             <header className="settings-panel-head">
               <h3>模型</h3>
-              <p>配置自定义模型提供商的接口地址与 API 密钥，即可在输入框下方随时切换使用。</p>
+              <p>配置自定义模型提供商的接口地址、API 密钥与可用模型列表，即可在输入框下方随时切换使用。</p>
             </header>
 
             {modelIssue && <p className="model-message model-warn">{modelIssue}</p>}
@@ -411,6 +567,7 @@ export function ModelSettingsDialog({
                   <div className="provider-card-title">
                     <strong>{provider.label}</strong>
                     <span className="provider-tag">自定义</span>
+                    {provider.models.length > 0 && <span className="provider-tag">{provider.models.length} 个模型</span>}
                     <i className={`provider-dot ${provider.active ? 'active' : ''}`} aria-hidden="true" />
                     {provider.active && <span className="provider-active-text">当前使用</span>}
                   </div>
@@ -469,7 +626,6 @@ export function ModelSettingsDialog({
                     label: preset.label,
                     baseUrl: preset.baseUrl === defaultModelBaseUrl ? '' : preset.baseUrl,
                   } : current);
-                  setModels([]);
                   setError('');
                 }}>
                 {preset.title}
@@ -495,39 +651,253 @@ export function ModelSettingsDialog({
                   placeholder={draft.keepKey ? '留空保留已保存的 API Key' : '输入 API Key'}
                   disabled={disabled} required={!draft.keepKey} />
               </label>
+
               <div className="model-name-field">
                 <div className="model-name-head">
                   <label htmlFor="model-name-input">默认模型</label>
-                  <button type="button" className="ghost fetch-models-button" disabled={disabled}
-                    onClick={() => { void fetchModels(); }}>
-                    {fetching ? '拉取中…' : '拉取模型'}
-                  </button>
+                  <div className="model-name-actions">
+                    <button type="button" className="ghost fetch-models-button" disabled={disabled}
+                      onClick={() => { void fetchModels(); }}>
+                      {fetching ? '拉取中…' : '拉取模型'}
+                    </button>
+                    <button type="button" className="ghost fetch-models-button" disabled={disabled}
+                      onClick={addCustomModel}>
+                      ＋ 添加模型
+                    </button>
+                  </div>
                 </div>
                 <input id="model-name-input" name="modelName" value={draft.name}
                   onChange={event => setDraft(current => current ? { ...current, name: event.target.value } : current)}
                   maxLength={modelFieldLimits.name}
-                  placeholder="例如 gpt-4o、deepseek-chat，或点右上角拉取"
+                  placeholder="例如 gpt-4o、deepseek-v4.1-flash，或点右侧「拉取模型」"
                   disabled={disabled} required spellCheck={false} />
-                {models.length > 0 && <div className="model-picker" aria-label="可用模型列表">
+
+                <div className="model-config-section" aria-label="模型列表与参数配置">
                   <div className="model-picker-head">
-                    <span>可用模型（{filteredModels.length}{filteredModels.length !== models.length ? ` / ${models.length}` : ''}）</span>
-                    {models.length > 6 && <input className="model-filter" type="search" value={modelFilter}
+                    <span>模型列表（{filteredModels.length}{filteredModels.length !== draft.models.length ? ` / ${draft.models.length}` : ''}）</span>
+                    {draft.models.length > 6 && <input className="model-filter" type="search" value={modelFilter}
                       aria-label="筛选模型" placeholder="筛选模型…" disabled={disabled}
                       onChange={event => setModelFilter(event.target.value)} />}
                   </div>
-                  <div className="model-list" role="listbox" aria-label="模型列表">
-                    {filteredModels.length > 0 ? filteredModels.map(item => <button key={item} type="button"
-                      className={`model-option ${item === draft.name ? 'selected' : ''}`}
-                      aria-pressed={item === draft.name} disabled={disabled}
-                      onClick={() => {
-                        setDraft(current => current ? { ...current, name: item } : current);
-                        setError('');
-                      }}>
-                      <span>{item}</span>
-                      {item === draft.name && <i aria-hidden="true">✓</i>}
-                    </button>) : <p className="model-list-empty">没有匹配的模型。</p>}
-                  </div>
-                </div>}
+
+                  {draft.models.length === 0 ? (
+                    <p className="model-list-empty">点击右上角「拉取模型」获取全部接口模型，或点击「＋ 添加模型」手动配置。</p>
+                  ) : filteredModels.length === 0 ? (
+                    <p className="model-list-empty">没有匹配的模型。</p>
+                  ) : (
+                    <div className="model-config-list" role="listbox" aria-label="模型列表">
+                      {filteredModels.map(item => {
+                        const isDefault = item.id.trim() !== '' && item.id === draft.name;
+                        const expanded = expandedKey === item.key;
+                        return <div key={item.key} className={`model-card ${isDefault ? 'is-default' : ''} ${expanded ? 'expanded' : ''}`}>
+                          <div className="model-card-head">
+                            <button
+                              type="button"
+                              className={`model-option ${isDefault ? 'selected' : ''}`}
+                              aria-pressed={isDefault}
+                              disabled={disabled}
+                              title={isDefault ? '当前默认模型' : '点击设为默认模型'}
+                              onClick={() => {
+                                if (item.id.trim()) {
+                                  setDraft(current => current ? { ...current, name: item.id } : current);
+                                  setError('');
+                                } else {
+                                  setExpandedKey(item.key);
+                                }
+                              }}
+                            >
+                              <span>{item.id || '新模型（请填写 ID）'}</span>
+                              {item.displayName.trim() && item.displayName.trim() !== item.id.trim() && (
+                                <small className="model-card-alias">{item.displayName.trim()}</small>
+                              )}
+                              <b className="model-card-badges">
+                                {item.contextWindowText.trim() && <em className="model-meta-pill">{item.contextWindowText.trim()}</em>}
+                                {item.maxOutputText.trim() && <em className="model-meta-pill">输出 {item.maxOutputText.trim()}</em>}
+                                {item.reasoningEnabled && <em className="model-meta-pill accent">推理</em>}
+                                {isDefault && <i aria-hidden="true">默认</i>}
+                              </b>
+                            </button>
+                            <button
+                              type="button"
+                              className="model-card-icon"
+                              aria-expanded={expanded}
+                              aria-label={`配置 ${item.id || '模型'} 参数`}
+                              title={expanded ? '收起参数' : '展开设置参数'}
+                              disabled={disabled}
+                              onClick={() => setExpandedKey(expanded ? null : item.key)}
+                            >
+                              <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor"
+                                strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d={expanded ? 'M6 8l4 4 4-4' : 'M8 6l4 4-4 4'} />
+                              </svg>
+                            </button>
+                            <button
+                              type="button"
+                              className="model-card-icon danger"
+                              aria-label={`删除 ${item.id || '模型'}`}
+                              title="从列表移除"
+                              disabled={disabled}
+                              onClick={() => removeModelItem(item.key)}
+                            >
+                              <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor"
+                                strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M4.5 6h11M8 6V4.5h4V6M6.5 6l.7 9.5h5.6l.7-9.5" />
+                              </svg>
+                            </button>
+                          </div>
+
+                          {expanded && <div className="model-card-body">
+                            <div className="model-card-grid">
+                              <label>模型 ID
+                                <input
+                                  value={item.id}
+                                  maxLength={modelFieldLimits.name}
+                                  placeholder="例如 deepseek-v4.1-flash"
+                                  disabled={disabled}
+                                  spellCheck={false}
+                                  onChange={event => updateModelItem(item.key, current => ({ ...current, id: event.target.value }))}
+                                />
+                              </label>
+                              <label>显示名称
+                                <input
+                                  value={item.displayName}
+                                  maxLength={modelFieldLimits.displayName}
+                                  placeholder="可选，例如 DeepSeek-V4.1-Flash"
+                                  disabled={disabled}
+                                  spellCheck={false}
+                                  onChange={event => updateModelItem(item.key, current => ({ ...current, displayName: event.target.value }))}
+                                />
+                              </label>
+                            </div>
+
+                            <div className="model-card-grid">
+                              <label>上下文窗口
+                                <input
+                                  value={item.contextWindowText}
+                                  placeholder="例如 128K、200K、1M"
+                                  disabled={disabled}
+                                  spellCheck={false}
+                                  onChange={event => updateModelItem(item.key, current => ({ ...current, contextWindowText: event.target.value }))}
+                                />
+                              </label>
+                              <label>最大输出 token 数
+                                <input
+                                  value={item.maxOutputText}
+                                  placeholder="例如 16K、64K、128K"
+                                  disabled={disabled}
+                                  spellCheck={false}
+                                  onChange={event => updateModelItem(item.key, current => ({ ...current, maxOutputText: event.target.value }))}
+                                />
+                              </label>
+                            </div>
+
+                            <div className="model-reasoning-block">
+                              <div className="model-reasoning-head">
+                                <div>
+                                  <strong>推理等级</strong>
+                                  <span>开启后在聊天切换器中可选档位，请求时下发 reasoning_effort</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-label={`启用 ${item.id || '模型'} 推理等级`}
+                                  aria-checked={item.reasoningEnabled}
+                                  className={`toggle-switch ${item.reasoningEnabled ? 'on' : ''}`}
+                                  disabled={disabled}
+                                  onClick={() => updateModelItem(item.key, current => ({
+                                    ...current,
+                                    reasoningEnabled: !current.reasoningEnabled,
+                                  }))}
+                                >
+                                  <span />
+                                </button>
+                              </div>
+
+                              {item.reasoningEnabled && <div className="model-reasoning-editor">
+                                <div className="model-reasoning-cols">
+                                  <span>档位</span>
+                                  <span>API 参数值（留空表示关闭）</span>
+                                  <span />
+                                </div>
+                                {item.reasoningLevels.map((level, index) => (
+                                  <div key={index} className="model-reasoning-row">
+                                    <input
+                                      value={level.label}
+                                      maxLength={32}
+                                      placeholder="档位名"
+                                      disabled={disabled}
+                                      onChange={event => updateModelItem(item.key, current => ({
+                                        ...current,
+                                        reasoningLevels: current.reasoningLevels.map((entry, i) =>
+                                          i === index ? { ...entry, label: event.target.value } : entry),
+                                      }))}
+                                    />
+                                    <input
+                                      value={level.value}
+                                      maxLength={64}
+                                      placeholder="留空不传 / low / medium / high"
+                                      disabled={disabled}
+                                      spellCheck={false}
+                                      onChange={event => updateModelItem(item.key, current => ({
+                                        ...current,
+                                        reasoningLevels: current.reasoningLevels.map((entry, i) =>
+                                          i === index ? { ...entry, value: event.target.value } : entry),
+                                      }))}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="model-card-icon danger"
+                                      aria-label={`删除档位 ${level.label || index + 1}`}
+                                      disabled={disabled || item.reasoningLevels.length <= 1}
+                                      onClick={() => updateModelItem(item.key, current => ({
+                                        ...current,
+                                        reasoningLevels: current.reasoningLevels.filter((_, i) => i !== index),
+                                      }))}
+                                    >
+                                      ×
+                                    </button>
+                                  </div>
+                                ))}
+                                <div className="model-reasoning-foot">
+                                  {item.reasoningLevels.length < 8 && (
+                                    <button
+                                      type="button"
+                                      className="ghost"
+                                      disabled={disabled}
+                                      onClick={() => updateModelItem(item.key, current => ({
+                                        ...current,
+                                        reasoningLevels: [...current.reasoningLevels, { label: '', value: '' }],
+                                      }))}
+                                    >
+                                      ＋ 添加档位
+                                    </button>
+                                  )}
+                                  <label className="model-reasoning-default">
+                                    默认档位
+                                    <select
+                                      value={item.reasoningEffort}
+                                      disabled={disabled}
+                                      onChange={event => updateModelItem(item.key, current => ({
+                                        ...current,
+                                        reasoningEffort: event.target.value,
+                                      }))}
+                                    >
+                                      {item.reasoningLevels.map((level, index) => (
+                                        <option key={index} value={level.value}>
+                                          {level.label || (level.value || '关闭')}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                </div>
+                              </div>}
+                            </div>
+                          </div>}
+                        </div>;
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {notice && <p className="model-message" role="status">{notice}</p>}

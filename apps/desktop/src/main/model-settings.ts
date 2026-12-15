@@ -4,11 +4,14 @@ import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   defaultModelBaseUrl,
+  defaultReasoningEffortLevels,
   modelFieldLimits,
   type ListModelsResponse,
   type ModelProviderSummary,
   type ModelSettings,
   type ModelSettingsStatus,
+  type ProviderModelConfig,
+  type ReasoningEffortLevel,
 } from '../shared/desktop';
 import { createTaskModel } from './task-model';
 
@@ -24,6 +27,7 @@ type StoredProvider = {
   name: string;
   baseUrl: string;
   ciphertext: string;
+  models?: ProviderModelConfig[];
 };
 type LoadedProvider = {
   id: string;
@@ -32,6 +36,7 @@ type LoadedProvider = {
   baseUrl: string;
   apiKey: string;
   ciphertext: string;
+  models: ProviderModelConfig[];
 };
 type StoredSettings = {
   version: 1;
@@ -50,10 +55,11 @@ type State = {
 const missingIssue = '请打开「设置 → 模型」，配置模型连接并保存。也可以切换到演示模式。';
 const storageIssue = '系统加密不可用。应用内保存需要 macOS 钥匙串或 Windows DPAPI。请检查系统密钥库及访问权限后重试。';
 const readIssue = '无法读取已保存的模型配置。请在「设置 → 模型」重新保存或清除配置。';
-const maxFileBytes = 128 * 1024;
+const maxFileBytes = 512 * 1024;
 const maxProviders = 30;
 const maxModelListBytes = 2 * 1024 * 1024;
 const maxListedModels = 500;
+const maxReasoningLevels = 8;
 const listModelsTimeoutMs = 15_000;
 const controlCharacters = /[\u0000-\u001f\u007f]/;
 const providerIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
@@ -192,11 +198,125 @@ function parseModelIds(payload: unknown, apiKey?: string): string[] {
   return [...unique].sort((left, right) => left.localeCompare(right));
 }
 
-function configured(source: 'environment' | 'application', { name, baseUrl, apiKey }: Connection, ciphertext?: string): State {
+function optionalTokenCount(input: unknown, min: number, max: number, label: string): number | null | undefined {
+  if (input === undefined) return undefined;
+  if (input === null) return null;
+  if (typeof input !== 'number' || !Number.isSafeInteger(input) || input < min || input > max) {
+    throw new Error(`${label}必须是 ${min}–${max} 之间的整数。`);
+  }
+  return input;
+}
+
+function normalizeReasoningLevels(raw: unknown, apiKey?: string): ReasoningEffortLevel[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > maxReasoningLevels) {
+    throw new Error(`推理等级最多配置 ${maxReasoningLevels} 个档位。`);
+  }
+  const levels: ReasoningEffortLevel[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Object.getPrototypeOf(item) !== Object.prototype) {
+      throw new Error('推理等级配置格式无效。');
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.label !== 'string' || controlCharacters.test(record.label) || !record.label.trim() || record.label.trim().length > 32) {
+      throw new Error('推理档位名称长度需为 1–32 个字符。');
+    }
+    if (typeof record.value !== 'string' || controlCharacters.test(record.value) || record.value.trim().length > 64) {
+      throw new Error('推理 API 参数值不能超过 64 个字符。');
+    }
+    const label = record.label.trim();
+    const value = record.value.trim();
+    if (apiKey) assertNoKeyInFields(apiKey, [label, value]);
+    levels.push({ label, value });
+  }
+  return levels;
+}
+
+function normalizeProviderModel(raw: unknown, apiKey?: string): ProviderModelConfig {
+  const input = fields(raw, ['id', 'displayName', 'contextWindow', 'maxOutputTokens', 'reasoningEnabled', 'reasoningEffort', 'reasoningLevels']);
+  const id = nameField(input.id);
+  let displayName: string | undefined;
+  if (input.displayName !== undefined) {
+    if (typeof input.displayName !== 'string' || input.displayName.length > modelFieldLimits.displayName || controlCharacters.test(input.displayName)) {
+      throw new Error(`模型显示名称不能超过 ${modelFieldLimits.displayName} 个字符且不能包含控制字符。`);
+    }
+    const trimmed = input.displayName.trim();
+    if (trimmed) displayName = trimmed;
+  }
+  const contextWindow = optionalTokenCount(input.contextWindow, 1024, 10_000_000, '上下文窗口');
+  const maxOutputTokens = optionalTokenCount(input.maxOutputTokens, 1, 1_000_000, '最大输出 token 数');
+  const reasoningEnabled = input.reasoningEnabled === true ? true : undefined;
+  let reasoningEffort: string | undefined;
+  if (input.reasoningEffort !== undefined) {
+    if (typeof input.reasoningEffort !== 'string' || input.reasoningEffort.length > 64 || controlCharacters.test(input.reasoningEffort)) {
+      throw new Error('推理强度参数无效。');
+    }
+    reasoningEffort = input.reasoningEffort.trim();
+  }
+  const reasoningLevels = normalizeReasoningLevels(input.reasoningLevels, apiKey);
+  if (apiKey) {
+    assertNoKeyInFields(apiKey, [id, ...(displayName ? [displayName] : []), ...(reasoningEffort ? [reasoningEffort] : [])]);
+  }
+  return {
+    id,
+    ...(displayName ? { displayName } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    ...(reasoningEnabled ? { reasoningEnabled } : {}),
+    ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+    ...(reasoningLevels ? { reasoningLevels } : {}),
+  };
+}
+
+function normalizeProviderModels(raw: unknown, activeName: string, apiKey?: string): ProviderModelConfig[] {
+  if (raw === undefined) return [{ id: activeName }];
+  if (!Array.isArray(raw) || raw.length > maxListedModels) {
+    throw new Error(`模型列表格式无效或超过 ${maxListedModels} 个上限。`);
+  }
+  const byId = new Map<string, ProviderModelConfig>();
+  for (const item of raw) {
+    const normalized = normalizeProviderModel(item, apiKey);
+    if (!byId.has(normalized.id)) byId.set(normalized.id, normalized);
+  }
+  if (!byId.has(activeName)) {
+    return [{ id: activeName }, ...byId.values()];
+  }
+  return [...byId.values()];
+}
+
+function mergeActiveModel(existing: ProviderModelConfig[] | undefined, activeName: string, reasoningEffort?: string): ProviderModelConfig[] {
+  const list = existing?.length ? existing.map(item => ({ ...item })) : [];
+  const index = list.findIndex(item => item.id === activeName);
+  if (index === -1) {
+    list.unshift({
+      id: activeName,
+      ...(reasoningEffort !== undefined ? { reasoningEnabled: true, reasoningEffort, reasoningLevels: [...defaultReasoningEffortLevels] } : {}),
+    });
+  } else if (reasoningEffort !== undefined) {
+    list[index] = { ...list[index], reasoningEffort };
+  }
+  return list;
+}
+
+function configured(
+  source: 'environment' | 'application',
+  { name, baseUrl, apiKey }: Connection,
+  ciphertext?: string,
+  modelConfig?: ProviderModelConfig,
+): State {
   assertNoKeyInFields(apiKey, [name, baseUrl]);
+  const maxOutputTokens = typeof modelConfig?.maxOutputTokens === 'number' ? modelConfig.maxOutputTokens : undefined;
+  const reasoningEffort = modelConfig?.reasoningEnabled && modelConfig.reasoningEffort
+    ? modelConfig.reasoningEffort : undefined;
   return {
     model: { source, name, baseUrl, hasApiKey: true }, modelIssue: null, apiKey, ciphertext,
-    taskModel: createTaskModel({ model: name, baseUrl, apiKey }),
+    taskModel: createTaskModel({
+      model: name,
+      baseUrl,
+      apiKey,
+      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+    }),
   };
 }
 
@@ -237,13 +357,17 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
   const status = (): ModelSettingsStatus => ({
     model: state.model,
     modelIssue: state.modelIssue,
-    providers: providers.map(({ id, label, name, baseUrl }) => ({
+    providers: providers.map(({ id, label, name, baseUrl, models }) => ({
       id,
       label,
       name,
       baseUrl,
       hasApiKey: true,
       active: id === activeProviderId,
+      models: models.map(item => ({
+        ...item,
+        ...(item.reasoningLevels ? { reasoningLevels: item.reasoningLevels.map(level => ({ ...level })) } : {}),
+      })),
     })),
     activeProviderId,
   });
@@ -277,7 +401,9 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
       version: 1,
       connection: { name: active.name, baseUrl: active.baseUrl, ciphertext: active.ciphertext },
       activeProviderId: active.id,
-      providers: list.map(({ id, label, name, baseUrl, ciphertext }) => ({ id, label, name, baseUrl, ciphertext })),
+      providers: list.map(({ id, label, name, baseUrl, ciphertext, models }) => ({
+        id, label, name, baseUrl, ciphertext, models,
+      })),
     };
   }
 
@@ -332,6 +458,7 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
             name: nameField(entry.name),
             baseUrl: baseUrlField(entry.baseUrl),
             ciphertext: entry.ciphertext,
+            models: entry.models,
           });
         }
       } else if (stored.connection !== null && stored.connection !== undefined) {
@@ -363,6 +490,7 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
         for (const item of rawProviders) {
           const decrypted = await decryptCiphertext(item.ciphertext);
           assertNoKeyInFields(decrypted.apiKey, [item.label, item.name, item.baseUrl]);
+          const normalizedModels = normalizeProviderModels(item.models, item.name, decrypted.apiKey);
           if (decrypted.shouldReEncrypt) needsReEncrypt = true;
           loaded.push({
             id: item.id,
@@ -371,6 +499,7 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
             baseUrl: item.baseUrl,
             apiKey: decrypted.apiKey,
             ciphertext: decrypted.ciphertext,
+            models: normalizedModels,
           });
         }
       } catch {
@@ -385,7 +514,8 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
         : undefined) ?? loaded[0];
       providers = loaded;
       activeProviderId = active.id;
-      state = configured('application', { name: active.name, baseUrl: active.baseUrl, apiKey: active.apiKey }, active.ciphertext);
+      const activeModelConfig = active.models.find(item => item.id === active.name);
+      state = configured('application', { name: active.name, baseUrl: active.baseUrl, apiKey: active.apiKey }, active.ciphertext, activeModelConfig);
 
       if (needsReEncrypt) {
         try {
@@ -430,11 +560,13 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
         assertNoKeyInFields(apiKey, [label, name, baseUrl]);
         const ciphertext = await encrypt(apiKey);
         const id = current?.id ?? 'default';
-        const updatedProvider: LoadedProvider = { id, label, name, baseUrl, apiKey, ciphertext };
+        const models = mergeActiveModel(current?.models, name);
+        const updatedProvider: LoadedProvider = { id, label, name, baseUrl, apiKey, ciphertext, models };
         const nextList = current
           ? providers.map(item => item.id === current.id ? updatedProvider : item)
           : [updatedProvider];
-        const nextState = configured('application', { name, baseUrl, apiKey }, ciphertext);
+        const activeModelConfig = models.find(item => item.id === name);
+        const nextState = configured('application', { name, baseUrl, apiKey }, ciphertext, activeModelConfig);
         await persist(buildStored(nextList, id));
         providers = nextList;
         activeProviderId = id;
@@ -442,13 +574,14 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
       });
     },
     async saveProvider(request: unknown) {
-      const input = fields(request, ['id', 'label', 'name', 'baseUrl', 'apiKey', 'activate']);
+      const input = fields(request, ['id', 'label', 'name', 'baseUrl', 'apiKey', 'activate', 'models']);
       const id = Object.hasOwn(input, 'id') && input.id !== undefined ? providerIdField(input.id) : undefined;
       const label = labelField(input.label);
       const name = nameField(input.name);
       const baseUrl = baseUrlField(input.baseUrl);
       const submittedKey = Object.hasOwn(input, 'apiKey') && input.apiKey !== undefined ? keyField(input.apiKey) : undefined;
       const activate = typeof input.activate === 'boolean' ? input.activate : true;
+      const rawModels = Object.hasOwn(input, 'models') ? input.models : undefined;
       return update(async () => {
         const existing = id ? providers.find(item => item.id === id) : undefined;
         if (id && !existing) throw new Error('要编辑的模型提供商不存在。');
@@ -457,18 +590,22 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
         }
         const apiKey = submittedKey ?? keyField(existing?.apiKey);
         assertNoKeyInFields(apiKey, [label, name, baseUrl]);
+        const models = rawModels !== undefined
+          ? normalizeProviderModels(rawModels, name, apiKey)
+          : mergeActiveModel(existing?.models, name);
         const ciphertext = submittedKey || !existing ? await encrypt(apiKey) : existing.ciphertext;
         const providerId = existing?.id ?? `provider_${randomUUID()}`;
-        const saved: LoadedProvider = { id: providerId, label, name, baseUrl, apiKey, ciphertext };
+        const saved: LoadedProvider = { id: providerId, label, name, baseUrl, apiKey, ciphertext, models };
         const nextList = existing
           ? providers.map(item => item.id === providerId ? saved : item)
           : [...providers, saved];
         const shouldActivate = activate || !activeProviderId || activeProviderId === providerId;
         const nextActiveId = shouldActivate ? providerId : activeProviderId;
         const activeEntry = nextList.find(item => item.id === nextActiveId) ?? saved;
+        const activeModelConfig = activeEntry.models.find(item => item.id === activeEntry.name);
         const nextState = configured('application', {
           name: activeEntry.name, baseUrl: activeEntry.baseUrl, apiKey: activeEntry.apiKey,
-        }, activeEntry.ciphertext);
+        }, activeEntry.ciphertext, activeModelConfig);
         await persist(buildStored(nextList, activeEntry.id));
         providers = nextList;
         activeProviderId = activeEntry.id;
@@ -481,9 +618,10 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
       return update(async () => {
         const target = providers.find(item => item.id === id);
         if (!target) throw new Error('模型提供商不存在。');
+        const activeModelConfig = target.models.find(item => item.id === target.name);
         const nextState = configured('application', {
           name: target.name, baseUrl: target.baseUrl, apiKey: target.apiKey,
-        }, target.ciphertext);
+        }, target.ciphertext, activeModelConfig);
         await persist(buildStored(providers, target.id));
         activeProviderId = target.id;
         state = nextState;
@@ -501,13 +639,25 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
         providers = nextList;
         activeProviderId = nextActive?.id ?? null;
         state = nextActive
-          ? configured('application', { name: nextActive.name, baseUrl: nextActive.baseUrl, apiKey: nextActive.apiKey }, nextActive.ciphertext)
+          ? configured(
+            'application',
+            { name: nextActive.name, baseUrl: nextActive.baseUrl, apiKey: nextActive.apiKey },
+            nextActive.ciphertext,
+            nextActive.models.find(item => item.id === nextActive.name),
+          )
           : unavailable('application');
       });
     },
     async select(request: unknown) {
-      const input = fields(request, ['name']);
+      const input = fields(request, ['name', 'reasoningEffort']);
       const name = nameField(input.name);
+      let reasoningEffort: string | undefined;
+      if (Object.hasOwn(input, 'reasoningEffort') && input.reasoningEffort !== undefined) {
+        if (typeof input.reasoningEffort !== 'string' || input.reasoningEffort.length > 64 || controlCharacters.test(input.reasoningEffort)) {
+          throw new Error('推理强度参数无效。');
+        }
+        reasoningEffort = input.reasoningEffort.trim();
+      }
       return update(async () => {
         if (!state.apiKey || state.modelIssue || state.model.source === 'none') {
           throw new Error(state.modelIssue ?? missingIssue);
@@ -518,12 +668,14 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
           const ciphertext = current?.ciphertext ?? state.ciphertext ?? await encrypt(state.apiKey);
           const id = current?.id ?? 'default';
           const label = current?.label ?? defaultLabelForUrl(baseUrl);
-          assertNoKeyInFields(state.apiKey, [label, name, baseUrl]);
-          const updated: LoadedProvider = { id, label, name, baseUrl, apiKey: state.apiKey, ciphertext };
+          assertNoKeyInFields(state.apiKey, [label, name, baseUrl, ...(reasoningEffort ? [reasoningEffort] : [])]);
+          const models = mergeActiveModel(current?.models, name, reasoningEffort);
+          const updated: LoadedProvider = { id, label, name, baseUrl, apiKey: state.apiKey, ciphertext, models };
           const nextList = current
             ? providers.map(item => item.id === id ? updated : item)
             : [updated];
-          const nextState = configured('application', { name, baseUrl, apiKey: state.apiKey }, ciphertext);
+          const activeModelConfig = models.find(item => item.id === name);
+          const nextState = configured('application', { name, baseUrl, apiKey: state.apiKey }, ciphertext, activeModelConfig);
           await persist(buildStored(nextList, id));
           providers = nextList;
           activeProviderId = id;

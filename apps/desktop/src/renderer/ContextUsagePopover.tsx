@@ -255,6 +255,7 @@ export function ContextUsagePopover({
   transcript,
   legacySummary,
   draftPrompt,
+  modelContextWindow,
   disabled,
 }: {
   baseline: ContextBaseline;
@@ -265,6 +266,7 @@ export function ContextUsagePopover({
   transcript: TranscriptEvent[];
   legacySummary?: { role: 'user' | 'assistant'; content: string }[];
   draftPrompt: string;
+  modelContextWindow?: number | null;
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -359,9 +361,19 @@ export function ContextUsagePopover({
         ))}
       </ul>
 
-      {(summary.modelSteps > 0 || summary.compacted) && (
+      {(summary.modelSteps > 0 || summary.compacted || (typeof modelContextWindow === 'number' && modelContextWindow > 0)) && (
         <div className="context-usage-stats">
-          {summary.lastInputTokens !== undefined && (
+          {typeof modelContextWindow === 'number' && modelContextWindow > 0 && (
+            <div>
+              <span>模型上下文窗口</span>
+              <strong>
+                {summary.lastInputTokens !== undefined
+                  ? `${formatTokens(summary.lastInputTokens)} / ${formatTokens(modelContextWindow)} (${((summary.lastInputTokens / modelContextWindow) * 100).toFixed(1)}%)`
+                  : `${formatTokens(modelContextWindow)} tokens`}
+              </strong>
+            </div>
+          )}
+          {summary.lastInputTokens !== undefined && !(typeof modelContextWindow === 'number' && modelContextWindow > 0) && (
             <div>
               <span>最近单轮输入</span>
               <strong>{formatTokens(summary.lastInputTokens)} tokens</strong>

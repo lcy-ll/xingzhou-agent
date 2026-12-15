@@ -12,6 +12,8 @@ import {
   type ModelSettingsStatus,
   type ProviderModelConfig,
   type ReasoningEffortLevel,
+  type RevealModelProviderKeyResponse,
+  type TestModelConnectionResponse,
 } from '../shared/desktop';
 import { createTaskModel } from './task-model';
 
@@ -708,6 +710,67 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
         activeProviderId = null;
         state = unavailable('application');
       });
+    },
+    async revealProviderKey(request: unknown): Promise<RevealModelProviderKeyResponse> {
+      if (closing) throw new Error('桌面端正在退出。');
+      const input = fields(request, ['id']);
+      const id = providerIdField(input.id);
+      const target = providers.find(item => item.id === id);
+      if (!target) throw new Error('模型提供商不存在。');
+      return { apiKey: target.apiKey };
+    },
+    async testConnection(request: unknown): Promise<TestModelConnectionResponse> {
+      if (closing) throw new Error('桌面端正在退出。');
+      const input = fields(request, ['baseUrl', 'apiKey', 'providerId', 'modelName']);
+      const baseUrl = baseUrlField(input.baseUrl);
+      const submittedKey = Object.hasOwn(input, 'apiKey') && input.apiKey !== undefined ? keyField(input.apiKey) : undefined;
+      const providerId = Object.hasOwn(input, 'providerId') && input.providerId !== undefined ? providerIdField(input.providerId) : undefined;
+      const providerKey = providerId ? providers.find(item => item.id === providerId)?.apiKey : undefined;
+      const canReuseActiveKey = state.model.source === 'application'
+        || (state.model.source === 'environment' && baseUrl === state.model.baseUrl);
+      const apiKey = submittedKey ?? providerKey ?? (canReuseActiveKey ? state.apiKey : undefined);
+      if (!apiKey) throw new Error('请先填写 API Key 再测试连接。');
+      assertNoKeyInFields(apiKey, [baseUrl]);
+
+      const startedAt = Date.now();
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, listModelsTimeoutMs);
+      try {
+        let response: Response;
+        try {
+          response = await fetch(modelsEndpoint(baseUrl), {
+            method: 'GET',
+            headers: {
+              accept: 'application/json',
+              authorization: `Bearer ${apiKey}`,
+            },
+            signal: controller.signal,
+          });
+        } catch {
+          if (timedOut) throw new Error('连接测试超时，请检查 Base URL 和网络连接。');
+          throw new Error('无法连接到模型服务，请检查 Base URL 和网络连接。');
+        }
+        if (response.status === 401 || response.status === 403) {
+          throw new Error(`鉴权失败（HTTP ${response.status}），请检查 API Key 是否正确。`);
+        }
+        if (!response.ok) {
+          throw new Error(`连接测试失败（HTTP ${response.status}），请检查 Base URL 和 API Key。`);
+        }
+        const raw = await readLimitedText(response, maxModelListBytes);
+        let modelCount = 0;
+        try {
+          modelCount = parseModelIds(JSON.parse(raw), apiKey).length;
+        } catch {
+          // 某些网关 /models 返回非标准格式但 200 OK，也视为连通
+        }
+        return { ok: true, modelCount, latencyMs: Math.max(1, Date.now() - startedAt) };
+      } finally {
+        clearTimeout(timer);
+      }
     },
     async listModels(request: unknown): Promise<ListModelsResponse> {
       if (closing) throw new Error('桌面端正在退出。');

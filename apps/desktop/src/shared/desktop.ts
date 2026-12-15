@@ -118,6 +118,9 @@ export type SaveModelProviderRequest = {
   models?: ProviderModelConfig[];
 };
 export type ProviderIdRequest = { id: string };
+export type RevealModelProviderKeyResponse = { apiKey: string };
+export type TestModelConnectionRequest = { baseUrl: string; apiKey?: string; providerId?: string; modelName?: string };
+export type TestModelConnectionResponse = { ok: true; modelCount: number; latencyMs: number };
 export type SelectModelRequest = { name: string; reasoningEffort?: string };
 export type ListModelsRequest = { baseUrl: string; apiKey?: string; providerId?: string };
 export type ListModelsResponse = { models: string[] };
@@ -171,6 +174,8 @@ export type DesktopBridge = DesktopTasks & {
   saveModelProvider(request: SaveModelProviderRequest): Promise<ModelSettingsStatus>;
   activateModelProvider(request: ProviderIdRequest): Promise<ModelSettingsStatus>;
   deleteModelProvider(request: ProviderIdRequest): Promise<ModelSettingsStatus>;
+  revealModelProviderKey(request: ProviderIdRequest): Promise<RevealModelProviderKeyResponse>;
+  testModelConnection(request: TestModelConnectionRequest): Promise<TestModelConnectionResponse>;
   selectModel(request: SelectModelRequest): Promise<ModelSettingsStatus>;
   clearModelSettings(): Promise<ModelSettingsStatus>;
   listModels(request: ListModelsRequest): Promise<ListModelsResponse>;
@@ -218,6 +223,8 @@ export const channels = {
   saveModelProvider: 'desktop:save-model-provider',
   activateModelProvider: 'desktop:activate-model-provider',
   deleteModelProvider: 'desktop:delete-model-provider',
+  revealModelProviderKey: 'desktop:reveal-model-provider-key',
+  testModelConnection: 'desktop:test-model-connection',
   selectModel: 'desktop:select-model',
   clearModelSettings: 'desktop:clear-model-settings',
   listModels: 'desktop:list-models',

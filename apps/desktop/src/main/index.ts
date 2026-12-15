@@ -78,6 +78,8 @@ const adapter: DesktopBridge = {
   saveModelProvider: modelSettings.saveProvider,
   activateModelProvider: modelSettings.activateProvider,
   deleteModelProvider: modelSettings.deleteProvider,
+  revealModelProviderKey: modelSettings.revealProviderKey,
+  testModelConnection: modelSettings.testConnection,
   selectModel: modelSettings.select,
   clearModelSettings: modelSettings.clear,
   listModels: modelSettings.listModels,

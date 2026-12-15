@@ -106,6 +106,10 @@ async function main() {
     assert.throws(() => listHandler({ sender: window.webContents, senderFrame: {} }, { baseUrl: configA.baseUrl }), /请求来源无效/);
     const selectHandler = ipcMain._invokeHandlers.get('desktop:select-model');
     assert.throws(() => selectHandler({ sender: window.webContents, senderFrame: {} }, { name: 'fixture-z' }), /请求来源无效/);
+    const revealHandler = ipcMain._invokeHandlers.get('desktop:reveal-model-provider-key');
+    assert.throws(() => revealHandler({ sender: window.webContents, senderFrame: {} }, { id: 'default' }), /请求来源无效/);
+    const testConnHandler = ipcMain._invokeHandlers.get('desktop:test-model-connection');
+    assert.throws(() => testConnHandler({ sender: window.webContents, senderFrame: {} }, { baseUrl: configA.baseUrl }), /请求来源无效/);
     await assert.rejects(invoke('selectModel', { name: 'fixture-z' }), /模型连接/);
     await assert.rejects(invoke('listModels', { baseUrl: 'file:///tmp/model' }), /Base URL/);
     await assert.rejects(invoke('listModels', { baseUrl: configA.baseUrl, apiKey: keyB }), /HTTP 401/);
@@ -150,6 +154,8 @@ async function main() {
       setField('.model-dialog input[name="baseUrl"]', ${JSON.stringify(configA.baseUrl)});
       setField('.model-dialog input[name="apiKey"]', ${JSON.stringify(keyA)});
     })()`);
+    await click('.test-connection-button');
+    await until('connection test succeeds', () => script('document.querySelector(".model-dialog [role=status]")?.textContent.includes("连接成功")'));
     await click('.fetch-models-button');
     await until('fetched model options rendered', () => script('document.querySelectorAll(".model-option").length === 2'));
     assert.deepEqual(
@@ -210,6 +216,27 @@ async function main() {
     await click('.model-switcher-trigger');
     await click('.model-switcher-option:nth-of-type(1)');
     await until('composer switcher updated back to fixture-a', () => script('document.querySelector(".model-switcher-name")?.textContent === "fixture-a"'));
+
+    // 重新打开「设置 → 模型 → 编辑」，验证已保存 API Key 默认掩码展示、点眼睛可显示明文、再点隐藏、测试连接可用
+    await click('.settings-button');
+    await until('settings dialog reopened', () => script('Boolean(document.querySelector(".settings-dialog[open]"))'));
+    await click('.settings-nav-item:nth-of-type(2)');
+    await click('.provider-card-actions .ghost');
+    await until('edit provider form shown with masked key', () => script(
+      'document.querySelector(\'.model-dialog input[name="apiKey"]\')?.type === "password" && document.querySelector(\'.model-dialog input[name="apiKey"]\')?.value.length > 0',
+    ));
+    await click('.api-key-toggle');
+    await until('api key revealed as plaintext', () => script(
+      `document.querySelector('.model-dialog input[name="apiKey"]')?.type === 'text' && document.querySelector('.model-dialog input[name="apiKey"]')?.value === ${JSON.stringify(keyA)}`,
+    ));
+    await click('.api-key-toggle');
+    await until('api key hidden again', () => script(
+      `document.querySelector('.model-dialog input[name="apiKey"]')?.type === 'password' && document.querySelector('.model-dialog input[name="apiKey"]')?.value !== ${JSON.stringify(keyA)}`,
+    ));
+    await click('.test-connection-button');
+    await until('saved provider test connection succeeds', () => script('document.querySelector(".model-dialog [role=status]")?.textContent.includes("连接成功")'));
+    await click('.settings-close');
+    await until('settings dialog closed after reveal check', () => script('!document.querySelector(".settings-dialog[open]")'));
 
     // 添加第二个自定义提供商，并从底部模型选择器一键切换提供商后再删除验证
     const secondAdded = await invoke('saveModelProvider', {

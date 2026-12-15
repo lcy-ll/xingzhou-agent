@@ -38,8 +38,12 @@ type ProviderDraft = {
   baseUrl: string;
   name: string;
   keepKey: boolean;
+  apiKey: string;
+  keyEdited: boolean;
   models: ModelItemDraft[];
 };
+
+const maskedKeySentinel = '•'.repeat(36);
 
 let draftKeySeq = 1;
 const nextDraftKey = () => `m_${draftKeySeq++}`;
@@ -134,10 +138,13 @@ export function ModelSettingsDialog({
 }) {
   const { model, modelIssue, providers } = settings;
   const dialog = useRef<HTMLDialogElement>(null);
-  const keyInput = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? (modelIssue ? 'model' : 'general'));
   const [draft, setDraft] = useState<ProviderDraft | null>(null);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [showKey, setShowKey] = useState(false);
+  const [revealedKey, setRevealedKey] = useState('');
+  const [revealingKey, setRevealingKey] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [modelFilter, setModelFilter] = useState('');
   const [fetching, setFetching] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -145,7 +152,7 @@ export function ModelSettingsDialog({
   const [notice, setNotice] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const disabled = busy || fetching;
+  const disabled = busy || fetching || testing || revealingKey;
 
   const filteredModels = useMemo(() => {
     const items = draft?.models ?? [];
@@ -162,8 +169,10 @@ export function ModelSettingsDialog({
   }
 
   function startAdd() {
-    setDraft({ label: '', baseUrl: '', name: '', keepKey: false, models: [] });
+    setDraft({ label: '', baseUrl: '', name: '', keepKey: false, apiKey: '', keyEdited: false, models: [] });
     setExpandedKey(null);
+    setShowKey(false);
+    setRevealedKey('');
     setModelFilter('');
     setError('');
     setNotice('');
@@ -181,9 +190,13 @@ export function ModelSettingsDialog({
       baseUrl: provider.baseUrl === defaultModelBaseUrl ? '' : provider.baseUrl,
       name: provider.name,
       keepKey: provider.hasApiKey,
+      apiKey: '',
+      keyEdited: false,
       models: existingModels,
     });
     setExpandedKey(null);
+    setShowKey(false);
+    setRevealedKey('');
     setModelFilter('');
     setError('');
     setNotice('');
@@ -192,12 +205,58 @@ export function ModelSettingsDialog({
   }
 
   function cancelEdit() {
-    if (keyInput.current) keyInput.current.value = '';
     setDraft(null);
     setExpandedKey(null);
+    setShowKey(false);
+    setRevealedKey('');
     setModelFilter('');
     setError('');
     setNotice('');
+  }
+
+  async function toggleShowKey() {
+    if (!draft || disabled) return;
+    if (showKey) {
+      setShowKey(false);
+      if (!draft.keyEdited) setRevealedKey('');
+      return;
+    }
+    if (draft.keepKey && !draft.keyEdited && draft.id && !revealedKey) {
+      setRevealingKey(true);
+      setError('');
+      try {
+        const { apiKey } = await window.desktopTasks.revealModelProviderKey({ id: draft.id });
+        setRevealedKey(apiKey);
+        setShowKey(true);
+      } catch (caught) {
+        setError(errorText(caught));
+      } finally {
+        setRevealingKey(false);
+      }
+      return;
+    }
+    setShowKey(true);
+  }
+
+  async function testConnection() {
+    if (disabled || !draft) return;
+    const submittedKey = draft.keyEdited ? draft.apiKey.trim() : '';
+    setTesting(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await window.desktopTasks.testModelConnection({
+        baseUrl: draft.baseUrl,
+        ...(submittedKey !== '' ? { apiKey: submittedKey } : draft.id ? { providerId: draft.id } : {}),
+        ...(draft.name.trim() ? { modelName: draft.name.trim() } : {}),
+      });
+      const countText = result.modelCount > 0 ? `，发现 ${result.modelCount} 个可用模型` : '';
+      setNotice(`连接成功（${result.latencyMs} ms${countText}）。`);
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setTesting(false);
+    }
   }
 
   function updateModelItem(key: string, updater: (item: ModelItemDraft) => ModelItemDraft) {
@@ -235,9 +294,8 @@ export function ModelSettingsDialog({
 
   async function saveProvider(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const input = keyInput.current;
-    if (disabled || !draft || !input) return;
-    const apiKey = input.value;
+    if (disabled || !draft) return;
+    const apiKey = draft.keyEdited ? draft.apiKey : '';
     setError('');
     setNotice('');
 
@@ -285,7 +343,6 @@ export function ModelSettingsDialog({
       serializedModels = [{ id: activeName }, ...serializedModels];
     }
 
-    input.value = '';
     setBusy(true);
     try {
       const next = await window.desktopTasks.saveModelProvider({
@@ -293,10 +350,12 @@ export function ModelSettingsDialog({
         label: draft.label,
         name: activeName,
         baseUrl: draft.baseUrl,
-        ...(apiKey === '' && draft.keepKey ? {} : { apiKey }),
+        ...(!draft.keyEdited && draft.keepKey ? {} : { apiKey }),
         activate: true,
         models: serializedModels,
       });
+      setRevealedKey('');
+      setShowKey(false);
       onChange(next);
       close();
     } catch (caught) {
@@ -365,7 +424,7 @@ export function ModelSettingsDialog({
 
   async function fetchModels() {
     if (disabled || !draft) return;
-    const apiKey = keyInput.current?.value.trim() ?? '';
+    const apiKey = draft.keyEdited ? draft.apiKey.trim() : '';
     setFetching(true);
     setError('');
     setNotice('');
@@ -645,12 +704,65 @@ export function ModelSettingsDialog({
                   maxLength={modelFieldLimits.baseUrl} placeholder={defaultModelBaseUrl}
                   disabled={disabled} spellCheck={false} />
               </label>
-              <label>API Key
-                <input ref={keyInput} name="apiKey" type="password" autoComplete="off"
-                  maxLength={modelFieldLimits.apiKey}
-                  placeholder={draft.keepKey ? '留空保留已保存的 API Key' : '输入 API Key'}
-                  disabled={disabled} required={!draft.keepKey} />
-              </label>
+              <div className="api-key-field">
+                <label htmlFor="provider-api-key">API Key</label>
+                <div className="api-key-row">
+                  <div className="api-key-input-wrap">
+                    <input
+                      id="provider-api-key"
+                      name="apiKey"
+                      type={showKey ? 'text' : 'password'}
+                      autoComplete="off"
+                      spellCheck={false}
+                      maxLength={modelFieldLimits.apiKey}
+                      value={draft.keyEdited ? draft.apiKey : draft.keepKey ? (showKey ? revealedKey : maskedKeySentinel) : ''}
+                      placeholder="输入 API Key"
+                      disabled={disabled}
+                      required={!draft.keepKey}
+                      onFocus={event => {
+                        if (draft.keepKey && !draft.keyEdited && !showKey) {
+                          event.currentTarget.select();
+                        }
+                      }}
+                      onChange={event => {
+                        const value = event.target.value;
+                        setDraft(current => current ? { ...current, apiKey: value, keyEdited: true } : current);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="api-key-toggle"
+                      aria-label={showKey ? '隐藏 API Key' : '显示 API Key'}
+                      aria-pressed={showKey}
+                      title={showKey ? '隐藏 API Key' : '显示 API Key'}
+                      disabled={disabled}
+                      onClick={() => { void toggleShowKey(); }}
+                    >
+                      {showKey ? (
+                        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor"
+                          strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M2.2 10s3-5.2 7.8-5.2S17.8 10 17.8 10s-3 5.2-7.8 5.2S2.2 10 2.2 10z" />
+                          <circle cx="10" cy="10" r="2.3" />
+                        </svg>
+                      ) : (
+                        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor"
+                          strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M3 8.8c1.9 2.3 4.3 3.4 7 3.4s5.1-1.1 7-3.4" />
+                          <path d="M5 10.6l-1.3 2.1M8.2 12l-.6 2.3M11.8 12l.6 2.3M15 10.6l1.3 2.1" />
+                        </svg>
+                      )}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="ghost test-connection-button"
+                    disabled={disabled}
+                    onClick={() => { void testConnection(); }}
+                  >
+                    {testing ? '测试中…' : '测试连接'}
+                  </button>
+                </div>
+              </div>
 
               <div className="model-name-field">
                 <div className="model-name-head">

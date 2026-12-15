@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
-import { startTask, Workspace, type CommandAuthorization, type FileJournal, type ModelAdapter, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
+import { buildSystemPrompt, createTools, loadProjectInstructions, startTask, toolSpecs, Workspace, type CommandAuthorization, type FileJournal, type ModelAdapter, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
 import type { DiffFile, PendingInstruction, TaskEvent, TaskEventData, TaskRecord, TranscriptEvent } from '@xingzhou/protocol';
-import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySidebar, isActive, isTranscriptEvent, type DesktopBridge, type DesktopProject, type DesktopTasks, type SidebarItem, type SidebarLayout, type SidebarTarget, type UndoPreview } from '../shared/desktop';
+import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySidebar, isActive, isTranscriptEvent, type ContextBaseline, type ContextBaselineRequest, type DesktopBridge, type DesktopProject, type DesktopTasks, type SidebarItem, type SidebarLayout, type SidebarTarget, type UndoPreview } from '../shared/desktop';
 import { environmentModelSettings, type createModelSettings } from './model-settings';
 import { taskJournals } from './task-journals';
 import { openTaskStore, type ConversationTurn, type SavedProjectResult, type TaskSnapshot } from './task-store';
-import { chatRequest, streamChat } from './standalone-chat';
+import { chatRequest, chatSystemMessage, streamChat } from './standalone-chat';
 
 type Project = TaskSnapshot['project'];
 type Terminal = TaskEventData['terminal'];
@@ -24,6 +24,7 @@ type Entry = TaskSnapshot & {
   queuedModel?: ModelAdapter;
   queuedPrompt?: string;
   queuedPlanOnly?: boolean;
+  queuedMaxContextBytes?: number;
   previousUndos?: Map<Project, ProjectUndo>;
 } & ProjectUndo;
 
@@ -147,6 +148,11 @@ async function openProject({ dir, directoryKey }: Project) {
 function positiveLimit(value: string | undefined, fallback: number) {
   const limit = Number(value);
   return Number.isSafeInteger(limit) && limit > 0 ? limit : fallback;
+}
+
+function sanitizeContextBytes(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) return undefined;
+  return Math.max(32 * 1024, Math.min(512 * 1024, value));
 }
 
 export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
@@ -390,7 +396,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     saveTask(task, status, end);
   }
 
-  async function executeChat(task: Entry, model: ModelAdapter, prompt: string) {
+  async function executeChat(task: Entry, model: ModelAdapter, prompt: string, maxContextBytes?: number) {
     const controller = new AbortController();
     task.session = { cancel: () => controller.abort() };
     const conversation = [...reconstructConversation(task)];
@@ -404,7 +410,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         controller.signal.throwIfAborted();
         const waiting = pending();
         const instructions: ConversationTurn[] = waiting.map(({ text }) => ({ role: 'user', content: text }));
-        const messages = chatRequest(conversation, [...outgoing, ...instructions]);
+        const messages = chatRequest(conversation, [...outgoing, ...instructions], maxContextBytes);
         if (waiting.length) {
           task.record.pendingInstructions = undefined;
           const events = waiting.map(({ text }) => appendEvent(task, 'user_message', { text }));
@@ -413,11 +419,20 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         }
         conversation.push(...outgoing, ...instructions);
         outgoing = [];
-        await streamChat(model, messages, controller.signal, text => {
-          partial += text;
-          saveTask(task, appendEvent(task, 'text_delta', { text }));
-          requireTaskStorage();
-        });
+        await streamChat(
+          model,
+          messages,
+          controller.signal,
+          text => {
+            partial += text;
+            saveTask(task, appendEvent(task, 'text_delta', { text }));
+            requireTaskStorage();
+          },
+          usage => {
+            saveTask(task, appendEvent(task, 'usage', usage));
+            requireTaskStorage();
+          },
+        );
         controller.signal.throwIfAborted();
         if (partial.trim()) conversation.push({ role: 'assistant', content: clipSummary(partial, maxAssistantSummaryChars) });
         partial = '';
@@ -435,7 +450,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     }
   }
 
-  async function execute(task: Entry, activeModel: ModelAdapter, turnPrompt: string, planOnly?: boolean) {
+  async function execute(task: Entry, activeModel: ModelAdapter, turnPrompt: string, planOnly?: boolean, maxContextBytes?: number) {
     const priorMessages = reconstructConversation(task);
     const appliedInstructions: ConversationTurn[] = [];
     const remember = (assistant: string) => retainConversation([
@@ -497,7 +512,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         planOnly,
         model: activeModel,
         authorization,
-        limits: { maxTaskTokens },
+        limits: { maxTaskTokens, ...(maxContextBytes ? { maxContextBytes } : {}) },
         checks,
         retainEvents: false,
         onEvent(event) {
@@ -575,6 +590,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       const model = task.queuedModel;
       const turnPrompt = task.queuedPrompt ?? task.record.prompt;
       const planOnly = task.queuedPlanOnly;
+      const maxContextBytes = task.queuedMaxContextBytes;
       if (task.record.status !== 'queued' || !model) continue;
       // 已经排队的任务优先于后到的重叠任务，避免父目录一直被新子任务占住。
       if (directoryBusy(task.project) || waiting.some(project => directoriesOverlap(project, task.project))) {
@@ -586,7 +602,10 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       task.queuedModel = undefined;
       task.queuedPrompt = undefined;
       task.queuedPlanOnly = undefined;
-      const run = task.record.kind === 'chat' ? () => executeChat(task, model, turnPrompt) : () => execute(task, model, turnPrompt, planOnly);
+      task.queuedMaxContextBytes = undefined;
+      const run = task.record.kind === 'chat'
+        ? () => executeChat(task, model, turnPrompt, maxContextBytes)
+        : () => execute(task, model, turnPrompt, planOnly, maxContextBytes);
       void occupy(task.project, true, run, task.record.id);
       running++;
     }
@@ -666,7 +685,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     return undone;
   }
 
-  function startConversation(prompt: string, workspace?: { dir: string; planOnly?: boolean }) {
+  function startConversation(prompt: string, workspace?: { dir: string; planOnly?: boolean }, maxContextBytes?: number) {
     if (closing) throw new Error('桌面端正在退出。');
     requireTaskStorage();
     if (workspace && commandIssue) throw new Error(commandIssue);
@@ -687,6 +706,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     const task: Entry = {
       project: project ?? noProject(id), record, queuedModel: model,
       queuedPrompt: trimmed, queuedPlanOnly: workspace?.planOnly === true,
+      queuedMaxContextBytes: sanitizeContextBytes(maxContextBytes),
       conversation: [], events: [], lastSeq: 0, files: [], resultRevision: 0,
     };
     tasks.set(id, task);
@@ -697,11 +717,11 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   }
 
   const operations: DesktopTasks = {
-    async startChat({ prompt }) {
-      return startConversation(prompt);
+    async startChat({ prompt, maxContextBytes }) {
+      return startConversation(prompt, undefined, maxContextBytes);
     },
-    async startTask({ projectDir, prompt, planOnly }) {
-      return startConversation(prompt, { dir: projectDir, planOnly });
+    async startTask({ projectDir, prompt, planOnly, maxContextBytes }) {
+      return startConversation(prompt, { dir: projectDir, planOnly }, maxContextBytes);
     },
     async listTasks({ projectDir }) {
       requireTaskStorage();
@@ -746,7 +766,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       requireTaskStorage();
       return { task: task.record };
     },
-    async replyToTask({ taskId, message, planOnly, expectedProjectDir }) {
+    async replyToTask({ taskId, message, planOnly, expectedProjectDir, maxContextBytes }) {
       if (closing) throw new Error('桌面端正在退出。');
       requireTaskStorage();
       const task = find(taskId);
@@ -779,6 +799,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       task.queuedPrompt = first?.text ?? text;
       task.record.pendingInstructions = first ? [...remaining, { id: randomUUID(), text }] : undefined;
       task.queuedPlanOnly = planOnly === true;
+      task.queuedMaxContextBytes = sanitizeContextBytes(maxContextBytes);
       task.undoOutcome = undefined;
       const userEvent = appendEvent(task, 'user_message', { text: task.queuedPrompt });
       const statusEvent = setStatus(task, 'queued');
@@ -1065,6 +1086,54 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         if (projects.get(dir)?.directoryKey !== project.directoryKey) throw new Error('项目目录已更换，请重新选择项目目录。');
         return write(workspace, project.directoryKey);
       });
+    },
+    async getContextBaseline(request: ContextBaselineRequest = {}): Promise<ContextBaseline> {
+      const planOnly = request?.planOnly === true;
+      if (!request?.projectDir) {
+        return {
+          mode: 'chat',
+          systemPromptBytes: Buffer.byteLength(JSON.stringify(chatSystemMessage)),
+          projectRulesBytes: 0,
+          projectRulesFile: null,
+          toolSchemasBytes: 0,
+          toolCount: 0,
+          planOnly: false,
+        };
+      }
+      const availableTools = createTools();
+      const tools = planOnly
+        ? availableTools.filter(tool => ['list_dir', 'search', 'read_lines'].includes(tool.name))
+        : availableTools;
+      const specs = toolSpecs(tools);
+      const toolSchemasBytes = Buffer.byteLength(JSON.stringify(specs));
+      const bound = projects.get(request.projectDir);
+      let projectInstructions: Awaited<ReturnType<typeof loadProjectInstructions>> = null;
+      let rootDir = request.projectDir;
+      if (bound) {
+        try {
+          const workspace = await openProject(bound);
+          rootDir = workspace.root;
+          projectInstructions = await loadProjectInstructions(workspace);
+        } catch {
+          // 项目目录暂时不可读时仍返回基础提示词与工具定义大小
+        }
+      }
+      const basePrompt = buildSystemPrompt(tools, rootDir, null);
+      const planSuffix = planOnly
+        ? '\n\n本轮为只读计划。先调查相关文件，再给出实施步骤和验收办法。不要声称已写入文件或已运行检查。'
+        : '';
+      const fullPrompt = buildSystemPrompt(tools, rootDir, projectInstructions) + planSuffix;
+      const baseBytes = Buffer.byteLength(JSON.stringify({ role: 'system', content: basePrompt + planSuffix }));
+      const fullBytes = Buffer.byteLength(JSON.stringify({ role: 'system', content: fullPrompt }));
+      return {
+        mode: 'project',
+        systemPromptBytes: baseBytes,
+        projectRulesBytes: Math.max(0, fullBytes - baseBytes),
+        projectRulesFile: projectInstructions?.file ?? null,
+        toolSchemasBytes,
+        toolCount: tools.length,
+        planOnly,
+      };
     },
     hasProject(dir: string) {
       return projects.has(dir);

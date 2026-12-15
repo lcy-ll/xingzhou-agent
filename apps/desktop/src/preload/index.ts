@@ -15,6 +15,7 @@ const tasks: DesktopBridge = {
   exportConversation: request => ipcRenderer.invoke(channels.exportConversation, request),
   copyConversation: request => ipcRenderer.invoke(channels.copyConversation, request),
   getSettings: () => ipcRenderer.invoke(channels.getSettings),
+  getContextBaseline: request => ipcRenderer.invoke(channels.getContextBaseline, request),
   saveModelSettings: request => ipcRenderer.invoke(channels.saveModelSettings, request),
   saveModelProvider: request => ipcRenderer.invoke(channels.saveModelProvider, request),
   activateModelProvider: request => ipcRenderer.invoke(channels.activateModelProvider, request),

@@ -38,6 +38,7 @@ const isDemoProject = (dir: string) => demoProjects.some(project => project.dir 
 const taskAdapter = (id: string) => typeof id === 'string' && id.startsWith('XZ-') ? demo : real.operations;
 const adapter: DesktopBridge = {
   getSettings: real.getSettings,
+  getContextBaseline: request => real.getContextBaseline(request),
   getSidebar: real.getSidebar,
   updateSidebarItem: real.updateSidebarItem,
   createSidebarSection: real.createSidebarSection,

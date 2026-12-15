@@ -1,4 +1,4 @@
-import type { DiffFile, GetDiffRequest, GetDiffResponse, GetEventsRequest, GetEventsResponse, TaskEvent, TaskProtocol, TaskStatus, UndoTaskRequest } from '@xingzhou/protocol';
+import type { DiffFile, GetDiffRequest, GetDiffResponse, GetEventsRequest, GetEventsResponse, StartTaskRequest, TaskEvent, TaskProtocol, TaskStatus, UndoTaskRequest } from '@xingzhou/protocol';
 import type { GetTranscriptRequest, GetTranscriptResponse, ReplyToTaskRequest, ReplyToTaskResponse, StartTaskResponse, TranscriptEvent, UpdatePendingInstructionRequest } from '@xingzhou/protocol';
 
 export type UndoPreview =
@@ -9,10 +9,11 @@ export type UndoPreview =
 export type TaskCheckEvent = Extract<TaskEvent, { type: 'check_result' }>;
 
 export type DesktopTasks = Pick<TaskProtocol,
-  'startTask' | 'listTasks' | 'cancelTask'
+  'listTasks' | 'cancelTask'
 > & {
-  startChat(request: { prompt: string }): Promise<StartTaskResponse>;
-  replyToTask(request: ReplyToTaskRequest & { expectedProjectDir?: string }): Promise<ReplyToTaskResponse>;
+  startTask(request: StartTaskRequest & { maxContextBytes?: number }): Promise<StartTaskResponse>;
+  startChat(request: { prompt: string; maxContextBytes?: number }): Promise<StartTaskResponse>;
+  replyToTask(request: ReplyToTaskRequest & { expectedProjectDir?: string; maxContextBytes?: number }): Promise<ReplyToTaskResponse>;
   getEvents(request: GetEventsRequest): Promise<GetEventsResponse & { resultRevision?: number }>;
   getTranscript(request: GetTranscriptRequest): Promise<GetTranscriptResponse>;
   updatePendingInstruction(request: UpdatePendingInstructionRequest): Promise<ReplyToTaskResponse>;
@@ -96,6 +97,31 @@ export type ProviderIdRequest = { id: string };
 export type SelectModelRequest = { name: string };
 export type ListModelsRequest = { baseUrl: string; apiKey?: string; providerId?: string };
 export type ListModelsResponse = { models: string[] };
+export type ContextBudgetPreset = 'compact' | 'default' | 'extended';
+
+export const contextBudgetPresets: readonly {
+  id: ContextBudgetPreset;
+  label: string;
+  shortLabel: string;
+  bytes: number;
+  note: string;
+}[] = [
+  { id: 'compact', label: '64 KB 上下文 · 省流', shortLabel: '省流', bytes: 64 * 1024, note: '更早触发自动压缩，控制单轮输入开销' },
+  { id: 'default', label: '112 KB 上下文 · 默认', shortLabel: '默认', bytes: 112 * 1024, note: '引擎默认高水位，满载时批量压缩至 60%' },
+  { id: 'extended', label: '256 KB 上下文 · 扩展', shortLabel: '扩展', bytes: 256 * 1024, note: '保留更多长文件读取与历史轮次，减少压缩' },
+];
+
+export type ContextBaselineRequest = { projectDir?: string; planOnly?: boolean };
+export type ContextBaseline = {
+  mode: 'project' | 'chat';
+  systemPromptBytes: number;
+  projectRulesBytes: number;
+  projectRulesFile: string | null;
+  toolSchemasBytes: number;
+  toolCount: number;
+  planOnly: boolean;
+};
+
 export type DesktopSettings = ModelSettingsStatus & {
   concurrency: number;
   commandIssue: string | null;
@@ -116,6 +142,7 @@ export type DesktopBridge = DesktopTasks & {
   exportConversation(request: { taskId: string }): Promise<boolean>;
   copyConversation(request: { taskId: string; part: 'name' | 'transcript' | 'id' }): Promise<void>;
   getSettings(): Promise<DesktopSettings>;
+  getContextBaseline(request: ContextBaselineRequest): Promise<ContextBaseline>;
   saveModelSettings(request: SaveModelSettingsRequest): Promise<ModelSettingsStatus>;
   saveModelProvider(request: SaveModelProviderRequest): Promise<ModelSettingsStatus>;
   activateModelProvider(request: ProviderIdRequest): Promise<ModelSettingsStatus>;
@@ -162,6 +189,7 @@ export const channels = {
   previewUndo: 'tasks:preview-undo',
   undoTask: 'tasks:undo',
   getSettings: 'desktop:settings',
+  getContextBaseline: 'desktop:context-baseline',
   saveModelSettings: 'desktop:save-model-settings',
   saveModelProvider: 'desktop:save-model-provider',
   activateModelProvider: 'desktop:activate-model-provider',

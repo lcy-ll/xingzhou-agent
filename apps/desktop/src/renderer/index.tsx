@@ -1,17 +1,16 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { DiffFile, GetTranscriptResponse, TaskEvent, TaskRecord, TaskStatus, TranscriptEvent } from '@xingzhou/protocol';
-import { demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySidebar, isActive, type DesktopBridge, type DesktopProject, type SidebarLayout, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
+import { contextBudgetPresets, demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySidebar, isActive, type ContextBaseline, type DesktopBridge, type DesktopProject, type SidebarLayout, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
+import { ContextUsagePopover, fallbackChatBaseline, fallbackProjectBaseline } from './ContextUsagePopover';
 import { ModelSettingsDialog, type SettingsTab } from './ModelSettingsDialog';
 import { ModelSwitcher } from './ModelSwitcher';
 import { applyUiPreferences, loadUiPreferences, saveUiPreferences, type UiPreferences } from './ui-preferences';
 import { ComposerContextChips, ComposerTools, buildTaskPrompt, emptyComposerContext } from './ComposerTools';
 import { PendingInstructions } from './PendingInstructions';
 import { SidebarDialog, SidebarMenu, sidebarMenuAnchor, type SidebarDialogState, type SidebarMenuAnchor } from './SidebarMenu';
-import { TaskBoard } from './board/TaskBoard';
-import { ProjectFiles } from './files/ProjectFiles';
 import { clip, dateTimeText, errorText, fileName, relativeTime, time } from './format';
-import { Diff, DiscardPrompt, UndoDialog, diffStats } from './ui';
+import { Diff, UndoDialog, diffStats } from './ui';
 import './style.css';
 
 declare global { interface Window { desktopTasks: DesktopBridge } }
@@ -494,11 +493,9 @@ function App() {
   const [detailError, setDetailError] = useState('');
   const [undoPreview, setPreview] = useState<{ id: string; value: UndoPreview }>();
   const [lastUndone, setLastUndone] = useState<string>();
-  const [view, setView] = useState<'chat' | 'board' | 'files'>('chat');
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewSelection, setReviewSelection] = useState<{ taskId: string; tab: ReviewTab; path?: string }>();
-  const [fileDraftDirty, setFileDraftDirty] = useState(false);
-  const [fileDraftPrompt, setFileDraftPrompt] = useState<{ message: string; action: () => void }>();
+  const [contextBaseline, setContextBaseline] = useState<ContextBaseline>(fallbackProjectBaseline);
   const [menuOpen, setMenuOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
@@ -527,9 +524,9 @@ function App() {
   const conversationProjectName = conversationProject?.name ?? (selected?.projectDir || '未选项目');
   const selectionGrouped = !!selected && (!!layout.conversations[selected.id]?.sectionId
     || (!!conversationProject && projectExpanded(conversationProject.dir)));
-  const reviewVisible = view === 'chat' && !!selected && !withoutProject && reviewOpen;
+  const reviewVisible = !!selected && !withoutProject && reviewOpen;
   const reviewTarget = reviewSelection?.taskId === id ? reviewSelection : undefined;
-  const detailId = view === 'chat' ? id : undefined;
+  const detailId = id;
   const current = detail?.id === detailId ? detail : undefined;
   const events = current?.events ?? emptyEvents;
   const matchingResult = demo || current?.resultProjectDir === selected?.projectDir;
@@ -546,11 +543,35 @@ function App() {
   const followUpTarget = demo ? undefined : selected;
   const followUpActive = !!followUpTarget && isActive(followUpTarget.status);
   const canSend = (withoutProject || !!conversationProject) && (followUpActive || demo || realTaskIssue === null);
+  const activeContextPreset = contextBudgetPresets.find(item => item.id === preferences.contextPreset) ?? contextBudgetPresets[1];
+  const contextProjectDir = !demo && !withoutProject ? conversationProject?.dir : undefined;
 
   useEffect(() => {
     applyUiPreferences(preferences);
     saveUiPreferences(preferences);
   }, [preferences]);
+
+  useEffect(() => {
+    if (withoutProject) {
+      setContextBaseline(fallbackChatBaseline);
+      if (demo) return;
+    } else if (demo) {
+      setContextBaseline({
+        ...fallbackProjectBaseline,
+        toolCount: composerContext.planOnly ? 3 : 8,
+        toolSchemasBytes: composerContext.planOnly ? 1_200 : 3_200,
+        planOnly: composerContext.planOnly,
+      });
+      return;
+    }
+    let cancelled = false;
+    void api.getContextBaseline({ projectDir: contextProjectDir, planOnly: composerContext.planOnly })
+      .then(next => { if (!cancelled) setContextBaseline(next); })
+      .catch(() => {
+        if (!cancelled) setContextBaseline(withoutProject ? fallbackChatBaseline : fallbackProjectBaseline);
+      });
+    return () => { cancelled = true; };
+  }, [demo, withoutProject, contextProjectDir, composerContext.planOnly]);
 
   useEffect(() => {
     void api.getSettings().then(response => {
@@ -618,13 +639,13 @@ function App() {
 
   useEffect(() => {
     if (!settings || realDir === null || settings.projects.some(item => item.dir === realDir)) return;
-    if (realDir && view === 'chat' && selection === null) {
+    if (realDir && selection === null) {
       setRealDir(null);
       setComposerContext(emptyComposerContext);
     } else {
       setRealDir(settings.projects[0]?.dir ?? '');
     }
-  }, [settings, realDir, view, selection]);
+  }, [settings, realDir, selection]);
 
   useEffect(() => {
     const previous = automaticSelection.current;
@@ -718,10 +739,7 @@ function App() {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [detailId]);
 
-  // 草稿在提问期间被保存或撤销掉了，问题也就不存在了。
-  useEffect(() => { if (!fileDraftDirty) setFileDraftPrompt(undefined); }, [fileDraftDirty]);
-
-  // 看板和文件视图里输入框还没挂载，「新聊天」切回对话视图后再聚焦。
+  // 切到新聊天或追问后聚焦输入框。
   useEffect(() => {
     if (!focusRequest.current) return;
     focusRequest.current = false;
@@ -759,20 +777,6 @@ function App() {
     setHistoryNotice('');
     setReply('');
     setError('');
-  }
-
-  // 文件编辑器只在「文件」视图里挂着：离开视图、换项目、换模式、解绑都会丢掉没保存的草稿。
-  // 这些入口一律先经过这里：有草稿就先问，点了「放弃修改」才执行原来的动作。
-  const draftMessages = {
-    view: '当前文件有未保存的修改，离开文件视图后会丢失。',
-    task: '当前文件有未保存的修改，回到对话后会丢失。',
-    project: '当前文件有未保存的修改，切换项目后会丢失。',
-    mode: '当前文件有未保存的修改，切换模式后会丢失。',
-    unbind: '当前文件有未保存的修改，解绑当前项目后会丢失。',
-  };
-  function keepFileDraft(message: string, action: () => void) {
-    if (view === 'files' && fileDraftDirty) setFileDraftPrompt({ message, action });
-    else action();
   }
 
   function projectExpanded(dir: string) {
@@ -816,44 +820,34 @@ function App() {
     void run(async () => {
       const candidate = await api.chooseProject();
       if (!candidate) return;
-      // 选择目录只返回候选项，放弃文件草稿后才绑定并切换项目。
-      const bind = async () => {
-        const chosen = await api.addProject({ token: candidate.token });
-        layoutUpdates.current++;
-        setSettings(previous => !previous || previous.projects.some(item => item.dir === chosen.dir) ? previous
-          : { ...previous, projects: [...previous.projects, chosen] });
-        await onChoose(chosen);
-      };
-      if (view === 'files' && fileDraftDirty) keepFileDraft(draftMessages.project, () => void run(bind));
-      else await bind();
+      const chosen = await api.addProject({ token: candidate.token });
+      layoutUpdates.current++;
+      setSettings(previous => !previous || previous.projects.some(item => item.dir === chosen.dir) ? previous
+        : { ...previous, projects: [...previous.projects, chosen] });
+      await onChoose(chosen);
     });
   }
 
   function changeMode(next: 'real' | 'demo') {
     if (mode === next) return;
-    keepFileDraft(draftMessages.mode, () => {
-      setMode(next);
-      select(undefined);
-      setPrompt('');
-      setComposerContext(emptyComposerContext);
-    });
+    setMode(next);
+    select(undefined);
+    setPrompt('');
+    setComposerContext(emptyComposerContext);
   }
 
   function startNewChat() {
-    keepFileDraft(draftMessages.task, () => {
-      if (selected) {
-        setPrompt('');
-        setComposerContext(emptyComposerContext);
-      }
-      select(null);
-      setView('chat');
-      setReviewOpen(false);
-      focusRequest.current = true;
-      setFocusTick(tick => tick + 1);
-    });
+    if (selected) {
+      setPrompt('');
+      setComposerContext(emptyComposerContext);
+    }
+    select(null);
+    setReviewOpen(false);
+    focusRequest.current = true;
+    setFocusTick(tick => tick + 1);
   }
 
-  // 侧栏「最近」与看板都列全部项目的任务：跨项目时先把当前项目切过去，再回到对话视图看详情。
+  // 侧栏「最近」列全部项目的任务：跨项目时先把当前项目切过去，再打开对话详情。
   function openTask(taskId: string) {
     const task = modeTasks.find(item => item.id === taskId);
     if (!task) return;
@@ -863,19 +857,15 @@ function App() {
   function showTask(task: TaskRecord) {
     const taskId = task.id;
     const owner = projects.find(item => item.dir === task.projectDir);
-    const show = () => {
-      if (owner && owner.dir !== project?.dir) switchProject(owner);
-      else if (owner) setProjectExpanded(owner.dir, true);
-      if ((task.kind === 'chat') !== withoutProject) setPrompt('');
-      if (taskId !== id) setComposerContext(emptyComposerContext);
-      select(taskId);
-      setView('chat');
-      if (!demo && layout.conversations[taskId]?.unread) {
-        void api.updateSidebarItem({ kind: 'conversation', id: taskId, changes: { unread: false } })
-          .then(saveLayout, cause => setError(errorText(cause)));
-      }
-    };
-    keepFileDraft(draftMessages.task, show);
+    if (owner && owner.dir !== project?.dir) switchProject(owner);
+    else if (owner) setProjectExpanded(owner.dir, true);
+    if ((task.kind === 'chat') !== withoutProject) setPrompt('');
+    if (taskId !== id) setComposerContext(emptyComposerContext);
+    select(taskId);
+    if (!demo && layout.conversations[taskId]?.unread) {
+      void api.updateSidebarItem({ kind: 'conversation', id: taskId, changes: { unread: false } })
+        .then(saveLayout, cause => setError(errorText(cause)));
+    }
   }
 
   async function removeProject(dir: string) {
@@ -883,7 +873,7 @@ function App() {
     layoutUpdates.current++;
     setSettings(previous => previous ? { ...previous, projects: remaining } : previous);
     if (dir === project?.dir) {
-      if (view === 'chat' && selection === null) {
+      if (selection === null) {
         chooseDraftProject();
       } else {
         if (!withoutProject) {
@@ -897,10 +887,7 @@ function App() {
   }
 
   function toggleReview() {
-    keepFileDraft(draftMessages.task, () => {
-      setView('chat');
-      setReviewOpen(!reviewVisible);
-    });
+    setReviewOpen(!reviewVisible);
   }
 
   function chooseReview(tab: ReviewTab, path = reviewTarget?.path) {
@@ -922,16 +909,25 @@ function App() {
     void run(async () => {
       if (followUpTarget) {
         const { task } = await api.replyToTask({
-          taskId: followUpTarget.id, message: text, planOnly, expectedProjectDir: followUpTarget.projectDir,
+          taskId: followUpTarget.id,
+          message: text,
+          planOnly,
+          expectedProjectDir: followUpTarget.projectDir,
+          maxContextBytes: activeContextPreset.bytes,
         });
         updateTask(task);
         if (lastUndone === task.id) setLastUndone(undefined);
       } else if (withoutProject) {
-        const { task } = await api.startChat({ prompt: text });
+        const { task } = await api.startChat({ prompt: text, maxContextBytes: activeContextPreset.bytes });
         updateTask(task);
         select(task.id);
       } else if (project) {
-        const { task } = await api.startTask({ projectDir: project.dir, prompt: text, planOnly });
+        const { task } = await api.startTask({
+          projectDir: project.dir,
+          prompt: text,
+          planOnly,
+          maxContextBytes: activeContextPreset.bytes,
+        });
         updateTask(task);
         select(task.id);
       }
@@ -948,7 +944,12 @@ function App() {
     event.preventDefault();
     if (busy || !id || !reply.trim()) return;
     void run(async () => {
-      const { task } = await api.replyToTask({ taskId: id, message: reply, expectedProjectDir: selected?.projectDir });
+      const { task } = await api.replyToTask({
+        taskId: id,
+        message: reply,
+        expectedProjectDir: selected?.projectDir,
+        maxContextBytes: activeContextPreset.bytes,
+      });
       updateTask(task);
       setReply('');
     });
@@ -971,15 +972,14 @@ function App() {
           if (items.length) toggle();
           return;
         }
-        keepFileDraft(draftMessages.project, () => switchProject(item));
+        switchProject(item);
       }} />;
   }
 
   const sideTask = sideMenu?.kind === 'conversation' ? modeTasks.find(task => task.id === sideMenu.id) : undefined;
   const sideProject = sideMenu?.kind === 'project' ? projects.find(item => item.dir === sideMenu.id) : undefined;
-  const boardTasks = modeTasks.filter(task => task.kind !== 'chat' && !layout.conversations[task.id]?.archived);
 
-  return <div className={`shell ${view}-view${reviewVisible ? ' with-review' : ''}`}>
+  return <div className={`shell chat-view${reviewVisible ? ' with-review' : ''}`}>
     <aside className="sidebar" aria-label="项目与任务">
       <div className="brand" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setMenuOpen(false); }}>
         <span className="brand-dir">{project?.dir ?? '尚未选择真实目录'}</span>
@@ -1004,7 +1004,7 @@ function App() {
         onKeyDown={event => { if (event.key === 'Escape') { setSearching(false); setQuery(''); } }} />}
       <nav className="nav-primary" aria-label="快捷入口">
         <button className="nav-item new-chat" disabled={busy} onClick={startNewChat}
-          aria-current={view === 'chat' && !selected ? 'page' : undefined}>
+          aria-current={!selected ? 'page' : undefined}>
           <Icon name="new" />新聊天
         </button>
         <button className="nav-item" disabled={busy || !selected || withoutProject} aria-pressed={reviewVisible} onClick={toggleReview}
@@ -1042,14 +1042,6 @@ function App() {
         </details>}
       </div>
       <footer className="sidebar-foot">
-        <div className="views" role="group" aria-label="视图">
-          <button className={view === 'chat' ? 'chosen' : ''} aria-pressed={view === 'chat'} onClick={() => (view === 'files' ? keepFileDraft(draftMessages.view, () => setView('chat')) : setView('chat'))}>对话</button>
-          <button className={view === 'board' ? 'chosen' : ''} aria-pressed={view === 'board'}
-            onClick={() => (view === 'files' ? keepFileDraft(draftMessages.view, () => setView('board')) : setView('board'))}>
-            看板<small>{boardTasks.length}</small>
-          </button>
-          <button className={view === 'files' ? 'chosen' : ''} disabled={withoutProject} aria-pressed={view === 'files'} onClick={() => setView('files')}>文件</button>
-        </div>
         <div className="sidebar-foot-row">
           <button className="ghost settings-button" aria-haspopup="dialog" disabled={!settings}
             title={settings?.modelIssue ? '设置（模型尚未配置）' : '设置'}
@@ -1063,18 +1055,9 @@ function App() {
           )}
         </div>
       </footer>
-      {view === 'files' && (error || settingsError) && <p role="alert" className="bubble error sidebar-error">{error || settingsError}</p>}
-      {fileDraftPrompt && <DiscardPrompt message={fileDraftPrompt.message} stay={() => setFileDraftPrompt(undefined)}
-        discard={() => { const { action } = fileDraftPrompt; setFileDraftPrompt(undefined); action(); }} />}
     </aside>
 
-    {view === 'files' ? <main className="files-pane" aria-label="项目文件">
-      <ProjectFiles project={project} demo={demo} onDirtyChange={setFileDraftDirty} />
-    </main> : view === 'board' ? <main className="board-pane" aria-label="任务看板">
-      <TaskBoard key={mode} tasks={boardTasks} projects={projects} demo={demo} busy={busy} onOpen={openTask} onStop={stopTask} onNew={startNewChat} />
-      {(listError || settingsError || error) && <p role="alert" className="bubble error board-error">{listError || settingsError || error}</p>}
-    </main> : <>
-      <main className="center" aria-label="指令与进度">
+    <main className="center" aria-label="指令与进度">
         <header className="task-head-bar">
           <div className="task-heading">
             <div className="task-location" title={conversationProject?.dir ?? selected?.projectDir}>
@@ -1086,16 +1069,8 @@ function App() {
           <div className="actions">
             {selected && <Status status={selected.status} />}
             {selected && isActive(selected.status) && <button className="ghost danger" disabled={busy} onClick={() => stopTask(selected.id)}>停止</button>}
-            {!withoutProject && <><button className="icon toolbar-icon" disabled={busy || !conversationProject} aria-label="打开项目文件" title="打开项目文件"
-              onClick={() => {
-                if (conversationProject) {
-                  if (demo) setDemoDir(conversationProject.dir);
-                  else setRealDir(conversationProject.dir);
-                  setView('files');
-                }
-              }}><Icon name="file" /></button>
-            <button ref={reviewToggle} className="icon toolbar-icon" disabled={busy || !selected} aria-label="切换代码审查" title="切换代码审查"
-              aria-controls="task-review" aria-expanded={reviewVisible} onClick={toggleReview}><Icon name="review" /></button></>}
+            {!withoutProject && <button ref={reviewToggle} className="icon toolbar-icon" disabled={busy || !selected} aria-label="切换代码审查" title="切换代码审查"
+              aria-controls="task-review" aria-expanded={reviewVisible} onClick={toggleReview}><Icon name="review" /></button>}
           </div>
         </header>
         {selected ? <>
@@ -1159,6 +1134,17 @@ function App() {
             {!demo && settings && <ModelSwitcher settings={settings} disabled={busy}
               onChange={next => setSettings(previous => previous && { ...previous, ...next })}
               onOpenSettings={() => { setSettingsTab('model'); setSettingsOpen(true); }} />}
+            <ContextUsagePopover
+              baseline={contextBaseline}
+              preset={preferences.contextPreset}
+              onPresetChange={contextPreset => setPreferences(previous => ({ ...previous, contextPreset }))}
+              task={selected}
+              events={events}
+              transcript={current?.transcript ?? emptyTranscript}
+              legacySummary={current?.legacySummary}
+              draftPrompt={prompt}
+              disabled={busy}
+            />
             <button className="primary send-task" aria-label="发送消息"
               title={preferences.sendKey === 'mod-enter' ? '发送消息（⌘/Ctrl+Enter）' : '发送消息（Enter）'}
               disabled={busy || !canSend || !prompt.trim()}>
@@ -1192,16 +1178,15 @@ function App() {
             onPathChange={path => chooseReview('改动', path)} />
         </> : null}
       </aside>
-    </>}
 
     {sideMenu && (sideTask || sideProject) && <SidebarMenu key={`${sideMenu.kind}:${sideMenu.id}`} anchor={sideMenu} layout={layout}
       name={sideProject?.name ?? layout.conversations[sideMenu.id]?.name ?? sideTask?.prompt.split('\n')[0] ?? ''}
       item={(sideProject ? layout.projects : layout.conversations)[sideMenu.id] ?? {}}
       running={!!sideTask && isActive(sideTask.status)} api={api} close={closeSideMenu} run={run} saveLayout={saveLayout}
-      dialog={setSideDialog} removeProject={dir => keepFileDraft(draftMessages.unbind, () => setSideDialog({
+      dialog={setSideDialog} removeProject={dir => setSideDialog({
         title: '移除项目', detail: `将从侧栏移除「${sideProject?.name}」并解除目录绑定。`, danger: true,
         confirm: () => removeProject(dir),
-      }))}
+      })}
       deleted={taskId => {
         taskUpdates.current++;
         setTasks(previous => previous.filter(task => task.id !== taskId));

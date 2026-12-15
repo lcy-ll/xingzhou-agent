@@ -1,3 +1,5 @@
+import type { ContextBudgetPreset } from '../shared/desktop';
+
 export type UiFontSize = 12 | 13 | 14 | 15;
 export type CodeFontSize = 11 | 12 | 13 | 14;
 export type ReadingWidth = 'compact' | 'standard' | 'wide';
@@ -9,6 +11,7 @@ export interface UiPreferences {
   readingWidth: ReadingWidth;
   sendKey: SendKey;
   expandToolSteps: boolean;
+  contextPreset: ContextBudgetPreset;
 }
 
 export const defaultUiPreferences: UiPreferences = {
@@ -17,6 +20,7 @@ export const defaultUiPreferences: UiPreferences = {
   readingWidth: 'standard',
   sendKey: 'enter',
   expandToolSteps: false,
+  contextPreset: 'default',
 };
 
 const storageKey = 'xingzhou:ui-preferences:v1';
@@ -42,6 +46,10 @@ function validSendKey(value: unknown): SendKey {
   return value === 'enter' || value === 'mod-enter' ? value : defaultUiPreferences.sendKey;
 }
 
+function validContextPreset(value: unknown): ContextBudgetPreset {
+  return value === 'compact' || value === 'default' || value === 'extended' ? value : defaultUiPreferences.contextPreset;
+}
+
 export function loadUiPreferences(): UiPreferences {
   try {
     const raw = window.localStorage.getItem(storageKey);
@@ -56,6 +64,7 @@ export function loadUiPreferences(): UiPreferences {
       expandToolSteps: typeof parsed.expandToolSteps === 'boolean'
         ? parsed.expandToolSteps
         : defaultUiPreferences.expandToolSteps,
+      contextPreset: validContextPreset(parsed.contextPreset),
     };
   } catch {
     return { ...defaultUiPreferences };

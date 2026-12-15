@@ -282,11 +282,11 @@ async function verifyDesktop() {
 
     await open('newer-c');
     await until('newer terminal task', () => script("document.querySelector('.task-head-bar .status')?.textContent === '完成'"));
-    assert(await click('.views button', '看板'));
-    await until('board visible', () => script('Boolean(document.querySelector(".board"))'));
+    assert(await click('.nav-primary button', '新聊天'));
+    await until('blank chat visible', () => script('Boolean(document.querySelector(".blank"))'));
     const newestPolls = pollCount(newer.id);
     await delay(550);
-    assert.equal(pollCount(newer.id), newestPolls, 'leaving chat must stop detail polling');
+    assert.equal(pollCount(newer.id), newestPolls, 'leaving task must stop detail polling');
     await open('newer-c');
     await until('detail reloaded from zero', () => pollCount(newer.id) > newestPolls);
     assert.equal(calls.filter(call => call.taskId === newer.id && call.limit === 100).at(-1).afterSeq, 0);

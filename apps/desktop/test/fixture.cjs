@@ -239,12 +239,9 @@ async function verifyEngine() {
   const fullFollowUpEvents = (await events(next.id)).events;
   assert(fullFollowUpEvents.some(event => event.type === 'user_message' && event.data.text === 'followup-extra'));
 
-  assert(await script(`(() => {
-    document.querySelector('[aria-label="视图"] button:nth-child(2)').click();
-    return true;
-  })()`));
-  await until('cross-project board shows the completed project B task', () => click('parallel-b', '.board'));
-  await until('board card opens project B chat with changed-file references', () => script(`
+  assert.equal(await script("document.querySelector('.views')"), null, 'board and files view switcher is removed');
+  await until('cross-project recent list shows the completed project B task', () => click('parallel-b', '.recent'));
+  await until('recent item opens project B chat with changed-file references', () => script(`
     document.querySelector('.brand span').textContent === ${JSON.stringify(b)} && Boolean(document.querySelector('.file-reference'))
   `));
   await until('result summarizes saved changes and checks with review closed', () => script(`(() => {
@@ -293,8 +290,7 @@ async function verifyEngine() {
   assert.match(failure.error, /HTTP 401/);
   assert(!JSON.stringify(await events(rejected.id)).includes(key));
 
-  await script(`document.querySelector('[aria-label="视图"] button:nth-child(2)').click()`);
-  await until('board opens the failed task with edits', () => click('invalid-js', '.board'));
+  await until('recent list opens the failed task with edits', () => click('invalid-js', '.recent'));
   await until('failed result shows its check failure and retained edits', () => script(`(() => {
     const result = document.querySelector('.task-result');
     return result?.querySelector('.status.failed') && result.textContent.includes('1 项失败')
@@ -352,67 +348,67 @@ async function verifyEngine() {
     assert.deepEqual(await undoTask(partial.id), { taskId: partial.id, undone: false });
   }
 
-  // ---------- 项目绑定与文件编辑 ----------
+  // ---------- 项目绑定与文件 IPC 校验 ----------
   await assert.rejects(invoke('listFiles', { projectDir: join(root, 'unbound'), dir: '.' }), /绑定/);
   await assert.rejects(invoke('readFile', { projectDir: a, path: '../project-b/target.mjs' }));
 
-  await until('switch back to project A', () => click('project-a', '.projects'));
-  await until('files view opens', () => click('文件', '.views'));
-  await until('project tree lists target.mjs', () => script(
-    `[...document.querySelectorAll('.files-tree button')].some(item => item.textContent.trim() === 'target.mjs')`));
-  await until('open target.mjs', () => click('target.mjs', '.files-tree'));
-  await until('editor shows the file on disk', () => script(
-    `document.querySelector('.files-area')?.value.includes('seed = 42') === true`));
-
-  const setDraft = text => script(`(() => {
-    const input = document.querySelector('.files-area');
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(text)});
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
+  const listed = await invoke('listFiles', { projectDir: a, dir: '.' });
+  assert(listed.entries.some(item => item.name === 'target.mjs'));
+  const opened = await invoke('readFile', { projectDir: a, path: 'target.mjs' });
+  assert(opened.text.includes('seed = 42'));
 
   const edited = `${changed}export const added = true;\n`;
-  await setDraft(edited);
-  await until('save opens the diff preview', () => click('保存', '.files-editor'));
-  await until('preview shows the added line', () => script(
-    `document.querySelector('dialog[open] .diff')?.textContent.includes('+export const added = true;') === true`));
+  const savePreview = await invoke('previewSave', { projectDir: a, path: 'target.mjs', text: edited, baseHash: opened.hash });
+  assert.equal(savePreview.kind, 'ready');
+  assert(savePreview.files[0]?.diff.includes('+export const added = true;'));
   assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), changed, 'preview must not write anything');
-  await until('confirm save', () => click('确认保存', 'dialog'));
-  await until('file written to disk', async () => (await readFile(join(a, 'target.mjs'), 'utf8')) === edited);
+  const saved = await invoke('saveFile', { projectDir: a, path: 'target.mjs', text: edited, baseHash: opened.hash });
+  assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), edited);
 
-  await until('undo preview opens', () => click('撤销上次保存', '.files-editor'));
-  await until('undo preview shows the removed line', () => script(
-    `document.querySelector('dialog[open] .diff')?.textContent.includes('-export const added = true;') === true`));
-  await until('confirm undo', () => click('确认撤销', 'dialog'));
-  await until('file restored on disk', async () => (await readFile(join(a, 'target.mjs'), 'utf8')) === changed);
+  const undoPreview = await invoke('previewFileUndo', { projectDir: a, saveId: saved.saveId });
+  assert.equal(undoPreview.kind, 'ready');
+  assert(undoPreview.files[0]?.diff.includes('-export const added = true;'));
+  const undoneFile = await invoke('undoFileSave', { projectDir: a, saveId: saved.saveId });
+  assert.equal(undoneFile.undone, true);
+  assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), changed);
 
-  await until('editor loaded restored contents', () => script(
-    `document.querySelector('.files-area')?.value === ${JSON.stringify(changed)} && !document.querySelector('dialog[open]')`));
+  const afterUndo = await invoke('readFile', { projectDir: a, path: 'target.mjs' });
   const second = `${changed}export const second = 1;\n`;
-  await setDraft(second);
-  await until('second save preview', () => click('保存', '.files-editor'));
-  await until('second confirm save', () => click('确认保存', 'dialog'));
-  await until('second save has settled', () => script(
-    `document.querySelector('.files-area')?.value === ${JSON.stringify(second)} && !document.querySelector('dialog[open]')`));
+  const savedSecond = await invoke('saveFile', { projectDir: a, path: 'target.mjs', text: second, baseHash: afterUndo.hash });
   assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), second);
 
   const outside = 'export const seed = 99;\n';
   await writeFile(join(a, 'target.mjs'), outside);
-  await until('undo preview after an outside edit', () => click('撤销上次保存', '.files-editor'));
-  await until('undo refuses to overwrite the outside edit', () => script(`(() => {
-    const dialog = document.querySelector('dialog[open]');
-    if (!dialog?.querySelector('.conflicts')) return false;
-    const button = [...dialog.querySelectorAll('button')].find(item => item.textContent.trim() === '确认撤销');
-    return !!button && button.disabled;
-  })()`));
-  await until('close the conflict dialog', () => click('关闭', 'dialog'));
+  const conflictedUndo = await invoke('previewFileUndo', { projectDir: a, saveId: savedSecond.saveId });
+  assert.equal(conflictedUndo.kind, 'conflict');
   assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), outside);
 
-  await setDraft(`${outside}export const third = 1;\n`);
-  await until('save preview after an outside edit', () => click('保存', '.files-editor'));
-  await until('save refuses to overwrite the outside edit', () => script(
-    `document.querySelector('dialog[open] .conflicts')?.textContent.includes('磁盘上的文件已经变了') === true`));
-  await until('cancel the save dialog', () => click('取消', 'dialog'));
+  const conflictedSave = await invoke('previewSave', {
+    projectDir: a, path: 'target.mjs', text: `${outside}export const third = 1;\n`, baseHash: savedSecond.hash,
+  });
+  assert.equal(conflictedSave.kind, 'conflict');
   assert.equal(await readFile(join(a, 'target.mjs'), 'utf8'), outside);
+
+  // ---------- 上下文用量弹窗与档位切换 ----------
+  await until('context usage ring opens popover', () => script(`(() => {
+    if (document.querySelector('.context-usage-popover')) return true;
+    const trigger = document.querySelector('.context-usage-trigger');
+    if (trigger) trigger.click();
+    return false;
+  })()`));
+  await until('context usage displays real breakdown and preset', () => script(`(() => {
+    const text = document.querySelector('.context-usage-popover')?.textContent ?? '';
+    return text.includes('上下文用量') && text.includes('系统提示词') && text.includes('内置工具定义')
+      && text.includes('对话消息') && text.includes('112 KB 上下文 · 默认');
+  })()`));
+  await until('switch context budget preset to extended', () => script(`(() => {
+    if (document.querySelector('.context-usage-preset-title')?.textContent === '256 KB 上下文 · 扩展') return true;
+    const buttons = document.querySelectorAll('.context-preset-track button');
+    if (buttons.length === 3) buttons[2].click();
+    return false;
+  })()`));
+  await until('close context usage popover', () => click('关闭上下文用量', '.context-usage-popover'));
+  await until('context usage popover closed', () => script("!document.querySelector('.context-usage-popover')"));
 
   const stored = JSON.parse(await readFile(join(root, 'userData', 'projects.json'), 'utf8'));
   assert.deepEqual(stored.projects.slice().sort(), [a, b].sort(), 'bound projects persist');
@@ -507,7 +503,6 @@ async function verifyComposerMenu() {
   await mkdir(join(projectDir, 'notes'));
   await until('select project for attachments', () => click('project-a', '.projects'));
   await until('start a new chat for the attachment menu', () => click('新聊天', '.nav-primary'));
-  await until('finish leaving the unsaved editor', () => click('放弃修改', '.sidebar .files-discard'));
   await until('show add menu', () => click('＋', '.composer-tools'));
   await until('open project file picker', () => click('文件和文件夹引用项目路径', '.composer-add-options'));
   await until('file and directory are available to add', () => script(`(() => {

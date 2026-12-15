@@ -129,6 +129,8 @@ h1, h2, p, figure { margin: 0; }
 .bubble.user { align-self: flex-end; max-width: min(85%, 600px); padding: 11px 15px; border-radius: 15px 15px 5px 15px; background: var(--accent-surface); color: var(--text); font-size: 14px; }
 .bubble.assistant { color: var(--text); font-size: 14px; line-height: 1.75; }
 .bubble.error { color: var(--red); font-size: 12.5px; }
+.legacy-conversation p { padding: 0 11px 9px; }
+.legacy-conversation .bubble.user { margin: 0 10px 8px; }
 .blank { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px 24px; text-align: center; }
 .blank-mark { width: 50px; height: 50px; margin-bottom: 5px; border-radius: 14px; }
 .blank-mark .ico { width: 27px; height: 27px; }
@@ -168,7 +170,14 @@ h1, h2, p, figure { margin: 0; }
 .steps li.bad code { color: var(--red); }
 .steps li span { min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: 11px; color: var(--dimmer); }
 
-.reply, .composer, .center > .empty, .center > .error { width: min(var(--reading-width), calc(100% - 2 * var(--reading-gutter))); margin-inline: auto; }
+.reply, .composer, .pending-instructions, .center > .empty, .center > .error { width: min(var(--reading-width), calc(100% - 2 * var(--reading-gutter))); margin-inline: auto; }
+.pending-instructions { flex: 0 1 auto; min-height: 0; max-height: 180px; overflow: auto; margin-top: 8px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+.pending-heading { display: block; color: var(--dimmer); font-size: 11px; }
+.pending-instruction { display: flex; align-items: center; gap: 6px; min-width: 0; padding-top: 5px; }
+.pending-instruction > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pending-instruction button, .pending-editor button { flex: none; padding: 3px 7px; }
+.pending-editor { display: flex; align-items: end; gap: 6px; padding-top: 7px; }
+.pending-editor textarea { min-width: 0; resize: vertical; }
 .reply { flex: none; margin-bottom: 10px; padding: 10px 12px; border: 1px solid #4a3f22; background: #211e16; border-radius: 9px; }
 .reply label { display: block; font-size: 12px; color: var(--amber); margin-bottom: 7px; }
 .reply > div { display: flex; gap: 8px; }
@@ -302,11 +311,10 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 
 .conflicts code { font: 11px var(--mono); color: var(--text); }
 .conflicts p { color: var(--dim); margin-top: 2px; }
 
-.settings-button { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; }
-.settings-button-label { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
-.settings-button-label .ico { width: 15px; height: 15px; color: var(--dim); }
-.settings-button-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dimmer); font-size: 11.5px; }
-.settings-button-status.warn { color: var(--amber); }
+.sidebar-foot-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.settings-button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; color: var(--text); }
+.settings-button .ico { width: 15px; height: 15px; color: var(--dim); }
+.settings-warn-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--amber); }
 .model-status { color: var(--dimmer); font-size: 11.5px; }
 
 .settings-dialog { width: min(760px, 92vw); height: min(560px, 86vh); padding: 0; overflow: hidden; }

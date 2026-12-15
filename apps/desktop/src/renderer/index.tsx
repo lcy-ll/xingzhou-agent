@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { DiffFile, TaskEvent, TaskRecord, TaskStatus } from '@xingzhou/protocol';
+import type { DiffFile, GetTranscriptResponse, TaskEvent, TaskRecord, TaskStatus, TranscriptEvent } from '@xingzhou/protocol';
 import { demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
 import { ModelSettingsDialog, type SettingsTab } from './ModelSettingsDialog';
 import { ModelSwitcher } from './ModelSwitcher';
 import { applyUiPreferences, loadUiPreferences, saveUiPreferences, type UiPreferences } from './ui-preferences';
 import { ComposerContextChips, ComposerTools, buildTaskPrompt, emptyComposerContext } from './ComposerTools';
+import { PendingInstructions } from './PendingInstructions';
 import { TaskBoard } from './board/TaskBoard';
 import { ProjectFiles } from './files/ProjectFiles';
 import { clip, errorText, fileName, time } from './format';
@@ -174,16 +175,25 @@ function TaskResult({ terminal, files, checks, checksKnown, eventCount, openRevi
   </section>;
 }
 
-function Conversation({ task, events, files, checks, checksKnown, expandToolSteps, openReview }: {
+function Conversation({ task, events, transcript, legacySummary, legacyTruncated, files, checks, checksKnown, expandToolSteps, openReview }: {
   task: TaskRecord; events: TaskEvent[]; files: DiffFile[]; checks: TaskCheckEvent[]; checksKnown: boolean;
+  transcript: TranscriptEvent[]; legacySummary?: GetTranscriptResponse['legacySummary']; legacyTruncated?: boolean;
   expandToolSteps: boolean; openReview: (tab: ReviewTab, path?: string) => void;
 }) {
-  const end = useRef<HTMLDivElement>(null);
-  const terminal = !isActive(task.status)
-    ? [...events].reverse().find((event): event is Extract<TaskEvent, { type: 'terminal' }> => event.type === 'terminal')
-    : undefined;
-  const blocks = useMemo(() => buildBlocks(events, terminal?.seq), [events, terminal?.seq]);
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [blocks.length, files.length, task.id, terminal?.seq]);
+  const thread = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const displayEvents = useMemo(() => {
+    const bySequence = new Map<number, TaskEvent>();
+    for (const event of transcript) bySequence.set(event.seq, event);
+    for (const event of events) bySequence.set(event.seq, event);
+    return [...bySequence.values()].sort((a, b) => a.seq - b.seq);
+  }, [events, transcript]);
+  const last = displayEvents.at(-1);
+  const terminal = !isActive(task.status) && last?.type === 'terminal' ? last : undefined;
+  const blocks = useMemo(() => buildBlocks(displayEvents, terminal?.seq), [displayEvents, terminal?.seq]);
+  useLayoutEffect(() => {
+    if (following.current && thread.current) thread.current.scrollTop = thread.current.scrollHeight;
+  }, [displayEvents, files.length, terminal?.seq]);
   const fileLinks = files.length > 0 && <div className="file-references" role="group" aria-label="改动文件">
     {files.map(file => <button key={file.path} className="file-reference" title={file.path}
       aria-label={`审查 ${file.path}`} onClick={() => openReview('改动', file.path)}>
@@ -191,9 +201,18 @@ function Conversation({ task, events, files, checks, checksKnown, expandToolStep
     </button>)}
   </div>;
 
-  return <div className="thread">
+  return <div className="thread" ref={thread} onScroll={event => {
+    const { scrollTop, clientHeight, scrollHeight } = event.currentTarget;
+    following.current = scrollHeight - scrollTop - clientHeight < 64;
+  }}>
     <div className="thread-content">
       <div className="bubble user">{task.prompt}</div>
+      {legacyTruncated && (legacySummary?.length ? <details className="steps legacy-conversation">
+        <summary>升级前保留的对话摘要</summary>
+        <p className="empty">这个任务的部分早期原文曾随旧日志裁剪。</p>
+        {legacySummary.map(({ role, content }, index) =>
+          <p key={index} className={`bubble ${role}`}>{content}</p>)}
+      </details> : <p className="empty">这个任务的部分早期对话在升级前已随旧日志裁剪。</p>)}
       {blocks.map(block => block.kind === 'user'
         ? <div key={block.key} className="bubble user">{block.text}</div>
         : block.kind === 'text'
@@ -203,7 +222,6 @@ function Conversation({ task, events, files, checks, checksKnown, expandToolStep
             : <Steps key={block.key} steps={block.steps} defaultOpen={expandToolSteps} />)}
       {terminal ? <TaskResult terminal={terminal} files={files} checks={checks} checksKnown={checksKnown}
         eventCount={events.length} openReview={openReview}>{fileLinks}</TaskResult> : fileLinks}
-      <div ref={end} />
     </div>
   </div>;
 }
@@ -224,12 +242,16 @@ function TaskList({ tasks, selectedId, disabled, open, showPaths = false }: {
 type TaskDetail = {
   id: string;
   events: TaskEvent[];
+  transcript: TranscriptEvent[];
+  legacyTruncated?: boolean;
+  legacySummary?: GetTranscriptResponse['legacySummary'];
   files: DiffFile[];
   checks?: TaskCheckEvent[];
   firstAvailableSeq: number;
 };
 
 const emptyEvents: TaskEvent[] = [];
+const emptyTranscript: TranscriptEvent[] = [];
 const emptyFiles: DiffFile[] = [];
 const expiredTaskMessage = '所选任务已超出历史保留范围，无法查看详情或撤销。';
 
@@ -337,7 +359,7 @@ function App() {
   const realTaskIssue = settings?.commandIssue ?? settings?.modelIssue;
   const followUpTarget = !demo && selected && selected.projectDir === project?.dir ? selected : undefined;
   const followUpActive = !!followUpTarget && isActive(followUpTarget.status);
-  const canSend = !!project && (demo || realTaskIssue === null) && !followUpActive;
+  const canSend = !!project && (followUpActive || demo || realTaskIssue === null);
 
   useEffect(() => {
     applyUiPreferences(preferences);
@@ -361,7 +383,8 @@ function App() {
         if (!cancelled && updates === taskUpdates.current) {
           const next = retainedTasks(response.tasks);
           setTasks(previous => previous.length === next.length && previous.every((task, index) =>
-            task.id === next[index].id && task.updatedAt === next[index].updatedAt && task.status === next[index].status)
+            task.id === next[index].id && task.updatedAt === next[index].updatedAt && task.status === next[index].status
+            && JSON.stringify(task.pendingInstructions) === JSON.stringify(next[index].pendingInstructions))
             ? previous : next);
           setListError('');
         }
@@ -404,8 +427,10 @@ function App() {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     let afterSeq = 0;
+    let transcriptSeq = 0;
+    let transcriptHasMore = false;
     let resultRevision: number | undefined;
-    let snapshot: TaskDetail = { id: taskId, events: emptyEvents, files: emptyFiles, firstAvailableSeq: 1 };
+    let snapshot: TaskDetail = { id: taskId, events: emptyEvents, transcript: emptyTranscript, files: emptyFiles, firstAvailableSeq: 1 };
     let loaded = false;
     async function refresh() {
       let more = false;
@@ -414,19 +439,26 @@ function App() {
         if (cancelled) return;
         const received = history.events.filter(event => event.seq > afterSeq);
         const nextSeq = Math.max(afterSeq, history.nextSeq);
-        const first = Math.max(snapshot.firstAvailableSeq, history.firstAvailableSeq ?? 1, nextSeq - desktopTaskEventLimit + 1);
+        const first = Math.max(snapshot.firstAvailableSeq, history.firstAvailableSeq ?? nextSeq - desktopTaskEventLimit + 1);
         // 演示适配器没有结果版本号，仍可用新事件触发 diff 更新。
         const refreshResult = !loaded || (history.resultRevision === undefined
           ? received.length > 0 : resultRevision !== history.resultRevision);
-        const result = refreshResult ? await api.getDiff({ taskId }) : undefined;
+        const refreshTranscript = !loaded || received.length > 0 || transcriptHasMore;
+        const [result, transcript] = await Promise.all([
+          refreshResult ? api.getDiff({ taskId }) : undefined,
+          refreshTranscript ? api.getTranscript({ taskId, afterSeq: transcriptSeq, limit: 100 }) : undefined,
+        ]);
         if (cancelled) return;
-        if (received.length || first !== snapshot.firstAvailableSeq || result) {
+        if (received.length || first !== snapshot.firstAvailableSeq || result || transcript?.events.length) {
           snapshot = {
             id: taskId,
             events: received.length || first !== snapshot.firstAvailableSeq
               ? [...snapshot.events, ...received].filter(event => event.seq >= first) : snapshot.events,
             files: result?.files ?? snapshot.files,
             checks: result?.checks ?? snapshot.checks,
+            transcript: transcript?.events.length ? [...snapshot.transcript, ...transcript.events] : snapshot.transcript,
+            legacyTruncated: transcript?.legacyTruncated ?? snapshot.legacyTruncated,
+            legacySummary: transcript?.legacySummary ?? snapshot.legacySummary,
             firstAvailableSeq: first,
           };
           setDetail(snapshot);
@@ -434,7 +466,11 @@ function App() {
         loaded = true;
         resultRevision = result?.resultRevision ?? history.resultRevision;
         afterSeq = nextSeq;
-        more = history.hasMore ?? false;
+        if (transcript) {
+          transcriptSeq = transcript.nextSeq;
+          transcriptHasMore = transcript.hasMore;
+        }
+        more = !!history.hasMore || transcriptHasMore;
         setDetailError('');
       } catch (error) {
         if (!cancelled) setDetailError(errorText(error));
@@ -670,14 +706,16 @@ function App() {
           </button>
           <button className={view === 'files' ? 'chosen' : ''} aria-pressed={view === 'files'} onClick={() => setView('files')}>文件</button>
         </div>
-        <button className="ghost settings-button" aria-haspopup="dialog" disabled={!settings}
-          onClick={() => { setSettingsTab(undefined); setSettingsOpen(true); }}>
-          <span className="settings-button-label"><Icon name="settings" />设置</span>
-          <span className={`settings-button-status ${settings?.modelIssue ? 'warn' : ''}`} title={settings?.model.name || ''}>
-            {settings ? settings.modelIssue ? '待配置' : (settings.model.name || '已配置') : '加载中'}
-          </span>
-        </button>
-        <div className="foot-stat"><span>执行 {running} / {demo ? demoConcurrency : settings?.concurrency ?? '—'}</span>{queued > 0 && <span>排队 {queued}</span>}</div>
+        <div className="sidebar-foot-row">
+          <button className="ghost settings-button" aria-haspopup="dialog" disabled={!settings}
+            title={settings?.modelIssue ? '设置（模型尚未配置）' : '设置'}
+            onClick={() => { setSettingsTab(undefined); setSettingsOpen(true); }}>
+            <Icon name="settings" />
+            <span>设置</span>
+            {settings?.modelIssue && <i className="settings-warn-dot" aria-hidden="true" />}
+          </button>
+          <div className="foot-stat"><span>执行 {running} / {demo ? demoConcurrency : settings?.concurrency ?? '—'}</span>{queued > 0 && <span>排队 {queued}</span>}</div>
+        </div>
       </footer>
       {view === 'files' && (error || settingsError) && <p role="alert" className="bubble error sidebar-error">{error || settingsError}</p>}
       {fileDraftPrompt && <DiscardPrompt message={fileDraftPrompt.message} stay={() => setFileDraftPrompt(undefined)}
@@ -709,7 +747,8 @@ function App() {
           </div>
         </header>
         {selected ? <>
-          <Conversation task={selected} events={events} files={files} checks={checks} checksKnown={checksKnown}
+          <Conversation key={selected.id} task={selected} events={events} transcript={current?.transcript ?? emptyTranscript}
+            legacySummary={current?.legacySummary} legacyTruncated={current?.legacyTruncated} files={files} checks={checks} checksKnown={checksKnown}
             expandToolSteps={preferences.expandToolSteps} openReview={(tab, path) => {
             chooseReview(tab, path);
             setReviewOpen(true);
@@ -726,6 +765,11 @@ function App() {
             : demo ? '体验模拟任务、答复和检查结果。'
               : project ? `新任务会归属到「${project.name}」，并在这个目录里直接修改文件。` : '请从左侧选择要操作的项目目录。'}</p>
         </div>}
+        {followUpTarget && <PendingInstructions key={followUpTarget.id} instructions={followUpTarget.pendingInstructions ?? []}
+          update={async (instructionId, text) => {
+            const { task } = await api.updatePendingInstruction({ taskId: followUpTarget.id, instructionId, text });
+            updateTask(task);
+          }} />}
         <form className="composer" onSubmit={submit}>
           <ComposerContextChips value={composerContext} onChange={setComposerContext} disabled={busy} />
           <textarea ref={promptInput} id="prompt" aria-label="任务指令" rows={2} value={prompt} disabled={busy || !canSend}
@@ -741,15 +785,15 @@ function App() {
               }
             }}
             placeholder={followUpActive
-              ? '本轮执行中，完成后可继续追问；如需新开任务请点左侧「新任务」'
+              ? '补充指令，发送后先进入待处理队列'
               : composerContext.planOnly ? '例如：分析任务队列，给出改动计划和验收办法'
                 : followUpTarget ? '继续追问或补充修改要求，点左侧「新任务」开启新对话'
                   : '例如：给任务队列加上排队位置提示，并跑一下相关测试'} />
           <div className="composer-foot">
             <ComposerTools key={project?.dir} value={composerContext} onChange={setComposerContext}
-              projectDir={!demo ? project?.dir : undefined} disabled={busy || !project} />
-            <span className="composer-hint">{!demo && realTaskIssue ? realTaskIssue
-              : followUpActive ? '本轮执行中 · 完成后可继续追问'
+              projectDir={!demo ? project?.dir : undefined} disabled={busy || !project} planLocked={followUpActive} />
+            <span className="composer-hint">{followUpActive ? '当前工具完成后，Agent 会按补充指令继续'
+              : !demo && realTaskIssue ? realTaskIssue
                 : canSend
                   ? composerContext.planOnly ? '本轮只读 · 可调查和制定计划'
                     : demo ? (preferences.sendKey === 'mod-enter' ? '⌘/Ctrl+Enter 发送 · Enter 换行' : 'Enter 发送 · Shift+Enter 换行')

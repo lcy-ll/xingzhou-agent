@@ -11,7 +11,11 @@ import type {
 
 type ProjectFiles = Pick<DesktopBridge,
   'listFiles' | 'readFile' | 'previewSave' | 'saveFile' | 'latestFileSave' | 'previewFileUndo' | 'undoFileSave'
->;
+> & {
+  resolveOpenableHtml(request: ReadFileRequest): Promise<string>;
+};
+
+const openableHtmlPattern = /\.(?:html?|svg)$/i;
 
 type FileVersion = { directoryKey: string; stagedVersion: string; fingerprint: string };
 
@@ -222,6 +226,37 @@ export function createProjectFiles({
       if (denied) throw new EngineError('write_denied', denied, { path: rel });
       const { text, bytes } = await workspace.readText(rel, DEFAULT_LIMITS.maxFileBytes);
       return { path: rel, text, bytes, hash: sha256(text) };
+    },
+
+    async resolveOpenableHtml({ projectDir, path: requested }: ReadFileRequest): Promise<string> {
+      const workspace = await projectWorkspace(projectDir);
+      const { rel, denied } = await resolveFile(workspace, requested);
+      if (denied) throw new Error(denied);
+      if (!openableHtmlPattern.test(rel)) {
+        throw new Error(`只允许在本地打开 .html、.htm 或 .svg 文件：${rel}`);
+      }
+      const { abs } = await workspace.resolve(rel);
+      let real: string;
+      try {
+        real = await realpath(abs);
+      } catch (error) {
+        if (errnoCode(error) === 'ENOENT') throw new Error(`文件不存在：${rel}`);
+        throw readFailure('文件', rel, error);
+      }
+      workspace.assertContained(real, rel);
+      const viaLink = protectedReason(relative(workspace.root, real).split('\\').join('/'));
+      if (viaLink) throw new Error(`${viaLink}（经符号链接到达）`);
+      if (!openableHtmlPattern.test(real)) {
+        throw new Error(`符号链接目标不是 .html、.htm 或 .svg 文件：${rel}`);
+      }
+      let info: Awaited<ReturnType<typeof stat>>;
+      try {
+        info = await stat(real);
+      } catch (error) {
+        throw readFailure('文件', rel, error);
+      }
+      if (!info.isFile()) throw new Error(`目标不是普通文件：${rel}`);
+      return real;
     },
 
     async previewSave(request: SaveFileRequest): Promise<SavePreview> {

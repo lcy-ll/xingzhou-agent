@@ -176,3 +176,49 @@ test('保存记录有上限：超过 20 条后最旧的记录与备份一起淘�
     assert.equal(await readFile(join(dir, path), 'utf8'), 'v20\n');
   });
 });
+
+test('resolveOpenableHtml 仅允许项目内普通 .html/.htm/.svg 文件，拒绝其他扩展名、受保护目录与越界软链', async () => {
+  await withProject(async ({ dir, files }) => {
+    const outside = await mkdtemp(join(tmpdir(), 'xingzhou-outside-html-'));
+    try {
+      await writeFile(join(dir, 'pelican.html'), '<html></html>');
+      await writeFile(join(dir, 'icon.svg'), '<svg></svg>');
+      await writeFile(join(dir, 'script.sh'), 'echo hi\n');
+      await writeFile(join(outside, 'escape.html'), '<html>outside</html>');
+      await mkdir(join(dir, 'fake.html'));
+      await symlink(join(dir, 'script.sh'), join(dir, 'disguised.html'));
+      await symlink(join(outside, 'escape.html'), join(dir, 'escape-link.html'));
+
+      assert.equal(
+        await files.resolveOpenableHtml({ projectDir: dir, path: 'pelican.html' }),
+        join(dir, 'pelican.html'),
+      );
+      assert.equal(
+        await files.resolveOpenableHtml({ projectDir: dir, path: 'icon.svg' }),
+        join(dir, 'icon.svg'),
+      );
+      await assert.rejects(
+        files.resolveOpenableHtml({ projectDir: dir, path: 'script.sh' }),
+        /只允许在本地打开/,
+      );
+      await assert.rejects(
+        files.resolveOpenableHtml({ projectDir: dir, path: '.git/config' }),
+        /受保护目录/,
+      );
+      await assert.rejects(
+        files.resolveOpenableHtml({ projectDir: dir, path: 'disguised.html' }),
+        /符号链接目标不是/,
+      );
+      await assert.rejects(
+        files.resolveOpenableHtml({ projectDir: dir, path: 'escape-link.html' }),
+        /越出项目目录/,
+      );
+      await assert.rejects(
+        files.resolveOpenableHtml({ projectDir: dir, path: 'fake.html' }),
+        /不是普通文件/,
+      );
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+});

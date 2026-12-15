@@ -105,6 +105,11 @@ const adapter: DesktopBridge = {
   },
   listFiles: request => files.listFiles(request),
   readFile: request => files.readFile(request),
+  async openHtmlFile(request) {
+    const file = await files.resolveOpenableHtml(request);
+    const error = await shell.openPath(file);
+    if (error) throw new Error(`无法在本地打开文件：${error}`);
+  },
   previewSave: request => files.previewSave(request),
   saveFile: request => files.saveFile(request),
   latestFileSave: request => files.latestFileSave(request),

@@ -5,6 +5,7 @@ import { DiscardPrompt, Diff, UndoDialog } from '../ui';
 import './files.css';
 
 const api = window.desktopTasks;
+const openableHtmlPattern = /\.(?:html?|svg)$/i;
 
 type Open = { path: string; text: string; hash: string; bytes: number };
 type SaveRef = Pick<FileSave, 'saveId' | 'path'>;
@@ -258,6 +259,14 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
     });
   }
 
+  function openLocally() {
+    if (!projectDir || !open || busy) return;
+    void run(async () => {
+      await api.openHtmlFile({ projectDir, path: open.path });
+      setNotice(`已在本地打开 ${open.path}。`);
+    });
+  }
+
   if (demo) return <section className="files-layout single" aria-label="项目文件">
     <p className="empty">演示模式不读写真实文件。请切到「真实执行」并绑定一个项目目录。</p>
   </section>;
@@ -299,6 +308,9 @@ export function ProjectFiles({ project, demo, onDirtyChange }: {
             <p>{bytesText(open.bytes)}{dirty && ' · 有未保存的修改'}{unverified && ' · 磁盘内容未能重新读取，再次保存会按冲突处理'}</p>
           </div>
           <div className="actions">
+            {openableHtmlPattern.test(open.path) && (
+              <button className="ghost" onClick={openLocally} disabled={busy} title={`用本地浏览器打开 ${open.path}`}>本地打开</button>
+            )}
             <button className="ghost" onClick={reload} disabled={busy}>重新载入</button>
             <button className="primary" onClick={requestSave} disabled={busy || !dirty}>保存</button>
           </div>

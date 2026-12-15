@@ -3,6 +3,7 @@ import { channels, type DesktopBridge } from '../shared/desktop';
 
 const tasks: DesktopBridge = {
   startChat: request => ipcRenderer.invoke(channels.startChat, request),
+  setConversationProject: request => ipcRenderer.invoke(channels.setConversationProject, request),
   getSidebar: () => ipcRenderer.invoke(channels.getSidebar),
   updateSidebarItem: request => ipcRenderer.invoke(channels.updateSidebarItem, request),
   createSidebarSection: request => ipcRenderer.invoke(channels.createSidebarSection, request),
@@ -36,6 +37,7 @@ const tasks: DesktopBridge = {
   undoTask: request => ipcRenderer.invoke(channels.undoTask, request),
   listFiles: request => ipcRenderer.invoke(channels.listFiles, request),
   readFile: request => ipcRenderer.invoke(channels.readFile, request),
+  openHtmlFile: request => ipcRenderer.invoke(channels.openHtmlFile, request),
   previewSave: request => ipcRenderer.invoke(channels.previewSave, request),
   saveFile: request => ipcRenderer.invoke(channels.saveFile, request),
   latestFileSave: request => ipcRenderer.invoke(channels.latestFileSave, request),

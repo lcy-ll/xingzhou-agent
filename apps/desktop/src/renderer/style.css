@@ -162,10 +162,15 @@ h1, h2, p, figure { margin: 0; }
 .blank h1 { font-size: 24px; font-weight: 650; letter-spacing: .02em; }
 .blank p { color: var(--dim); max-width: 380px; }
 .file-references { display: flex; flex-wrap: wrap; gap: 7px; }
+.file-reference-group { display: inline-flex; align-items: stretch; max-width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow: hidden; }
+.file-reference-group .file-reference { border: 0; border-radius: 0; background: transparent; }
 .file-reference { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--accent); background: var(--panel); font: 11.5px/1.4 var(--mono); }
 .file-reference:hover { background: var(--raised); }
 .file-reference .ico { width: 13px; height: 13px; }
 .file-reference span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-reference-open { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border-left: 1px solid var(--line); color: var(--dim); font-size: 11.5px; }
+.file-reference-open:hover { background: var(--raised); color: var(--text); }
+.file-reference-open .ico { width: 12px; height: 12px; }
 
 .task-result { border: 1px solid var(--line-strong); border-radius: 11px; background: var(--panel); }
 .task-result > summary { display: flex; align-items: center; gap: 7px; padding: 10px 13px; border-radius: 10px; cursor: pointer; list-style: none; }

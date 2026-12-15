@@ -2,21 +2,22 @@ import type { DiffFile, GetDiffRequest, GetDiffResponse, GetEventsRequest, GetEv
 import type { GetTranscriptRequest, GetTranscriptResponse, ReplyToTaskResponse, StartTaskResponse, TranscriptEvent, UpdatePendingInstructionRequest } from '@xingzhou/protocol';
 
 export type UndoPreview =
-  | { kind: 'ready'; files: DiffFile[] }
+  | { kind: 'ready'; files: DiffFile[]; resultRevision?: number }
   | { kind: 'conflict'; files: DiffFile[]; conflicts: { path: string; reason: string }[] }
   | { kind: 'unavailable'; reason: string };
 
 export type TaskCheckEvent = Extract<TaskEvent, { type: 'check_result' }>;
 
 export type DesktopTasks = Pick<TaskProtocol,
-  'startTask' | 'listTasks' | 'cancelTask' | 'replyToTask' | 'undoTask'
+  'startTask' | 'listTasks' | 'cancelTask' | 'replyToTask'
 > & {
   startChat(request: { prompt: string }): Promise<StartTaskResponse>;
   getEvents(request: GetEventsRequest): Promise<GetEventsResponse & { resultRevision?: number }>;
   getTranscript(request: GetTranscriptRequest): Promise<GetTranscriptResponse>;
   updatePendingInstruction(request: UpdatePendingInstructionRequest): Promise<ReplyToTaskResponse>;
-  getDiff(request: GetDiffRequest): Promise<GetDiffResponse & { resultRevision?: number; checks?: TaskCheckEvent[] }>;
+  getDiff(request: GetDiffRequest): Promise<GetDiffResponse & { resultRevision?: number; checks?: TaskCheckEvent[]; projectTerminalSeq?: number | null }>;
   previewUndo(request: UndoTaskRequest): Promise<UndoPreview>;
+  undoTask(request: UndoTaskRequest & { expectedResultRevision?: number }): ReturnType<TaskProtocol['undoTask']>;
 };
 
 export type DesktopProject = { name: string; dir: string };
@@ -100,6 +101,7 @@ export type DesktopSettings = ModelSettingsStatus & {
 };
 
 export type DesktopBridge = DesktopTasks & {
+  setConversationProject(request: { taskId: string; projectDir: string | null }): Promise<ReplyToTaskResponse>;
   getSidebar(): Promise<{ layout: SidebarLayout; projects: DesktopProject[] }>;
   updateSidebarItem(request: SidebarTarget & { changes: SidebarItem }): Promise<SidebarLayout>;
   createSidebarSection(request: SidebarTarget & { name: string }): Promise<SidebarLayout>;
@@ -125,6 +127,7 @@ export type DesktopBridge = DesktopTasks & {
   removeProject(request: RemoveProjectRequest): Promise<{ projects: DesktopProject[] }>;
   listFiles(request: ListFilesRequest): Promise<FileListing>;
   readFile(request: ReadFileRequest): Promise<FileContent>;
+  openHtmlFile(request: ReadFileRequest): Promise<void>;
   previewSave(request: SaveFileRequest): Promise<SavePreview>;
   saveFile(request: SaveFileRequest): Promise<FileSave>;
   latestFileSave(request: { projectDir: string }): Promise<Pick<FileSave, 'saveId' | 'path'> | null>;
@@ -133,6 +136,7 @@ export type DesktopBridge = DesktopTasks & {
 };
 
 export const channels = {
+  setConversationProject: 'tasks:set-conversation-project',
   startTask: 'tasks:start',
   startChat: 'tasks:start-chat',
   getSidebar: 'sidebar:get',
@@ -167,6 +171,7 @@ export const channels = {
   removeProject: 'desktop:remove-project',
   listFiles: 'files:list',
   readFile: 'files:read',
+  openHtmlFile: 'files:open-html',
   previewSave: 'files:preview-save',
   saveFile: 'files:save',
   latestFileSave: 'files:latest-save',

@@ -44,7 +44,10 @@ const icons = {
   send: <path d="M10 15.8V4.2m-4.8 4.8L10 4.2 14.8 9" />,
   close: <path d="m5.5 5.5 9 9m0-9-9 9" />,
   check: <path d="m4.5 10 3.5 3.5 7.5-7.5" />,
+  external: <><path d="M11 4.5h4.5V9" /><path d="M15.5 4.5 9.5 10.5" /><path d="M14 11.5v3a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 4 14.5v-7A1.5 1.5 0 0 1 5.5 6h3" /></>,
 };
+
+const openableHtmlPattern = /\.(?:html?|svg)$/i;
 
 function Icon({ name }: { name: keyof typeof icons }) {
   return <svg className="ico" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor"
@@ -189,10 +192,10 @@ function TaskResult({ terminal, files, checks, checksKnown, eventCount, openRevi
   </details>;
 }
 
-function Conversation({ task, events, transcript, legacySummary, legacyTruncated, files, checks, checksKnown, expandToolSteps, openReview }: {
+function Conversation({ task, events, transcript, legacySummary, legacyTruncated, files, checks, checksKnown, expandToolSteps, openReview, openHtml }: {
   task: TaskRecord; events: TaskEvent[]; files: DiffFile[]; checks: TaskCheckEvent[]; checksKnown: boolean;
   transcript: TranscriptEvent[]; legacySummary?: GetTranscriptResponse['legacySummary']; legacyTruncated?: boolean;
-  expandToolSteps: boolean; openReview: (tab: ReviewTab, path?: string) => void;
+  expandToolSteps: boolean; openReview: (tab: ReviewTab, path?: string) => void; openHtml?: (path: string) => void;
 }) {
   const thread = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -210,10 +213,21 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
     if (following.current && thread.current) thread.current.scrollTop = thread.current.scrollHeight;
   }, [displayEvents, files.length, terminal?.seq]);
   const fileLinks = files.length > 0 && <div className="file-references" role="group" aria-label="改动文件">
-    {files.map(file => <button key={file.path} className="file-reference" title={file.path}
-      aria-label={`审查 ${file.path}`} onClick={() => openReview('改动', file.path)}>
-      <Icon name="file" /><span>{fileName(file.path)}</span>
-    </button>)}
+    {files.map(file => {
+      const canOpenHtml = !!openHtml && openableHtmlPattern.test(file.path);
+      const reviewButton = <button key={file.path} className="file-reference" title={file.path}
+        aria-label={`审查 ${file.path}`} onClick={() => openReview('改动', file.path)}>
+        <Icon name="file" /><span>{fileName(file.path)}</span>
+      </button>;
+      if (!canOpenHtml) return reviewButton;
+      return <span key={file.path} className="file-reference-group">
+        {reviewButton}
+        <button className="file-reference-open" title={`用本地浏览器打开 ${file.path}`}
+          aria-label={`本地打开 ${file.path}`} onClick={() => openHtml(file.path)}>
+          <Icon name="external" /><span>本地打开</span>
+        </button>
+      </span>;
+    })}
   </div>;
 
   return <div className="thread" ref={thread} onScroll={event => {
@@ -1020,7 +1034,9 @@ function App() {
         {selected ? <>
           <Conversation key={selected.id} task={selected} events={events} transcript={current?.transcript ?? emptyTranscript}
             legacySummary={current?.legacySummary} legacyTruncated={current?.legacyTruncated} files={files} checks={checks} checksKnown={checksKnown}
-            expandToolSteps={preferences.expandToolSteps} openReview={(tab, path) => {
+            expandToolSteps={preferences.expandToolSteps}
+            openHtml={!demo && conversationProject ? (path => void run(() => api.openHtmlFile({ projectDir: conversationProject.dir, path }))) : undefined}
+            openReview={(tab, path) => {
             chooseReview(tab, path);
             setReviewOpen(true);
           }} />

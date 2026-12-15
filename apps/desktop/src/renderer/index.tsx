@@ -13,6 +13,7 @@ import { ComposerContextChips, ComposerTools, buildTaskPrompt, emptyComposerCont
 import { PendingInstructions } from './PendingInstructions';
 import { SidebarDialog, SidebarMenu, sidebarMenuAnchor, type SidebarDialogState, type SidebarMenuAnchor } from './SidebarMenu';
 import { clip, dateTimeText, errorText, fileName, relativeTime, time } from './format';
+import { Markdown } from './Markdown';
 import { Diff, UndoDialog, diffStats } from './ui';
 import './style.css';
 
@@ -286,13 +287,14 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
         {legacyTruncated && (legacySummary?.length ? <details className="steps legacy-conversation">
           <summary>升级前保留的对话摘要</summary>
           <p className="empty">这个任务的部分早期原文曾随旧日志裁剪。</p>
-          {legacySummary.map(({ role, content }, index) =>
-            <p key={index} className={`bubble ${role}`}>{role === 'assistant' ? visibleAssistantText(content) : content}</p>)}
+          {legacySummary.map(({ role, content }, index) => role === 'assistant'
+            ? <Markdown key={index} className="bubble assistant" text={visibleAssistantText(content)} />
+            : <p key={index} className="bubble user">{content}</p>)}
         </details> : <p className="empty">这个任务的部分早期对话在升级前已随旧日志裁剪。</p>)}
         {blocks.map(block => block.kind === 'user'
           ? userBubble(block.key, block.text, block.imageIds)
           : block.kind === 'text'
-            ? <p key={block.key} className="bubble assistant">{block.text}</p>
+            ? <Markdown key={block.key} className="bubble assistant" text={block.text} />
             : block.kind === 'error'
               ? <p key={block.key} className="bubble error" role="alert">{block.text}</p>
               : <Steps key={block.key} steps={block.steps} defaultOpen={expandToolSteps} />)}

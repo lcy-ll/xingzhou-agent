@@ -517,6 +517,32 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 
 .model-card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .model-card-body label { font-size: 11.5px; color: var(--dimmer); gap: 4px; }
 .model-card-body input, .model-card-body select { padding: 5px 8px; font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 6px; }
+.model-id-field { min-width: 0; }
+.model-id-input-wrap { position: relative; display: flex; align-items: center; }
+.model-id-input-wrap input { width: 100%; padding-right: 30px; font-family: var(--mono); }
+.model-id-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  color: var(--dimmer);
+}
+.model-id-toggle:hover:not(:disabled) { color: var(--text); background: var(--raised); }
+.model-id-picker { border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); overflow: hidden; }
+.model-id-picker-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--dimmer); }
+.model-id-picker-actions { display: flex; align-items: center; gap: 5px; }
+.model-id-picker-actions .ghost { padding: 2px 7px; font-size: 11px; }
+.model-id-picker-list { max-height: 168px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; padding: 4px; }
+.model-id-choice { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 5px 8px; border-radius: 6px; text-align: left; font: 12px/1.35 var(--mono); color: var(--dim); }
+.model-id-choice:hover:not(:disabled), .model-id-choice.selected { background: var(--raised); color: var(--text); }
+.model-id-choice > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-id-choice i { flex: none; font-style: normal; font-size: 11px; color: var(--accent); }
+.model-id-choice small { flex: none; font-family: inherit; font-size: 10.5px; color: var(--dimmer); }
 .model-reasoning-block { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .model-reasoning-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .model-reasoning-head strong { display: block; font-size: 12px; color: var(--text); font-weight: 600; }

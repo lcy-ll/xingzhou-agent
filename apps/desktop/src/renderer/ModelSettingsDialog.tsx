@@ -141,6 +141,12 @@ export function ModelSettingsDialog({
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? (modelIssue ? 'model' : 'general'));
   const [draft, setDraft] = useState<ProviderDraft | null>(null);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [idPickerKey, setIdPickerKey] = useState<string | null>(null);
+  const [remoteModels, setRemoteModels] = useState<string[]>([]);
+  const [remoteLoadedKey, setRemoteLoadedKey] = useState('');
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [remoteError, setRemoteError] = useState('');
+  const remoteRequestId = useRef(0);
   const [showKey, setShowKey] = useState(false);
   const [revealedKey, setRevealedKey] = useState('');
   const [revealingKey, setRevealingKey] = useState(false);
@@ -168,9 +174,48 @@ export function ModelSettingsDialog({
     onPreferencesChange({ ...preferences, [key]: value });
   }
 
+  function resetRemoteCatalog() {
+    remoteRequestId.current++;
+    setIdPickerKey(null);
+    setRemoteModels([]);
+    setRemoteLoadedKey('');
+    setRemoteLoading(false);
+    setRemoteError('');
+  }
+
+  function remoteKeyFor(target: ProviderDraft) {
+    return `${target.id ?? ''}|${target.baseUrl.trim()}|${target.keyEdited ? target.apiKey.trim() : 'saved'}`;
+  }
+
+  async function loadRemoteModels(target: ProviderDraft | null, force = false) {
+    if (!target) return;
+    const key = remoteKeyFor(target);
+    if (!force && remoteLoadedKey === key && remoteModels.length > 0) return;
+    const reqId = ++remoteRequestId.current;
+    const submittedKey = target.keyEdited ? target.apiKey.trim() : '';
+    setRemoteLoading(true);
+    setRemoteError('');
+    try {
+      const { models: fetched } = await window.desktopTasks.listModels({
+        baseUrl: target.baseUrl,
+        ...(submittedKey !== '' ? { apiKey: submittedKey } : target.id ? { providerId: target.id } : {}),
+      });
+      if (remoteRequestId.current !== reqId) return;
+      setRemoteModels(fetched);
+      setRemoteLoadedKey(key);
+    } catch (caught) {
+      if (remoteRequestId.current !== reqId) return;
+      setRemoteModels([]);
+      setRemoteError(errorText(caught));
+    } finally {
+      if (remoteRequestId.current === reqId) setRemoteLoading(false);
+    }
+  }
+
   function startAdd() {
     setDraft({ label: '', baseUrl: '', name: '', keepKey: false, apiKey: '', keyEdited: false, models: [] });
     setExpandedKey(null);
+    resetRemoteCatalog();
     setShowKey(false);
     setRevealedKey('');
     setModelFilter('');
@@ -195,6 +240,7 @@ export function ModelSettingsDialog({
       models: existingModels,
     });
     setExpandedKey(null);
+    resetRemoteCatalog();
     setShowKey(false);
     setRevealedKey('');
     setModelFilter('');
@@ -207,6 +253,7 @@ export function ModelSettingsDialog({
   function cancelEdit() {
     setDraft(null);
     setExpandedKey(null);
+    resetRemoteCatalog();
     setShowKey(false);
     setRevealedKey('');
     setModelFilter('');
@@ -275,8 +322,10 @@ export function ModelSettingsDialog({
     const created = toModelItemDraft({ id: '' });
     setDraft(current => current ? { ...current, models: [...current.models, created] } : current);
     setExpandedKey(created.key);
+    setIdPickerKey(created.key);
     setModelFilter('');
     setError('');
+    if (draft) void loadRemoteModels(draft);
   }
 
   function removeModelItem(key: string) {
@@ -290,6 +339,7 @@ export function ModelSettingsDialog({
       return { ...current, name: nextName, models: remaining };
     });
     if (expandedKey === key) setExpandedKey(null);
+    if (idPickerKey === key) setIdPickerKey(null);
   }
 
   async function saveProvider(event: FormEvent<HTMLFormElement>) {
@@ -433,6 +483,9 @@ export function ModelSettingsDialog({
         baseUrl: draft.baseUrl,
         ...(apiKey !== '' ? { apiKey } : draft.id ? { providerId: draft.id } : {}),
       });
+      setRemoteModels(fetched);
+      setRemoteLoadedKey(remoteKeyFor(draft));
+      setRemoteError('');
       setModelFilter('');
       if (fetched.length === 0) {
         setNotice('接口未返回可用模型，可点击「＋ 添加模型」手动填写。');
@@ -860,16 +913,46 @@ export function ModelSettingsDialog({
 
                           {expanded && <div className="model-card-body">
                             <div className="model-card-grid">
-                              <label>模型 ID
-                                <input
-                                  value={item.id}
-                                  maxLength={modelFieldLimits.name}
-                                  placeholder="例如 deepseek-v4.1-flash"
-                                  disabled={disabled}
-                                  spellCheck={false}
-                                  onChange={event => updateModelItem(item.key, current => ({ ...current, id: event.target.value }))}
-                                />
-                              </label>
+                              <div className="model-id-field">
+                                <label>模型 ID
+                                  <div className="model-id-input-wrap">
+                                    <input
+                                      value={item.id}
+                                      maxLength={modelFieldLimits.name}
+                                      placeholder="搜索或选择模型 ID"
+                                      disabled={disabled}
+                                      spellCheck={false}
+                                      onFocus={() => {
+                                        setIdPickerKey(item.key);
+                                        if (draft) void loadRemoteModels(draft);
+                                      }}
+                                      onChange={event => {
+                                        const value = event.target.value;
+                                        updateModelItem(item.key, current => ({ ...current, id: value }));
+                                        setIdPickerKey(item.key);
+                                      }}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="model-id-toggle"
+                                      aria-label="从接口列表选择模型"
+                                      aria-expanded={idPickerKey === item.key}
+                                      title="从接口列表选择模型"
+                                      disabled={disabled}
+                                      onClick={() => {
+                                        const nextOpen = idPickerKey === item.key ? null : item.key;
+                                        setIdPickerKey(nextOpen);
+                                        if (nextOpen && draft) void loadRemoteModels(draft);
+                                      }}
+                                    >
+                                      <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor"
+                                        strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <path d={idPickerKey === item.key ? 'M6 12l4-4 4 4' : 'M6 8l4 4 4-4'} />
+                                      </svg>
+                                    </button>
+                                  </div>
+                                </label>
+                              </div>
                               <label>显示名称
                                 <input
                                   value={item.displayName}
@@ -881,6 +964,60 @@ export function ModelSettingsDialog({
                                 />
                               </label>
                             </div>
+
+                            {idPickerKey === item.key && (() => {
+                              const existingIds = new Set(
+                                draft.models.filter(entry => entry.key !== item.key && entry.id.trim()).map(entry => entry.id.trim()),
+                              );
+                              const keyword = item.id.trim().toLowerCase();
+                              const candidates = remoteModels
+                                .filter(id => !keyword || id.toLowerCase().includes(keyword))
+                                .sort((a, b) => Number(existingIds.has(a)) - Number(existingIds.has(b)) || a.localeCompare(b));
+                              return <div className="model-id-picker" role="listbox" aria-label="从接口模型中选择">
+                                <div className="model-id-picker-head">
+                                  <span>从接口模型选择{remoteModels.length > 0 ? `（${candidates.length}${candidates.length !== remoteModels.length ? ` / ${remoteModels.length}` : ''}）` : ''}</span>
+                                  <div className="model-id-picker-actions">
+                                    <button type="button" className="ghost" disabled={remoteLoading || disabled}
+                                      onClick={() => { if (draft) void loadRemoteModels(draft, true); }}>
+                                      {remoteLoading ? '拉取中…' : '刷新'}
+                                    </button>
+                                    <button type="button" className="ghost" onClick={() => setIdPickerKey(null)}>收起</button>
+                                  </div>
+                                </div>
+                                {remoteLoading && remoteModels.length === 0 ? (
+                                  <p className="model-list-empty">正在从接口拉取可用模型…</p>
+                                ) : remoteError && remoteModels.length === 0 ? (
+                                  <p className="model-list-empty">{remoteError}（可直接手动输入模型 ID）</p>
+                                ) : candidates.length === 0 ? (
+                                  <p className="model-list-empty">
+                                    {remoteModels.length === 0 ? '接口未返回模型列表，可直接手动输入模型 ID。' : '没有匹配的模型，将使用当前手动输入的 ID。'}
+                                  </p>
+                                ) : (
+                                  <div className="model-id-picker-list">
+                                    {candidates.map(candidateId => {
+                                      const added = existingIds.has(candidateId);
+                                      const currentSelected = item.id.trim() === candidateId;
+                                      return <button
+                                        key={candidateId}
+                                        type="button"
+                                        className={`model-id-choice ${currentSelected ? 'selected' : ''}`}
+                                        aria-pressed={currentSelected}
+                                        disabled={disabled}
+                                        onClick={() => {
+                                          updateModelItem(item.key, current => ({ ...current, id: candidateId }));
+                                          setDraft(current => current && !current.name.trim() ? { ...current, name: candidateId } : current);
+                                          setIdPickerKey(null);
+                                          setError('');
+                                        }}
+                                      >
+                                        <span>{candidateId}</span>
+                                        {currentSelected ? <i>当前</i> : added ? <small>已在列表</small> : null}
+                                      </button>;
+                                    })}
+                                  </div>
+                                )}
+                              </div>;
+                            })()}
 
                             <div className="model-card-grid">
                               <label>上下文窗口

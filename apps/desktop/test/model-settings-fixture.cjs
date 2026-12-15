@@ -235,6 +235,15 @@ async function main() {
     ));
     await click('.test-connection-button');
     await until('saved provider test connection succeeds', () => script('document.querySelector(".model-dialog [role=status]")?.textContent.includes("连接成功")'));
+    // 点击「＋ 添加模型」时自动拉取并展示远端模型列表供直接点选
+    await click('.model-name-actions button:nth-of-type(2)');
+    await until('new model card shows remote model picker choices', () => script(
+      'document.querySelectorAll(".model-id-choice").length === 2',
+    ));
+    await click('.model-id-choice');
+    await until('remote model choice filled into new card and closed picker', () => script(
+      '!document.querySelector(".model-id-picker") && document.querySelector(".model-card.expanded .model-id-input-wrap input")?.value === "fixture-a"',
+    ));
     await click('.settings-close');
     await until('settings dialog closed after reveal check', () => script('!document.querySelector(".settings-dialog[open]")'));
 

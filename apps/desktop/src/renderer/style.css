@@ -161,10 +161,16 @@ h1, h2, p, figure { margin: 0; }
 .file-reference .ico { width: 13px; height: 13px; }
 .file-reference span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.task-result { padding: 13px; border: 1px solid var(--line-strong); border-radius: 11px; background: var(--panel); }
-.task-result > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-.task-result h2 { font-size: 13px; font-weight: 650; }
-.task-result > .error { margin-block: 0 10px; }
+.task-result { border: 1px solid var(--line-strong); border-radius: 11px; background: var(--panel); }
+.task-result > summary { display: flex; align-items: center; gap: 7px; padding: 10px 13px; border-radius: 10px; cursor: pointer; list-style: none; }
+.task-result > summary::-webkit-details-marker { display: none; }
+.task-result > summary:hover { background: var(--raised); }
+.task-result > summary:focus-visible { outline-offset: -2px; }
+.task-result > summary .ico { width: 14px; height: 14px; color: var(--dimmer); transform: rotate(-90deg); }
+.task-result[open] > summary .ico { transform: none; }
+#task-result-label { flex: 1; font-weight: 650; }
+.task-result-body { padding: 0 13px 13px; }
+.task-result-body > .error { margin-block: 0 10px; }
 .result-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .result-actions button { min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); text-align: left; }
 .result-actions button:hover { border-color: var(--line-strong); background: var(--raised); }

@@ -152,31 +152,39 @@ function TaskResult({ terminal, files, checks, checksKnown, eventCount, openRevi
   const passed = checks.filter(check => check.data.passed).length;
   const failed = checks.length - passed;
 
-  return <section className="task-result" aria-labelledby="task-result-label">
-    <header>
-      <h2 id="task-result-label">任务结果</h2>
+  return <details open className="task-result" aria-labelledby="task-result-label">
+    <summary onClick={event => {
+      const result = event.currentTarget.closest('details');
+      if (result && !result.open) requestAnimationFrame(() => {
+        if (result.open) result.scrollIntoView({ block: 'nearest' });
+      });
+    }}>
+      <Icon name="chevron" />
+      <span id="task-result-label">任务结果</span>
       <Status status={terminal.data.status} />
-    </header>
-    {terminal.data.error && <p className="bubble error" role="alert">{terminal.data.error}</p>}
-    <div className="result-actions">
-      <button onClick={() => openReview('改动')}>
-        <span>改动文件</span>
-        {files.length ? <strong>{files.length} 个文件 <span className="delta"><b>+{changes.added}</b><em>−{changes.removed}</em></span></strong>
-          : <strong>无待审查改动</strong>}
-      </button>
-      <button onClick={() => openReview('检查')}>
-        <span>检查记录</span>
-        {checks.length ? <strong><span className="result-passed">{passed} 项通过</span>
-          {failed > 0 && <span className="result-failed">{failed} 项失败</span>}</strong>
-          : <strong>{checksKnown ? '未运行检查' : '无保留检查记录'}</strong>}
-      </button>
-      <button onClick={() => openReview('日志')}>
-        <span>任务日志</span>
-        <strong>{eventCount} 条保留事件</strong>
-      </button>
+    </summary>
+    <div className="task-result-body">
+      {terminal.data.error && <p className="bubble error" role="alert">{terminal.data.error}</p>}
+      <div className="result-actions">
+        <button onClick={() => openReview('改动')}>
+          <span>改动文件</span>
+          {files.length ? <strong>{files.length} 个文件 <span className="delta"><b>+{changes.added}</b><em>−{changes.removed}</em></span></strong>
+            : <strong>无待审查改动</strong>}
+        </button>
+        <button onClick={() => openReview('检查')}>
+          <span>检查记录</span>
+          {checks.length ? <strong><span className="result-passed">{passed} 项通过</span>
+            {failed > 0 && <span className="result-failed">{failed} 项失败</span>}</strong>
+            : <strong>{checksKnown ? '未运行检查' : '无保留检查记录'}</strong>}
+        </button>
+        <button onClick={() => openReview('日志')}>
+          <span>任务日志</span>
+          <strong>{eventCount} 条保留事件</strong>
+        </button>
+      </div>
+      {children}
     </div>
-    {children}
-  </section>;
+  </details>;
 }
 
 function Conversation({ task, events, transcript, legacySummary, legacyTruncated, files, checks, checksKnown, expandToolSteps, openReview }: {

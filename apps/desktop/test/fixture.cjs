@@ -746,6 +746,23 @@ async function verifyDemo() {
   const result = await script("document.querySelector('.task-result')?.textContent");
   assert.match(result, /2 个文件\s*\+7−2/);
   assert.match(result, /2 项通过/);
+  const expandedHeight = await script("document.querySelector('.task-result').getBoundingClientRect().height");
+  await script("document.querySelector('.task-result > summary').click()");
+  const collapsed = await script(`(() => {
+    const card = document.querySelector('.task-result');
+    return { open: card.open, status: card.querySelector('summary .status').textContent,
+      height: card.getBoundingClientRect().height, actionsVisible: card.querySelector('.result-actions').checkVisibility() };
+  })()`);
+  assert.equal(collapsed.open, false);
+  assert.equal(collapsed.status, '完成');
+  assert(collapsed.height < expandedHeight);
+  assert.equal(collapsed.actionsVisible, false);
+  await script("document.querySelector('.task-result > summary').click()");
+  await until('expanded result restores the review actions and file links', () => script(`(() => {
+    const card = document.querySelector('.task-result');
+    return card.open && card.querySelector('.result-actions').checkVisibility()
+      && card.querySelector('.file-references').checkVisibility();
+  })()`));
   await script("document.querySelector('.result-actions button:nth-child(3)').click()");
   await until('task result opens the visible log tab', () => script("Boolean(document.querySelector('.review:not([hidden]) .log li'))"));
   const secondPath = await script("document.querySelectorAll('.file-reference')[1].title");

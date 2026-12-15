@@ -200,7 +200,11 @@ async function verifyEngine() {
     return true;
   })()`));
   await until('cross-project board shows the completed project B task', () => click('parallel-b', '.board'));
-  await until('board card opens project B chat and actual diff', () => script(`document.querySelector('.brand span').textContent === ${JSON.stringify(b)} && !!document.querySelector('.diff')`));
+  await until('board card opens project B chat with changed-file references', () => script(`
+    document.querySelector('.brand span').textContent === ${JSON.stringify(b)} && Boolean(document.querySelector('.file-reference'))
+  `));
+  await until('open project B diff from its file reference', () => click('target.mjs', '.file-references'));
+  await until('project B diff is visible', () => script("document.querySelector('.review:not([hidden]) .diff figcaption')?.textContent === 'target.mjs'"));
   await until('checks tab', () => script(`(() => {
     const button = [...document.querySelectorAll('.tabs button')].find(item => item.textContent === '检查1');
     button?.click();
@@ -553,7 +557,29 @@ async function verifyDemo() {
   assert.equal(await script("document.querySelector('.composer .primary').disabled"), true);
   await assert.rejects(invoke('startTask', { projectDir: root, prompt: 'unconfigured' }), /模型连接/);
   await until('demo mode button', () => click('演示模式'));
-  await until('sample conversation and simulated diff render', () => script("document.querySelector('.task-head-bar')?.textContent.includes('模拟结果') && !!document.querySelector('.diff')"));
+  await until('sample conversation opens with the review panel hidden', () => script(`
+    document.querySelector('.task-head-bar')?.textContent.includes('模拟结果') &&
+    document.querySelector('.review')?.hidden && document.querySelectorAll('.file-reference').length === 2
+  `));
+  const secondPath = await script("document.querySelectorAll('.file-reference')[1].title");
+  await script("document.querySelectorAll('.file-reference')[1].click()");
+  await until('file reference opens its own diff', () => script(`
+    document.querySelector('.review:not([hidden]) .diff figcaption')?.textContent === ${JSON.stringify(secondPath)}
+  `));
+  if (process.env.XINGZHOU_TEST_HIDDEN === '1') {
+    window.setSize(980, 650);
+    await until('compact review keeps the composer visible', () => script(`(() => {
+      const send = document.querySelector('.send-task').getBoundingClientRect();
+      const review = document.querySelector('.review').getBoundingClientRect();
+      return innerWidth <= 1080 && send.width > 0 && send.right < review.left && send.bottom <= innerHeight;
+    })()`));
+  }
+  await script("document.querySelector('[aria-label=\"关闭代码审查\"]').click()");
+  await until('closing review gives the conversation its space back', () => script("document.querySelector('.review')?.hidden"));
+  await until('sidebar opens code review', () => click('代码审查', '.nav-primary'));
+  await until('sidebar review retains the selected file', () => script(`
+    document.querySelector('.review:not([hidden]) .diff figcaption')?.textContent === ${JSON.stringify(secondPath)}
+  `));
   await until('demo undo preview', () => click('撤销改动'));
   await until('demo undo conflict renders', () => script("document.querySelector('dialog[open] .conflicts')?.textContent.includes('冲突')"));
 }

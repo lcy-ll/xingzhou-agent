@@ -14,16 +14,18 @@ export function diffStats(diff: string) {
 }
 
 /** 改动列表 + 统一 diff。对话结果、保存预览和撤销预览共用。 */
-export function Diff({ files, empty = '没有文件改动。' }: { files: DiffFile[]; empty?: string }) {
+export function Diff({ files, empty = '没有文件改动。', selectedPath, onPathChange }: {
+  files: DiffFile[]; empty?: string; selectedPath?: string; onPathChange?: (path: string) => void;
+}) {
   const [path, setPath] = useState('');
-  const file = files.find(item => item.path === path) ?? files[0];
+  const file = files.find(item => item.path === (selectedPath ?? path)) ?? files[0];
   if (!file) return <p className="empty">{empty}</p>;
   return <>
     <div className="files" aria-label="变更文件">
       {files.map(item => {
         const stats = diffStats(item.diff);
         return <button key={item.path} title={item.path} className={item.path === file.path ? 'selected' : ''}
-          aria-pressed={item.path === file.path} onClick={() => setPath(item.path)}>
+          aria-pressed={item.path === file.path} onClick={() => (onPathChange ?? setPath)(item.path)}>
           <span className="name">{fileName(item.path)}</span>
           <span className="delta"><b>+{stats.added}</b>{stats.removed > 0 && <em>−{stats.removed}</em>}</span>
         </button>;

@@ -1,18 +1,18 @@
 /* 任务看板：与桌面端深色配色一致，类名全部带 board- 前缀，不影响其他样式。 */
 .board {
-  --board-bg: #0f1115;
-  --board-panel: #13161c;
-  --board-raised: #181c24;
-  --board-line: #222732;
-  --board-line-strong: #2f3543;
-  --board-text: #e4e7ee;
-  --board-dim: #8b93a4;
-  --board-dimmer: #5f6778;
-  --board-accent: #6ea8fe;
-  --board-green: #56d364;
-  --board-red: #f47067;
-  --board-amber: #e3b341;
-  --board-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --board-bg: var(--bg);
+  --board-panel: var(--panel);
+  --board-raised: var(--raised);
+  --board-line: var(--line);
+  --board-line-strong: var(--line-strong);
+  --board-text: var(--text);
+  --board-dim: var(--dim);
+  --board-dimmer: var(--dimmer);
+  --board-accent: var(--accent);
+  --board-green: var(--green);
+  --board-red: var(--red);
+  --board-amber: var(--amber);
+  --board-mono: var(--mono);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -32,15 +32,15 @@
 .board-title { display: flex; align-items: center; gap: 10px; }
 .board-head h2 { font-size: 14px; font-weight: 600; letter-spacing: .04em; }
 .board-head .board-new { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border: 1px solid var(--board-line-strong); border-radius: 999px; color: var(--board-dim); font-size: 12px; }
-.board-head .board-new:hover:not(:disabled) { color: var(--board-text); border-color: #414a5c; }
+.board-head .board-new:hover:not(:disabled) { color: var(--board-text); border-color: var(--board-dim); }
 .board-filters { display: flex; flex-wrap: wrap; gap: 6px; }
 .board-filters button {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 5px 10px; border-radius: 999px;
   border: 1px solid var(--board-line-strong); color: var(--board-dim); font-size: 12px;
 }
-.board-filters button:hover { color: var(--board-text); border-color: #414a5c; }
-.board-filters button[aria-pressed=true] { color: var(--board-text); background: var(--board-raised); border-color: #414a5c; }
+.board-filters button:hover { color: var(--board-text); border-color: var(--board-dim); }
+.board-filters button[aria-pressed=true] { color: var(--board-text); background: var(--board-raised); border-color: var(--board-line-strong); }
 .board-filters small { color: var(--board-dimmer); font: 10.5px var(--board-mono); }
 
 .board-columns { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
@@ -59,7 +59,7 @@
 .board-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .board-project { font-size: 11px; color: var(--board-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-copy { flex: none; font-size: 10.5px; color: var(--board-dimmer); padding: 1px 6px; border-radius: 5px; border: 1px solid var(--board-line-strong); }
-.board-copy.isolated { color: var(--board-accent); border-color: #2c3c58; }
+.board-copy.isolated { color: var(--board-accent); border-color: var(--board-line-strong); }
 .board-open { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; text-align: left; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .board-open:hover:not(:disabled) { color: #fff; }
 .board-card footer { display: flex; align-items: center; gap: 8px; margin-top: 8px; }

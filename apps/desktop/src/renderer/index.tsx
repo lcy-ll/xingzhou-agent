@@ -6,7 +6,7 @@ import { ModelSettingsDialog } from './ModelSettingsDialog';
 import { ModelSwitcher } from './ModelSwitcher';
 import { TaskBoard } from './board/TaskBoard';
 import { ProjectFiles } from './files/ProjectFiles';
-import { clip, errorText, time } from './format';
+import { clip, errorText, fileName, time } from './format';
 import { Diff, DiscardPrompt, UndoDialog } from './ui';
 import './style.css';
 
@@ -31,6 +31,11 @@ const icons = {
   folder: <path d="M2.8 6a2 2 0 0 1 2-2h2.7l1.7 1.9h6a2 2 0 0 1 2 2v6.1a2 2 0 0 1-2 2H4.8a2 2 0 0 1-2-2z" />,
   folderPlus: <><path d="M2.8 6a2 2 0 0 1 2-2h2.7l1.7 1.9h6a2 2 0 0 1 2 2v6.1a2 2 0 0 1-2 2H4.8a2 2 0 0 1-2-2z" /><path d="M10 8.6v4.4M7.8 10.8h4.4" /></>,
   settings: <><circle cx="10" cy="10" r="2.6" /><path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1" /></>,
+  sail: <path d="M10 2.5v11H3.5L10 2.5Zm3 4.5 3.5 6.5H13M2.5 16h15l-2.1 2H4.6l-2.1-2Z" />,
+  review: <><rect x="2.5" y="4" width="15" height="12" rx="2" /><path d="M12 4v12M5.4 8h3.4M5.4 11h3.4" /></>,
+  file: <><path d="M5 2.8h6.2l3.8 4v10.4H5zM11.2 2.8v4h3.8" /><path d="M7.5 10h5M7.5 13h3.5" /></>,
+  send: <path d="M10 15.8V4.2m-4.8 4.8L10 4.2 14.8 9" />,
+  close: <path d="m5.5 5.5 9 9m0-9-9 9" />,
 };
 
 function Icon({ name }: { name: keyof typeof icons }) {
@@ -113,19 +118,41 @@ function Steps({ steps }: { steps: Step[] }) {
   </details>;
 }
 
-function Conversation({ task, events }: { task: TaskRecord; events: TaskEvent[] }) {
+function Conversation({ task, events, files, openFile }: {
+  task: TaskRecord; events: TaskEvent[]; files: DiffFile[]; openFile: (path: string) => void;
+}) {
   const end = useRef<HTMLDivElement>(null);
   const blocks = useMemo(() => buildBlocks(events), [events]);
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [blocks.length, task.id]);
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [blocks.length, files.length, task.id]);
   return <div className="thread">
-    <div className="bubble user">{task.prompt}</div>
-    {blocks.map(block => block.kind === 'text'
-      ? <p key={block.key} className="bubble assistant">{block.text}</p>
-      : block.kind === 'error'
-        ? <p key={block.key} className="bubble error" role="alert">{block.text}</p>
-        : <Steps key={block.key} steps={block.steps} />)}
-    {task.status === 'completed' && <p className="bubble assistant done">已完成。结果见右侧。</p>}
-    <div ref={end} />
+    <div className="thread-content">
+      <div className="bubble user">{task.prompt}</div>
+      {blocks.map(block => block.kind === 'text'
+        ? <p key={block.key} className="bubble assistant">{block.text}</p>
+        : block.kind === 'error'
+          ? <p key={block.key} className="bubble error" role="alert">{block.text}</p>
+          : <Steps key={block.key} steps={block.steps} />)}
+      {files.length > 0 && <div className="file-references" role="group" aria-label="改动文件">
+        {files.map(file => <button key={file.path} className="file-reference" title={file.path}
+          aria-label={`审查 ${file.path}`} onClick={() => openFile(file.path)}>
+          <Icon name="file" /><span>{fileName(file.path)}</span>
+        </button>)}
+      </div>}
+      <div ref={end} />
+    </div>
+  </div>;
+}
+
+function TaskList({ tasks, selectedId, disabled, open, showPaths = false }: {
+  tasks: TaskRecord[]; selectedId?: string; disabled: boolean; open: (taskId: string) => void; showPaths?: boolean;
+}) {
+  return <div className="task-list">
+    {tasks.map(task => <button key={task.id} className={selectedId === task.id ? 'chosen' : ''}
+      title={showPaths ? `${task.prompt}\n${task.projectDir}` : undefined}
+      aria-pressed={selectedId === task.id} disabled={disabled} onClick={() => open(task.id)}>
+      <span className="task-title" title={showPaths ? undefined : task.prompt}>{task.prompt}</span>
+      {isActive(task.status) && <i className={`dot ${task.status}`} aria-hidden="true" />}
+    </button>)}
   </div>;
 }
 
@@ -150,18 +177,21 @@ function retainedTasks(tasks: TaskRecord[]) {
     || ++settledDemo <= desktopTaskHistoryLimit);
 }
 
-function Review({ events, files, checks: savedChecks, firstAvailableSeq }: Omit<TaskDetail, 'id'>) {
-  const [tab, setTab] = useState<typeof tabs[number]>('改动');
+function Review({ events, files, checks: savedChecks, firstAvailableSeq, tab, onTabChange, path, onPathChange }:
+  Omit<TaskDetail, 'id'> & {
+    tab: typeof tabs[number]; onTabChange: (tab: typeof tabs[number]) => void;
+    path?: string; onPathChange: (path: string) => void;
+  }) {
   const checks = useMemo(() => savedChecks ?? events.filter(event => event.type === 'check_result'), [savedChecks, events]);
   const counts = { 改动: files.length, 检查: checks.length, 日志: events.length };
   return <>
     <div className="tabs" aria-label="结果视图">
-      {tabs.map(label => <button key={label} aria-pressed={label === tab} onClick={() => setTab(label)}>
+      {tabs.map(label => <button key={label} aria-pressed={label === tab} onClick={() => onTabChange(label)}>
         {label}<small>{counts[label]}</small>
       </button>)}
     </div>
     <div className="tab-body">
-      {tab === '改动' && <Diff files={files} empty="这个任务没有文件改动。" />}
+      {tab === '改动' && <Diff files={files} empty="这个任务没有文件改动。" selectedPath={path} onPathChange={onPathChange} />}
       {tab === '检查' && (checks.length ? <ul className="checks">{checks.map(event =>
         <li key={event.seq}><i className={event.data.passed ? 'ok' : 'bad'} aria-hidden="true">{event.data.passed ? '✓' : '✕'}</i>
           <div><strong>{event.data.name}</strong><span>{event.data.passed ? '通过' : '失败'}</span>
@@ -177,6 +207,7 @@ function Review({ events, files, checks: savedChecks, firstAvailableSeq }: Omit<
 
 function App() {
   const promptInput = useRef<HTMLTextAreaElement>(null);
+  const reviewToggle = useRef<HTMLButtonElement>(null);
   const focusRequest = useRef(false);
   const [focusTick, setFocusTick] = useState(0);
   const [mode, setMode] = useState<'real' | 'demo'>('real');
@@ -200,6 +231,8 @@ function App() {
   const [undoPreview, setPreview] = useState<{ id: string; value: UndoPreview }>();
   const [lastUndone, setLastUndone] = useState<string>();
   const [view, setView] = useState<'chat' | 'board' | 'files'>('chat');
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewSelection, setReviewSelection] = useState<{ taskId: string; tab: typeof tabs[number]; path?: string }>();
   const [fileDraftDirty, setFileDraftDirty] = useState(false);
   const [fileDraftPrompt, setFileDraftPrompt] = useState<{ message: string; action: () => void }>();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -218,6 +251,12 @@ function App() {
   const selectionExpired = typeof selection === 'string' && !chosenTask;
   const selected = selection === null ? undefined : chosenTask ?? visibleTasks[0];
   const id = selected?.id;
+  const conversationProject = selected ? projects.find(item => item.dir === selected.projectDir) : project;
+  const conversationProjectName = conversationProject?.name ?? selected?.projectDir ?? '项目未绑定';
+  const projectTasks = recentTasks.filter(task => task.projectDir === project?.dir).slice(0, 4);
+  const remainingTasks = recentTasks.filter(task => !projectTasks.some(item => item.id === task.id));
+  const reviewVisible = view === 'chat' && !!selected && reviewOpen;
+  const reviewTarget = reviewSelection?.taskId === id ? reviewSelection : undefined;
   const detailId = view === 'chat' ? id : undefined;
   const current = detail?.id === detailId ? detail : undefined;
   const events = current?.events ?? emptyEvents;
@@ -391,17 +430,13 @@ function App() {
 
   // 新任务：清掉当前选中、切回对话视图，等输入框挂载后把光标放到末尾，可以直接打字。
   function startNewTask() {
-    keepFileDraft(draftMessages.task, () => {
-      select(null);
-      setView('chat');
-      focusRequest.current = true;
-      setFocusTick(tick => tick + 1);
-    });
+    keepFileDraft(draftMessages.task, startNewTaskUnchecked);
   }
 
   function startNewTaskUnchecked() {
     select(null);
     setView('chat');
+    setReviewOpen(false);
     focusRequest.current = true;
     setFocusTick(tick => tick + 1);
   }
@@ -419,7 +454,18 @@ function App() {
     keepFileDraft(draftMessages.task, show);
   }
 
-  function stopFromBoard(taskId: string) {
+  function toggleReview() {
+    keepFileDraft(draftMessages.task, () => {
+      setView('chat');
+      setReviewOpen(!reviewVisible);
+    });
+  }
+
+  function chooseReview(tab: typeof tabs[number], path = reviewTarget?.path) {
+    if (id) setReviewSelection({ taskId: id, tab, path });
+  }
+
+  function stopTask(taskId: string) {
     void run(async () => {
       const { task } = await api.cancelTask({ taskId });
       updateTask(task);
@@ -448,12 +494,12 @@ function App() {
     });
   }
 
-  return <div className={`shell ${view === 'board' ? 'board-view' : view === 'files' ? 'files-view' : ''}`}>
+  return <div className={`shell ${view}-view${reviewVisible ? ' with-review' : ''}`}>
     <aside className="sidebar" aria-label="项目与任务">
       <div className="brand" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setMenuOpen(false); }}>
         <span className="brand-dir">{project?.dir ?? '尚未选择真实目录'}</span>
         <button className="brand-name" aria-haspopup="menu" aria-expanded={menuOpen} title={project?.dir ?? '尚未选择真实目录'}
-          onClick={() => setMenuOpen(open => !open)}>行舟<Icon name="chevron" /></button>
+          onClick={() => setMenuOpen(open => !open)}><i className="brand-mark"><Icon name="sail" /></i>行舟<Icon name="chevron" /></button>
         <div className="brand-tools">
           <button className="icon" aria-pressed={onlyActive} onClick={() => setOnlyActive(value => !value)}
             aria-label="只看未结束的任务" title="只看未结束的任务"><Icon name="filter" /></button>
@@ -472,50 +518,55 @@ function App() {
         onChange={event => setQuery(event.target.value)}
         onKeyDown={event => { if (event.key === 'Escape') { setSearching(false); setQuery(''); } }} />}
       <nav className="nav-primary">
-        <button className="nav-item" disabled={busy} onClick={startNewTask}>
+        <button className="nav-item new-task" disabled={busy} onClick={startNewTask}>
           <Icon name="new" />新任务
         </button>
+        <button className="nav-item" disabled={busy || !selected} aria-pressed={reviewVisible} onClick={toggleReview}
+          title={selected ? '查看任务的改动、检查和日志' : '先选择一个任务'}>
+          <Icon name="review" />代码审查
+        </button>
       </nav>
-      <nav className="projects" aria-label="项目">
-        <h2>项目</h2>
-        {projects.map(item => <button key={item.dir} title={item.dir} disabled={busy} className={project?.dir === item.dir ? 'chosen' : ''}
-          aria-pressed={project?.dir === item.dir} onClick={() => keepFileDraft(draftMessages.project, () => switchProject(item))}>
-          <Icon name="folder" />{item.name}
-        </button>)}
-        {!demo && <button className="bind" disabled={busy || !settings} onClick={() => void run(async () => {
-          const candidate = await api.chooseProject();
-          if (!candidate) return;
-          // 选目录本身不绑定：点了「继续编辑」就什么都不发生，确认放弃后才绑定、落盘并切换过去。
-          const bind = async () => {
-            const chosen = await api.addProject({ token: candidate.token });
-            setSettings(previous => !previous || previous.projects.some(item => item.dir === chosen.dir) ? previous
-              : { ...previous, projects: [...previous.projects, chosen] });
-            switchProject(chosen);
-          };
-          // 没有草稿时留在这次 run 里等绑定完成，期间侧栏入口保持禁用；有草稿则等用户确认后再跑。
-          if (view === 'files' && fileDraftDirty) keepFileDraft(draftMessages.project, () => void run(bind));
-          else await bind();
-        })}><Icon name="folderPlus" />＋ 选择项目目录</button>}
-        {!demo && project && <button className="unbind" disabled={busy} title={project.dir} onClick={() => keepFileDraft(draftMessages.unbind, () => void run(async () => {
-          const { projects: remaining } = await api.removeProject({ dir: project.dir });
-          setSettings(previous => previous ? { ...previous, projects: remaining } : previous);
-          select(undefined);
-          setPrompt('');
-          setRealDir(remaining[0]?.dir ?? '');
-        }))}>解绑当前项目</button>}
-      </nav>
-      <section className="recent">
-        <h2>最近</h2>
-        <div className="task-list">
-          {recentTasks.map(task => <button key={task.id} className={id === task.id ? 'chosen' : ''} title={`${task.prompt}\n${task.projectDir}`}
-            aria-pressed={id === task.id} disabled={busy} onClick={() => openTask(task.id)}>
-            <span className="task-title">{task.prompt}</span>
-            {(task.status === 'running' || task.status === 'waiting_input' || task.status === 'queued')
-              && <i className={`dot ${task.status}`} aria-hidden="true" />}
-          </button>)}
+      <div className="side-scroll">
+        <nav className="projects" aria-label="项目">
+          <h2>项目</h2>
+          {projects.map(item => {
+            const currentProject = project?.dir === item.dir;
+            return <div className="project-group" key={item.dir}>
+              <button title={item.dir} disabled={busy} className={currentProject ? 'chosen' : ''}
+                aria-pressed={currentProject} onClick={() => keepFileDraft(draftMessages.project, () => switchProject(item))}>
+                <Icon name="folder" /><span className="task-title">{item.name}</span>
+              </button>
+              {currentProject && projectTasks.length > 0 && <TaskList tasks={projectTasks} selectedId={id} disabled={busy} open={openTask} />}
+            </div>;
+          })}
+          {!demo && <button className="bind" disabled={busy || !settings} onClick={() => void run(async () => {
+            const candidate = await api.chooseProject();
+            if (!candidate) return;
+            // 选目录本身不绑定：点了「继续编辑」就什么都不发生，确认放弃后才绑定、落盘并切换过去。
+            const bind = async () => {
+              const chosen = await api.addProject({ token: candidate.token });
+              setSettings(previous => !previous || previous.projects.some(item => item.dir === chosen.dir) ? previous
+                : { ...previous, projects: [...previous.projects, chosen] });
+              switchProject(chosen);
+            };
+            // 没有草稿时留在这次 run 里等绑定完成，期间侧栏入口保持禁用；有草稿则等用户确认后再跑。
+            if (view === 'files' && fileDraftDirty) keepFileDraft(draftMessages.project, () => void run(bind));
+            else await bind();
+          })}><Icon name="folderPlus" />＋ 选择项目目录</button>}
+          {!demo && project && <button className="unbind" disabled={busy} title={project.dir} onClick={() => keepFileDraft(draftMessages.unbind, () => void run(async () => {
+            const { projects: remaining } = await api.removeProject({ dir: project.dir });
+            setSettings(previous => previous ? { ...previous, projects: remaining } : previous);
+            select(undefined);
+            setPrompt('');
+            setRealDir(remaining[0]?.dir ?? '');
+          }))}>解绑当前项目</button>}
+        </nav>
+        {(remainingTasks.length > 0 || recentTasks.length === 0) && <section className="recent">
+          <h2>最近任务</h2>
+          <TaskList tasks={remainingTasks} selectedId={id} disabled={busy} open={openTask} showPaths />
           {recentTasks.length === 0 && <p className="empty">{modeTasks.length ? '没有匹配的任务' : '还没有任务'}</p>}
-        </div>
-      </section>
+        </section>}
+      </div>
       <footer className="sidebar-foot">
         <div className="views" role="group" aria-label="视图">
           <button className={view === 'chat' ? 'chosen' : ''} aria-pressed={view === 'chat'} onClick={() => (view === 'files' ? keepFileDraft(draftMessages.view, () => setView('chat')) : setView('chat'))}>对话</button>
@@ -542,66 +593,85 @@ function App() {
     {view === 'files' ? <main className="files-pane" aria-label="项目文件">
       <ProjectFiles project={project} demo={demo} onDirtyChange={setFileDraftDirty} />
     </main> : view === 'board' ? <main className="board-pane" aria-label="任务看板">
-      <TaskBoard key={mode} tasks={modeTasks} projects={projects} demo={demo} busy={busy} onOpen={openTask} onStop={stopFromBoard} onNew={startNewTaskUnchecked} />
+      <TaskBoard key={mode} tasks={modeTasks} projects={projects} demo={demo} busy={busy} onOpen={openTask} onStop={stopTask} onNew={startNewTaskUnchecked} />
       {(listError || settingsError || error) && <p role="alert" className="bubble error board-error">{listError || settingsError || error}</p>}
     </main> : <>
-    <main className="center" aria-label="指令与进度">
-      {selected ? <>
+      <main className="center" aria-label="指令与进度">
         <header className="task-head-bar">
-          <div><h1>{selected.prompt}</h1><p>{demo ? '模拟结果 · ' : ''}{selected.id} · {selected.workspaceDir}</p></div>
+          <div className="task-heading">
+            <div className="task-location" title={conversationProject?.dir ?? selected?.projectDir}>
+              <Icon name="folder" /><span>{conversationProjectName}</span>
+            </div>
+            {selected && <h1 title={`${selected.prompt}\n${selected.id} · ${selected.workspaceDir}`}>{selected.prompt}</h1>}
+            {demo && <span className="mode-label">{selected ? '模拟结果' : '演示模式'}</span>}
+          </div>
           <div className="actions">
-            <Status status={selected.status} />
-            {isActive(selected.status) && <button className="ghost danger" disabled={busy} onClick={() => void run(async () => {
-              const { task } = await api.cancelTask({ taskId: selected.id });
-              updateTask(task);
-            })}>停止</button>}
+            {selected && <Status status={selected.status} />}
+            {selected && isActive(selected.status) && <button className="ghost danger" disabled={busy} onClick={() => stopTask(selected.id)}>停止</button>}
+            <button className="icon toolbar-icon" disabled={busy || !conversationProject} aria-label="打开项目文件" title="打开项目文件"
+              onClick={() => setView('files')}><Icon name="file" /></button>
+            <button ref={reviewToggle} className="icon toolbar-icon" disabled={busy || !selected} aria-label="切换代码审查" title="切换代码审查"
+              aria-controls="task-review" aria-expanded={reviewVisible} onClick={toggleReview}><Icon name="review" /></button>
           </div>
         </header>
-        <Conversation task={selected} events={events} />
-        {selected.status === 'waiting_input' && <form className="reply" onSubmit={sendReply}>
-          <label htmlFor="reply">任务在等你答复</label>
-          <div><input id="reply" value={reply} disabled={busy} onChange={event => setReply(event.target.value)} placeholder="输入答复后回车" />
-            <button className="primary" disabled={busy || !reply.trim()}>发送</button></div>
-        </form>}
-      </> : <div className="blank">
-        <h1>交代一件事</h1>
-        <p>{demo ? '体验模拟任务、答复和检查结果。' : project ? `新任务会归属到「${project.name}」，并在这个目录里直接修改文件。` : '请从左侧选择要操作的项目目录。'}</p>
-      </div>}
-      <form className="composer" onSubmit={submit}>
-        <textarea ref={promptInput} id="prompt" rows={2} value={prompt} disabled={busy || !canSend}
-          onChange={event => setPrompt(event.target.value)}
-          onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); } }}
-          placeholder="例如：给任务队列加上排队位置提示，并跑一下相关测试" />
-        <div className="composer-foot">
-          <div className="composer-meta">
-            {!demo && settings && <ModelSwitcher settings={settings} disabled={busy}
-              onChange={next => setSettings(previous => previous && { ...previous, ...next })}
-              onOpenSettings={() => setSettingsOpen(true)} />}
+        {selected ? <>
+          <Conversation task={selected} events={events} files={files} openFile={path => {
+            chooseReview('改动', path);
+            setReviewOpen(true);
+          }} />
+          {selected.status === 'waiting_input' && <form className="reply" onSubmit={sendReply}>
+            <label htmlFor="reply">任务在等你答复</label>
+            <div><input id="reply" value={reply} disabled={busy} onChange={event => setReply(event.target.value)} placeholder="输入答复后回车" />
+              <button className="primary" disabled={busy || !reply.trim()}>发送</button></div>
+          </form>}
+        </> : <div className="blank">
+          <div className="blank-mark"><Icon name="sail" /></div>
+          <h1>开始一个任务</h1>
+          <p>{demo ? '体验模拟任务、答复和检查结果。' : project ? `新任务会归属到「${project.name}」，并在这个目录里直接修改文件。` : '请从左侧选择要操作的项目目录。'}</p>
+        </div>}
+        <form className="composer" onSubmit={submit}>
+          <textarea ref={promptInput} id="prompt" aria-label="任务指令" rows={2} value={prompt} disabled={busy || !canSend}
+            onChange={event => setPrompt(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); } }}
+            placeholder="例如：给任务队列加上排队位置提示，并跑一下相关测试" />
+          <div className="composer-foot">
             <span className="composer-hint">{!demo && realTaskIssue ? realTaskIssue : canSend
               ? demo ? 'Enter 发送 · Shift+Enter 换行' : `授权命令 ${settings?.allowedCommands.join('、')}`
               : '请选择真实项目目录。'}</span>
+            {!demo && settings && <ModelSwitcher settings={settings} disabled={busy}
+              onChange={next => setSettings(previous => previous && { ...previous, ...next })}
+              onOpenSettings={() => setSettingsOpen(true)} />}
+            <button className="primary send-task" aria-label="发送任务" title="发送任务（Enter）" disabled={busy || !canSend || !prompt.trim()}>
+              发送<Icon name="send" />
+            </button>
           </div>
-          <button className="primary" disabled={busy || !canSend || !prompt.trim()}>发送</button>
-        </div>
-      </form>
-      {(selectionExpired || historyNotice) && <p role="status" className="empty">{expiredTaskMessage}</p>}
-      {(listError || settingsError || (error && !preview)) && <p role="alert" className="bubble error">{listError || settingsError || error}</p>}
-    </main>
+        </form>
+        {(selectionExpired || historyNotice) && <p role="status" className="empty">{expiredTaskMessage}</p>}
+        {(listError || settingsError || (error && !preview)) && <p role="alert" className="bubble error">{listError || settingsError || error}</p>}
+      </main>
 
-    <aside className="review" aria-label="执行结果">
-      {selected ? <>
-        <header className="review-head">
-          <h2>结果</h2>
-          {(demo ? selected.status === 'completed' && files.length > 0 : !isActive(selected.status)) && <button className="ghost" disabled={busy} onClick={() => void run(async () => {
-            setPreview({ id: selected.id, value: await api.previewUndo({ taskId: selected.id }) });
-          })}>撤销改动</button>}
-        </header>
-        {!demo && lastUndone === selected.id && <p role="status" className="empty">已撤销此任务的改动。</p>}
-        {detailError && <p role="alert" className="bubble error">{detailError}</p>}
-        {firstAvailableSeq > 1 && <p role="status" className="empty">早期事件已裁剪，当前从第 {firstAvailableSeq} 条事件开始。</p>}
-        <Review key={id} events={events} files={files} checks={current?.checks} firstAvailableSeq={firstAvailableSeq} />
-      </> : <p className="empty">选择任务后，这里显示改动、检查和日志。</p>}
-    </aside>
+      <aside id="task-review" className="review" aria-label="执行结果" hidden={!reviewVisible}>
+        {selected ? <>
+          <header className="review-head">
+            <h2>代码审查</h2>
+            <div className="actions">
+              {(demo ? selected.status === 'completed' && files.length > 0 : !isActive(selected.status)) && <button className="ghost" disabled={busy} onClick={() => void run(async () => {
+                setPreview({ id: selected.id, value: await api.previewUndo({ taskId: selected.id }) });
+              })}>撤销改动</button>}
+              <button className="icon toolbar-icon" aria-label="关闭代码审查" title="关闭代码审查" onClick={() => {
+                setReviewOpen(false);
+                reviewToggle.current?.focus();
+              }}><Icon name="close" /></button>
+            </div>
+          </header>
+          {!demo && lastUndone === selected.id && <p role="status" className="empty">已撤销此任务的改动。</p>}
+          {detailError && <p role="alert" className="bubble error">{detailError}</p>}
+          {firstAvailableSeq > 1 && <p role="status" className="empty">早期事件已裁剪，当前从第 {firstAvailableSeq} 条事件开始。</p>}
+          <Review events={events} files={files} checks={current?.checks} firstAvailableSeq={firstAvailableSeq}
+            tab={reviewTarget?.tab ?? '改动'} onTabChange={chooseReview} path={reviewTarget?.path}
+            onPathChange={path => chooseReview('改动', path)} />
+        </> : null}
+      </aside>
     </>}
 
     {settingsOpen && settings && <ModelSettingsDialog settings={settings}

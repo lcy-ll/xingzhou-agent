@@ -9,7 +9,7 @@ export { execCommand, truncateText, summarizeCommandResult, type ExecOptions } f
 export { CommandPolicy, DEFAULT_ALLOWED_COMMANDS, type CommandAuthorization } from "./policy.js";
 export { runChecks, type CheckContext } from "./checks.js";
 export { validateValue, parseAndValidate, type JsonSchema, type ValidationResult } from "./schema.js";
-export { buildSystemPrompt, loadProjectInstructions, type ProjectInstructions } from "./prompt.js";
+export { buildSystemPrompt, loadProjectInstructions, userAddressInstruction, type ProjectInstructions } from "./prompt.js";
 export { createTools, defineTool, toolSpecs, findTool, type ToolContext, type ToolDefinition } from "./tools/index.js";
 export {
   DEFAULT_LIMITS,

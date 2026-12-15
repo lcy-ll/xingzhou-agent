@@ -36,6 +36,11 @@ function noProject(taskId: string): Project {
 const maxConversationMessages = 40;
 const maxAssistantSummaryChars = 24_000;
 
+function greetingReply(prompt: string) {
+  if (/^(?:你好[呀啊]?|您好|嗨|哈[喽啰])[!！.。?？~～]*$/u.test(prompt)) return '你好！有什么可以帮你？';
+  if (/^(?:hi|hello|hey)[!?.~]*$/i.test(prompt)) return 'Hello! How can I help?';
+}
+
 function clipSummary(text: string, maxChars: number) {
   return text.length <= maxChars ? text : `${text.slice(0, maxChars)}…`;
 }
@@ -394,16 +399,20 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     return appendEvent(task, 'status', { status });
   }
 
-  function finish(task: Entry, terminal: Terminal) {
+  function finish(task: Entry, terminal: Terminal, greeting?: string) {
+    const reply = greeting ? appendEvent(task, 'text_delta', { text: greeting }) : undefined;
     const status = setStatus(task, terminal.status);
     task.queuedModel = undefined;
     task.queuedPrompt = undefined;
+    task.queuedPlanOnly = undefined;
+    task.queuedMaxContextBytes = undefined;
     const end = appendEvent(task, 'terminal', terminal);
     if (task.project.dir) {
-      task.projectTerminalSeq = end.seq;
+      task.projectTerminalSeq = reply ? task.projectTerminalSeq ?? null : end.seq;
       task.resultRevision++;
     }
-    saveTask(task, status, end);
+    if (reply) saveTask(task, reply, status, end);
+    else saveTask(task, status, end);
   }
 
   async function executeChat(task: Entry, model: ModelAdapter, prompt: string, maxContextBytes?: number) {
@@ -602,6 +611,16 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       const planOnly = task.queuedPlanOnly;
       const maxContextBytes = task.queuedMaxContextBytes;
       if (task.record.status !== 'queued' || !model) continue;
+      const greeting = !task.record.pendingInstructions?.length && greetingReply(turnPrompt);
+      if (greeting) {
+        task.conversation = retainConversation([
+          ...reconstructConversation(task), { role: 'user', content: turnPrompt }, { role: 'assistant', content: greeting },
+        ]);
+        finish(task, { status: 'completed' }, greeting);
+        if (storeIssue) return;
+        void trimHistory();
+        continue;
+      }
       // 已经排队的任务优先于后到的重叠任务，避免父目录一直被新子任务占住。
       if (directoryBusy(task.project) || waiting.some(project => directoriesOverlap(project, task.project))) {
         waiting.push(task.project);

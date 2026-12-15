@@ -96,6 +96,16 @@ function model(request, response) {
     }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (delta, finish_reason) => response.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`);
+    if (['sidebar-start', 'sidebar-second-project', '你好，请介绍一下行舟'].includes(prompt)) {
+      assert.match(messages[0].content, /只有用户明确要求使用某个姓名或昵称时才用该称呼/);
+    }
+    if (prompt === '你好，请介绍一下行舟') {
+      assert.deepEqual(messages.filter(message => message.role === 'assistant').map(message => message.content),
+        ['你好！有什么可以帮你？', 'Hello! How can I help?']);
+      send({ content: `回复 ${prompt}` }, 'stop');
+      response.end('data: [DONE]\n\n');
+      return;
+    }
     if (prompt === 'sidebar-start') {
       send({ content: '回复 sidebar-start<ds_' });
       send({ content: 'safety>[判定]内部分类' });
@@ -1070,6 +1080,27 @@ async function verifySidebar() {
   assert.equal(await readFile(join(projectDir, 'target.mjs'), 'utf8'), changed);
   assert((await invoke('getTranscript', { taskId: continuingChat.id, afterSeq: 0 })).events
     .some(event => event.type === 'user_message' && event.data.text === 'sidebar-detached'));
+
+  const sendGreeting = async (prompt, reply) => {
+    await until('greeting composer enabled', () => script("document.querySelector('#prompt')?.disabled === false"));
+    await fill('#prompt', prompt);
+    await until('submit a greeting', () => click('发送', '.composer'));
+    await until('greeting uses the fixed reply', () => script(
+      `[...document.querySelectorAll('.thread .bubble.assistant')].at(-1)?.textContent === ${JSON.stringify(reply)}`,
+    ));
+  };
+  const requestsBeforeGreetings = seen.length;
+  await newChat();
+  await expectChatProject('project-b');
+  await sendGreeting('你好！', '你好！有什么可以帮你？');
+  assert.equal(await script("document.querySelector('.thread .task-result')"), null);
+  await chooseChatProject('不在项目中工作', '选择项目');
+  await newChat();
+  await sendGreeting('你好', '你好！有什么可以帮你？');
+  await sendGreeting('Hello!', 'Hello! How can I help?');
+  assert.equal(seen.length, requestsBeforeGreetings, 'greetings never reach the remote model');
+  await send('你好，请介绍一下行舟');
+  assert.equal(seen.at(-1).prompt, '你好，请介绍一下行舟');
 }
 
 async function main() {

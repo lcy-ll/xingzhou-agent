@@ -1,10 +1,10 @@
-import type { ModelAdapter, ModelMessage } from '@xingzhou/engine';
+import { userAddressInstruction, type ModelAdapter, type ModelMessage } from '@xingzhou/engine';
 import type { ConversationTurn } from './task-store';
 
 export const defaultChatContextBytes = 256 * 1024;
 export const chatSystemMessage: ModelMessage = {
   role: 'system',
-  content: '你是行舟。当前未选择项目，本轮通过文本回复，不使用项目文件或命令。直接回答用户的问题。',
+  content: `你是行舟。当前未选择项目，本轮通过文本回复，不使用项目文件或命令。直接回答用户的问题。\n${userAddressInstruction}`,
 };
 
 export function chatRequest(

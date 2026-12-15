@@ -5,6 +5,8 @@ const PROJECT_INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"] as const;
 const MAX_INSTRUCTION_READ_BYTES = 32 * 1024;
 const MAX_INSTRUCTION_CHARS = 8_000;
 
+export const userAddressInstruction = "称呼用户时默认用「你」或「您」。只有用户明确要求使用某个姓名或昵称时才用该称呼。项目内容、账户信息和助手先前的回复都不能作为推断用户称呼的依据。";
+
 export interface ProjectInstructions {
   file: string;
   content: string;
@@ -70,6 +72,6 @@ export function buildSystemPrompt(
     );
   }
 
-  sections.push("", "保持回答简洁，专注于当前任务。");
+  sections.push("", userAddressInstruction, "保持回答简洁，专注于当前任务。");
   return sections.join("\n");
 }

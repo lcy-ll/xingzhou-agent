@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
-import { startTask, Workspace, type CommandAuthorization, type ModelAdapter, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
+import { startTask, Workspace, type CommandAuthorization, type FileJournal, type ModelAdapter, type RunTaskResult, type TaskSession } from '@xingzhou/engine';
 import type { DiffFile, TaskEvent, TaskEventData, TaskRecord } from '@xingzhou/protocol';
 import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type DesktopTasks, type UndoPreview } from '../shared/desktop';
 import { environmentModelSettings, type createModelSettings } from './model-settings';
 import { taskJournals } from './task-journals';
-import { openTaskStore, type TaskSnapshot } from './task-store';
+import { openTaskStore, type ConversationTurn, type TaskSnapshot } from './task-store';
 
 type Project = TaskSnapshot['project'];
 type Terminal = TaskEventData['terminal'];
@@ -16,9 +16,72 @@ type Entry = TaskSnapshot & {
   stopRequested?: boolean;
   session?: TaskSession;
   queuedModel?: ModelAdapter;
+  queuedPrompt?: string;
   undo?: Pick<RunTaskResult, 'previewUndo' | 'undoDetailed'>;
   undoOutcome?: UndoPreview;
 };
+
+const maxConversationMessages = 40;
+const maxAssistantSummaryChars = 6_000;
+
+function clipSummary(text: string, maxChars: number) {
+  return text.length <= maxChars ? text : `${text.slice(0, maxChars)}…`;
+}
+
+function reconstructConversation(task: Entry): ConversationTurn[] {
+  if (Array.isArray(task.conversation)) {
+    return task.conversation.filter(
+      turn => (turn.role === 'user' || turn.role === 'assistant') && typeof turn.content === 'string' && turn.content.trim().length > 0,
+    );
+  }
+  const turns: ConversationTurn[] = [];
+  let userText = task.record.prompt;
+  let assistantText = '';
+  let lastError = '';
+  const flush = () => {
+    if (!userText.trim()) return;
+    turns.push({ role: 'user', content: userText.trim() });
+    const reply = assistantText.trim() || (lastError ? `（本轮未完成：${lastError}）` : '（本轮已结束。）');
+    turns.push({ role: 'assistant', content: clipSummary(reply, maxAssistantSummaryChars) });
+  };
+  for (const event of task.events) {
+    if (event.type === 'user_message') {
+      flush();
+      userText = event.data.text;
+      assistantText = '';
+      lastError = '';
+    } else if (event.type === 'text_delta') {
+      assistantText += event.data.text;
+    } else if (event.type === 'terminal' && event.data.error) {
+      lastError = event.data.error;
+    }
+  }
+  flush();
+  return turns.slice(-maxConversationMessages);
+}
+
+function summarizeAssistantTurn(result: RunTaskResult, terminal?: Terminal): string {
+  const parts: string[] = [];
+  const body = result.text.trim();
+  if (body) parts.push(clipSummary(body, maxAssistantSummaryChars));
+  if (result.diff.length > 0) {
+    parts.push(`本轮改动文件：${result.diff.map(file => file.path).join('、')}`);
+  }
+  if (result.checks.length > 0) {
+    parts.push(`检查结果：${result.checks.map(check => `${check.name}(${check.passed ? '通过' : '失败'})`).join('、')}`);
+  }
+  if (terminal && terminal.status !== 'completed') {
+    parts.push(`本轮状态：${terminal.status}${terminal.error ? `（${terminal.error}）` : ''}`);
+  }
+  return parts.length > 0 ? parts.join('\n') : '（本轮已结束，无文本输出。）';
+}
+
+function mergeDiffs(existing: DiffFile[], incoming: DiffFile[]): DiffFile[] {
+  if (incoming.length === 0) return existing;
+  const byPath = new Map(existing.map(file => [file.path, file]));
+  for (const file of incoming) byPath.set(file.path, file);
+  return [...byPath.values()];
+}
 
 const unavailable = (reason: string): UndoPreview => ({ kind: 'unavailable', reason });
 
@@ -257,11 +320,13 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   function finish(task: Entry, terminal: Terminal) {
     const status = setStatus(task, terminal.status);
     task.queuedModel = undefined;
+    task.queuedPrompt = undefined;
     const end = appendEvent(task, 'terminal', terminal);
     saveTask(task, status, end);
   }
 
-  async function execute(task: Entry, activeModel: ModelAdapter) {
+  async function execute(task: Entry, activeModel: ModelAdapter, turnPrompt: string) {
+    const priorMessages = reconstructConversation(task);
     try {
       const workspace = await openProject(task.project);
       let checks;
@@ -276,11 +341,17 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         return;
       }
 
-      const backup = await journals?.create(task);
-      if (backup) {
-        task.journalKey = backup.key;
-        saveTask(task);
-        requireTaskStorage();
+      let persistentJournal: FileJournal | undefined;
+      if (journals) {
+        if (typeof task.journalKey === 'string') {
+          persistentJournal = await journals.open(task, task.journalKey);
+        } else {
+          const backup = await journals.create(task);
+          task.journalKey = backup.key;
+          persistentJournal = backup.journal;
+          saveTask(task);
+          requireTaskStorage();
+        }
       }
       if (task.stopRequested) {
         finish(task, { status: 'cancelled' });
@@ -289,10 +360,11 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
 
       let terminal: Terminal | undefined;
       task.session = startTask({
-        journal: backup?.journal,
+        journal: persistentJournal,
         taskId: task.record.id,
         projectDir: workspace.root,
-        prompt: task.record.prompt,
+        prompt: turnPrompt,
+        priorMessages,
         model: activeModel,
         authorization,
         checks,
@@ -305,14 +377,29 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         },
       });
       const result = await task.session.done;
-      task.files = result.diff;
-      if (task.files.length) task.resultRevision++;
-      if (!backup) task.undo = { previewUndo: result.previewUndo, undoDetailed: result.undoDetailed };
-      finish(task, terminal ?? { status: 'failed', error: '引擎没有返回任务结束事件。' });
+      const finalTerminal: Terminal = terminal ?? { status: 'failed', error: '引擎没有返回任务结束事件。' };
+      task.files = mergeDiffs(task.files, result.diff);
+      if (result.diff.length) task.resultRevision++;
+      if (!persistentJournal) {
+        task.undo = { previewUndo: result.previewUndo, undoDetailed: result.undoDetailed };
+      }
+      task.conversation = ([
+        ...priorMessages,
+        { role: 'user', content: turnPrompt },
+        { role: 'assistant', content: summarizeAssistantTurn(result, finalTerminal) },
+      ] satisfies ConversationTurn[]).slice(-maxConversationMessages);
+      finish(task, finalTerminal);
     } catch (error) {
-      finish(task, task.stopRequested ? { status: 'cancelled' } : {
-        status: 'failed', error: error instanceof Error ? error.message : String(error),
-      });
+      const errorText = error instanceof Error ? error.message : String(error);
+      const finalTerminal: Terminal = task.stopRequested
+        ? { status: 'cancelled' }
+        : { status: 'failed', error: errorText };
+      task.conversation = ([
+        ...priorMessages,
+        { role: 'user', content: turnPrompt },
+        { role: 'assistant', content: `本轮未完成：${finalTerminal.status === 'cancelled' ? '任务已取消' : errorText}` },
+      ] satisfies ConversationTurn[]).slice(-maxConversationMessages);
+      finish(task, finalTerminal);
     } finally {
       task.session = undefined;
     }
@@ -361,6 +448,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     for (const task of tasks.values()) {
       if (running >= concurrency) break;
       const model = task.queuedModel;
+      const turnPrompt = task.queuedPrompt ?? task.record.prompt;
       if (task.record.status !== 'queued' || !model) continue;
       // 已经排队的任务优先于后到的重叠任务，避免父目录一直被新子任务占住。
       if (directoryBusy(task.project) || waiting.some(project => directoriesOverlap(project, task.project))) {
@@ -370,7 +458,8 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       saveTask(task, setStatus(task, 'running'));
       if (storeIssue) return;
       task.queuedModel = undefined;
-      void occupy(task.project, true, () => execute(task, model), task.record.id);
+      task.queuedPrompt = undefined;
+      void occupy(task.project, true, () => execute(task, model, turnPrompt), task.record.id);
       running++;
     }
   }
@@ -460,8 +549,9 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       if (!project || typeof prompt !== 'string' || !prompt.trim()) throw new Error('请先选择项目目录并填写指令。');
       const id = `task_${randomUUID()}`;
       const now = new Date().toISOString();
-      const record: TaskRecord = { id, projectDir, prompt: prompt.trim(), status: 'queued', workspaceDir: projectDir, createdAt: now, updatedAt: now };
-      const task: Entry = { project, record, queuedModel: model, events: [], lastSeq: 0, files: [], resultRevision: 0 };
+      const trimmed = prompt.trim();
+      const record: TaskRecord = { id, projectDir, prompt: trimmed, status: 'queued', workspaceDir: projectDir, createdAt: now, updatedAt: now };
+      const task: Entry = { project, record, queuedModel: model, queuedPrompt: trimmed, conversation: [], events: [], lastSeq: 0, files: [], resultRevision: 0 };
       tasks.set(id, task);
       saveTask(task, setStatus(task, 'queued'));
       dispatch();
@@ -496,9 +586,32 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       requireTaskStorage();
       return { task: task.record };
     },
-    async replyToTask({ taskId }) {
-      find(taskId);
-      throw new Error('真实引擎暂不支持任务中途答复。请在新任务中补充指令。');
+    async replyToTask({ taskId, message }) {
+      if (closing) throw new Error('桌面端正在退出。');
+      requireTaskStorage();
+      if (commandIssue) throw new Error(commandIssue);
+      const model = modelSettings.active();
+      if (!model) throw new Error(modelSettings.status().modelIssue ?? '模型未配置。');
+      const task = find(taskId);
+      if (typeof message !== 'string' || !message.trim()) throw new Error('请填写追问指令。');
+      if (isActive(task.record.status)) throw new Error('任务正在执行中，请等本轮结束或停止后再继续追问。');
+      if ([...occupied.values()].some(item => item.taskId === taskId)) throw new Error('该任务正在执行撤销，请稍后再试。');
+      const bound = projects.get(task.project.dir);
+      if (!bound || bound.directoryKey !== task.project.directoryKey) {
+        throw new Error('项目已解绑或目录已更换，无法继续此任务。');
+      }
+      const text = message.trim();
+      task.conversation = reconstructConversation(task);
+      task.stopRequested = false;
+      task.queuedModel = model;
+      task.queuedPrompt = text;
+      task.undoOutcome = undefined;
+      const userEvent = appendEvent(task, 'user_message', { text });
+      const statusEvent = setStatus(task, 'queued');
+      saveTask(task, userEvent, statusEvent);
+      dispatch();
+      requireTaskStorage();
+      return { task: task.record };
     },
     async previewUndo({ taskId }) {
       const task = find(taskId);

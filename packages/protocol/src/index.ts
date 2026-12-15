@@ -19,6 +19,7 @@ export interface TaskRecord {
 
 export type TaskEventData = {
   status: { status: TaskStatus };
+  user_message: { text: string };
   text_delta: { text: string };
   tool_started: { toolCallId: string; tool: string; input?: unknown };
   tool_result: { toolCallId: string; output?: unknown; error?: string };

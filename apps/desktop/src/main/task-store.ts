@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import type { DiffFile, TaskEvent, TaskRecord } from '@xingzhou/protocol';
 import type { DesktopProject, TaskCheckEvent } from '../shared/desktop';
 
+export type ConversationTurn = { role: 'user' | 'assistant'; content: string };
+
 export type TaskSnapshot = {
   project: DesktopProject & { directoryKey: string };
   record: TaskRecord;
@@ -13,6 +15,8 @@ export type TaskSnapshot = {
   files: DiffFile[];
   /** 新版任务备份目录的 dev:ino。目录路径只按本机 userData 与任务 ID 推导。 */
   journalKey?: string;
+  /** 已结算轮次的精简对话历史，用于跨重启继续同任务追问。 */
+  conversation?: ConversationTurn[];
 };
 
 const version = 1;
@@ -87,9 +91,12 @@ export function openTaskStore(path: string, eventLimit: number) {
           return { ...task, events };
         });
       },
-      save({ project, record, lastSeq, resultRevision, latestCheck, files, journalKey }: TaskSnapshot, events: TaskEvent[]) {
+      save({ project, record, lastSeq, resultRevision, latestCheck, files, journalKey, conversation }: TaskSnapshot, events: TaskEvent[]) {
         transaction(db, () => {
-          upsert.run(record.id, JSON.stringify({ project, record, lastSeq, resultRevision, latestCheck, files, journalKey } satisfies TaskSnapshot));
+          upsert.run(record.id, JSON.stringify({
+            project, record, lastSeq, resultRevision, latestCheck, files, journalKey,
+            ...(conversation ? { conversation } : {}),
+          } satisfies TaskSnapshot));
           for (const event of events) insertEvent.run(record.id, event.seq, JSON.stringify(event));
           trimEvents.run(record.id, lastSeq - eventLimit);
         });

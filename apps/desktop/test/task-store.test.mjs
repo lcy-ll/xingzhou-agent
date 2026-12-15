@@ -31,11 +31,14 @@ async function fixture(t) {
   const tasksFile = join(userData, 'tasks.sqlite');
   await writeFile(projectsFile, JSON.stringify({ version: 1, projects: dirs }));
   const sends = new Map();
+  const requests = [];
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
     const { messages } = JSON.parse(body);
-    const prompt = messages.find(message => message.role === 'user').content;
+    const userMessages = messages.filter(message => message.role === 'user').map(message => message.content);
+    const prompt = userMessages.at(-1);
+    requests.push({ prompt, messages });
     if (prompt === 'fail') {
       response.writeHead(400).end(`fixture rejected ${fixtureKey}`);
       return;
@@ -48,15 +51,17 @@ async function fixture(t) {
       sends.set(prompt, send);
       return;
     }
-    if (prompt === 'edit' && !messages.some(message => message.role === 'tool')) {
-      const args = { path: 'target.txt', oldString: 'before', newString: 'after' };
+    if ((prompt === 'edit' || prompt === 'edit-followup') && !messages.some(message => message.role === 'tool')) {
+      const args = prompt === 'edit'
+        ? { path: 'target.txt', oldString: 'before', newString: 'after' }
+        : { path: 'target.txt', oldString: 'after', newString: 'after-2' };
       response.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [
-        { index: 0, id: 'edit', function: { name: 'edit_file', arguments: JSON.stringify(args) } },
+        { index: 0, id: prompt, function: { name: 'edit_file', arguments: JSON.stringify(args) } },
       ] }, finish_reason: 'tool_calls' }] })}\n\n`);
       response.end('data: [DONE]\n\n');
       return;
     }
-    send('done', 'stop');
+    send(prompt === 'edit-followup' ? 'followup done' : 'done', 'stop');
     response.end('data: [DONE]\n\n');
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -68,7 +73,7 @@ async function fixture(t) {
     await rm(root, { recursive: true, force: true });
   });
   return {
-    dirs, sends, tasksFile, userData,
+    dirs, sends, requests, tasksFile, userData,
     async start(env = {}) {
       real = createEngineTasks({
         XINGZHOU_MODEL_NAME: 'local-task-store',
@@ -432,4 +437,37 @@ test('历史裁剪验证清单与目录完整归属后才删除文件', async t 
       assert.equal(await readFile(outside, 'utf8'), 'after');
     });
   }
+});
+
+test('重启后可对历史任务继续追问，并复用同一份改动记录一并撤销', async t => {
+  const { dirs: [a], requests, start } = await fixture(t);
+  await writeFile(join(a, 'target.txt'), 'before');
+
+  let real = await start();
+  const taskId = await startTask(real.operations, a, 'edit');
+  await terminal(real.operations, taskId);
+  assert.equal(await readFile(join(a, 'target.txt'), 'utf8'), 'after');
+  const firstTurnSeq = (await real.operations.getEvents({ taskId, afterSeq: 0 })).nextSeq;
+  await real.shutdown();
+
+  real = await start();
+  await real.operations.replyToTask({ taskId, message: 'edit-followup' });
+  await until(async () => {
+    const page = await real.operations.getEvents({ taskId, afterSeq: firstTurnSeq });
+    return page.events.find(event => event.type === 'terminal');
+  });
+  assert.equal(await readFile(join(a, 'target.txt'), 'utf8'), 'after-2');
+
+  const followUpRequest = requests.find(item => item.prompt === 'edit-followup');
+  assert(followUpRequest);
+  assert.deepEqual(
+    followUpRequest.messages.filter(message => message.role === 'user').map(message => message.content),
+    ['edit', 'edit-followup'],
+  );
+  assert(followUpRequest.messages.some(message => message.role === 'assistant' && message.content.includes('done')));
+
+  const preview = await real.operations.previewUndo({ taskId });
+  assert.equal(preview.kind, 'ready');
+  assert.deepEqual(await real.operations.undoTask({ taskId }), { taskId, undone: true });
+  assert.equal(await readFile(join(a, 'target.txt'), 'utf8'), 'before');
 });

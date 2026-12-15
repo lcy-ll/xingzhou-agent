@@ -260,3 +260,40 @@ test("任务结果暴露撤销冲突明细，手工改动被保留", async () =>
     await cleanup(dir);
   }
 });
+
+test("priorMessages 会按顺序传给模型，超出预算占比时优先裁剪最旧轮次", async () => {
+  const dir = await makeProject(projectFiles());
+  try {
+    const received = [];
+    const inner = new ScriptedModelAdapter([{ text: "继续完成。" }]);
+    const model = {
+      id: inner.id,
+      stream(request) {
+        received.push(request.messages);
+        return inner.stream(request);
+      },
+    };
+    const result = await runTaskNow({
+      projectDir: dir,
+      prompt: "第三轮追问",
+      priorMessages: [
+        { role: "user", content: `第一轮很长：${"甲".repeat(3000)}` },
+        { role: "assistant", content: `第一轮回复：${"乙".repeat(3000)}` },
+        { role: "user", content: "第二轮问题" },
+        { role: "assistant", content: "第二轮回复" },
+      ],
+      limits: { maxContextBytes: 12_000 },
+      model,
+    });
+    assert.equal(result.task.status, "completed");
+    assert.equal(received.length, 1);
+    const nonSystem = received[0].filter((message) => message.role !== "system");
+    assert.deepEqual(nonSystem, [
+      { role: "user", content: "第二轮问题" },
+      { role: "assistant", content: "第二轮回复" },
+      { role: "user", content: "第三轮追问" },
+    ]);
+  } finally {
+    await cleanup(dir);
+  }
+});

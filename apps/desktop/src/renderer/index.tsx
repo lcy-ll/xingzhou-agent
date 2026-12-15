@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { DiffFile, TaskEvent, TaskRecord, TaskStatus } from '@xingzhou/protocol';
 import { demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
@@ -7,7 +7,7 @@ import { ModelSwitcher } from './ModelSwitcher';
 import { TaskBoard } from './board/TaskBoard';
 import { ProjectFiles } from './files/ProjectFiles';
 import { clip, errorText, fileName, time } from './format';
-import { Diff, DiscardPrompt, UndoDialog } from './ui';
+import { Diff, DiscardPrompt, UndoDialog, diffStats } from './ui';
 import './style.css';
 
 declare global { interface Window { desktopTasks: DesktopBridge } }
@@ -45,22 +45,29 @@ function Icon({ name }: { name: keyof typeof icons }) {
 
 type Step = { key: number; tool?: string; text: string; state?: 'ok' | 'bad' };
 type Block =
+  | { kind: 'user'; key: number; text: string }
   | { kind: 'text'; key: number; text: string }
   | { kind: 'steps'; key: number; steps: Step[] }
   | { kind: 'error'; key: number; text: string };
 
-function buildBlocks(events: TaskEvent[]): Block[] {
+function buildBlocks(events: TaskEvent[], finalTerminalSeq?: number): Block[] {
   const blocks: Block[] = [];
   const toolSteps = new Map<string, Step>();
   for (const event of events) {
     const last = blocks.at(-1);
+    if (event.type === 'user_message') {
+      blocks.push({ kind: 'user', key: event.seq, text: event.data.text });
+      continue;
+    }
     if (event.type === 'text_delta') {
       if (last?.kind === 'text') last.text += event.data.text;
       else blocks.push({ kind: 'text', key: event.seq, text: event.data.text });
       continue;
     }
     if (event.type === 'terminal') {
-      if (event.data.error) blocks.push({ kind: 'error', key: event.seq, text: event.data.error });
+      if (event.data.error && event.seq !== finalTerminalSeq) {
+        blocks.push({ kind: 'error', key: event.seq, text: event.data.error });
+      }
       continue;
     }
     if (event.type === 'status') continue;
@@ -93,6 +100,7 @@ function buildBlocks(events: TaskEvent[]): Block[] {
 }
 
 function logDetail(event: TaskEvent) {
+  if (event.type === 'user_message') return clip(event.data.text, 240);
   if (event.type === 'tool_result') {
     if (event.data.error) return clip(event.data.error, 600);
     const output = event.data.output;
@@ -118,26 +126,81 @@ function Steps({ steps }: { steps: Step[] }) {
   </details>;
 }
 
-function Conversation({ task, events, files, openFile }: {
-  task: TaskRecord; events: TaskEvent[]; files: DiffFile[]; openFile: (path: string) => void;
+const tabs = ['改动', '检查', '日志'] as const;
+type ReviewTab = typeof tabs[number];
+
+function TaskResult({ terminal, files, checks, checksKnown, eventCount, openReview, children }: {
+  terminal: Extract<TaskEvent, { type: 'terminal' }>;
+  files: DiffFile[];
+  checks: TaskCheckEvent[];
+  checksKnown: boolean;
+  eventCount: number;
+  openReview: (tab: ReviewTab) => void;
+  children: ReactNode;
+}) {
+  const changes = useMemo(() => files.reduce((total, file) => {
+    const { added, removed } = diffStats(file.diff);
+    return { added: total.added + added, removed: total.removed + removed };
+  }, { added: 0, removed: 0 }), [files]);
+  const passed = checks.filter(check => check.data.passed).length;
+  const failed = checks.length - passed;
+
+  return <section className="task-result" aria-labelledby="task-result-label">
+    <header>
+      <h2 id="task-result-label">任务结果</h2>
+      <Status status={terminal.data.status} />
+    </header>
+    {terminal.data.error && <p className="bubble error" role="alert">{terminal.data.error}</p>}
+    <div className="result-actions">
+      <button onClick={() => openReview('改动')}>
+        <span>改动文件</span>
+        {files.length ? <strong>{files.length} 个文件 <span className="delta"><b>+{changes.added}</b><em>−{changes.removed}</em></span></strong>
+          : <strong>无待审查改动</strong>}
+      </button>
+      <button onClick={() => openReview('检查')}>
+        <span>检查记录</span>
+        {checks.length ? <strong><span className="result-passed">{passed} 项通过</span>
+          {failed > 0 && <span className="result-failed">{failed} 项失败</span>}</strong>
+          : <strong>{checksKnown ? '未运行检查' : '无保留检查记录'}</strong>}
+      </button>
+      <button onClick={() => openReview('日志')}>
+        <span>任务日志</span>
+        <strong>{eventCount} 条保留事件</strong>
+      </button>
+    </div>
+    {children}
+  </section>;
+}
+
+function Conversation({ task, events, files, checks, checksKnown, openReview }: {
+  task: TaskRecord; events: TaskEvent[]; files: DiffFile[]; checks: TaskCheckEvent[]; checksKnown: boolean;
+  openReview: (tab: ReviewTab, path?: string) => void;
 }) {
   const end = useRef<HTMLDivElement>(null);
-  const blocks = useMemo(() => buildBlocks(events), [events]);
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [blocks.length, files.length, task.id]);
+  const terminal = !isActive(task.status)
+    ? [...events].reverse().find((event): event is Extract<TaskEvent, { type: 'terminal' }> => event.type === 'terminal')
+    : undefined;
+  const blocks = useMemo(() => buildBlocks(events, terminal?.seq), [events, terminal?.seq]);
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [blocks.length, files.length, task.id, terminal?.seq]);
+  const fileLinks = files.length > 0 && <div className="file-references" role="group" aria-label="改动文件">
+    {files.map(file => <button key={file.path} className="file-reference" title={file.path}
+      aria-label={`审查 ${file.path}`} onClick={() => openReview('改动', file.path)}>
+      <Icon name="file" /><span>{fileName(file.path)}</span>
+    </button>)}
+  </div>;
+
   return <div className="thread">
     <div className="thread-content">
       <div className="bubble user">{task.prompt}</div>
-      {blocks.map(block => block.kind === 'text'
-        ? <p key={block.key} className="bubble assistant">{block.text}</p>
-        : block.kind === 'error'
-          ? <p key={block.key} className="bubble error" role="alert">{block.text}</p>
-          : <Steps key={block.key} steps={block.steps} />)}
-      {files.length > 0 && <div className="file-references" role="group" aria-label="改动文件">
-        {files.map(file => <button key={file.path} className="file-reference" title={file.path}
-          aria-label={`审查 ${file.path}`} onClick={() => openFile(file.path)}>
-          <Icon name="file" /><span>{fileName(file.path)}</span>
-        </button>)}
-      </div>}
+      {blocks.map(block => block.kind === 'user'
+        ? <div key={block.key} className="bubble user">{block.text}</div>
+        : block.kind === 'text'
+          ? <p key={block.key} className="bubble assistant">{block.text}</p>
+          : block.kind === 'error'
+            ? <p key={block.key} className="bubble error" role="alert">{block.text}</p>
+            : <Steps key={block.key} steps={block.steps} />)}
+      {terminal ? <TaskResult terminal={terminal} files={files} checks={checks} checksKnown={checksKnown}
+        eventCount={events.length} openReview={openReview}>{fileLinks}</TaskResult> : fileLinks}
       <div ref={end} />
     </div>
   </div>;
@@ -155,8 +218,6 @@ function TaskList({ tasks, selectedId, disabled, open, showPaths = false }: {
     </button>)}
   </div>;
 }
-
-const tabs = ['改动', '检查', '日志'] as const;
 
 type TaskDetail = {
   id: string;
@@ -177,12 +238,11 @@ function retainedTasks(tasks: TaskRecord[]) {
     || ++settledDemo <= desktopTaskHistoryLimit);
 }
 
-function Review({ events, files, checks: savedChecks, firstAvailableSeq, tab, onTabChange, path, onPathChange }:
-  Omit<TaskDetail, 'id'> & {
-    tab: typeof tabs[number]; onTabChange: (tab: typeof tabs[number]) => void;
-    path?: string; onPathChange: (path: string) => void;
-  }) {
-  const checks = useMemo(() => savedChecks ?? events.filter(event => event.type === 'check_result'), [savedChecks, events]);
+function Review({ events, files, checks, checksKnown, tab, onTabChange, path, onPathChange }: {
+  events: TaskEvent[]; files: DiffFile[]; checks: TaskCheckEvent[]; checksKnown: boolean;
+  tab: ReviewTab; onTabChange: (tab: ReviewTab) => void;
+  path?: string; onPathChange: (path: string) => void;
+}) {
   const counts = { 改动: files.length, 检查: checks.length, 日志: events.length };
   return <>
     <div className="tabs" aria-label="结果视图">
@@ -196,7 +256,7 @@ function Review({ events, files, checks: savedChecks, firstAvailableSeq, tab, on
         <li key={event.seq}><i className={event.data.passed ? 'ok' : 'bad'} aria-hidden="true">{event.data.passed ? '✓' : '✕'}</i>
           <div><strong>{event.data.name}</strong><span>{event.data.passed ? '通过' : '失败'}</span>
             {event.data.detail && <p>{event.data.detail}</p>}</div></li>
-      )}</ul> : <p className="empty">{!savedChecks && firstAvailableSeq > 1 ? '保留的事件中没有检查结果。' : '这个任务没有运行检查。'}</p>)}
+      )}</ul> : <p className="empty">{checksKnown ? '这个任务没有运行检查。' : '保留的事件中没有检查结果。'}</p>)}
       {tab === '日志' && (events.length ? <ol className="log">{events.map(event =>
         <li key={event.seq}><time dateTime={event.at}>{time(event.at)}</time><code>{event.type}</code>
           <span>{logDetail(event)}</span></li>
@@ -232,7 +292,7 @@ function App() {
   const [lastUndone, setLastUndone] = useState<string>();
   const [view, setView] = useState<'chat' | 'board' | 'files'>('chat');
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [reviewSelection, setReviewSelection] = useState<{ taskId: string; tab: typeof tabs[number]; path?: string }>();
+  const [reviewSelection, setReviewSelection] = useState<{ taskId: string; tab: ReviewTab; path?: string }>();
   const [fileDraftDirty, setFileDraftDirty] = useState(false);
   const [fileDraftPrompt, setFileDraftPrompt] = useState<{ message: string; action: () => void }>();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -262,11 +322,17 @@ function App() {
   const events = current?.events ?? emptyEvents;
   const files = current?.files ?? emptyFiles;
   const firstAvailableSeq = current?.firstAvailableSeq ?? 1;
+  const savedChecks = current?.checks;
+  const checks = useMemo(() => savedChecks ?? events.filter(event => event.type === 'check_result'), [savedChecks, events]);
+  const checksKnown = savedChecks !== undefined || firstAvailableSeq === 1;
   const preview = undoPreview && tasks.some(task => task.id === undoPreview.id) ? undoPreview : undefined;
+  const conversationError = listError || settingsError || (!reviewVisible && detailError) || (!preview && error);
   const running = modeTasks.filter(task => task.status === 'running' || task.status === 'waiting_input').length;
   const queued = modeTasks.filter(task => task.status === 'queued').length;
   const realTaskIssue = settings?.commandIssue ?? settings?.modelIssue;
-  const canSend = !!project && (demo || realTaskIssue === null);
+  const followUpTarget = !demo && selected && selected.projectDir === project?.dir ? selected : undefined;
+  const followUpActive = !!followUpTarget && isActive(followUpTarget.status);
+  const canSend = !!project && (demo || realTaskIssue === null) && !followUpActive;
 
   useEffect(() => {
     void api.getSettings().then(response => {
@@ -461,7 +527,7 @@ function App() {
     });
   }
 
-  function chooseReview(tab: typeof tabs[number], path = reviewTarget?.path) {
+  function chooseReview(tab: ReviewTab, path = reviewTarget?.path) {
     if (id) setReviewSelection({ taskId: id, tab, path });
   }
 
@@ -475,8 +541,16 @@ function App() {
   function submit(event?: FormEvent) {
     event?.preventDefault();
     if (busy || !project || !canSend || !prompt.trim()) return;
+    const text = prompt;
     void run(async () => {
-      const { task } = await api.startTask({ projectDir: project.dir, prompt });
+      if (followUpTarget) {
+        const { task } = await api.replyToTask({ taskId: followUpTarget.id, message: text });
+        updateTask(task);
+        if (lastUndone === task.id) setLastUndone(undefined);
+        setPrompt('');
+        return;
+      }
+      const { task } = await api.startTask({ projectDir: project.dir, prompt: text });
       updateTask(task);
       select(task.id);
       setPrompt('');
@@ -615,8 +689,8 @@ function App() {
           </div>
         </header>
         {selected ? <>
-          <Conversation task={selected} events={events} files={files} openFile={path => {
-            chooseReview('改动', path);
+          <Conversation task={selected} events={events} files={files} checks={checks} checksKnown={checksKnown} openReview={(tab, path) => {
+            chooseReview(tab, path);
             setReviewOpen(true);
           }} />
           {selected.status === 'waiting_input' && <form className="reply" onSubmit={sendReply}>
@@ -633,11 +707,18 @@ function App() {
           <textarea ref={promptInput} id="prompt" aria-label="任务指令" rows={2} value={prompt} disabled={busy || !canSend}
             onChange={event => setPrompt(event.target.value)}
             onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); } }}
-            placeholder="例如：给任务队列加上排队位置提示，并跑一下相关测试" />
+            placeholder={followUpActive
+              ? '本轮执行中，完成后可继续追问；如需新开任务请点左侧「新任务」'
+              : followUpTarget
+                ? '继续追问或补充修改要求，点左侧「新任务」开启新对话'
+                : '例如：给任务队列加上排队位置提示，并跑一下相关测试'} />
           <div className="composer-foot">
-            <span className="composer-hint">{!demo && realTaskIssue ? realTaskIssue : canSend
-              ? demo ? 'Enter 发送 · Shift+Enter 换行' : `授权命令 ${settings?.allowedCommands.join('、')}`
-              : '请选择真实项目目录。'}</span>
+            <span className="composer-hint">{!demo && realTaskIssue ? realTaskIssue
+              : followUpActive ? '本轮执行中 · 完成后可继续追问'
+                : canSend
+                  ? demo ? 'Enter 发送 · Shift+Enter 换行'
+                    : `${followUpTarget ? '继续当前对话 · ' : ''}授权命令 ${settings?.allowedCommands.join('、')}`
+                  : '请选择真实项目目录。'}</span>
             {!demo && settings && <ModelSwitcher settings={settings} disabled={busy}
               onChange={next => setSettings(previous => previous && { ...previous, ...next })}
               onOpenSettings={() => setSettingsOpen(true)} />}
@@ -647,7 +728,7 @@ function App() {
           </div>
         </form>
         {(selectionExpired || historyNotice) && <p role="status" className="empty">{expiredTaskMessage}</p>}
-        {(listError || settingsError || (error && !preview)) && <p role="alert" className="bubble error">{listError || settingsError || error}</p>}
+        {conversationError && <p role="alert" className="bubble error">{conversationError}</p>}
       </main>
 
       <aside id="task-review" className="review" aria-label="执行结果" hidden={!reviewVisible}>
@@ -667,7 +748,7 @@ function App() {
           {!demo && lastUndone === selected.id && <p role="status" className="empty">已撤销此任务的改动。</p>}
           {detailError && <p role="alert" className="bubble error">{detailError}</p>}
           {firstAvailableSeq > 1 && <p role="status" className="empty">早期事件已裁剪，当前从第 {firstAvailableSeq} 条事件开始。</p>}
-          <Review events={events} files={files} checks={current?.checks} firstAvailableSeq={firstAvailableSeq}
+          <Review events={events} files={files} checks={checks} checksKnown={checksKnown}
             tab={reviewTarget?.tab ?? '改动'} onTabChange={chooseReview} path={reviewTarget?.path}
             onPathChange={path => chooseReview('改动', path)} />
         </> : null}

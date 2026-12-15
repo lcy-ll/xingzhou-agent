@@ -29,6 +29,8 @@ export interface RunTaskOptions {
   maxSteps?: number;
   /** 覆盖默认系统提示 */
   systemPrompt?: string;
+  /** 同一任务先前轮次的对话消息（用于多轮追问） */
+  priorMessages?: ModelMessage[];
   /** 任务结束后执行的检查项 */
   checks?: import("./types.js").CheckSpec[];
   /** 命令授权；缺省时 run_command 一律拒绝 */
@@ -265,8 +267,21 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
     status = "running";
     bus.emit("status", { status: "running" });
 
+    const rawPrior = (options.priorMessages ?? []).filter(
+      (message) =>
+        (message.role === "user" || message.role === "assistant") &&
+        typeof message.content === "string" &&
+        message.content.trim().length > 0,
+    );
+    const maxPriorBytes = Math.floor(maxContextBytes * 0.45);
+    const prior = [...rawPrior];
+    while (prior.length > 0 && jsonBytes(prior) > maxPriorBytes) {
+      prior.splice(0, prior[0].role === "user" && prior[1]?.role === "assistant" ? 2 : 1);
+    }
+
     const prefix: ModelMessage[] = [
       { role: "system", content: options.systemPrompt ?? buildSystemPrompt(tools, workspace.root) },
+      ...prior,
       { role: "user", content: options.prompt },
     ];
     const collectedText: string[] = [];

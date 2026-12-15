@@ -51,6 +51,8 @@ export function formatEvent(event: TaskEvent, painter: Painter): string[] {
   switch (event.type) {
     case "status":
       return [`${painter.gray(tag)} ${painter.cyan(event.data.status)}`];
+    case "user_message":
+      return [`${painter.gray(tag)} ${painter.bold(event.data.text)}`];
     case "text_delta":
       return [`${painter.gray(tag)} ${event.data.text}`];
     case "tool_started": {

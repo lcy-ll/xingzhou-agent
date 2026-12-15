@@ -84,9 +84,10 @@ function model(request, response) {
     const { model, messages, stream } = JSON.parse(body);
     assert.equal(model, 'desktop-seed');
     assert.equal(stream, true);
-    const prompt = messages.find(message => message.role === 'user').content;
+    const userMessages = messages.filter(message => message.role === 'user').map(message => message.content);
+    const prompt = userMessages.at(-1);
     const hasToolResult = messages.some(message => message.role === 'tool');
-    seen.push({ prompt, hasToolResult });
+    seen.push({ prompt, userMessages, hasToolResult });
     if (prompt === 'provider-error') {
       response.writeHead(401).end(`Rejected bearer ${key}`);
       return;
@@ -99,6 +100,11 @@ function model(request, response) {
     }
     if (prompt.startsWith('hold-')) {
       send({ content: '保持任务运行。' }, null);
+      return;
+    }
+    if (prompt === 'followup-extra') {
+      send({ content: '收到追问，已基于上下文完成补充。' }, 'stop');
+      response.end('data: [DONE]\n\n');
       return;
     }
     if (hasToolResult || prompt.startsWith('next-')) {
@@ -184,16 +190,30 @@ async function verifyEngine() {
   assert.equal((await invoke('getDiff', { taskId: first.id })).files.length, 1);
   assert(!seen.some(item => item.prompt === obsolete.prompt));
 
-  await assert.rejects(invoke('replyToTask', { taskId: parallel.id, message: '继续' }), /中途答复/);
   assert.match((await previewUndo(next.id)).reason, /没有可撤销/);
   assert.equal((await previewUndo(first.id)).kind, 'ready', 'cancelled tasks can retain edits');
   const held = await start(b, 'hold-for-undo');
   await until('same-project task holds its directory', () => seen.some(item => item.prompt === held.prompt));
+  await assert.rejects(invoke('replyToTask', { taskId: held.id, message: '运行中不能追问' }), /正在执行中/);
   assert.match((await previewUndo(parallel.id)).reason, /正在运行任务/);
   assert.deepEqual(await undoTask(parallel.id), { taskId: parallel.id, undone: false });
   assert.equal(await readFile(join(b, 'target.mjs'), 'utf8'), changed);
   await cancel(held.id);
   assert.equal((await terminal(held.id)).data.status, 'cancelled');
+
+  // 已结束任务支持同对话多轮追问，保留上一轮上下文并写入 user_message 事件
+  const beforeFollowUp = (await events(next.id)).nextSeq;
+  const resumed = (await invoke('replyToTask', { taskId: next.id, message: 'followup-extra' })).task;
+  assert.equal(resumed.id, next.id);
+  const followUpTerminal = await until('follow-up terminal', async () => {
+    const page = await events(next.id, beforeFollowUp);
+    return page.events.find(event => event.type === 'terminal');
+  });
+  assert.equal(followUpTerminal.data.status, 'completed');
+  const followUpTurn = seen.find(item => item.prompt === 'followup-extra');
+  assert.deepEqual(followUpTurn?.userMessages, ['next-in-a', 'followup-extra']);
+  const fullFollowUpEvents = (await events(next.id)).events;
+  assert(fullFollowUpEvents.some(event => event.type === 'user_message' && event.data.text === 'followup-extra'));
 
   assert(await script(`(() => {
     document.querySelector('[aria-label="视图"] button:nth-child(2)').click();
@@ -203,13 +223,13 @@ async function verifyEngine() {
   await until('board card opens project B chat with changed-file references', () => script(`
     document.querySelector('.brand span').textContent === ${JSON.stringify(b)} && Boolean(document.querySelector('.file-reference'))
   `));
+  await until('result summarizes saved changes and checks with review closed', () => script(`(() => {
+    const result = document.querySelector('.task-result');
+    return result?.textContent.includes('1 个文件') && result.textContent.includes('1 项通过') && document.querySelector('.review').hidden;
+  })()`));
   await until('open project B diff from its file reference', () => click('target.mjs', '.file-references'));
   await until('project B diff is visible', () => script("document.querySelector('.review:not([hidden]) .diff figcaption')?.textContent === 'target.mjs'"));
-  await until('checks tab', () => script(`(() => {
-    const button = [...document.querySelectorAll('.tabs button')].find(item => item.textContent === '检查1');
-    button?.click();
-    return !!button;
-  })()`));
+  await script("document.querySelector('.result-actions button:nth-child(2)').click()");
   await until('real check renders', () => script("document.querySelector('.checks')?.textContent.includes('语法检查')"));
 
   await until('open real undo preview', () => click('撤销改动', '.review'));
@@ -236,6 +256,7 @@ async function verifyEngine() {
   assert.deepEqual((await invoke('getDiff', { taskId: parallel.id })).files, []);
   assert.equal((await terminal(duringUndo.task.id)).data.status, 'completed');
   await until('review shows zero changes', () => script("document.querySelector('.tabs button')?.textContent === '改动0'"));
+  assert.match(await script("document.querySelector('.task-result')?.textContent"), /无待审查改动/);
   assert.deepEqual(await undoTask(parallel.id), { taskId: parallel.id, undone: false });
   assert.match((await previewUndo(parallel.id)).reason, /已撤销/);
 
@@ -250,6 +271,11 @@ async function verifyEngine() {
 
   await script(`document.querySelector('[aria-label="视图"] button:nth-child(2)').click()`);
   await until('board opens the failed task with edits', () => click('invalid-js', '.board'));
+  await until('failed result shows its check failure and retained edits', () => script(`(() => {
+    const result = document.querySelector('.task-result');
+    return result?.querySelector('.status.failed') && result.textContent.includes('1 项失败')
+      && result.textContent.includes('1 个文件');
+  })()`));
   await until('open the failed task undo preview', () => click('撤销改动', '.review'));
   await until('failed task edits are undoable', () => script("!!document.querySelector('dialog[open] .primary:not(:disabled)')"));
   const manual = Buffer.from('export const seed = 19; // 手改\r\n');
@@ -561,6 +587,11 @@ async function verifyDemo() {
     document.querySelector('.task-head-bar')?.textContent.includes('模拟结果') &&
     document.querySelector('.review')?.hidden && document.querySelectorAll('.file-reference').length === 2
   `));
+  const result = await script("document.querySelector('.task-result')?.textContent");
+  assert.match(result, /2 个文件\s*\+7−2/);
+  assert.match(result, /2 项通过/);
+  await script("document.querySelector('.result-actions button:nth-child(3)').click()");
+  await until('task result opens the visible log tab', () => script("Boolean(document.querySelector('.review:not([hidden]) .log li'))"));
   const secondPath = await script("document.querySelectorAll('.file-reference')[1].title");
   await script("document.querySelectorAll('.file-reference')[1].click()");
   await until('file reference opens its own diff', () => script(`
@@ -582,6 +613,13 @@ async function verifyDemo() {
   `));
   await until('demo undo preview', () => click('撤销改动'));
   await until('demo undo conflict renders', () => script("document.querySelector('dialog[open] .conflicts')?.textContent.includes('冲突')"));
+  await until('close simulated undo preview', () => click('关闭', 'dialog'));
+  await until('open stopped example', () => click('梳理失败任务的日志字段', '.task-list'));
+  await until('stopped task distinguishes missing checks from a passing check', () => script(`(() => {
+    const result = document.querySelector('.task-result');
+    return result?.querySelector('.status.cancelled') && result.textContent.includes('未运行检查')
+      && result.textContent.includes('无待审查改动');
+  })()`));
 }
 
 async function main() {

@@ -11,9 +11,9 @@ export type TaskCheckEvent = Extract<TaskEvent, { type: 'check_result' }>;
 export type DesktopTasks = Pick<TaskProtocol,
   'listTasks' | 'cancelTask'
 > & {
-  startTask(request: StartTaskRequest & { maxContextBytes?: number }): Promise<StartTaskResponse>;
-  startChat(request: { prompt: string; maxContextBytes?: number }): Promise<StartTaskResponse>;
-  replyToTask(request: ReplyToTaskRequest & { expectedProjectDir?: string; maxContextBytes?: number }): Promise<ReplyToTaskResponse>;
+  startTask(request: StartTaskRequest & { maxContextBytes?: number; images?: string[] }): Promise<StartTaskResponse>;
+  startChat(request: { prompt: string; maxContextBytes?: number; images?: string[] }): Promise<StartTaskResponse>;
+  replyToTask(request: ReplyToTaskRequest & { expectedProjectDir?: string; maxContextBytes?: number; images?: string[] }): Promise<ReplyToTaskResponse>;
   getEvents(request: GetEventsRequest): Promise<GetEventsResponse & { resultRevision?: number }>;
   getTranscript(request: GetTranscriptRequest): Promise<GetTranscriptResponse>;
   updatePendingInstruction(request: UpdatePendingInstructionRequest): Promise<ReplyToTaskResponse>;
@@ -157,6 +157,7 @@ export type DesktopSettings = ModelSettingsStatus & {
 };
 
 export type DesktopBridge = DesktopTasks & {
+  getChatImages(request: { taskId: string; ids: string[] }): Promise<Record<string, string>>;
   setConversationProject(request: { taskId: string; projectDir: string | null }): Promise<ReplyToTaskResponse>;
   getSidebar(): Promise<{ layout: SidebarLayout; projects: DesktopProject[] }>;
   updateSidebarItem(request: SidebarTarget & { changes: SidebarItem }): Promise<SidebarLayout>;
@@ -195,6 +196,7 @@ export type DesktopBridge = DesktopTasks & {
 };
 
 export const channels = {
+  getChatImages: 'tasks:chat-images',
   setConversationProject: 'tasks:set-conversation-project',
   startTask: 'tasks:start',
   startChat: 'tasks:start-chat',

@@ -87,7 +87,8 @@ function model(request, response) {
     assert.equal(model, 'desktop-seed');
     assert.equal(stream, true);
     const userMessages = messages.filter(message => message.role === 'user').map(message => message.content);
-    const prompt = userMessages.at(-1);
+    const latest = userMessages.at(-1);
+    const prompt = Array.isArray(latest) ? latest.find(part => part.type === 'text')?.text ?? '' : latest;
     const hasToolResult = messages.some(message => message.role === 'tool');
     seen.push({ prompt, userMessages, hasToolResult, tools: (tools ?? []).map(tool => tool.function.name) });
     if (prompt === 'provider-error') {
@@ -96,6 +97,11 @@ function model(request, response) {
     }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (delta, finish_reason) => response.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`);
+    if (Array.isArray(latest)) {
+      send({ content: prompt ? `看到了项目图片。\n${'这里是较长的图片说明。\n'.repeat(44)}` : '看到了没有文字说明的图片。' }, 'stop');
+      response.end('data: [DONE]\n\n');
+      return;
+    }
     if (['sidebar-start', 'sidebar-second-project', '你好，请介绍一下行舟'].includes(prompt)) {
       assert.match(messages[0].content, /只有用户明确要求使用某个姓名或昵称时才用该称呼/);
     }
@@ -1101,6 +1107,67 @@ async function verifySidebar() {
   assert.equal(seen.length, requestsBeforeGreetings, 'greetings never reach the remote model');
   await send('你好，请介绍一下行舟');
   assert.equal(seen.at(-1).prompt, '你好，请介绍一下行舟');
+
+  const pasteImage = () => script(`(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 32;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#329cff';
+    context.fillRect(0, 0, 32, 32);
+    const image = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    const clipboard = new DataTransfer();
+    clipboard.items.add(new File([image], 'screenshot.png', { type: 'image/png' }));
+    document.querySelector('#prompt').dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: clipboard }));
+    return canvas.toDataURL('image/png');
+  })()`);
+  await newChat();
+  await expectChatProject('选择项目');
+  const screenshot = await pasteImage();
+  await until('pasted image is previewed', () => script("document.querySelector('.draft-image img')?.naturalWidth === 32"));
+  await until('remove the pasted image', () => click('移除图片 1', '.draft-images'));
+  assert.equal(await script("document.querySelector('.draft-image')"), null);
+  await pasteImage();
+  await until('send the pasted image without text', () => click('发送', '.composer'));
+  await until('image-only message and reply are visible', () => script(`
+    document.querySelector('.conversation-images img')?.naturalWidth === 32 &&
+    document.querySelector('.thread .bubble.assistant')?.textContent === '看到了没有文字说明的图片。'
+  `));
+  const imageRequest = seen.at(-1);
+  assert.deepEqual(imageRequest.userMessages.at(-1), [{ type: 'image_url', image_url: { url: screenshot } }]);
+  assert.deepEqual(imageRequest.tools, []);
+  const { tasks: imageTasks } = await invoke('listTasks', {});
+  const imageChat = imageTasks.find(task => task.promptImageIds?.length);
+  assert(!JSON.stringify(imageChat).includes(screenshot), 'task list must only return image references');
+  const { task: imageFork } = await invoke('forkConversation', { taskId: imageChat.id });
+  assert.deepEqual(await invoke('getChatImages', { taskId: imageFork.id, ids: imageFork.promptImageIds }),
+    { [imageFork.promptImageIds[0]]: screenshot });
+
+  await newChat();
+  await chooseChatProject('project-b');
+  await fill('#prompt', '请说明这张图片');
+  await pasteImage();
+  await until('send text and image to project chat', () => click('发送', '.composer'));
+  await until('project image response arrives', () => script("document.querySelector('.thread .bubble.assistant')?.textContent.startsWith('看到了项目图片。')"));
+  const projectImageRequest = seen.at(-1);
+  assert.deepEqual(projectImageRequest.userMessages.at(-1), [
+    { type: 'text', text: '请说明这张图片' },
+    { type: 'image_url', image_url: { url: screenshot } },
+  ]);
+  assert(projectImageRequest.tools.includes('read_lines'));
+  await send('sidebar-image-followup');
+  assert.deepEqual(seen.at(-1).userMessages[0], projectImageRequest.userMessages[0], 'the next turn can still see the picture');
+
+  await until('outline is present and previews a turn', () => script(`(() => {
+    const marker = document.querySelector('.turn-markers button');
+    if (!marker) return false;
+    marker.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    return document.querySelector('.turn-preview')?.textContent.includes('看到了项目图片。');
+  })()`));
+  await until('jump to the first message', () => click('跳到第 1 条消息：请说明这张图片', '.turn-markers'));
+  await until('the conversation scrolls to the earlier message', () => script(`
+    document.querySelector('.thread').scrollTop < 40 &&
+    document.querySelector('.turn-markers button')?.getAttribute('aria-current') === 'location'
+  `));
 }
 
 async function main() {

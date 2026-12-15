@@ -4,6 +4,8 @@ import type { DiffFile, GetTranscriptResponse, TaskEvent, TaskRecord, TaskStatus
 import { visibleAssistantText } from '../shared/assistant-text';
 import { contextBudgetPresets, demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySidebar, isActive, type ContextBaseline, type DesktopBridge, type DesktopProject, type SidebarLayout, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
 import { ContextUsagePopover, fallbackChatBaseline, fallbackProjectBaseline } from './ContextUsagePopover';
+import { ConversationImages, DraftImages, useChatImageDraft } from './ChatImages';
+import { TurnNavigation, type ConversationTurnLink } from './TurnNavigation';
 import { ModelSettingsDialog, type SettingsTab } from './ModelSettingsDialog';
 import { ModelSwitcher } from './ModelSwitcher';
 import { applyUiPreferences, loadUiPreferences, saveUiPreferences, type UiPreferences } from './ui-preferences';
@@ -56,7 +58,7 @@ function Icon({ name }: { name: keyof typeof icons }) {
 
 type Step = { key: number; tool?: string; text: string; state?: 'ok' | 'bad' };
 type Block =
-  | { kind: 'user'; key: number; text: string }
+  | { kind: 'user'; key: number; text: string; imageIds?: string[] }
   | { kind: 'text'; key: number; text: string }
   | { kind: 'steps'; key: number; steps: Step[] }
   | { kind: 'error'; key: number; text: string };
@@ -67,7 +69,7 @@ function buildBlocks(events: TaskEvent[], finalTerminalSeq?: number): Block[] {
   for (const [index, event] of events.entries()) {
     const last = blocks.at(-1);
     if (event.type === 'user_message') {
-      blocks.push({ kind: 'user', key: event.seq, text: event.data.text });
+      blocks.push({ kind: 'user', key: event.seq, text: event.data.text, imageIds: event.data.imageIds });
       continue;
     }
     if (event.type === 'text_delta') {
@@ -113,7 +115,9 @@ function buildBlocks(events: TaskEvent[], finalTerminalSeq?: number): Block[] {
 }
 
 function logDetail(event: TaskEvent) {
-  if (event.type === 'user_message') return clip(event.data.text, 240);
+  if (event.type === 'user_message') return clip([
+    event.data.text, event.data.imageIds?.length ? `${event.data.imageIds.length} 张图片` : '',
+  ].filter(Boolean).join(' · '), 240);
   if (event.type === 'tool_result') {
     if (event.data.error) return clip(event.data.error, 600);
     const output = event.data.output;
@@ -201,6 +205,7 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
 }) {
   const thread = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const [activeTurn, setActiveTurn] = useState(0);
   const displayEvents = useMemo(() => {
     const bySequence = new Map<number, TaskEvent>();
     for (const event of transcript) bySequence.set(event.seq, event);
@@ -211,9 +216,40 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
     ? [...displayEvents].reverse().find(event => event.type === 'terminal') : undefined, [displayEvents, task.status]);
   const resultTerminal = task.projectDir && (projectTerminalSeq === undefined || terminal?.seq === projectTerminalSeq) ? terminal : undefined;
   const blocks = useMemo(() => buildBlocks(displayEvents, resultTerminal?.seq), [displayEvents, resultTerminal?.seq]);
-  useLayoutEffect(() => {
+  const turns = useMemo(() => {
+    const links: ConversationTurnLink[] = [{ key: 0, prompt: clip(task.prompt || '图片', 110), reply: '' }];
+    for (const block of blocks) {
+      if (block.kind === 'user') {
+        links.push({ key: block.key, prompt: clip(block.text || '图片', 110), reply: '' });
+      } else if (block.kind === 'text' || block.kind === 'error') {
+        const link = links[links.length - 1];
+        link.reply = clip([link.reply, block.text].filter(Boolean).join('\n'), 190);
+      }
+    }
+    return links;
+  }, [blocks, task.prompt]);
+
+  function followLatest() {
     if (following.current && thread.current) thread.current.scrollTop = thread.current.scrollHeight;
-  }, [displayEvents, files.length, terminal?.seq]);
+  }
+  useLayoutEffect(followLatest, [displayEvents, files.length, terminal?.seq]);
+
+  function jumpToTurn(key: number) {
+    const panel = thread.current;
+    const message = panel?.querySelector<HTMLElement>(`[data-turn="${key}"]`);
+    if (!panel || !message) return;
+    following.current = false;
+    const top = panel.scrollTop + message.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+    panel.scrollTo({ top: top - 12 });
+    setActiveTurn(key);
+  }
+
+  function userBubble(key: number, text: string, imageIds?: string[]) {
+    return <div key={key} className="bubble user" data-turn={key}>
+      {imageIds?.length ? <ConversationImages taskId={task.id} ids={imageIds} onLoad={followLatest} /> : null}
+      {text && <div>{text}</div>}
+    </div>;
+  }
   const fileLinks = files.length > 0 && <div className="file-references" role="group" aria-label="改动文件">
     {files.map(file => {
       const canOpenHtml = !!openHtml && openableHtmlPattern.test(file.path);
@@ -232,27 +268,37 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
     })}
   </div>;
 
-  return <div className="thread" ref={thread} onScroll={event => {
-    const { scrollTop, clientHeight, scrollHeight } = event.currentTarget;
-    following.current = scrollHeight - scrollTop - clientHeight < 64;
-  }}>
-    <div className="thread-content">
-      <div className="bubble user">{task.prompt}</div>
-      {legacyTruncated && (legacySummary?.length ? <details className="steps legacy-conversation">
-        <summary>升级前保留的对话摘要</summary>
-        <p className="empty">这个任务的部分早期原文曾随旧日志裁剪。</p>
-        {legacySummary.map(({ role, content }, index) =>
-          <p key={index} className={`bubble ${role}`}>{role === 'assistant' ? visibleAssistantText(content) : content}</p>)}
-      </details> : <p className="empty">这个任务的部分早期对话在升级前已随旧日志裁剪。</p>)}
-      {blocks.map(block => block.kind === 'user'
-        ? <div key={block.key} className="bubble user">{block.text}</div>
-        : block.kind === 'text'
-          ? <p key={block.key} className="bubble assistant">{block.text}</p>
-          : block.kind === 'error'
-            ? <p key={block.key} className="bubble error" role="alert">{block.text}</p>
-            : <Steps key={block.key} steps={block.steps} defaultOpen={expandToolSteps} />)}
-      {resultTerminal ? <TaskResult terminal={resultTerminal} files={files} checks={checks} checksKnown={checksKnown}
-        eventCount={events.length} openReview={openReview}>{fileLinks}</TaskResult> : fileLinks}
+  return <div className="thread-frame">
+    <TurnNavigation turns={turns} current={activeTurn} jump={jumpToTurn} />
+    <div className="thread" ref={thread} onScroll={event => {
+      const panel = event.currentTarget;
+      following.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 64;
+      const cutoff = panel.getBoundingClientRect().top + 30;
+      let current = 0;
+      for (const message of panel.querySelectorAll<HTMLElement>('[data-turn]')) {
+        if (message.getBoundingClientRect().top > cutoff) break;
+        current = Number(message.dataset.turn);
+      }
+      setActiveTurn(current);
+    }}>
+      <div className="thread-content">
+        {userBubble(0, task.prompt, task.promptImageIds)}
+        {legacyTruncated && (legacySummary?.length ? <details className="steps legacy-conversation">
+          <summary>升级前保留的对话摘要</summary>
+          <p className="empty">这个任务的部分早期原文曾随旧日志裁剪。</p>
+          {legacySummary.map(({ role, content }, index) =>
+            <p key={index} className={`bubble ${role}`}>{role === 'assistant' ? visibleAssistantText(content) : content}</p>)}
+        </details> : <p className="empty">这个任务的部分早期对话在升级前已随旧日志裁剪。</p>)}
+        {blocks.map(block => block.kind === 'user'
+          ? userBubble(block.key, block.text, block.imageIds)
+          : block.kind === 'text'
+            ? <p key={block.key} className="bubble assistant">{block.text}</p>
+            : block.kind === 'error'
+              ? <p key={block.key} className="bubble error" role="alert">{block.text}</p>
+              : <Steps key={block.key} steps={block.steps} defaultOpen={expandToolSteps} />)}
+        {resultTerminal ? <TaskResult terminal={resultTerminal} files={files} checks={checks} checksKnown={checksKnown}
+          eventCount={events.length} openReview={openReview}>{fileLinks}</TaskResult> : fileLinks}
+      </div>
     </div>
   </div>;
 }
@@ -289,7 +335,7 @@ function TaskList({ tasks, selectedId, disabled, open, layout, contextMenu, show
   return <div className="task-list">
     {tasks.map(task => {
       const item = layout.conversations[task.id];
-      const name = item?.name ?? task.prompt;
+      const name = item?.name ?? (task.prompt || '图片');
       const lastChatAt = task.updatedAt || task.createdAt;
       const lastChatText = lastChatAt ? relativeTime(lastChatAt, now) : '';
       const lastChatFull = lastChatAt ? dateTimeText(lastChatAt) : '';
@@ -487,6 +533,7 @@ function App() {
   const [detail, setDetail] = useState<TaskDetail>();
   const [historyNotice, setHistoryNotice] = useState('');
   const [prompt, setPrompt] = useState('');
+  const imageDraft = useChatImageDraft();
   const [composerContext, setComposerContext] = useState(emptyComposerContext);
   const [reply, setReply] = useState('');
   const [busy, setBusy] = useState(false);
@@ -521,7 +568,7 @@ function App() {
   const selected = selection === null ? undefined : chosenTask ?? visibleTasks[0];
   const id = selected?.id;
   const withoutProject = selected ? !selected.projectDir : !project && !demo;
-  const selectedTitle = selected && (layout.conversations[selected.id]?.name ?? selected.prompt);
+  const selectedTitle = selected && (layout.conversations[selected.id]?.name ?? (selected.prompt || '图片'));
   const conversationProject = withoutProject ? undefined : selected ? projects.find(item => item.dir === selected.projectDir) : project;
   const conversationProjectName = conversationProject?.name ?? (selected?.projectDir || '未选项目');
   const selectionGrouped = !!selected && (!!layout.conversations[selected.id]?.sectionId
@@ -795,6 +842,7 @@ function App() {
     setProjectExpanded(item.dir, true);
     select(undefined);
     setPrompt('');
+    imageDraft.reset();
     setComposerContext(emptyComposerContext);
   }
 
@@ -835,12 +883,14 @@ function App() {
     setMode(next);
     select(undefined);
     setPrompt('');
+    imageDraft.reset();
     setComposerContext(emptyComposerContext);
   }
 
   function startNewChat() {
     if (selected) {
       setPrompt('');
+      imageDraft.reset();
       setComposerContext(emptyComposerContext);
     }
     select(null);
@@ -862,7 +912,10 @@ function App() {
     if (owner && owner.dir !== project?.dir) switchProject(owner);
     else if (owner) setProjectExpanded(owner.dir, true);
     if ((task.kind === 'chat') !== withoutProject) setPrompt('');
-    if (taskId !== id) setComposerContext(emptyComposerContext);
+    if (taskId !== id) {
+      imageDraft.reset();
+      setComposerContext(emptyComposerContext);
+    }
     select(taskId);
     if (!demo && layout.conversations[taskId]?.unread) {
       void api.updateSidebarItem({ kind: 'conversation', id: taskId, changes: { unread: false } })
@@ -881,6 +934,7 @@ function App() {
         if (!withoutProject) {
           select(undefined);
           setPrompt('');
+          imageDraft.reset();
           setComposerContext(emptyComposerContext);
         }
         setRealDir(remaining[0]?.dir ?? '');
@@ -905,9 +959,10 @@ function App() {
 
   function submit(event?: FormEvent) {
     event?.preventDefault();
-    if (busy || !canSend || !prompt.trim()) return;
+    if (busy || !canSend || imageDraft.reading || (!prompt.trim() && !imageDraft.images.length)) return;
     const text = withoutProject ? prompt.trim() : buildTaskPrompt(prompt, composerContext);
     const { planOnly } = composerContext;
+    const images = imageDraft.images.length ? imageDraft.images : undefined;
     void run(async () => {
       if (followUpTarget) {
         const { task } = await api.replyToTask({
@@ -916,11 +971,12 @@ function App() {
           planOnly,
           expectedProjectDir: followUpTarget.projectDir,
           maxContextBytes: activeContextPreset.bytes,
+          images,
         });
         updateTask(task);
         if (lastUndone === task.id) setLastUndone(undefined);
       } else if (withoutProject) {
-        const { task } = await api.startChat({ prompt: text, maxContextBytes: activeContextPreset.bytes });
+        const { task } = await api.startChat({ prompt: text, maxContextBytes: activeContextPreset.bytes, images });
         updateTask(task);
         select(task.id);
       } else if (project) {
@@ -929,11 +985,13 @@ function App() {
           prompt: text,
           planOnly,
           maxContextBytes: activeContextPreset.bytes,
+          images,
         });
         updateTask(task);
         select(task.id);
       }
       setPrompt('');
+      imageDraft.reset();
       setComposerContext(previous => ({ ...previous, references: [] }));
       if (followUpActive) {
         focusRequest.current = true;
@@ -1106,8 +1164,11 @@ function App() {
             projects={projects} busy={busy || !settings} active={followUpActive}
             choose={item => void run(() => changeChatProject(item))} browse={() => chooseProject(changeChatProject)} />}
           {!withoutProject && <ComposerContextChips value={composerContext} onChange={setComposerContext} disabled={busy} />}
+          <DraftImages images={imageDraft.images} remove={imageDraft.remove} disabled={busy} />
+          {imageDraft.error && <p className="draft-image-error" role="alert">{imageDraft.error}</p>}
           <textarea ref={promptInput} id="prompt" aria-label="聊天消息" rows={2} value={prompt} disabled={busy || !canSend}
             onChange={event => setPrompt(event.target.value)}
+            onPaste={demo ? undefined : imageDraft.paste}
             onKeyDown={event => {
               if (event.nativeEvent.isComposing) return;
               const shouldSend = preferences.sendKey === 'mod-enter'
@@ -1152,7 +1213,7 @@ function App() {
             />
             <button className="primary send-task" aria-label="发送消息"
               title={preferences.sendKey === 'mod-enter' ? '发送消息（⌘/Ctrl+Enter）' : '发送消息（Enter）'}
-              disabled={busy || !canSend || !prompt.trim()}>
+              disabled={busy || !canSend || imageDraft.reading || (!prompt.trim() && !imageDraft.images.length)}>
               发送<Icon name="send" />
             </button>
           </div>
@@ -1185,7 +1246,7 @@ function App() {
       </aside>
 
     {sideMenu && (sideTask || sideProject) && <SidebarMenu key={`${sideMenu.kind}:${sideMenu.id}`} anchor={sideMenu} layout={layout}
-      name={sideProject?.name ?? layout.conversations[sideMenu.id]?.name ?? sideTask?.prompt.split('\n')[0] ?? ''}
+      name={sideProject?.name ?? layout.conversations[sideMenu.id]?.name ?? (sideTask?.prompt.split('\n')[0] || '图片')}
       item={(sideProject ? layout.projects : layout.conversations)[sideMenu.id] ?? {}}
       running={!!sideTask && isActive(sideTask.status)} api={api} close={closeSideMenu} run={run} saveLayout={saveLayout}
       dialog={setSideDialog} removeProject={dir => setSideDialog({

@@ -80,6 +80,15 @@ function toApiMessages(messages: ModelMessage[]): unknown[] {
       }
       return payload;
     }
+    if (message.role === "user" && message.imageUrls?.length) {
+      return {
+        role: "user",
+        content: [
+          ...(message.content ? [{ type: "text", text: message.content }] : []),
+          ...message.imageUrls.map(url => ({ type: "image_url", image_url: { url } })),
+        ],
+      };
+    }
     return { role: message.role, content: message.content ?? "" };
   });
 }

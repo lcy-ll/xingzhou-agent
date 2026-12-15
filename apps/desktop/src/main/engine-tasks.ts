@@ -7,8 +7,10 @@ import { demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySide
 import { environmentModelSettings, type createModelSettings } from './model-settings';
 import { taskJournals } from './task-journals';
 import { visibleAssistantText } from '../shared/assistant-text';
+import { maxChatImages } from '../shared/chat-images';
 import { openTaskStore, type ConversationTurn, type SavedProjectResult, type TaskSnapshot } from './task-store';
 import { chatRequest, chatSystemMessage, streamChat } from './standalone-chat';
+import { readChatImages, withChatImages, type ChatImages } from './chat-images';
 
 type Project = TaskSnapshot['project'];
 type Terminal = TaskEventData['terminal'];
@@ -24,13 +26,23 @@ type Entry = TaskSnapshot & {
   session?: Pick<TaskSession, 'cancel'>;
   queuedModel?: ModelAdapter;
   queuedPrompt?: string;
+  queuedImageIds?: string[];
   queuedPlanOnly?: boolean;
   queuedMaxContextBytes?: number;
   previousUndos?: Map<Project, ProjectUndo>;
+  images?: ChatImages;
 } & ProjectUndo;
 
 function noProject(taskId: string): Project {
   return { dir: '', name: '', directoryKey: taskId };
+}
+
+function userMessage(text: string, imageIds?: string[]) {
+  return imageIds?.length ? { text, imageIds } : { text };
+}
+
+function userTurn(content: string, imageIds?: string[]): ConversationTurn {
+  return { role: 'user', content, ...(imageIds?.length ? { imageIds } : {}) };
 }
 
 const maxConversationMessages = 40;
@@ -54,7 +66,7 @@ function retainConversation(turns: ConversationTurn[]) {
 function cleanConversation(turns: ConversationTurn[]) {
   return turns.flatMap(turn => {
     if (typeof turn.content !== 'string') return [];
-    if (turn.role === 'user') return turn.content.trim() ? [turn] : [];
+    if (turn.role === 'user') return turn.content.trim() || turn.imageIds?.length ? [turn] : [];
     if (turn.role !== 'assistant') return [];
     const content = visibleAssistantText(turn.content);
     return content.trim() ? [{ ...turn, content }] : [];
@@ -63,7 +75,7 @@ function cleanConversation(turns: ConversationTurn[]) {
 
 function recoverUnfinishedConversation(task: TaskSnapshot, events: TranscriptEvent[]) {
   const turns: ConversationTurn[] = task.conversation?.length
-    ? cleanConversation(task.conversation) : [{ role: 'user', content: task.record.prompt }];
+    ? cleanConversation(task.conversation) : [userTurn(task.record.prompt, task.record.promptImageIds)];
   let assistant = '';
   function flushAssistant() {
     const text = visibleAssistantText(assistant);
@@ -74,7 +86,7 @@ function recoverUnfinishedConversation(task: TaskSnapshot, events: TranscriptEve
     if (event.type === 'text_delta') assistant += event.data.text;
     else if (event.type === 'user_message') {
       flushAssistant();
-      turns.push({ role: 'user', content: event.data.text });
+      turns.push(userTurn(event.data.text, event.data.imageIds));
     }
   }
   flushAssistant();
@@ -87,11 +99,12 @@ function reconstructConversation(task: Entry): ConversationTurn[] {
   }
   const turns: ConversationTurn[] = [];
   let userText = task.record.prompt;
+  let userImageIds = task.record.promptImageIds;
   let assistantText = '';
   let lastError = '';
   const flush = () => {
-    if (!userText.trim()) return;
-    turns.push({ role: 'user', content: userText.trim() });
+    if (!userText.trim() && !userImageIds?.length) return;
+    turns.push(userTurn(userText.trim(), userImageIds));
     const reply = visibleAssistantText(assistantText).trim() || (lastError ? `（本轮未完成：${lastError}）` : '（本轮已结束。）');
     turns.push({ role: 'assistant', content: clipSummary(reply, maxAssistantSummaryChars) });
   };
@@ -99,6 +112,7 @@ function reconstructConversation(task: Entry): ConversationTurn[] {
     if (event.type === 'user_message') {
       flush();
       userText = event.data.text;
+      userImageIds = event.data.imageIds;
       assistantText = '';
       lastError = '';
     } else if (event.type === 'text_delta') {
@@ -379,6 +393,16 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     writeStore(opened => opened.save(task, events));
   }
 
+  function saveTaskImages(task: Entry, images: ChatImages, ...events: TaskEvent[]) {
+    if (!store && Object.keys(images).length) task.images = { ...task.images, ...images };
+    writeStore(opened => opened.save(task, events, undefined, { add: images }));
+  }
+
+  function getImages(task: Entry, ids: readonly string[]): ChatImages {
+    return store?.images(task.record.id, ids)
+      ?? Object.fromEntries(ids.flatMap(id => task.images?.[id] ? [[id, task.images[id]]] : []));
+  }
+
   function appendEvent<K extends keyof TaskEventData>(task: Entry, type: K, data: TaskEventData[K]) {
     const at = new Date().toISOString();
     const event = { taskId: task.record.id, seq: ++task.lastSeq, at, type, data } as TaskEvent;
@@ -404,6 +428,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     const status = setStatus(task, terminal.status);
     task.queuedModel = undefined;
     task.queuedPrompt = undefined;
+    task.queuedImageIds = undefined;
     task.queuedPlanOnly = undefined;
     task.queuedMaxContextBytes = undefined;
     const end = appendEvent(task, 'terminal', terminal);
@@ -415,11 +440,11 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     else saveTask(task, status, end);
   }
 
-  async function executeChat(task: Entry, model: ModelAdapter, prompt: string, maxContextBytes?: number) {
+  async function executeChat(task: Entry, model: ModelAdapter, input: ConversationTurn, maxContextBytes?: number) {
     const controller = new AbortController();
     task.session = { cancel: () => controller.abort() };
     const conversation = [...reconstructConversation(task)];
-    let outgoing: ConversationTurn[] = [{ role: 'user', content: prompt }];
+    let outgoing = [input];
     let partial = '';
     let terminal: Terminal = { status: 'completed' };
     const pending = () => task.record.pendingInstructions ?? [];
@@ -428,11 +453,11 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         if (task.stopRequested) controller.abort();
         controller.signal.throwIfAborted();
         const waiting = pending();
-        const instructions: ConversationTurn[] = waiting.map(({ text }) => ({ role: 'user', content: text }));
+        const instructions = waiting.map(({ text, imageIds }) => userTurn(text, imageIds));
         const messages = chatRequest(conversation, [...outgoing, ...instructions], maxContextBytes);
         if (waiting.length) {
           task.record.pendingInstructions = undefined;
-          const events = waiting.map(({ text }) => appendEvent(task, 'user_message', { text }));
+          const events = waiting.map(({ text, imageIds }) => appendEvent(task, 'user_message', userMessage(text, imageIds)));
           writeStore(opened => opened.save(task, events));
           requireTaskStorage();
         }
@@ -469,12 +494,12 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     }
   }
 
-  async function execute(task: Entry, activeModel: ModelAdapter, turnPrompt: string, planOnly?: boolean, maxContextBytes?: number) {
+  async function execute(task: Entry, activeModel: ModelAdapter, input: ConversationTurn, planOnly?: boolean, maxContextBytes?: number) {
     const priorMessages = reconstructConversation(task);
     const appliedInstructions: ConversationTurn[] = [];
     const remember = (assistant: string) => retainConversation([
       ...priorMessages,
-      { role: 'user', content: turnPrompt },
+      input,
       ...appliedInstructions,
       { role: 'assistant', content: assistant },
     ]);
@@ -514,15 +539,16 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         journal: persistentJournal,
         taskId: task.record.id,
         projectDir: workspace.root,
-        prompt: turnPrompt,
+        prompt: input.content,
+        promptImageIds: input.imageIds,
         priorMessages,
         steering: {
           pending: () => task.record.pendingInstructions,
           apply(instructions) {
             task.record.pendingInstructions = undefined;
-            const events = instructions.map(({ text }) => {
-              appliedInstructions.push({ role: 'user', content: text });
-              return appendEvent(task, 'user_message', { text });
+            const events = instructions.map(({ text, imageIds }) => {
+              appliedInstructions.push(userTurn(text, imageIds));
+              return appendEvent(task, 'user_message', userMessage(text, imageIds));
             });
             saveTask(task, ...events);
             requireTaskStorage();
@@ -607,14 +633,15 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     for (const task of tasks.values()) {
       if (running >= concurrency) break;
       const model = task.queuedModel;
+      if (task.record.status !== 'queued' || !model) continue;
       const turnPrompt = task.queuedPrompt ?? task.record.prompt;
+      const input = userTurn(turnPrompt, task.queuedImageIds);
       const planOnly = task.queuedPlanOnly;
       const maxContextBytes = task.queuedMaxContextBytes;
-      if (task.record.status !== 'queued' || !model) continue;
-      const greeting = !task.record.pendingInstructions?.length && greetingReply(turnPrompt);
+      const greeting = !input.imageIds?.length && !task.record.pendingInstructions?.length && greetingReply(turnPrompt);
       if (greeting) {
         task.conversation = retainConversation([
-          ...reconstructConversation(task), { role: 'user', content: turnPrompt }, { role: 'assistant', content: greeting },
+          ...reconstructConversation(task), input, { role: 'assistant', content: greeting },
         ]);
         finish(task, { status: 'completed' }, greeting);
         if (storeIssue) return;
@@ -630,11 +657,13 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       if (storeIssue) return;
       task.queuedModel = undefined;
       task.queuedPrompt = undefined;
+      task.queuedImageIds = undefined;
       task.queuedPlanOnly = undefined;
       task.queuedMaxContextBytes = undefined;
+      const attachedModel = withChatImages(model, ids => getImages(task, ids));
       const run = task.record.kind === 'chat'
-        ? () => executeChat(task, model, turnPrompt, maxContextBytes)
-        : () => execute(task, model, turnPrompt, planOnly, maxContextBytes);
+        ? () => executeChat(task, attachedModel, input, maxContextBytes)
+        : () => execute(task, attachedModel, input, planOnly, maxContextBytes);
       void occupy(task.project, true, run, task.record.id);
       running++;
     }
@@ -714,43 +743,44 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     return undone;
   }
 
-  function startConversation(prompt: string, workspace?: { dir: string; planOnly?: boolean }, maxContextBytes?: number) {
+  function startConversation(prompt: string, workspace?: { dir: string; planOnly?: boolean }, maxContextBytes?: number, images?: string[]) {
     if (closing) throw new Error('桌面端正在退出。');
     requireTaskStorage();
     if (workspace && commandIssue) throw new Error(commandIssue);
     const model = modelSettings.active();
     if (!model) throw new Error(modelSettings.status().modelIssue ?? '模型未配置。');
     const project = workspace && projects.get(workspace.dir);
-    if (workspace && (!project || typeof prompt !== 'string' || !prompt.trim())) {
-      throw new Error('请先选择项目目录并填写指令。');
-    }
-    if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('请填写消息。');
+    if (workspace && !project) throw new Error('请先选择项目目录。');
+    const attachments = readChatImages(images);
+    const imageIds = Object.keys(attachments);
+    if (typeof prompt !== 'string' || (!prompt.trim() && !imageIds.length)) throw new Error('请填写消息或添加图片。');
     const id = `task_${randomUUID()}`;
     const now = new Date().toISOString();
     const trimmed = prompt.trim();
     const record: TaskRecord = {
       id, kind: project ? undefined : 'chat', projectDir: project?.dir ?? '', prompt: trimmed,
+      ...(imageIds.length ? { promptImageIds: imageIds } : {}),
       status: 'queued', workspaceDir: project?.dir ?? '', createdAt: now, updatedAt: now,
     };
     const task: Entry = {
       project: project ?? noProject(id), record, queuedModel: model,
-      queuedPrompt: trimmed, queuedPlanOnly: workspace?.planOnly === true,
+      queuedPrompt: trimmed, queuedImageIds: imageIds, queuedPlanOnly: workspace?.planOnly === true,
       queuedMaxContextBytes: sanitizeContextBytes(maxContextBytes),
       conversation: [], events: [], lastSeq: 0, files: [], resultRevision: 0,
     };
     tasks.set(id, task);
-    saveTask(task, setStatus(task, 'queued'));
+    saveTaskImages(task, attachments, setStatus(task, 'queued'));
     dispatch();
     requireTaskStorage();
     return { task: record };
   }
 
   const operations: DesktopTasks = {
-    async startChat({ prompt, maxContextBytes }) {
-      return startConversation(prompt, undefined, maxContextBytes);
+    async startChat({ prompt, maxContextBytes, images }) {
+      return startConversation(prompt, undefined, maxContextBytes, images);
     },
-    async startTask({ projectDir, prompt, planOnly, maxContextBytes }) {
-      return startConversation(prompt, { dir: projectDir, planOnly }, maxContextBytes);
+    async startTask({ projectDir, prompt, planOnly, maxContextBytes, images }) {
+      return startConversation(prompt, { dir: projectDir, planOnly }, maxContextBytes, images);
     },
     async listTasks({ projectDir }) {
       requireTaskStorage();
@@ -795,11 +825,13 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       requireTaskStorage();
       return { task: task.record };
     },
-    async replyToTask({ taskId, message, planOnly, expectedProjectDir, maxContextBytes }) {
+    async replyToTask({ taskId, message, planOnly, expectedProjectDir, maxContextBytes, images }) {
       if (closing) throw new Error('桌面端正在退出。');
       requireTaskStorage();
       const task = find(taskId);
-      if (typeof message !== 'string' || !message.trim()) throw new Error('请填写追问指令。');
+      const attachments = readChatImages(images);
+      const imageIds = Object.keys(attachments);
+      if (typeof message !== 'string' || (!message.trim() && !imageIds.length)) throw new Error('请填写追问指令或添加图片。');
       if (expectedProjectDir !== undefined && expectedProjectDir !== task.project.dir) {
         throw new Error('会话的项目已切换，请确认当前项目后重新发送。');
       }
@@ -809,10 +841,11 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       }
       const text = message.trim();
       const pending = task.record.pendingInstructions ?? [];
+      const instruction = { id: randomUUID(), ...userMessage(text, imageIds) };
       if (isActive(task.record.status)) {
-        task.record.pendingInstructions = [...pending, { id: randomUUID(), text }];
+        task.record.pendingInstructions = [...pending, instruction];
         task.record.updatedAt = new Date().toISOString();
-        saveTask(task);
+        saveTaskImages(task, attachments);
         requireTaskStorage();
         return { task: task.record };
       }
@@ -826,13 +859,14 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       task.queuedModel = model;
       const [first, ...remaining] = pending;
       task.queuedPrompt = first?.text ?? text;
-      task.record.pendingInstructions = first ? [...remaining, { id: randomUUID(), text }] : undefined;
+      task.queuedImageIds = first ? first.imageIds : imageIds;
+      task.record.pendingInstructions = first ? [...remaining, instruction] : undefined;
       task.queuedPlanOnly = planOnly === true;
       task.queuedMaxContextBytes = sanitizeContextBytes(maxContextBytes);
       task.undoOutcome = undefined;
-      const userEvent = appendEvent(task, 'user_message', { text: task.queuedPrompt });
+      const userEvent = appendEvent(task, 'user_message', userMessage(task.queuedPrompt, task.queuedImageIds));
       const statusEvent = setStatus(task, 'queued');
-      saveTask(task, userEvent, statusEvent);
+      saveTaskImages(task, attachments, userEvent, statusEvent);
       dispatch();
       requireTaskStorage();
       return { task: task.record };
@@ -841,12 +875,13 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       if (closing) throw new Error('桌面端正在退出。');
       const task = find(taskId);
       const pending = task.record.pendingInstructions;
-      if (!pending?.some(instruction => instruction.id === instructionId)) throw new Error('这条指令已发送或已移除。');
-      if (text !== undefined && (typeof text !== 'string' || !text.trim())) throw new Error('请填写补充指令。');
+      const target = pending?.find(instruction => instruction.id === instructionId);
+      if (!pending || !target) throw new Error('这条指令已发送或已移除。');
+      if (text !== undefined && (typeof text !== 'string' || (!text.trim() && !target.imageIds?.length))) throw new Error('请填写补充指令。');
       const next: PendingInstruction[] = [];
       for (const instruction of pending) {
         if (instruction.id !== instructionId) next.push(instruction);
-        else if (text !== undefined) next.push({ id: instructionId, text: text.trim() });
+        else if (text !== undefined) next.push({ ...instruction, text: text.trim() });
       }
       task.record.pendingInstructions = next.length ? next : undefined;
       task.record.updatedAt = new Date().toISOString();
@@ -968,7 +1003,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   }
 
   function displayName(task: Entry) {
-    return sidebar.conversations[task.record.id]?.name ?? task.record.prompt.split('\n')[0].slice(0, 100);
+    return sidebar.conversations[task.record.id]?.name ?? (task.record.prompt.split('\n')[0].slice(0, 100) || '图片');
   }
 
   function projectList() {
@@ -977,6 +1012,12 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
 
   return {
     operations,
+    async getChatImages({ taskId, ids }: Parameters<DesktopBridge['getChatImages']>[0]) {
+      if (!Array.isArray(ids) || ids.length > maxChatImages || ids.some(id => typeof id !== 'string' || id.length > 64)) {
+        throw new Error('图片引用无效。');
+      }
+      return getImages(find(taskId), ids);
+    },
     async getSidebar(): ReturnType<DesktopBridge['getSidebar']> {
       requireTaskStorage();
       return { layout: sidebar, projects: projectList() };
@@ -1030,6 +1071,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       const task: Entry = {
         project: record.kind === 'chat' ? { ...source.project, directoryKey: id } : source.project,
         record, conversation, events: [], lastSeq: 0, files: [], resultRevision: 0,
+        images: source.images,
         legacyTranscriptTruncated: source.legacyTranscriptTruncated, legacyConversation: source.legacyConversation,
       };
       const events: TaskEvent[] = transcript.map(event => appendEvent(task, event.type, event.data));
@@ -1037,7 +1079,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
       const layout = placeSidebarItem(sidebar, { kind: 'conversation', id }, {
         name: `${displayName(source).slice(0, 96)}（分支）`, sectionId: sidebar.conversations[taskId]?.sectionId,
       });
-      writeStore(opened => opened.save(task, events, layout));
+      writeStore(opened => opened.save(task, events, layout, { copyFrom: taskId }));
       requireTaskStorage();
       sidebar = layout;
       tasks.set(id, task);
@@ -1058,7 +1100,10 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
     },
     conversationMarkdown(taskId: string) {
       const task = find(taskId);
-      const parts = [`# ${displayName(task)}`, `## 用户\n\n${task.record.prompt}`];
+      const userEntry = (text: string, imageIds?: string[]) => [
+        '## 用户', text, imageIds?.length ? `（${imageIds.length} 张图片）` : '',
+      ].filter(Boolean).join('\n\n');
+      const parts = [`# ${displayName(task)}`, userEntry(task.record.prompt, task.record.promptImageIds)];
       if (task.legacyConversation?.length) {
         const summary = cleanConversation(task.legacyConversation).map(turn => `**${turn.role === 'user' ? '用户' : '助手'}**\n\n${turn.content}`);
         parts.push(`## 升级前保留的对话摘要\n\n${summary.join('\n\n')}`);
@@ -1073,7 +1118,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         if (event.type === 'text_delta') assistant += event.data.text;
         else {
           flushAssistant();
-          if (event.type === 'user_message') parts.push(`## 用户\n\n${event.data.text}`);
+          if (event.type === 'user_message') parts.push(userEntry(event.data.text, event.data.imageIds));
         }
       }
       flushAssistant();

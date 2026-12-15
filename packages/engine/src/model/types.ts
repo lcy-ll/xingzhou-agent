@@ -12,6 +12,9 @@ export interface ModelToolCall {
 export interface ModelMessage {
   role: ModelRole;
   content: string | null;
+  /** 附件引用由宿主在模型请求发出前解析，避免将图片本体计入文本预算。 */
+  imageIds?: readonly string[];
+  imageUrls?: readonly string[];
   /** 仅 assistant：思考模型的推理内容，多轮工具调用时按需回传 */
   reasoningContent?: string;
   /** 仅 assistant：本轮发起的工具调用 */

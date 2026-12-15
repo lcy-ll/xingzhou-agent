@@ -12,6 +12,7 @@ export interface TaskRecord {
   kind?: "chat";
   projectDir: string;
   prompt: string;
+  promptImageIds?: string[];
   status: TaskStatus;
   workspaceDir: string;
   createdAt: string;
@@ -19,11 +20,11 @@ export interface TaskRecord {
   pendingInstructions?: PendingInstruction[];
 }
 
-export interface PendingInstruction { id: string; text: string }
+export interface PendingInstruction { id: string; text: string; imageIds?: string[] }
 
 export type TaskEventData = {
   status: { status: TaskStatus };
-  user_message: { text: string };
+  user_message: { text: string; imageIds?: string[] };
   text_delta: { text: string };
   tool_started: { toolCallId: string; tool: string; input?: unknown };
   tool_result: { toolCallId: string; output?: unknown; error?: string };

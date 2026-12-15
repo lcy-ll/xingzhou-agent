@@ -3,8 +3,9 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { DiffFile, PendingInstruction, TaskEvent, TaskRecord, TranscriptEvent } from '@xingzhou/protocol';
 import { emptySidebar, isTranscriptEvent, type DesktopProject, type SidebarLayout, type TaskCheckEvent } from '../shared/desktop';
+import type { ChatImages } from './chat-images';
 
-export type ConversationTurn = { role: 'user' | 'assistant'; content: string };
+export type ConversationTurn = { role: 'user' | 'assistant'; content: string; imageIds?: string[] };
 
 export type ProjectResult = {
   project: DesktopProject & { directoryKey: string };
@@ -117,6 +118,15 @@ export function openTaskStore(path: string, eventLimit: number) {
     ) STRICT`);
     const readSidebar = db.prepare('SELECT layout FROM sidebar WHERE id = 1');
     const writeSidebar = db.prepare('INSERT INTO sidebar VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET layout = excluded.layout');
+    db.exec(`CREATE TABLE IF NOT EXISTS task_images (
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      id TEXT NOT NULL,
+      data_url TEXT NOT NULL,
+      PRIMARY KEY (task_id, id)
+    ) STRICT, WITHOUT ROWID`);
+    const readImage = db.prepare('SELECT data_url FROM task_images WHERE task_id = ? AND id = ?');
+    const insertImage = db.prepare('INSERT INTO task_images (task_id, id, data_url) VALUES (?, ?, ?)');
+    const copyImages = db.prepare('INSERT INTO task_images (task_id, id, data_url) SELECT ?, id, data_url FROM task_images WHERE task_id = ?');
 
     return {
       loadSidebar(): SidebarLayout {
@@ -144,7 +154,13 @@ export function openTaskStore(path: string, eventLimit: number) {
       unfinishedTranscript(taskId: string) {
         return unfinishedTranscript.all(taskId, taskId).map(({ event }) => JSON.parse(event as string) as TranscriptEvent);
       },
-      save(snapshot: TaskSnapshot, events: TaskEvent[], layout?: SidebarLayout) {
+      images(taskId: string, ids: readonly string[]): ChatImages {
+        return Object.fromEntries(ids.flatMap(id => {
+          const image = readImage.get(taskId, id)?.data_url;
+          return typeof image === 'string' ? [[id, image]] : [];
+        }));
+      },
+      save(snapshot: TaskSnapshot, events: TaskEvent[], layout?: SidebarLayout, attachments?: { add?: ChatImages; copyFrom?: string }) {
         const { project, record, lastSeq, resultRevision, latestCheck, files, journalId, journalKey, projectTerminalSeq, previousProjects, conversation,
           legacyTranscriptTruncated, legacyConversation } = snapshot;
         transaction(db, () => {
@@ -152,6 +168,8 @@ export function openTaskStore(path: string, eventLimit: number) {
             project, record, lastSeq, resultRevision, latestCheck, files, journalId, journalKey, projectTerminalSeq, previousProjects, conversation,
             legacyTranscriptTruncated, legacyConversation,
           } satisfies TaskSnapshot));
+          for (const [id, dataUrl] of Object.entries(attachments?.add ?? {})) insertImage.run(record.id, id, dataUrl);
+          if (attachments?.copyFrom) copyImages.run(record.id, attachments.copyFrom);
           for (const event of events) {
             const json = JSON.stringify(event);
             insertEvent.run(record.id, event.seq, json);

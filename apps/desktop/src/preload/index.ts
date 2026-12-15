@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { channels, type DesktopBridge } from '../shared/desktop';
 
 const tasks: DesktopBridge = {
+  getChatImages: request => ipcRenderer.invoke(channels.getChatImages, request),
   startChat: request => ipcRenderer.invoke(channels.startChat, request),
   setConversationProject: request => ipcRenderer.invoke(channels.setConversationProject, request),
   getSidebar: () => ipcRenderer.invoke(channels.getSidebar),

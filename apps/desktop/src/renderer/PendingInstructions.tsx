@@ -28,7 +28,7 @@ export function PendingInstructions({ instructions, update }: {
   return <section className="pending-instructions" aria-label="待处理的补充指令">
     <span className="pending-heading" aria-live="polite">待处理的补充指令 {instructions.length}</span>
     {instructions.map(instruction => <div className="pending-instruction" key={instruction.id}>
-      <span title={instruction.text}>{instruction.text}</span>
+      <span title={instruction.text}>{[instruction.text, instruction.imageIds?.length ? `${instruction.imageIds.length} 张图片` : ''].filter(Boolean).join(' · ')}</span>
       <button className="ghost" type="button" disabled={busy} onClick={() => { setError(''); setEditing(instruction); }}>编辑</button>
       <button className="ghost" type="button" disabled={busy} onClick={() => void save(instruction.id)}>移除</button>
     </div>)}
@@ -36,7 +36,7 @@ export function PendingInstructions({ instructions, update }: {
       <textarea aria-label="编辑待处理指令" autoFocus rows={2} value={editing.text}
         onChange={event => setEditing({ ...editing, text: event.target.value })} />
       <button type="button" className="ghost" disabled={busy} onClick={() => { setEditing(undefined); setError(''); }}>关闭编辑</button>
-      <button className="primary" disabled={busy || !editingPending || !editing.text.trim()}>保存</button>
+      <button className="primary" disabled={busy || !editingPending || (!editing.text.trim() && !editing.imageIds?.length)}>保存</button>
     </form>}
     {editing && !editingPending && <p className="pending-heading">原指令已经发送或移除，可以复制编辑中的文字。</p>}
     {error && <p role="alert" className="bubble error">{error}</p>}

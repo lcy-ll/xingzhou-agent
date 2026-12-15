@@ -37,6 +37,7 @@ let quitState: 'open' | 'closing' | 'ready' = 'open';
 const isDemoProject = (dir: string) => demoProjects.some(project => project.dir === dir);
 const taskAdapter = (id: string) => typeof id === 'string' && id.startsWith('XZ-') ? demo : real.operations;
 const adapter: DesktopBridge = {
+  getChatImages: real.getChatImages,
   getSettings: real.getSettings,
   getContextBaseline: request => real.getContextBaseline(request),
   getSidebar: real.getSidebar,

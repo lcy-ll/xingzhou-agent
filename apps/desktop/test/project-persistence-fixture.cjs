@@ -12,6 +12,7 @@ const payload = JSON.parse(payloadText);
 const selections = [...(payload.selections ?? [])];
 let window;
 let dialogCalls = 0;
+const contextImage = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCVEAAAAASUVORK5CYII=';
 
 async function until(description, predicate) {
   const deadline = Date.now() + 15_000;
@@ -64,7 +65,9 @@ async function taskModel() {
     for await (const chunk of request) body += chunk;
     calls++;
     const { messages } = JSON.parse(body);
-    const prompt = messages.findLast(message => message.role === 'user').content;
+    const latest = messages.findLast(message => message.role === 'user').content;
+    const prompt = Array.isArray(latest) ? latest.find(part => part.type === 'text')?.text : latest;
+    if (prompt === 'context-start') assert.equal(latest.find(part => part.type === 'image_url').image_url.url, contextImage);
     if (prompt === 'context-resume') assert.doesNotMatch(JSON.stringify(messages), /ds_safety|内部分类/);
     const hadTool = messages.some(message => message.role === 'tool');
     response.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders();
@@ -120,7 +123,7 @@ async function verifyTasks(model) {
     const findChat = async () => (await invoke('listTasks', {})).tasks.find(task => task.prompt === 'context-start');
     const finished = () => until('conversation completed', async () => (await findChat())?.status === 'completed');
     if (step === 'tasks-context-save') {
-      const { task } = await invoke('startChat', { prompt: 'context-start' });
+      const { task } = await invoke('startChat', { prompt: 'context-start', images: [contextImage] });
       await finished();
       await invoke('setConversationProject', { taskId: task.id, projectDir });
       await invoke('replyToTask', { taskId: task.id, message: 'completed-edit', expectedProjectDir: projectDir });
@@ -145,6 +148,8 @@ async function verifyTasks(model) {
     } else {
       const task = await findChat();
       assert.equal(task?.projectDir, '');
+      assert.deepEqual(await invoke('getChatImages', { taskId: task.id, ids: task.promptImageIds }),
+        { [task.promptImageIds[0]]: contextImage });
       const { events } = await invoke('getTranscript', { taskId: task.id, afterSeq: 0 });
       assert(events.some(event => event.type === 'user_message' && event.data.text === 'completed-edit'));
       await until('reopen old conversation', () => click('context-start', '.recent .task-list button'));

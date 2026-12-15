@@ -25,6 +25,7 @@ import type {
 export interface RunTaskOptions {
   projectDir: string;
   prompt: string;
+  promptImageIds?: string[];
   model: ModelAdapter;
   taskId?: string;
   maxSteps?: number;
@@ -355,7 +356,7 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
       (message) =>
         (message.role === "user" || message.role === "assistant") &&
         typeof message.content === "string" &&
-        message.content.trim().length > 0,
+        (message.content.trim().length > 0 || !!message.imageIds?.length),
     );
     const maxPriorBytes = Math.floor(maxContextBytes * 0.45);
     const prior = [...rawPrior];
@@ -371,7 +372,7 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
         ? `${systemPrompt}\n\n本轮为只读计划。先调查相关文件，再给出实施步骤和验收办法。不要声称已写入文件或已运行检查。`
         : systemPrompt },
       ...prior,
-      { role: "user", content: options.prompt },
+      { role: "user", content: options.prompt, ...(options.promptImageIds?.length ? { imageIds: options.promptImageIds } : {}) },
     ];
     let validationFailures = 0;
     let completed = false;
@@ -384,7 +385,7 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
       let request: Awaited<ReturnType<ContextHistory["prepare"]>>;
       do {
         pending = pendingInstructions();
-        instructionMessages = pending.map(instruction => ({ role: "user", content: instruction.text }));
+        instructionMessages = pending.map(({ text, imageIds }) => ({ role: "user", content: text, ...(imageIds?.length ? { imageIds } : {}) }));
         request = await history.prepare(prefix, specs, maxContextBytes, recentToolTurns, journal.entries, instructionMessages);
         throwIfCancelled(signal);
       } while (pending !== pendingInstructions());

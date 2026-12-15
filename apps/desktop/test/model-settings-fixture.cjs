@@ -130,6 +130,15 @@ async function main() {
 
     await click('.settings-button');
     await until('settings dialog open', () => script('Boolean(document.querySelector(".settings-dialog[open]"))'));
+    // 验证「常规」页字号设置实时生效并写入 localStorage
+    await click('.settings-nav-item:nth-of-type(1)');
+    await until('general panel shown', () => script('Boolean(document.querySelector(\'[aria-label="界面字号"]\'))'));
+    await click('[aria-label="界面字号"] button:nth-of-type(3)');
+    assert.equal(await script('getComputedStyle(document.documentElement).getPropertyValue("--ui-font-size").trim()'), '14px');
+
+    // 切回「模型」页，点击「＋ 添加模型提供商」配置自定义提供商并拉取模型列表
+    await click('.settings-nav-item:nth-of-type(2)');
+    await click('.provider-add-button');
     await script(`(() => {
       const setField = (selector, value) => {
         const input = document.querySelector(selector);
@@ -137,6 +146,7 @@ async function main() {
         setValue.call(input, value);
         input.dispatchEvent(new Event('input', { bubbles: true }));
       };
+      setField('.model-dialog input[name="providerLabel"]', '本机');
       setField('.model-dialog input[name="baseUrl"]', ${JSON.stringify(configA.baseUrl)});
       setField('.model-dialog input[name="apiKey"]', ${JSON.stringify(keyA)});
     })()`);
@@ -152,6 +162,8 @@ async function main() {
     await until('settings dialog closed after save', () => script('!document.querySelector(".settings-dialog[open]")'));
     await until('composer enabled', () => script('!document.querySelector("#prompt").disabled'));
     assert.deepEqual((await settings()).model, { source: 'application', name: configA.name, baseUrl: configA.baseUrl, hasApiKey: true });
+    assert.equal((await settings()).providers.length, 1);
+    assert.equal((await settings()).providers[0].label, '本机');
     assert.deepEqual(await invoke('listModels', { baseUrl: configA.baseUrl }), { models: ['fixture-a', 'fixture-z'] });
     await until('composer model switcher shows active model', () => script('document.querySelector(".model-switcher-name")?.textContent === "fixture-a"'));
     await click('.model-switcher-trigger');
@@ -165,6 +177,19 @@ async function main() {
     await click('.model-switcher-trigger');
     await click('.model-switcher-option:nth-of-type(1)');
     await until('composer switcher updated back to fixture-a', () => script('document.querySelector(".model-switcher-name")?.textContent === "fixture-a"'));
+
+    // 添加第二个自定义提供商，并从底部模型选择器一键切换提供商后再删除验证
+    const secondAdded = await invoke('saveModelProvider', {
+      label: '崇澈', name: configB.name, baseUrl: configB.baseUrl, apiKey: keyB, activate: false,
+    });
+    assert.equal(secondAdded.providers.length, 2);
+    assert.equal(secondAdded.model.name, configA.name);
+    const secondProviderId = secondAdded.providers.find(item => item.label === '崇澈').id;
+    const activated = await invoke('activateModelProvider', { id: secondProviderId });
+    assert.equal(activated.model.name, configB.name);
+    await invoke('deleteModelProvider', { id: secondProviderId });
+    assert.equal((await settings()).model.name, configA.name);
+    assert.equal((await settings()).providers.length, 1);
     available = false;
     await rejectSave(configB, /系统加密不可用/);
     assert.equal((await settings()).model.name, configA.name);
@@ -200,7 +225,9 @@ async function main() {
     await save({ name: configB.name, baseUrl: configB.baseUrl });
     await finish((await start('restored-second')).id);
     available = false;
+    assert.equal(await script('getComputedStyle(document.documentElement).getPropertyValue("--ui-font-size").trim()'), '14px');
     await click('.settings-button');
+    await click('.settings-nav-item:nth-of-type(2)');
     await click('.model-dialog .model-clear');
     await click('.model-dialog .model-clear');
     await until('cleared state', () => script('document.querySelector(".model-dialog").textContent.includes("已清除模型配置")'));

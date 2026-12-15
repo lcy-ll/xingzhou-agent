@@ -119,8 +119,8 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
   projectsFile?: string; tasksFile?: string; modelSettings?: Pick<ReturnType<typeof createModelSettings>, 'active' | 'status'>;
 } = {}) {
   const modelSettings = options.modelSettings ?? (() => {
-    const { model, modelIssue, taskModel } = environmentModelSettings(env);
-    return { active: () => taskModel, status: () => ({ model, modelIssue }) };
+    const { model, modelIssue, providers, activeProviderId, taskModel } = environmentModelSettings(env);
+    return { active: () => taskModel, status: () => ({ model, modelIssue, providers, activeProviderId }) };
   })();
   const commandNames = env[commandConfigName]?.split(',').map(name => name.trim()) ?? defaultAllowedCommands;
   const commandIssue = commandNames.every(name => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name))

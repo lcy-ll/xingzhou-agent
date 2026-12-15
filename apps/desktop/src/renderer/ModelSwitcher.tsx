@@ -8,7 +8,7 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
   onChange: (next: ModelSettingsStatus) => void;
   onOpenSettings: () => void;
 }) {
-  const { model, modelIssue } = settings;
+  const { model, modelIssue, providers, activeProviderId } = settings;
   const container = useRef<HTMLDivElement>(null);
   const requestId = useRef(0);
   const [open, setOpen] = useState(false);
@@ -19,7 +19,7 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
   const [selecting, setSelecting] = useState(false);
   const [error, setError] = useState('');
 
-  const connectionKey = `${model.source}|${model.baseUrl}|${model.hasApiKey ? '1' : '0'}|${modelIssue ?? ''}`;
+  const connectionKey = `${model.source}|${activeProviderId ?? ''}|${model.baseUrl}|${model.hasApiKey ? '1' : '0'}|${modelIssue ?? ''}`;
   const configured = !modelIssue && model.hasApiKey;
 
   useEffect(() => {
@@ -46,16 +46,19 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
     };
   }, [open]);
 
-  async function loadModels() {
+  async function loadModels(targetBaseUrl = model.baseUrl, targetProviderId = activeProviderId, key = connectionKey) {
     const id = ++requestId.current;
     setLoading(true);
     setError('');
     try {
-      const baseUrl = model.baseUrl === defaultModelBaseUrl ? '' : model.baseUrl;
-      const { models: fetched } = await window.desktopTasks.listModels({ baseUrl });
+      const baseUrl = targetBaseUrl === defaultModelBaseUrl ? '' : targetBaseUrl;
+      const { models: fetched } = await window.desktopTasks.listModels({
+        baseUrl,
+        ...(targetProviderId ? { providerId: targetProviderId } : {}),
+      });
       if (requestId.current !== id) return;
       setModels(fetched);
-      setLoadedKey(connectionKey);
+      setLoadedKey(key);
     } catch (caught) {
       if (requestId.current !== id) return;
       setModels([]);
@@ -75,6 +78,22 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
     setOpen(nextOpen);
     if (nextOpen && loadedKey !== connectionKey && !loading) {
       void loadModels();
+    }
+  }
+
+  async function switchProvider(providerId: string) {
+    if (selecting || providerId === activeProviderId) return;
+    setSelecting(true);
+    setError('');
+    try {
+      const next = await window.desktopTasks.activateModelProvider({ id: providerId });
+      onChange(next);
+      const nextKey = `${next.model.source}|${next.activeProviderId ?? ''}|${next.model.baseUrl}|${next.model.hasApiKey ? '1' : '0'}|${next.modelIssue ?? ''}`;
+      void loadModels(next.model.baseUrl, next.activeProviderId, nextKey);
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setSelecting(false);
     }
   }
 
@@ -130,6 +149,15 @@ export function ModelSwitcher({ settings, disabled, onChange, onOpenSettings }: 
             onClick={() => { setOpen(false); onOpenSettings(); }}>设置</button>
         </div>
       </div>
+
+      {providers.length > 1 && <div className="model-switcher-providers" role="group" aria-label="切换模型提供商">
+        {providers.map(provider => <button key={provider.id} type="button"
+          className={`provider-chip ${provider.active ? 'selected' : ''}`}
+          aria-pressed={provider.active} disabled={selecting}
+          onClick={() => { void switchProvider(provider.id); }}>
+          {provider.label}
+        </button>)}
+      </div>}
 
       {models.length > 6 && <input className="model-switcher-filter" type="search" value={filter} autoFocus
         aria-label="搜索模型" placeholder="搜索模型…" disabled={selecting}

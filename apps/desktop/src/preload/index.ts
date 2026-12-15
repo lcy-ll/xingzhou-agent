@@ -4,6 +4,9 @@ import { channels, type DesktopBridge } from '../shared/desktop';
 const tasks: DesktopBridge = {
   getSettings: () => ipcRenderer.invoke(channels.getSettings),
   saveModelSettings: request => ipcRenderer.invoke(channels.saveModelSettings, request),
+  saveModelProvider: request => ipcRenderer.invoke(channels.saveModelProvider, request),
+  activateModelProvider: request => ipcRenderer.invoke(channels.activateModelProvider, request),
+  deleteModelProvider: request => ipcRenderer.invoke(channels.deleteModelProvider, request),
   selectModel: request => ipcRenderer.invoke(channels.selectModel, request),
   clearModelSettings: () => ipcRenderer.invoke(channels.clearModelSettings),
   listModels: request => ipcRenderer.invoke(channels.listModels, request),

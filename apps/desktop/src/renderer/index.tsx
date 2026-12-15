@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { createRoot } from 'react-dom/client';
 import type { DiffFile, TaskEvent, TaskRecord, TaskStatus } from '@xingzhou/protocol';
 import { demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, isActive, type DesktopBridge, type DesktopProject, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
-import { ModelSettingsDialog } from './ModelSettingsDialog';
+import { ModelSettingsDialog, type SettingsTab } from './ModelSettingsDialog';
 import { ModelSwitcher } from './ModelSwitcher';
+import { applyUiPreferences, loadUiPreferences, saveUiPreferences, type UiPreferences } from './ui-preferences';
 import { ComposerContextChips, ComposerTools, buildTaskPrompt, emptyComposerContext } from './ComposerTools';
 import { TaskBoard } from './board/TaskBoard';
 import { ProjectFiles } from './files/ProjectFiles';
@@ -113,9 +114,9 @@ function logDetail(event: TaskEvent) {
   return clip(JSON.stringify(event.data), 160);
 }
 
-function Steps({ steps }: { steps: Step[] }) {
+function Steps({ steps, defaultOpen }: { steps: Step[]; defaultOpen: boolean }) {
   const failed = steps.filter(step => step.state === 'bad').length;
-  return <details className="steps">
+  return <details className="steps" open={defaultOpen || undefined}>
     <summary><span>工具过程</span><small>{steps.length} 步{failed > 0 && ` · ${failed} 处失败`}</small></summary>
     <ol>
       {steps.map(step => <li key={step.key} className={step.state ?? ''}>
@@ -173,9 +174,9 @@ function TaskResult({ terminal, files, checks, checksKnown, eventCount, openRevi
   </section>;
 }
 
-function Conversation({ task, events, files, checks, checksKnown, openReview }: {
+function Conversation({ task, events, files, checks, checksKnown, expandToolSteps, openReview }: {
   task: TaskRecord; events: TaskEvent[]; files: DiffFile[]; checks: TaskCheckEvent[]; checksKnown: boolean;
-  openReview: (tab: ReviewTab, path?: string) => void;
+  expandToolSteps: boolean; openReview: (tab: ReviewTab, path?: string) => void;
 }) {
   const end = useRef<HTMLDivElement>(null);
   const terminal = !isActive(task.status)
@@ -199,7 +200,7 @@ function Conversation({ task, events, files, checks, checksKnown, openReview }: 
           ? <p key={block.key} className="bubble assistant">{block.text}</p>
           : block.kind === 'error'
             ? <p key={block.key} className="bubble error" role="alert">{block.text}</p>
-            : <Steps key={block.key} steps={block.steps} />)}
+            : <Steps key={block.key} steps={block.steps} defaultOpen={expandToolSteps} />)}
       {terminal ? <TaskResult terminal={terminal} files={files} checks={checks} checksKnown={checksKnown}
         eventCount={events.length} openReview={openReview}>{fileLinks}</TaskResult> : fileLinks}
       <div ref={end} />
@@ -276,6 +277,8 @@ function App() {
   const [demoDir, setDemoDir] = useState(demoProjects[0].dir);
   const [settings, setSettings] = useState<Awaited<ReturnType<DesktopBridge['getSettings']>>>();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(undefined);
+  const [preferences, setPreferences] = useState<UiPreferences>(() => loadUiPreferences());
   const [settingsError, setSettingsError] = useState('');
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const taskUpdates = useRef(0);
@@ -335,6 +338,11 @@ function App() {
   const followUpTarget = !demo && selected && selected.projectDir === project?.dir ? selected : undefined;
   const followUpActive = !!followUpTarget && isActive(followUpTarget.status);
   const canSend = !!project && (demo || realTaskIssue === null) && !followUpActive;
+
+  useEffect(() => {
+    applyUiPreferences(preferences);
+    saveUiPreferences(preferences);
+  }, [preferences]);
 
   useEffect(() => {
     void api.getSettings().then(response => {
@@ -663,7 +671,7 @@ function App() {
           <button className={view === 'files' ? 'chosen' : ''} aria-pressed={view === 'files'} onClick={() => setView('files')}>文件</button>
         </div>
         <button className="ghost settings-button" aria-haspopup="dialog" disabled={!settings}
-          onClick={() => setSettingsOpen(true)}>
+          onClick={() => { setSettingsTab(undefined); setSettingsOpen(true); }}>
           <span className="settings-button-label"><Icon name="settings" />设置</span>
           <span className={`settings-button-status ${settings?.modelIssue ? 'warn' : ''}`} title={settings?.model.name || ''}>
             {settings ? settings.modelIssue ? '待配置' : (settings.model.name || '已配置') : '加载中'}
@@ -701,7 +709,8 @@ function App() {
           </div>
         </header>
         {selected ? <>
-          <Conversation task={selected} events={events} files={files} checks={checks} checksKnown={checksKnown} openReview={(tab, path) => {
+          <Conversation task={selected} events={events} files={files} checks={checks} checksKnown={checksKnown}
+            expandToolSteps={preferences.expandToolSteps} openReview={(tab, path) => {
             chooseReview(tab, path);
             setReviewOpen(true);
           }} />
@@ -721,7 +730,16 @@ function App() {
           <ComposerContextChips value={composerContext} onChange={setComposerContext} disabled={busy} />
           <textarea ref={promptInput} id="prompt" aria-label="任务指令" rows={2} value={prompt} disabled={busy || !canSend}
             onChange={event => setPrompt(event.target.value)}
-            onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); } }}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return;
+              const shouldSend = preferences.sendKey === 'mod-enter'
+                ? event.key === 'Enter' && (event.metaKey || event.ctrlKey)
+                : event.key === 'Enter' && !event.shiftKey;
+              if (shouldSend) {
+                event.preventDefault();
+                submit();
+              }
+            }}
             placeholder={followUpActive
               ? '本轮执行中，完成后可继续追问；如需新开任务请点左侧「新任务」'
               : composerContext.planOnly ? '例如：分析任务队列，给出改动计划和验收办法'
@@ -734,13 +752,15 @@ function App() {
               : followUpActive ? '本轮执行中 · 完成后可继续追问'
                 : canSend
                   ? composerContext.planOnly ? '本轮只读 · 可调查和制定计划'
-                    : demo ? 'Enter 发送 · Shift+Enter 换行'
+                    : demo ? (preferences.sendKey === 'mod-enter' ? '⌘/Ctrl+Enter 发送 · Enter 换行' : 'Enter 发送 · Shift+Enter 换行')
                       : `${followUpTarget ? '继续当前对话 · ' : ''}授权命令 ${settings?.allowedCommands.join('、')}`
                   : '请选择真实项目目录。'}</span>
             {!demo && settings && <ModelSwitcher settings={settings} disabled={busy}
               onChange={next => setSettings(previous => previous && { ...previous, ...next })}
-              onOpenSettings={() => setSettingsOpen(true)} />}
-            <button className="primary send-task" aria-label="发送任务" title="发送任务（Enter）" disabled={busy || !canSend || !prompt.trim()}>
+              onOpenSettings={() => { setSettingsTab('model'); setSettingsOpen(true); }} />}
+            <button className="primary send-task" aria-label="发送任务"
+              title={preferences.sendKey === 'mod-enter' ? '发送任务（⌘/Ctrl+Enter）' : '发送任务（Enter）'}
+              disabled={busy || !canSend || !prompt.trim()}>
               发送<Icon name="send" />
             </button>
           </div>
@@ -773,7 +793,8 @@ function App() {
       </aside>
     </>}
 
-    {settingsOpen && settings && <ModelSettingsDialog settings={settings}
+    {settingsOpen && settings && <ModelSettingsDialog settings={settings} initialTab={settingsTab}
+      preferences={preferences} onPreferencesChange={setPreferences}
       onChange={next => setSettings(previous => previous && { ...previous, ...next })}
       close={() => setSettingsOpen(false)} />}
 

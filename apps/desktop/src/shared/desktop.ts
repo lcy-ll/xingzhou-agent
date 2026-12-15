@@ -42,7 +42,7 @@ export type RemoveProjectRequest = { dir: string };
 export type AddProjectRequest = { token: string };
 
 export const defaultModelBaseUrl = 'https://api.openai.com/v1';
-export const modelFieldLimits = { name: 256, baseUrl: 2048, apiKey: 4096 } as const;
+export const modelFieldLimits = { label: 64, name: 256, baseUrl: 2048, apiKey: 4096 } as const;
 
 export type ModelSettings = {
   source: 'none' | 'environment' | 'application';
@@ -51,11 +51,34 @@ export type ModelSettings = {
   hasApiKey: boolean;
 };
 
-export type ModelSettingsStatus = { model: ModelSettings; modelIssue: string | null };
+export type ModelProviderSummary = {
+  id: string;
+  label: string;
+  name: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  active: boolean;
+};
+
+export type ModelSettingsStatus = {
+  model: ModelSettings;
+  modelIssue: string | null;
+  providers: ModelProviderSummary[];
+  activeProviderId: string | null;
+};
 /** Omit apiKey to keep a usable key already saved by the application. */
 export type SaveModelSettingsRequest = { name: string; baseUrl: string; apiKey?: string };
+export type SaveModelProviderRequest = {
+  id?: string;
+  label: string;
+  name: string;
+  baseUrl: string;
+  apiKey?: string;
+  activate?: boolean;
+};
+export type ProviderIdRequest = { id: string };
 export type SelectModelRequest = { name: string };
-export type ListModelsRequest = { baseUrl: string; apiKey?: string };
+export type ListModelsRequest = { baseUrl: string; apiKey?: string; providerId?: string };
 export type ListModelsResponse = { models: string[] };
 export type DesktopSettings = ModelSettingsStatus & {
   concurrency: number;
@@ -67,6 +90,9 @@ export type DesktopSettings = ModelSettingsStatus & {
 export type DesktopBridge = DesktopTasks & {
   getSettings(): Promise<DesktopSettings>;
   saveModelSettings(request: SaveModelSettingsRequest): Promise<ModelSettingsStatus>;
+  saveModelProvider(request: SaveModelProviderRequest): Promise<ModelSettingsStatus>;
+  activateModelProvider(request: ProviderIdRequest): Promise<ModelSettingsStatus>;
+  deleteModelProvider(request: ProviderIdRequest): Promise<ModelSettingsStatus>;
   selectModel(request: SelectModelRequest): Promise<ModelSettingsStatus>;
   clearModelSettings(): Promise<ModelSettingsStatus>;
   listModels(request: ListModelsRequest): Promise<ListModelsResponse>;
@@ -95,6 +121,9 @@ export const channels = {
   undoTask: 'tasks:undo',
   getSettings: 'desktop:settings',
   saveModelSettings: 'desktop:save-model-settings',
+  saveModelProvider: 'desktop:save-model-provider',
+  activateModelProvider: 'desktop:activate-model-provider',
+  deleteModelProvider: 'desktop:delete-model-provider',
   selectModel: 'desktop:select-model',
   clearModelSettings: 'desktop:clear-model-settings',
   listModels: 'desktop:list-models',

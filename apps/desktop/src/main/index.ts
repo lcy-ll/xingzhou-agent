@@ -114,7 +114,7 @@ function openWindow() {
   window = new BrowserWindow({
     title: '行舟',
     width: 1440, height: 900, minWidth: 980, minHeight: 650,
-    backgroundColor: '#0f1115',
+    backgroundColor: '#181818',
     show: !hiddenTestWindow,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),

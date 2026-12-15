@@ -54,7 +54,7 @@ function helpText(): string {
   xingzhou demo [选项]                    运行确定性演示（临时项目 + 脚本模型，无需密钥）
   xingzhou run --prompt <text> [选项]     在项目上执行一次 Agent 任务
   xingzhou replay --file <path> [--after-seq <n>]  回放 run --json 日志中的协议事件
-  xingzhou tools [--json]                 列出六项工具与参数 schema
+  xingzhou tools [--json]                 列出全部内置工具与参数 schema
   xingzhou help                           显示本帮助
   xingzhou version                        显示版本
 

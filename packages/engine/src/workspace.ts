@@ -8,8 +8,83 @@ import { decodeUtf8Lossless } from "./text.js";
 /** 这些目录既不允许写入，也不参与目录遍历与搜索。 */
 export const SKIP_DIRECTORIES = new Set([".git", "node_modules", ".xingzhou", "coverage"]);
 
+/** 递归搜索与文件查找默认跳过的构建产物、缓存与虚拟环境目录。 */
+export const SEARCH_SKIP_DIRECTORIES = new Set([
+  ...SKIP_DIRECTORIES,
+  "dist",
+  "build",
+  "release",
+  ".next",
+  ".nuxt",
+  ".turbo",
+  ".cache",
+  "out",
+  "target",
+  "__pycache__",
+  ".venv",
+  "venv",
+]);
+
 /** 写保护：仓库元数据与依赖目录永远不通过工具修改。 */
 export const WRITE_DENY_SEGMENTS = new Set([".git", "node_modules"]);
+
+interface IgnoreRule {
+  dirOnly: boolean;
+  anchored: boolean;
+  matcher: RegExp;
+}
+
+function globSegmentToRegExp(glob: string): string {
+  let out = "";
+  for (let i = 0; i < glob.length; i += 1) {
+    const ch = glob[i];
+    if (ch === "*") {
+      if (glob[i + 1] === "*") {
+        out += ".*";
+        i += 1;
+      } else {
+        out += "[^/]*";
+      }
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function parseGitignore(raw: string): IgnoreRule[] {
+  const rules: IgnoreRule[] = [];
+  for (const originalLine of raw.split(/\r?\n/)) {
+    const line = originalLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith("!")) continue;
+    const dirOnly = line.endsWith("/");
+    let pattern = dirOnly ? line.slice(0, -1) : line;
+    const anchored = pattern.startsWith("/");
+    if (anchored) pattern = pattern.slice(1);
+    if (!pattern) continue;
+    const hasSlash = pattern.includes("/");
+    const regexBody = globSegmentToRegExp(pattern);
+    const matcher = anchored || hasSlash
+      ? new RegExp(`^${regexBody}$`)
+      : new RegExp(`^${regexBody}$`);
+    rules.push({ dirOnly, anchored: anchored || hasSlash, matcher });
+  }
+  return rules;
+}
+
+function matchesGitignore(rel: string, isDir: boolean, rules: readonly IgnoreRule[]): boolean {
+  const name = rel.split("/").pop() ?? rel;
+  for (const rule of rules) {
+    if (rule.dirOnly && !isDir) continue;
+    const target = rule.anchored ? rel : name;
+    if (rule.matcher.test(target)) return true;
+  }
+  return false;
+}
 
 /**
  * 工作区：统一把工具参数里的相对路径解析为项目根内的绝对路径，
@@ -256,13 +331,23 @@ export class Workspace {
     }
   }
 
-  /** 列出项目内文件（相对路径、`/` 分隔），跳过 SKIP_DIRECTORIES。 */
+  private async loadGitignore(): Promise<IgnoreRule[]> {
+    try {
+      const { text } = await this.readText(".gitignore", 64 * 1024);
+      return parseGitignore(text);
+    } catch {
+      return [];
+    }
+  }
+
+  /** 列出项目内文件（相对路径、`/` 分隔），跳过构建产物与根 .gitignore 规则。 */
   async walkFiles(startRel: string, limit = 5_000): Promise<string[]> {
-    const { abs: startAbs, rel: startRelNorm } = await this.resolve(startRel, { allowRoot: true });
+    const { abs: startAbs } = await this.resolve(startRel, { allowRoot: true });
     const stat = await fs.stat(startAbs).catch(() => null);
     if (!stat) throw new EngineError("not_found", `目录不存在：${startRel}`, { path: startRel });
     if (!stat.isDirectory()) throw new EngineError("not_a_directory", `不是目录：${startRel}`, { path: startRel });
 
+    const ignoreRules = await this.loadGitignore();
     const files: string[] = [];
     const queue: string[] = [startAbs];
     while (queue.length > 0 && files.length < limit) {
@@ -271,10 +356,14 @@ export class Workspace {
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
         const childAbs = path.join(current, entry.name);
+        const rel = path.relative(this.root, childAbs).split(path.sep).join("/");
         if (entry.isDirectory()) {
-          if (!SKIP_DIRECTORIES.has(entry.name)) queue.push(childAbs);
+          if (SEARCH_SKIP_DIRECTORIES.has(entry.name)) continue;
+          if (ignoreRules.length > 0 && matchesGitignore(rel, true, ignoreRules)) continue;
+          queue.push(childAbs);
         } else if (entry.isFile()) {
-          files.push(path.relative(this.root, childAbs).split(path.sep).join("/"));
+          if (ignoreRules.length > 0 && matchesGitignore(rel, false, ignoreRules)) continue;
+          files.push(rel);
           if (files.length >= limit) break;
         }
       }

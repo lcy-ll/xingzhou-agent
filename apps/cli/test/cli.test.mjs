@@ -22,14 +22,14 @@ async function makeProject(files) {
   return dir;
 }
 
-test("tools --json 列出六项工具", () => {
+test("tools --json 列出八项工具", () => {
   const result = runCli(["tools", "--json"]);
   assert.equal(result.status, 0, result.stderr);
   const tools = JSON.parse(result.stdout);
-  assert.equal(tools.length, 6);
+  assert.equal(tools.length, 8);
   assert.deepEqual(
     tools.map((tool) => tool.name).sort(),
-    ["create_file", "edit_file", "list_dir", "read_lines", "run_command", "search"],
+    ["create_file", "delete_file", "edit_file", "find_files", "list_dir", "read_lines", "run_command", "search"],
   );
 });
 

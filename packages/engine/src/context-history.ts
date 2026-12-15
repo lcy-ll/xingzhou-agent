@@ -65,6 +65,11 @@ export function toolFacts(
         text: `search ${quote(result.pattern)} 返回 ${matches.length} 项${result.truncated ? "（达上限）" : ""} ${locations.join("、")}`,
       }];
     }
+    case "find_files":
+      return [{
+        kind: "观察位置",
+        text: `find_files ${quote(result.pattern)} 返回 ${result.count} 项${result.truncated ? "（达上限）" : ""}`,
+      }];
     case "list_dir":
       return [{ kind: "观察位置", text: `list_dir ${quote(input)}` }];
     default:

@@ -8,7 +8,7 @@
 
 - 本地 Agent 循环：模型 → 工具调用校验 → 执行 → 观察 → 下一轮，直到模型收尾或触达上下文、用量或步数上限。
 - 流式工具调用：参数以增量下发，流结束后拼装完整、做 JSON 解析与 JSON Schema 校验，校验通过才执行。
-- 六项工具：`list_dir`、`search`、`read_lines`、`create_file`、`edit_file`、`run_command`。
+- 八项工具：`list_dir`、`find_files`、`search`、`read_lines`、`create_file`、`edit_file`、`delete_file`、`run_command`。
 - 受控命令：显式授权列表 + 始终禁止列表 + 拒绝正则，不经 shell，支持超时、取消、输出截断与摘要。
 - 编辑安全：唯一匹配校验；**先持久化可核验的改前状态再改项目文件**（备份 + 前后指纹 + 记录清单全部落盘后才写），新增文件记录「原本不存在」；写入失败或中断时按实际内容把记录定案为未应用 / 已应用 / 无法确认。文本按无损 UTF-8 严格解码，非法字节拒绝改写，撤销冲突时保留原字节。
 - 检查项：任务结束后运行配置的检查命令，产出 `check_result` 事件；必需检查失败会使任务失败。
@@ -52,7 +52,7 @@ src/
   policy.ts           命令授权与禁止规则
   checks.ts           检查项执行
   prompt.ts           系统提示（由工具注册表生成）
-  tools/              六项工具、注册表与写前持久化辅助（journaled-write.ts）
+  tools/              八项工具、注册表与写前持久化辅助（journaled-write.ts）
   model/scripted.ts   确定性脚本适配器
   model/openai.ts     OpenAI 兼容流式适配器
   demo.ts             临时项目 + 脚本模型的确定性演示
@@ -90,11 +90,13 @@ src/
 
 | 工具 | 作用 | 关键约束 |
 | --- | --- | --- |
-| `list_dir` | 列出目录结构 | 只读，跳过 `.git`、`node_modules` 等 |
-| `search` | 按内容搜索，返回 `文件:行:列` | 只读，可用 `include` 通配、上下文行、正则 |
-| `read_lines` | 按行号读取，带行号输出 | 单次行数上限，超出给出 `nextStartLine` |
+| `list_dir` | 列出目录结构 | 只读，跳过 `.git`、`node_modules` 等，不展开构建产物子目录 |
+| `find_files` | 按文件名或路径 glob 查找文件 | 只读，自动跳过构建产物目录与根 `.gitignore` 忽略项 |
+| `search` | 按内容搜索，返回 `文件:行:列` | 只读，可用 `include` 通配、上下文行、正则，跳过产物目录与 `.gitignore` |
+| `read_lines` | 按行号读取，带行号输出 | 单次行数与字符上限，超出给出 `nextStartLine` |
 | `create_file` | 新建文件 | 默认不覆盖；覆盖需 `overwrite: true` |
 | `edit_file` | 唯一匹配编辑 | 默认必须唯一；`replaceAll` 才允许批量；写入前备份 |
+| `delete_file` | 删除单个文本文件 | 删除前先备份并记录清单，支持撤销恢复；拒绝目录与软链 |
 | `run_command` | 运行已授权命令 | 不经 shell；授权 + 禁止规则；超时/取消/摘要 |
 
 路径一律相对项目根；绝对路径、`..` 越界、指向项目外的符号链接都会被拒绝；`.git` 与 `node_modules` 不可写。

@@ -2,7 +2,7 @@ export { runTask, type RunTaskOptions } from "./agent.js";
 export { startTask, runTaskNow, TaskSession, type TaskSessionOptions } from "./engine.js";
 export { TaskEventBus } from "./events.js";
 export { EngineError, ToolError, CancelledError, isCancelled, errorMessage, type EngineErrorCode } from "./errors.js";
-export { Workspace, SKIP_DIRECTORIES, WRITE_DENY_SEGMENTS } from "./workspace.js";
+export { Workspace, SKIP_DIRECTORIES, SEARCH_SKIP_DIRECTORIES, WRITE_DENY_SEGMENTS } from "./workspace.js";
 export { FileJournal, sha256, type JournalInput, type JournalStorage } from "./journal.js";
 export { createUnifiedDiff, diffFromJournal } from "./diff.js";
 export { execCommand, truncateText, summarizeCommandResult, type ExecOptions } from "./exec.js";

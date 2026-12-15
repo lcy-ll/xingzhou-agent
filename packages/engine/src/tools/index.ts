@@ -5,10 +5,12 @@ import type { Workspace } from "../workspace.js";
 import type { FileJournal } from "../journal.js";
 import type { ModelToolSpec } from "../model/types.js";
 import { createListDirTool } from "./list-dir.js";
+import { createFindFilesTool } from "./find-files.js";
 import { createSearchTool } from "./search.js";
 import { createReadLinesTool } from "./read-lines.js";
 import { createCreateFileTool } from "./create-file.js";
 import { createEditFileTool } from "./edit-file.js";
+import { createDeleteFileTool } from "./delete-file.js";
 import { createRunCommandTool } from "./run-command.js";
 
 export interface ToolContext {
@@ -45,10 +47,12 @@ export function defineTool<I>(spec: {
 export function createTools(): ToolDefinition[] {
   return [
     createListDirTool(),
+    createFindFilesTool(),
     createSearchTool(),
     createReadLinesTool(),
     createCreateFileTool(),
     createEditFileTool(),
+    createDeleteFileTool(),
     createRunCommandTool(),
   ];
 }

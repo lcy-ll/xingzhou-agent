@@ -9,7 +9,7 @@ import { CancelledError, EngineError, errorMessage, isCancelled } from "./errors
 import { TaskEventBus } from "./events.js";
 import { FileJournal } from "./journal.js";
 import { CommandPolicy, type CommandAuthorization } from "./policy.js";
-import { buildSystemPrompt } from "./prompt.js";
+import { buildSystemPrompt, loadProjectInstructions } from "./prompt.js";
 import { parseAndValidate } from "./schema.js";
 import { createTools, findTool, toolSpecs, type ToolContext } from "./tools/index.js";
 import { DEFAULT_LIMITS, type CheckResult, type Limits, type RunTaskResult } from "./types.js";
@@ -31,6 +31,8 @@ export interface RunTaskOptions {
   systemPrompt?: string;
   /** 同一任务先前轮次的对话消息（用于多轮追问） */
   priorMessages?: ModelMessage[];
+  /** 本轮仅提供只读工具，跳过项目检查命令。 */
+  planOnly?: boolean;
   /** 任务结束后执行的检查项 */
   checks?: import("./types.js").CheckSpec[];
   /** 命令授权；缺省时 run_command 一律拒绝 */
@@ -228,7 +230,10 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
   const { controller, detach } = linkSignals(options.signal);
   const signal = controller.signal;
   const policy = new CommandPolicy(options.authorization);
-  const tools = createTools();
+  const availableTools = createTools();
+  const tools = options.planOnly
+    ? availableTools.filter(tool => ['list_dir', 'search', 'read_lines'].includes(tool.name))
+    : availableTools;
   const specs = toolSpecs(tools);
   const maxValidationRetries = options.maxValidationRetries ?? 3;
 
@@ -279,8 +284,12 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
       prior.splice(0, prior[0].role === "user" && prior[1]?.role === "assistant" ? 2 : 1);
     }
 
+    const systemPrompt =
+      options.systemPrompt ?? buildSystemPrompt(tools, workspace.root, await loadProjectInstructions(workspace));
     const prefix: ModelMessage[] = [
-      { role: "system", content: options.systemPrompt ?? buildSystemPrompt(tools, workspace.root) },
+      { role: "system", content: options.planOnly
+        ? `${systemPrompt}\n\n本轮为只读计划。先调查相关文件，再给出实施步骤和验收办法。不要声称已写入文件或已运行检查。`
+        : systemPrompt },
       ...prior,
       { role: "user", content: options.prompt },
     ];
@@ -394,7 +403,7 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
       stopForBudget(`达到最大步数 ${limits.maxSteps}`);
     }
 
-    if (options.checks && options.checks.length > 0) {
+    if (!options.planOnly && options.checks && options.checks.length > 0) {
       throwIfCancelled(signal);
       checkResults = await runChecks(options.checks, {
         workspace,

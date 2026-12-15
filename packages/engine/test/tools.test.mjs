@@ -297,3 +297,55 @@ test("read_lines 在工具内按字符上限分页，不截断 nextStartLine", a
     await cleanup(dir, artifacts);
   }
 });
+
+test("delete_file 删除前备份并支持撤销重建，拒绝目录、软链与受保护路径", async () => {
+  const dir = await makeProject({
+    "src/obsolete.ts": "export const old = 1;\n",
+    "src/keep.ts": "export const keep = 2;\n",
+    ".git/HEAD": "ref: refs/heads/main\n",
+  });
+  const { context, changes, artifacts, tool } = await makeContext(dir);
+  try {
+    await symlink(join(dir, "src/keep.ts"), join(dir, "src/link.ts"));
+    await expectToolError(tool("delete_file").execute({ path: "src" }, context), "not_a_file");
+    await expectToolError(tool("delete_file").execute({ path: "src/link.ts" }, context), "path_escape");
+    await expectToolError(tool("delete_file").execute({ path: ".git/HEAD" }, context), "write_denied");
+
+    const deleted = await tool("delete_file").execute({ path: "src/obsolete.ts" }, context);
+    assert.equal(deleted.change, "deleted");
+    assert.equal(deleted.state, "applied");
+    assert.equal(await context.workspace.exists("src/obsolete.ts"), false);
+    assert.deepEqual(changes, [{ path: "src/obsolete.ts", change: "deleted" }]);
+
+    const report = await context.journal.undoDetailed(context.workspace);
+    assert.deepEqual(report.restored, ["src/obsolete.ts"]);
+    assert.equal(await read(dir, "src/obsolete.ts"), "export const old = 1;\n");
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});
+
+test("find_files 与 search 自动跳过构建产物目录和根 .gitignore 忽略项", async () => {
+  const dir = await makeProject({
+    ".gitignore": "*.log\ntmp-out/\n",
+    "src/app.ts": "export const marker = 'find-me';\n",
+    "src/nested/app.test.mjs": "export const marker = 'find-me';\n",
+    "dist/app.js": "export const marker = 'find-me';\n",
+    "build/output.ts": "export const marker = 'find-me';\n",
+    "tmp-out/gen.ts": "export const marker = 'find-me';\n",
+    "debug.log": "marker = 'find-me'\n",
+  });
+  const { context, artifacts, tool } = await makeContext(dir);
+  try {
+    const allTs = await tool("find_files").execute({ pattern: "*.ts" }, context);
+    assert.deepEqual(allTs.files, ["src/app.ts"]);
+
+    const tests = await tool("find_files").execute({ pattern: "src/**/*.test.mjs" }, context);
+    assert.deepEqual(tests.files, ["src/nested/app.test.mjs"]);
+
+    const found = await tool("search").execute({ pattern: "find-me" }, context);
+    assert.deepEqual(found.matches.map((m) => m.path).sort(), ["src/app.ts", "src/nested/app.test.mjs"]);
+  } finally {
+    await cleanup(dir, artifacts);
+  }
+});

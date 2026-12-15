@@ -5,7 +5,7 @@
 ## 当前范围
 
 - `apps/desktop/`：Electron + React 桌面端。已实现项目绑定、任务对话、看板、文件浏览与编辑、统一 diff、检查与命令日志、本地命令授权、SQLite 任务历史、用量预算和真实任务的跨重启撤销。
-- `packages/engine/`：任务执行引擎。包含模型循环、六项工具、受控命令、写前备份与两阶段改动记录、diff、撤销、检查项、上下文压缩与 token 预算，以及脚本模型和 OpenAI 兼容模型适配器。
+- `packages/engine/`：任务执行引擎。包含模型循环、八项工具（含 `find_files`、`delete_file`）、受控命令、写前备份与两阶段改动记录、diff、撤销、检查项、上下文压缩与 token 预算、`AGENTS.md` 自动加载，以及脚本模型和 OpenAI 兼容模型适配器。
 - `apps/cli/`：命令行入口。用于跑单次任务、无密钥演示、回放事件日志和列出工具。
 - `packages/protocol/`：桌面、CLI 与引擎共享的任务、事件和请求类型，见 [docs/protocol.md](docs/protocol.md)。
 

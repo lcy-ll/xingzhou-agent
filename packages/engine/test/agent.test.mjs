@@ -297,3 +297,39 @@ test("priorMessages 会按顺序传给模型，超出预算占比时优先裁剪
     await cleanup(dir);
   }
 });
+
+test("存在 AGENTS.md 时自动注入系统提示，显式传 systemPrompt 时不覆盖", async () => {
+  const dir = await makeProject({
+    ...projectFiles(),
+    "AGENTS.md": "# 协作规范\n默认运行 npm run check:no-ui 验证。\n",
+  });
+  try {
+    const seen = [];
+    const makeModel = () => {
+      const inner = new ScriptedModelAdapter([{ text: "收到。" }]);
+      return {
+        id: inner.id,
+        stream(request) {
+          seen.push(request.messages[0].content);
+          return inner.stream(request);
+        },
+      };
+    };
+
+    const first = await runTaskNow({ projectDir: dir, prompt: "检查规范", model: makeModel() });
+    assert.equal(first.task.status, "completed");
+    assert.match(seen[0], /项目协作约定（来自 AGENTS\.md/);
+    assert.match(seen[0], /npm run check:no-ui/);
+
+    const second = await runTaskNow({
+      projectDir: dir,
+      prompt: "自定义提示",
+      systemPrompt: "只用自定义提示",
+      model: makeModel(),
+    });
+    assert.equal(second.task.status, "completed");
+    assert.equal(seen[1], "只用自定义提示");
+  } finally {
+    await cleanup(dir);
+  }
+});

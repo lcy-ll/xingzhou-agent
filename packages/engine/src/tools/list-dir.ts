@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { ToolError } from "../errors.js";
 import type { JsonSchema } from "../schema.js";
-import { SKIP_DIRECTORIES } from "../workspace.js";
+import { SEARCH_SKIP_DIRECTORIES, SKIP_DIRECTORIES } from "../workspace.js";
 import { defineTool, type ToolContext } from "./index.js";
 
 interface ListDirInput {
@@ -62,7 +62,9 @@ export function createListDirTool() {
           if (child.isDirectory()) {
             if (SKIP_DIRECTORIES.has(child.name)) continue;
             entries.push({ path: rel, type: "directory" });
-            queue.push({ abs, rel, depth: current.depth + 1 });
+            if (!SEARCH_SKIP_DIRECTORIES.has(child.name)) {
+              queue.push({ abs, rel, depth: current.depth + 1 });
+            }
           } else if (child.isFile()) {
             const childStat = await fs.stat(abs).catch(() => null);
             entries.push({ path: rel, type: "file", size: childStat?.size });

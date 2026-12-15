@@ -72,6 +72,20 @@ test('Electron model settings lifecycle [hidden window]', { skip: !['darwin', 'w
       response.writeHead(204).end();
       return;
     }
+    if (request.method === 'GET' && request.url?.endsWith('/models')) {
+      const endpoint = request.url.split('/')[1];
+      const key = keys[endpoint];
+      if (!key || request.headers.authorization !== `Bearer ${key}`) {
+        response.writeHead(401, { 'content-type': 'text/plain' }).end(request.headers.authorization ?? 'missing');
+        return;
+      }
+      const catalog = endpoint === 'first'
+        ? [{ id: 'fixture-z' }, { id: 'fixture-a' }, { id: key }]
+        : [{ id: 'fixture-b' }];
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ object: 'list', data: catalog }));
+      return;
+    }
     let body = '';
     for await (const chunk of request) body += chunk;
     const { model, messages } = JSON.parse(body);

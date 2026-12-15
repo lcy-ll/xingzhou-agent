@@ -51,10 +51,10 @@ export function createTaskModel(options: OpenAICompatibleOptions & { apiKey: str
       } catch (error) {
         // Provider error bodies may reflect authorization headers, including escaped copies.
         if (error instanceof EngineError && typeof error.details.status === 'number') {
-          throw new EngineError('model_error', `模型接口返回 HTTP ${error.details.status}。请检查「模型连接」中的地址、模型名称和 API Key。`);
+          throw new EngineError('model_error', `模型接口返回 HTTP ${error.details.status}。请检查「设置 → 模型连接」中的地址、模型名称和 API Key。`);
         }
         if (error instanceof EngineError && (error.code === 'timeout' || error.code === 'cancelled')) throw error;
-        throw new EngineError('model_error', '模型请求失败。请检查「模型连接」中的地址以及网络连接。');
+        throw new EngineError('model_error', '模型请求失败。请检查「设置 → 模型连接」中的地址以及网络连接。');
       }
     },
   };

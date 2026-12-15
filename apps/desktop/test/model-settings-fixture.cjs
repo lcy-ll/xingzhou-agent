@@ -102,6 +102,10 @@ async function main() {
     await assert.rejects(start('never-send'), /模型连接/);
     const handler = ipcMain._invokeHandlers.get('desktop:save-model-settings');
     assert.throws(() => handler({ sender: window.webContents, senderFrame: {} }, configA), /请求来源无效/);
+    const listHandler = ipcMain._invokeHandlers.get('desktop:list-models');
+    assert.throws(() => listHandler({ sender: window.webContents, senderFrame: {} }, { baseUrl: configA.baseUrl }), /请求来源无效/);
+    await assert.rejects(invoke('listModels', { baseUrl: 'file:///tmp/model' }), /Base URL/);
+    await assert.rejects(invoke('listModels', { baseUrl: configA.baseUrl, apiKey: keyB }), /HTTP 401/);
 
     const rejectSave = (request, message) => assert.rejects(save(request), error => {
       checkNoKeys(error.message);
@@ -121,22 +125,31 @@ async function main() {
     assert.equal((await settings()).model.source, 'none');
     available = true;
 
-    await click('.model-settings-button');
-    await until('model dialog open', () => script('Boolean(document.querySelector(".model-dialog[open]"))'));
+    await click('.settings-button');
+    await until('settings dialog open', () => script('Boolean(document.querySelector(".settings-dialog[open]"))'));
     await script(`(() => {
-      const inputs = document.querySelectorAll('.model-dialog input');
-      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      ${JSON.stringify([configA.name, configA.baseUrl, keyA])}.forEach((value, index) => {
-        setValue.call(inputs[index], value);
-        inputs[index].dispatchEvent(new Event('input', { bubbles: true }));
-      });
+      const setField = (selector, value) => {
+        const input = document.querySelector(selector);
+        const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setValue.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      setField('.model-dialog input[name="baseUrl"]', ${JSON.stringify(configA.baseUrl)});
+      setField('.model-dialog input[name="apiKey"]', ${JSON.stringify(keyA)});
     })()`);
+    await click('.fetch-models-button');
+    await until('fetched model options rendered', () => script('document.querySelectorAll(".model-option").length === 2'));
+    assert.deepEqual(
+      await script('[...document.querySelectorAll(".model-option span")].map(node => node.textContent)'),
+      ['fixture-a', 'fixture-z'],
+    );
+    await click('.model-option');
+    assert.equal(await script('document.querySelector(\'.model-dialog input[name="modelName"]\').value'), configA.name);
     await click('.model-dialog .primary');
-    await until('model settings saved', () => script('document.querySelector(".model-dialog").textContent.includes("已保存。")'));
-    assert.equal(await script('document.querySelector(".model-dialog input[type=password]").value'), '');
-    await click('.model-dialog footer .ghost:not(.danger)');
+    await until('settings dialog closed after save', () => script('!document.querySelector(".settings-dialog[open]")'));
     await until('composer enabled', () => script('!document.querySelector("#prompt").disabled'));
     assert.deepEqual((await settings()).model, { source: 'application', name: configA.name, baseUrl: configA.baseUrl, hasApiKey: true });
+    assert.deepEqual(await invoke('listModels', { baseUrl: configA.baseUrl }), { models: ['fixture-a', 'fixture-z'] });
     available = false;
     await rejectSave(configB, /系统加密不可用/);
     assert.equal((await settings()).model.name, configA.name);
@@ -170,7 +183,7 @@ async function main() {
     await save({ name: configB.name, baseUrl: configB.baseUrl });
     await finish((await start('restored-second')).id);
     available = false;
-    await click('.model-settings-button');
+    await click('.settings-button');
     await click('.model-dialog .model-clear');
     await click('.model-dialog .model-clear');
     await until('cleared state', () => script('document.querySelector(".model-dialog").textContent.includes("已清除模型配置")'));

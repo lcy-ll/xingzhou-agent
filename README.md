@@ -41,7 +41,7 @@ npm run build --workspace @xingzhou/desktop
 npm start --workspace @xingzhou/desktop
 ```
 
-双击打开「行舟.app」或从终端启动桌面端后，在左栏底部点「模型连接」，填写模型名称、Base URL 和 API Key 后保存。Base URL 留空时使用 `https://api.openai.com/v1`。桌面端通过系统加密服务存储密钥；真实任务在提交时固定连接配置。
+双击打开「行舟.app」或从终端启动桌面端后，在左栏底部点「设置」，进入「模型连接」填写 Base URL 和 API Key，可点「拉取模型」直接选择模型（或手动输入模型名称）后保存；保存成功后设置窗口会自动关闭。Base URL 留空时使用 `https://api.openai.com/v1`。桌面端通过系统加密服务存储密钥；真实任务在提交时固定连接配置。
 
 启动时若没有 `userData/model-settings.json`，桌面端可从当前进程读取环境变量。应用内保存或清除后，整套应用配置优先，重启后依然生效。清除、配置文件损坏或无法读取、密钥无法解密都会暂停新真实任务。要恢复环境变量配置，可退出桌面端，移走该文件，再从设有以下变量的终端启动：
 

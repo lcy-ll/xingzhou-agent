@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { defaultModelBaseUrl, modelFieldLimits, type ModelSettings, type ModelSettingsStatus } from '../shared/desktop';
+import { defaultModelBaseUrl, modelFieldLimits, type ListModelsResponse, type ModelSettings, type ModelSettingsStatus } from '../shared/desktop';
 import { createTaskModel } from './task-model';
 
 type KeyStorage = {
@@ -14,10 +14,13 @@ type Connection = { name: string; baseUrl: string; apiKey: string };
 type StoredSettings = { version: 1; connection: null | { name: string; baseUrl: string; ciphertext: string } };
 type State = ModelSettingsStatus & { apiKey?: string; taskModel?: ReturnType<typeof createTaskModel> };
 
-const missingIssue = '请打开「模型连接」，填写模型名称和 API Key 后保存。也可以切换到演示模式。';
+const missingIssue = '请打开「设置 → 模型连接」，填写模型名称和 API Key 后保存。也可以切换到演示模式。';
 const storageIssue = '系统加密不可用。应用内保存需要 macOS 钥匙串或 Windows DPAPI。请检查系统密钥库及访问权限后重试。';
-const readIssue = '无法读取已保存的模型配置。请在「模型连接」重新保存或清除配置。';
+const readIssue = '无法读取已保存的模型配置。请在「设置 → 模型连接」重新保存或清除配置。';
 const maxFileBytes = 32 * 1024;
+const maxModelListBytes = 2 * 1024 * 1024;
+const maxListedModels = 500;
+const listModelsTimeoutMs = 15_000;
 const controlCharacters = /[\u0000-\u001f\u007f]/;
 
 function fields(request: unknown, allowed: string[]): Record<string, unknown> {
@@ -58,6 +61,65 @@ function keyField(input: unknown) {
   return input.trim();
 }
 
+function modelsEndpoint(baseUrl: string) {
+  if (baseUrl.endsWith('/chat/completions')) {
+    return `${baseUrl.slice(0, -'/chat/completions'.length)}/models`;
+  }
+  return baseUrl.endsWith('/models') ? baseUrl : `${baseUrl}/models`;
+}
+
+async function readLimitedText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error('模型列表响应过大，无法解析。请手动填写模型名称。');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
+function parseModelIds(payload: unknown, apiKey?: string): string[] {
+  let rawList: unknown;
+  if (Array.isArray(payload)) {
+    rawList = payload;
+  } else if (payload && typeof payload === 'object') {
+    const record = payload as Record<string, unknown>;
+    if (Array.isArray(record.data)) rawList = record.data;
+    else if (Array.isArray(record.models)) rawList = record.models;
+  }
+  if (!Array.isArray(rawList)) {
+    throw new Error('模型服务返回的数据格式无法识别，请手动填写模型名称。');
+  }
+  const unique = new Set<string>();
+  for (const item of rawList) {
+    let candidate: unknown;
+    if (typeof item === 'string') candidate = item;
+    else if (item && typeof item === 'object') {
+      const record = item as Record<string, unknown>;
+      candidate = typeof record.id === 'string' ? record.id : record.name;
+    }
+    if (typeof candidate !== 'string') continue;
+    const trimmed = candidate.trim();
+    if (!trimmed || trimmed.length > modelFieldLimits.name || controlCharacters.test(trimmed)) continue;
+    if (apiKey && trimmed.includes(apiKey)) continue;
+    unique.add(trimmed);
+    if (unique.size >= maxListedModels) break;
+  }
+  return [...unique].sort((left, right) => left.localeCompare(right));
+}
+
 function configured(source: 'environment' | 'application', { name, baseUrl, apiKey }: Connection): State {
   let decodedUrl = baseUrl;
   try { decodedUrl = decodeURIComponent(baseUrl); } catch { /* an endpoint may have a literal percent escape */ }
@@ -82,7 +144,7 @@ export function environmentModelSettings(env: NodeJS.ProcessEnv): State {
       name: nameField(name), baseUrl: baseUrlField(baseUrl ?? ''), apiKey: keyField(apiKey),
     });
   } catch {
-    return unavailable('environment', '启动环境中的模型配置无效，请在「模型连接」保存配置，或修正 XINGZHOU_MODEL_* 后重启。', !!apiKey?.trim());
+    return unavailable('environment', '启动环境中的模型配置无效，请在「设置 → 模型连接」保存配置，或修正 XINGZHOU_MODEL_* 后重启。', !!apiKey?.trim());
   }
 }
 
@@ -207,6 +269,56 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
         await persist({ version: 1, connection: null });
         state = unavailable('application');
       });
+    },
+    async listModels(request: unknown): Promise<ListModelsResponse> {
+      if (closing) throw new Error('桌面端正在退出。');
+      const input = fields(request, ['baseUrl', 'apiKey']);
+      const baseUrl = baseUrlField(input.baseUrl);
+      const submittedKey = Object.hasOwn(input, 'apiKey') ? keyField(input.apiKey) : undefined;
+      const apiKey = submittedKey ?? (state.model.source === 'application' ? state.apiKey : undefined);
+      if (apiKey) {
+        let decodedUrl = baseUrl;
+        try { decodedUrl = decodeURIComponent(baseUrl); } catch { /* literal percent escape */ }
+        if ([baseUrl, decodedUrl].some(value => value.includes(apiKey))) {
+          throw new Error('Base URL 中不能包含 API Key。');
+        }
+      }
+
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, listModelsTimeoutMs);
+      try {
+        let response: Response;
+        try {
+          response = await fetch(modelsEndpoint(baseUrl), {
+            method: 'GET',
+            headers: {
+              accept: 'application/json',
+              ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+            },
+            signal: controller.signal,
+          });
+        } catch {
+          if (timedOut) throw new Error('拉取模型列表超时，请检查 Base URL 和网络连接。');
+          throw new Error('无法连接到模型服务，请检查 Base URL 和网络连接。');
+        }
+        if (!response.ok) {
+          throw new Error(`拉取模型列表失败（HTTP ${response.status}）。请检查 Base URL 和 API Key。`);
+        }
+        const raw = await readLimitedText(response, maxModelListBytes);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          throw new Error('模型服务返回的内容不是有效的 JSON，请手动填写模型名称。');
+        }
+        return { models: parseModelIds(parsed, apiKey) };
+      } finally {
+        clearTimeout(timer);
+      }
     },
     close() {
       closing = true;

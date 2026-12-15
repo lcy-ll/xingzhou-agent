@@ -54,6 +54,8 @@ export type ModelSettings = {
 export type ModelSettingsStatus = { model: ModelSettings; modelIssue: string | null };
 /** Omit apiKey to keep a usable key already saved by the application. */
 export type SaveModelSettingsRequest = { name: string; baseUrl: string; apiKey?: string };
+export type ListModelsRequest = { baseUrl: string; apiKey?: string };
+export type ListModelsResponse = { models: string[] };
 export type DesktopSettings = ModelSettingsStatus & {
   concurrency: number;
   commandIssue: string | null;
@@ -65,6 +67,7 @@ export type DesktopBridge = DesktopTasks & {
   getSettings(): Promise<DesktopSettings>;
   saveModelSettings(request: SaveModelSettingsRequest): Promise<ModelSettingsStatus>;
   clearModelSettings(): Promise<ModelSettingsStatus>;
+  listModels(request: ListModelsRequest): Promise<ListModelsResponse>;
   /** 只弹选择框，不绑定、不落盘。返回一次性令牌，路径留在主进程，不交给渲染层。 */
   chooseProject(): Promise<{ token: string; dir: string } | null>;
   /** 只接受 chooseProject 刚发出的令牌，用一次即作废；令牌对应的目录才会被绑定并落盘。 */
@@ -91,6 +94,7 @@ export const channels = {
   getSettings: 'desktop:settings',
   saveModelSettings: 'desktop:save-model-settings',
   clearModelSettings: 'desktop:clear-model-settings',
+  listModels: 'desktop:list-models',
   chooseProject: 'desktop:choose-project',
   addProject: 'desktop:add-project',
   removeProject: 'desktop:remove-project',

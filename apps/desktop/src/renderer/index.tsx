@@ -29,6 +29,7 @@ const icons = {
   search: <><circle cx="9" cy="9" r="5.2" /><path d="M13 13l3.6 3.6" /></>,
   folder: <path d="M2.8 6a2 2 0 0 1 2-2h2.7l1.7 1.9h6a2 2 0 0 1 2 2v6.1a2 2 0 0 1-2 2H4.8a2 2 0 0 1-2-2z" />,
   folderPlus: <><path d="M2.8 6a2 2 0 0 1 2-2h2.7l1.7 1.9h6a2 2 0 0 1 2 2v6.1a2 2 0 0 1-2 2H4.8a2 2 0 0 1-2-2z" /><path d="M10 8.6v4.4M7.8 10.8h4.4" /></>,
+  settings: <><circle cx="10" cy="10" r="2.6" /><path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1" /></>,
 };
 
 function Icon({ name }: { name: keyof typeof icons }) {
@@ -181,7 +182,7 @@ function App() {
   const [realDir, setRealDir] = useState('');
   const [demoDir, setDemoDir] = useState(demoProjects[0].dir);
   const [settings, setSettings] = useState<Awaited<ReturnType<DesktopBridge['getSettings']>>>();
-  const [modelSettingsOpen, setModelSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsError, setSettingsError] = useState('');
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const taskUpdates = useRef(0);
@@ -515,10 +516,6 @@ function App() {
         </div>
       </section>
       <footer className="sidebar-foot">
-        <button className="ghost model-settings-button" aria-haspopup="dialog" disabled={!settings}
-          onClick={() => setModelSettingsOpen(true)}>
-          模型连接 <span>{settings ? settings.modelIssue ? '待配置' : '已配置' : '加载中'}</span>
-        </button>
         <div className="views" role="group" aria-label="视图">
           <button className={view === 'chat' ? 'chosen' : ''} aria-pressed={view === 'chat'} onClick={() => (view === 'files' ? keepFileDraft(draftMessages.view, () => setView('chat')) : setView('chat'))}>对话</button>
           <button className={view === 'board' ? 'chosen' : ''} aria-pressed={view === 'board'}
@@ -527,6 +524,13 @@ function App() {
           </button>
           <button className={view === 'files' ? 'chosen' : ''} aria-pressed={view === 'files'} onClick={() => setView('files')}>文件</button>
         </div>
+        <button className="ghost settings-button" aria-haspopup="dialog" disabled={!settings}
+          onClick={() => setSettingsOpen(true)}>
+          <span className="settings-button-label"><Icon name="settings" />设置</span>
+          <span className={`settings-button-status ${settings?.modelIssue ? 'warn' : ''}`} title={settings?.model.name || ''}>
+            {settings ? settings.modelIssue ? '待配置' : (settings.model.name || '已配置') : '加载中'}
+          </span>
+        </button>
         <div className="foot-stat"><span>执行 {running} / {demo ? demoConcurrency : settings?.concurrency ?? '—'}</span>{queued > 0 && <span>排队 {queued}</span>}</div>
       </footer>
       {view === 'files' && (error || settingsError) && <p role="alert" className="bubble error sidebar-error">{error || settingsError}</p>}
@@ -594,9 +598,9 @@ function App() {
     </aside>
     </>}
 
-    {modelSettingsOpen && settings && <ModelSettingsDialog status={settings}
+    {settingsOpen && settings && <ModelSettingsDialog settings={settings}
       onChange={next => setSettings(previous => previous && { ...previous, ...next })}
-      close={() => setModelSettingsOpen(false)} />}
+      close={() => setSettingsOpen(false)} />}
 
     {preview && <UndoDialog preview={preview.value} busy={busy} error={error} close={() => { setPreview(undefined); setError(''); }}
       confirm={() => void run(async () => {

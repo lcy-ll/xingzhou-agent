@@ -39,6 +39,7 @@ const adapter: DesktopBridge = {
   getSettings: real.getSettings,
   saveModelSettings: modelSettings.save,
   clearModelSettings: modelSettings.clear,
+  listModels: modelSettings.listModels,
   async chooseProject() {
     if (!window) throw new Error('窗口已关闭。');
     const result = await dialog.showOpenDialog(window, { title: '选择真实项目目录', properties: ['openDirectory'] });

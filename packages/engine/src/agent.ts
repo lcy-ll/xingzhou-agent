@@ -12,7 +12,7 @@ import { FileJournal } from "./journal.js";
 import { CommandPolicy, type CommandAuthorization } from "./policy.js";
 import { buildSystemPrompt, loadProjectInstructions } from "./prompt.js";
 import { parseAndValidate } from "./schema.js";
-import { createTools, findTool, toolSpecs, type ToolContext } from "./tools/index.js";
+import { createTools, findTool, toolSpecs, type ToolContext, type ToolDefinition } from "./tools/index.js";
 import { DEFAULT_LIMITS, type CheckResult, type Limits, type RunTaskResult } from "./types.js";
 import { Workspace } from "./workspace.js";
 import type {
@@ -40,6 +40,8 @@ export interface RunTaskOptions {
   };
   /** 本轮仅提供只读工具，跳过项目检查命令。 */
   planOnly?: boolean;
+  /** 宿主提供的只读工具，也可用于计划模式。 */
+  readOnlyTools?: readonly ToolDefinition[];
   /** 任务结束后执行的检查项 */
   checks?: import("./types.js").CheckSpec[];
   /** 命令授权；缺省时 run_command 一律拒绝 */
@@ -302,10 +304,7 @@ export async function runTask(options: RunTaskOptions): Promise<RunTaskResult> {
   const { controller, detach } = linkSignals(options.signal);
   const signal = controller.signal;
   const policy = new CommandPolicy(options.authorization);
-  const availableTools = createTools();
-  const tools = options.planOnly
-    ? availableTools.filter(tool => ['list_dir', 'search', 'read_lines'].includes(tool.name))
-    : availableTools;
+  const tools = createTools({ planOnly: options.planOnly, readOnlyTools: options.readOnlyTools });
   const specs = toolSpecs(tools);
   const maxValidationRetries = options.maxValidationRetries ?? 3;
 

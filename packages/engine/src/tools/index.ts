@@ -44,12 +44,20 @@ export function defineTool<I>(spec: {
   };
 }
 
-export function createTools(): ToolDefinition[] {
-  return [
+export function createTools({ planOnly = false, readOnlyTools = [] }: {
+  planOnly?: boolean;
+  readOnlyTools?: readonly ToolDefinition[];
+} = {}): ToolDefinition[] {
+  const readers = [
     createListDirTool(),
-    createFindFilesTool(),
+    ...(planOnly ? [] : [createFindFilesTool()]),
     createSearchTool(),
     createReadLinesTool(),
+    ...readOnlyTools,
+  ];
+  if (planOnly) return readers;
+  return [
+    ...readers,
     createCreateFileTool(),
     createEditFileTool(),
     createDeleteFileTool(),

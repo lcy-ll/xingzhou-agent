@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { channels, demoProjects, type DesktopBridge } from '../shared/desktop';
+import { webUrl } from '../shared/web-search';
 import { createEngineTasks } from './engine-tasks';
 import { createModelSettings } from './model-settings';
 import { createMockTasks } from './mock';
@@ -37,6 +38,11 @@ let quitState: 'open' | 'closing' | 'ready' = 'open';
 const isDemoProject = (dir: string) => demoProjects.some(project => project.dir === dir);
 const taskAdapter = (id: string) => typeof id === 'string' && id.startsWith('XZ-') ? demo : real.operations;
 const adapter: DesktopBridge = {
+  async openWebLink(request) {
+    const url = request && webUrl(request.url);
+    if (!url) throw new Error('只能打开有效的网页链接。');
+    await shell.openExternal(url.href);
+  },
   getChatImages: real.getChatImages,
   getSettings: real.getSettings,
   getContextBaseline: request => real.getContextBaseline(request),

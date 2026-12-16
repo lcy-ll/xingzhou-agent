@@ -8,11 +8,11 @@ const lowWaterRatio = 0.6;
 
 export const fallbackChatBaseline: ContextBaseline = {
   mode: 'chat',
-  systemPromptBytes: 170,
+  systemPromptBytes: 490,
   projectRulesBytes: 0,
   projectRulesFile: null,
-  toolSchemasBytes: 0,
-  toolCount: 0,
+  toolSchemasBytes: 450,
+  toolCount: 1,
   planOnly: false,
 };
 

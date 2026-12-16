@@ -1,5 +1,6 @@
 import type { DiffFile, GetDiffRequest, GetDiffResponse, GetEventsRequest, GetEventsResponse, StartTaskRequest, TaskEvent, TaskProtocol, TaskStatus, UndoTaskRequest } from '@xingzhou/protocol';
 import type { GetTranscriptRequest, GetTranscriptResponse, ReplyToTaskRequest, ReplyToTaskResponse, StartTaskResponse, TranscriptEvent, UpdatePendingInstructionRequest } from '@xingzhou/protocol';
+import { isWebSearchResults } from './web-search';
 
 export type UndoPreview =
   | { kind: 'ready'; files: DiffFile[]; resultRevision?: number }
@@ -71,6 +72,7 @@ export const defaultReasoningEffortLevels: readonly ReasoningEffortLevel[] = [
   { label: 'low', value: 'low' },
   { label: 'medium', value: 'medium' },
   { label: 'high', value: 'high' },
+  { label: '极致', value: 'xhigh' },
 ];
 
 export type ProviderModelConfig = {
@@ -158,6 +160,7 @@ export type DesktopSettings = ModelSettingsStatus & {
 };
 
 export type DesktopBridge = DesktopTasks & {
+  openWebLink(request: { url: string }): Promise<void>;
   getChatImages(request: { taskId: string; ids: string[] }): Promise<Record<string, string>>;
   setConversationProject(request: { taskId: string; projectDir: string | null }): Promise<ReplyToTaskResponse>;
   getSidebar(): Promise<{ layout: SidebarLayout; projects: DesktopProject[] }>;
@@ -197,6 +200,7 @@ export type DesktopBridge = DesktopTasks & {
 };
 
 export const channels = {
+  openWebLink: 'desktop:open-web-link',
   getChatImages: 'tasks:chat-images',
   setConversationProject: 'tasks:set-conversation-project',
   startTask: 'tasks:start',
@@ -253,7 +257,8 @@ export const desktopTaskHistoryLimit = 100;
 export const desktopTaskEventLimit = 500;
 
 export function isTranscriptEvent(event: TaskEvent): event is TranscriptEvent {
-  return event.type === 'user_message' || event.type === 'text_delta' || event.type === 'terminal';
+  return event.type === 'user_message' || event.type === 'text_delta' || event.type === 'terminal'
+    || (event.type === 'tool_result' && isWebSearchResults(event.data.output));
 }
 
 export function isActive(status: TaskStatus) {

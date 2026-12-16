@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { createRoot } from 'react-dom/client';
 import type { DiffFile, GetTranscriptResponse, TaskEvent, TaskRecord, TaskStatus, TranscriptEvent } from '@xingzhou/protocol';
 import { visibleAssistantText } from '../shared/assistant-text';
+import { isWebSearchResults, webUrl, type WebSearchResults } from '../shared/web-search';
 import { contextBudgetPresets, demoConcurrency, demoProjects, desktopTaskEventLimit, desktopTaskHistoryLimit, emptySidebar, isActive, type ContextBaseline, type DesktopBridge, type DesktopProject, type SidebarLayout, type TaskCheckEvent, type UndoPreview } from '../shared/desktop';
 import { ContextUsagePopover, fallbackChatBaseline, fallbackProjectBaseline } from './ContextUsagePopover';
 import { ConversationImages, DraftImages, useChatImageDraft } from './ChatImages';
@@ -61,6 +62,7 @@ type Step = { key: number; tool?: string; text: string; state?: 'ok' | 'bad' };
 type Block =
   | { kind: 'user'; key: number; text: string; imageIds?: string[] }
   | { kind: 'text'; key: number; text: string }
+  | { kind: 'web'; key: number; result: WebSearchResults }
   | { kind: 'steps'; key: number; steps: Step[] }
   | { kind: 'error'; key: number; text: string };
 
@@ -99,9 +101,12 @@ function buildBlocks(events: TaskEvent[], finalTerminalSeq?: number): Block[] {
       list.push(step);
     } else if (event.type === 'tool_result') {
       const step = toolSteps.get(event.data.toolCallId);
-      const output = event.data.error ?? (event.data.output === undefined ? '' : clip(JSON.stringify(event.data.output), 90));
+      const result = isWebSearchResults(event.data.output) ? event.data.output : undefined;
+      const output = result ? `找到 ${result.sources.length} 条网页结果`
+        : event.data.error ?? (event.data.output === undefined ? '' : clip(JSON.stringify(event.data.output), 90));
       if (step) { step.state = event.data.error ? 'bad' : 'ok'; step.text = output || step.text; }
       else list.push({ key: event.seq, text: output || '工具执行完成', state: event.data.error ? 'bad' : 'ok' });
+      if (result?.sources.length) blocks.push({ kind: 'web', key: event.seq, result });
     } else if (event.type === 'file_changed') {
       list.push({ key: event.seq, tool: { added: '新增', modified: '修改', deleted: '删除' }[event.data.change], text: event.data.path });
     } else if (event.type === 'check_result') {
@@ -144,14 +149,26 @@ function Steps({ steps, defaultOpen }: { steps: Step[]; defaultOpen: boolean }) 
   </details>;
 }
 
+function WebSources({ result }: { result: WebSearchResults }) {
+  return <nav className="web-sources" aria-label="网页来源">
+    <strong>网页来源</strong>
+    <ul>{result.sources.map(source => <li key={source.url}>
+      <a href={source.url} target="_blank" rel="noreferrer" title={source.url}>
+        <span>{source.title}</span><small>{new URL(source.url).hostname}</small><Icon name="external" />
+      </a>
+    </li>)}</ul>
+  </nav>;
+}
+
 const tabs = ['改动', '检查', '日志'] as const;
 type ReviewTab = typeof tabs[number];
 
-function Conversation({ task, events, transcript, legacySummary, legacyTruncated, files, checks, projectTerminalSeq, expandToolSteps, openReview, openHtml }: {
+function Conversation({ task, events, transcript, legacySummary, legacyTruncated, files, checks, projectTerminalSeq, expandToolSteps, openReview, openHtml, openWebLink }: {
   task: TaskRecord; events: TaskEvent[]; files: DiffFile[]; checks: TaskCheckEvent[];
   transcript: TranscriptEvent[]; legacySummary?: GetTranscriptResponse['legacySummary']; legacyTruncated?: boolean;
   projectTerminalSeq?: number | null;
   expandToolSteps: boolean; openReview: (tab: ReviewTab, path?: string) => void; openHtml?: (path: string) => void;
+  openWebLink: (url: string) => void;
 }) {
   const thread = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -231,7 +248,13 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
 
   return <div className="thread-frame">
     <TurnNavigation turns={turns} current={activeTurn} jump={jumpToTurn} />
-    <div className="thread" ref={thread} onScroll={event => {
+    <div className="thread" ref={thread} onClick={event => {
+      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
+      const url = link && webUrl(link.href);
+      if (!url) return;
+      event.preventDefault();
+      openWebLink(url.href);
+    }} onScroll={event => {
       const panel = event.currentTarget;
       following.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 64;
       const cutoff = panel.getBoundingClientRect().top + 30;
@@ -257,7 +280,9 @@ function Conversation({ task, events, transcript, legacySummary, legacyTruncated
             ? <Markdown key={block.key} className="bubble assistant" text={block.text} />
             : block.kind === 'error'
               ? <p key={block.key} className="bubble error" role="alert">{block.text}</p>
-              : <Steps key={block.key} steps={block.steps} defaultOpen={expandToolSteps} />)}
+              : block.kind === 'web'
+                ? <WebSources key={`web-${block.key}`} result={block.result} />
+                : <Steps key={block.key} steps={block.steps} defaultOpen={expandToolSteps} />)}
         {resultTerminal?.data.error && <p className="bubble error" role="alert">{resultTerminal.data.error}</p>}
         {outputChips}
       </div>
@@ -1101,6 +1126,7 @@ function App() {
             legacySummary={current?.legacySummary} legacyTruncated={current?.legacyTruncated} files={files} checks={checks}
             projectTerminalSeq={matchingResult ? current?.projectTerminalSeq : null}
             expandToolSteps={preferences.expandToolSteps}
+            openWebLink={url => void api.openWebLink({ url }).catch(cause => setError(errorText(cause)))}
             openHtml={!demo && conversationProject ? (path => void run(() => api.openHtmlFile({ projectDir: conversationProject.dir, path }))) : undefined}
             openReview={(tab, path) => {
             chooseReview(tab, path);

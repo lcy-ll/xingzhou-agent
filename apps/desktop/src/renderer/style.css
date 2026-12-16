@@ -310,6 +310,14 @@ h1, h2, p, figure { margin: 0; }
 .steps li code { flex: none; font: 11px var(--mono); color: var(--accent); }
 .steps li.bad code { color: var(--red); }
 .steps li span { min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: 11px; color: var(--dimmer); }
+.web-sources { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--panel); font-size: .9rem; }
+.web-sources strong { padding-inline: 3px; font-weight: 600; color: var(--dim); }
+.web-sources ul { list-style: none; padding: 0; margin: 4px 0 0; }
+.web-sources a { display: flex; align-items: baseline; gap: 8px; padding: 4px; border-radius: 4px; color: var(--accent); text-decoration: none; }
+.web-sources a:hover { background: var(--raised); text-decoration: underline; }
+.web-sources a span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.web-sources a small { color: var(--dim); overflow-wrap: anywhere; }
+.web-sources .ico { align-self: center; width: 12px; height: 12px; }
 
 .reply, .composer, .pending-instructions, .center > .empty, .center > .error { width: min(var(--reading-width), calc(100% - 2 * var(--reading-gutter))); margin-inline: auto; }
 .pending-instructions { flex: 0 1 auto; min-height: 0; max-height: 180px; overflow: auto; margin-top: 8px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }

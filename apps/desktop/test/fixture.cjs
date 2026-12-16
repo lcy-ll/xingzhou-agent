@@ -17,6 +17,9 @@ let server;
 let window;
 let copied;
 let finishMetadataReply;
+const webQueries = [];
+const webSourceUrl = 'https://www.typescriptlang.org/docs/?from=web&lang=en';
+let openedWebLink;
 
 const shellText = 'literal; touch shell-ran';
 const commandBatches = {
@@ -97,6 +100,31 @@ function model(request, response) {
     }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (delta, finish_reason) => response.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`);
+    if (['请联网搜索项目资料', '请查证公开资料', '请搜索失败测试'].includes(prompt)) {
+      const failed = prompt === '请搜索失败测试';
+      if (hasToolResult) {
+        const observation = JSON.parse(messages.findLast(message => message.role === 'tool').content);
+        assert.equal(messages.findLast(message => message.role === 'assistant').reasoning_content, '搜索资料');
+        if (failed) {
+          assert.match(observation.error, /HTTP 503/);
+          send({ content: `回复 ${prompt}，搜索服务暂不可用。` }, 'stop');
+        } else {
+          const results = observation.output ?? observation.result;
+          assert.deepEqual(results.sources, [
+            { title: 'TypeScript & 文档', url: webSourceUrl, snippet: '官方开发指南' },
+          ]);
+          send({ content: `回复 ${prompt}，见 [TypeScript 文档](${webSourceUrl})。` }, 'stop');
+        }
+      } else {
+        assert((tools ?? []).some(tool => tool.function.name === 'web_search'));
+        send({ reasoning_content: '搜索资料', tool_calls: [
+          { index: 0, id: 'web_call', function: { name: 'web_search', arguments: '{"query":' } },
+        ] });
+        send({ tool_calls: [{ index: 0, function: { arguments: `${JSON.stringify(failed ? '失败测试' : 'TypeScript & 文档')}` + '}' } }] }, 'tool_calls');
+      }
+      response.end('data: [DONE]\n\n');
+      return;
+    }
     if (Array.isArray(latest)) {
       send({ content: prompt ? `看到了项目图片。\n${'这里是较长的图片说明。\n'.repeat(44)}` : '看到了没有文字说明的图片。' }, 'stop');
       response.end('data: [DONE]\n\n');
@@ -580,7 +608,7 @@ async function verifyComposerMenu() {
   assert.match(request.prompt, /任务目标：检查测试覆盖/);
   assert.match(request.prompt, /文件 "target\.mjs"/);
   assert.match(request.prompt, /文件夹 "notes"/);
-  assert.deepEqual(request.tools.sort(), ['list_dir', 'read_lines', 'search']);
+  assert.deepEqual(request.tools.sort(), ['list_dir', 'read_lines', 'search', 'web_search']);
   const { events: history } = await events(planned.id);
   assert(history.some(event => event.type === 'tool_result' && event.data.error?.includes('未知工具：edit_file')));
   assert(!history.some(event => event.type === 'file_changed' || event.type === 'check_result'));
@@ -603,7 +631,7 @@ async function verifyComposerMenu() {
   const nextRequest = seen.find(item => item.prompt.startsWith('plan-add-followup'));
   assert.match(nextRequest.prompt, /任务目标：检查测试覆盖/);
   assert.doesNotMatch(nextRequest.prompt, /target\.mjs|notes/);
-  assert.deepEqual(nextRequest.tools.sort(), ['list_dir', 'read_lines', 'search']);
+  assert.deepEqual(nextRequest.tools.sort(), ['list_dir', 'read_lines', 'search', 'web_search']);
   assert.equal(await readFile(source, 'utf8'), before);
 }
 
@@ -871,7 +899,7 @@ async function verifySidebar() {
   assert.equal(transcript.filter(event => event.type === 'text_delta').map(event => event.data.text).join(''), '回复 sidebar-start');
   await send('sidebar-followup');
   assert.equal(chat.projectDir, '');
-  assert.deepEqual(seen.filter(request => request.prompt.startsWith('sidebar-')).map(request => request.tools), [[], []]);
+  assert.deepEqual(seen.filter(request => request.prompt.startsWith('sidebar-')).map(request => request.tools), [['web_search'], ['web_search']]);
   assert.deepEqual(seen.at(-1).userMessages, ['sidebar-start', 'sidebar-followup']);
   assert.equal(await script("document.querySelector('.center [aria-label=\"打开项目文件\"]')"), null);
   assert.deepEqual(await script("[...document.querySelectorAll('.sidebar h2')].map(heading => heading.textContent)"), ['项目', '最近']);
@@ -1032,7 +1060,7 @@ async function verifySidebar() {
   await send('sidebar-without-project');
   const continuingChat = (await invoke('listTasks', {})).tasks.find(task => task.prompt === 'sidebar-without-project');
   assert.equal(continuingChat?.projectDir, '');
-  assert.deepEqual(seen.find(request => request.prompt === 'sidebar-without-project').tools, []);
+  assert.deepEqual(seen.find(request => request.prompt === 'sidebar-without-project').tools, ['web_search']);
 
   const chooseChatProject = async (option, label = option) => {
     await openProjectPicker();
@@ -1058,7 +1086,7 @@ async function verifySidebar() {
     taskId: continuingChat.id, message: 'stale project reply', expectedProjectDir: secondProjectDir,
   }), /会话的项目已切换/);
   await send('sidebar-detached');
-  assert.deepEqual(seen.find(request => request.prompt === 'sidebar-detached').tools, []);
+  assert.deepEqual(seen.find(request => request.prompt === 'sidebar-detached').tools, ['web_search']);
 
   selections.push(projectDir);
   await chooseChatProject('选择项目文件夹…', '演示项目');
@@ -1124,7 +1152,7 @@ async function verifySidebar() {
   `));
   const imageRequest = seen.at(-1);
   assert.deepEqual(imageRequest.userMessages.at(-1), [{ type: 'image_url', image_url: { url: screenshot } }]);
-  assert.deepEqual(imageRequest.tools, []);
+  assert.deepEqual(imageRequest.tools, ['web_search']);
   const { tasks: imageTasks } = await invoke('listTasks', {});
   const imageChat = imageTasks.find(task => task.promptImageIds?.length);
   assert(!JSON.stringify(imageChat).includes(screenshot), 'task list must only return image references');
@@ -1158,6 +1186,27 @@ async function verifySidebar() {
     document.querySelector('.thread').scrollTop < 40 &&
     document.querySelector('.turn-markers button')?.getAttribute('aria-current') === 'location'
   `));
+
+  await newChat();
+  await expectChatProject('project-b');
+  await send('请联网搜索项目资料');
+  assert(seen.find(request => request.prompt === '请联网搜索项目资料').tools.includes('read_lines'));
+  await until('project search shows a clickable source', () => script(`
+    document.querySelector('.web-sources a')?.href === ${JSON.stringify(webSourceUrl)}
+  `));
+  await script("document.querySelector('.web-sources a').click()");
+  await until('the source is opened in the system browser', () => openedWebLink === webSourceUrl);
+  await assert.rejects(invoke('openWebLink', { url: 'file:///private/example' }), /有效的网页链接/);
+
+  await newChat();
+  await chooseChatProject('不在项目中工作', '选择项目');
+  await send('请查证公开资料');
+  assert.deepEqual(seen.find(request => request.prompt === '请查证公开资料').tools, ['web_search']);
+  const chatSearch = (await invoke('listTasks', {})).tasks.find(task => task.prompt === '请查证公开资料');
+  const searchTranscript = (await invoke('getTranscript', { taskId: chatSearch.id, afterSeq: 0 })).events;
+  assert(searchTranscript.some(event => event.type === 'tool_result' && event.data.output.sources[0].url === webSourceUrl));
+  await send('请搜索失败测试');
+  assert.deepEqual(webQueries, ['TypeScript & 文档', 'TypeScript & 文档', '失败测试']);
 }
 
 async function main() {
@@ -1183,6 +1232,24 @@ async function main() {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath: join(root, 'exported-chat.md') });
       shell.openPath = async path => { await writeFile(join(root, 'revealed'), path); return ''; };
       clipboard.writeText = text => { copied = text; };
+      shell.openExternal = async url => { openedWebLink = url; };
+      const fetch = globalThis.fetch;
+      globalThis.fetch = (request, options) => {
+        const url = new URL(String(request));
+        if (url.origin !== 'https://www.bing.com') return fetch(request, options);
+        const query = url.searchParams.get('q');
+        webQueries.push(query);
+        assert.equal(url.pathname, '/search');
+        assert.equal(url.searchParams.get('format'), 'rss');
+        assert.equal(options.credentials, 'omit');
+        if (query === '失败测试') return Promise.resolve(new Response('unavailable', { status: 503 }));
+        const rss = `<rss version="2.0"><channel>
+          <item><title>TypeScript &amp; 文档</title><link>${webSourceUrl.replace('&', '&amp;')}</link>
+          <description><![CDATA[<b>官方</b>开发指南]]></description></item>
+          <item><title>无效链接</title><link>javascript:void(0)</link></item>
+        </channel></rss>`;
+        return Promise.resolve(new Response(rss, { headers: { 'content-type': 'application/rss+xml' } }));
+      };
     }
     server = createServer(model).listen(0, '127.0.0.1');
     await once(server, 'listening');

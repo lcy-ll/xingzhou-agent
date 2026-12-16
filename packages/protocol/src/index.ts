@@ -62,7 +62,7 @@ export interface GetEventsResponse {
   firstAvailableSeq?: number;
   hasMore?: boolean;
 }
-export type TranscriptEvent = Extract<TaskEvent, { type: "user_message" | "text_delta" | "terminal" }>;
+export type TranscriptEvent = Extract<TaskEvent, { type: "user_message" | "text_delta" | "terminal" | "tool_result" }>;
 export interface GetTranscriptRequest { taskId: string; afterSeq: number; limit?: number }
 export interface GetTranscriptResponse {
   events: TranscriptEvent[];

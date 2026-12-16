@@ -11,6 +11,7 @@ import { maxChatImages } from '../shared/chat-images';
 import { openTaskStore, type ConversationTurn, type SavedProjectResult, type TaskSnapshot } from './task-store';
 import { chatRequest, chatSystemMessage, streamChat } from './standalone-chat';
 import { readChatImages, withChatImages, type ChatImages } from './chat-images';
+import { webSearchSpec, webSearchTool } from './web-search';
 
 type Project = TaskSnapshot['project'];
 type Terminal = TaskEventData['terminal'];
@@ -455,7 +456,8 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         controller.signal.throwIfAborted();
         const waiting = pending();
         const instructions = waiting.map(({ text, imageIds }) => userTurn(text, imageIds));
-        const messages = chatRequest(conversation, [...outgoing, ...instructions], maxContextBytes);
+        const userMessages = [...outgoing, ...instructions];
+        const messages = chatRequest(conversation, userMessages, maxContextBytes);
         if (waiting.length) {
           task.record.pendingInstructions = undefined;
           const events = waiting.map(({ text, imageIds }) => appendEvent(task, 'user_message', userMessage(text, imageIds)));
@@ -464,20 +466,15 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         }
         conversation.push(...outgoing, ...instructions);
         outgoing = [];
-        await streamChat(
-          model,
-          messages,
-          controller.signal,
-          text => {
-            partial += text;
-            saveTask(task, appendEvent(task, 'text_delta', { text }));
+        await streamChat(model, messages, {
+          signal: controller.signal, maxContextBytes, userMessages: userMessages.length,
+          hasPending: () => pending().length > 0,
+          emit: event => {
+            if (event.type === 'text_delta') partial += event.data.text;
+            saveTask(task, appendEvent(task, event.type, event.data));
             requireTaskStorage();
           },
-          usage => {
-            saveTask(task, appendEvent(task, 'usage', usage));
-            requireTaskStorage();
-          },
-        );
+        });
         controller.signal.throwIfAborted();
         if (partial.trim()) conversation.push({ role: 'assistant', content: clipSummary(partial, maxAssistantSummaryChars) });
         partial = '';
@@ -557,6 +554,7 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
         },
         planOnly,
         model: activeModel,
+        readOnlyTools: [webSearchTool],
         authorization,
         limits: { maxTaskTokens, ...(maxContextBytes ? { maxContextBytes } : {}) },
         checks,
@@ -1177,15 +1175,12 @@ export function createEngineTasks(env: NodeJS.ProcessEnv, options: {
           systemPromptBytes: Buffer.byteLength(JSON.stringify(chatSystemMessage)),
           projectRulesBytes: 0,
           projectRulesFile: null,
-          toolSchemasBytes: 0,
-          toolCount: 0,
+          toolSchemasBytes: Buffer.byteLength(JSON.stringify([webSearchSpec])),
+          toolCount: 1,
           planOnly: false,
         };
       }
-      const availableTools = createTools();
-      const tools = planOnly
-        ? availableTools.filter(tool => ['list_dir', 'search', 'read_lines'].includes(tool.name))
-        : availableTools;
+      const tools = createTools({ planOnly, readOnlyTools: [webSearchTool] });
       const specs = toolSpecs(tools);
       const toolSchemasBytes = Buffer.byteLength(JSON.stringify(specs));
       const bound = projects.get(request.projectDir);

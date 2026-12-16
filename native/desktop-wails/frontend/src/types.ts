@@ -256,6 +256,7 @@ export interface UiPrefs {
   sendKey: 'enter' | 'mod-enter';
   expandToolSteps: boolean;
   fullAccess: boolean;
+  reasoningEffort?: ReasoningTier;
 }
 
 export interface Notice {

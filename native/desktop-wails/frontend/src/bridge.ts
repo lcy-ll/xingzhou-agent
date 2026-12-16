@@ -106,6 +106,7 @@ export async function loadUiPrefs(): Promise<UiPrefs> {
       sendKey: res.sendKey === 'mod-enter' ? 'mod-enter' : 'enter',
       expandToolSteps: Boolean(res.expandToolSteps),
       fullAccess: Boolean(res.fullAccess),
+      reasoningEffort: (res.reasoningEffort || '') as UiPrefs['reasoningEffort'],
     };
   } catch {
     return {
@@ -115,6 +116,7 @@ export async function loadUiPrefs(): Promise<UiPrefs> {
       sendKey: 'enter',
       expandToolSteps: false,
       fullAccess: false,
+      reasoningEffort: '',
     };
   }
 }

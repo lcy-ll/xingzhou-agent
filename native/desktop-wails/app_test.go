@@ -46,6 +46,7 @@ func TestUiPrefsPersistence(t *testing.T) {
 		SendKey:         "mod-enter",
 		ExpandToolSteps: true,
 		FullAccess:      true,
+		ReasoningEffort: "xhigh",
 	}
 	if err := app.SaveUiPrefs(want); err != nil {
 		t.Fatalf("保存偏好失败: %v", err)

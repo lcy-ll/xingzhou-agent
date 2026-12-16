@@ -58,6 +58,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   sendKey: 'enter',
   expandToolSteps: false,
   fullAccess: false,
+  reasoningEffort: '',
 };
 
 function isTaskActive(status?: string): boolean {
@@ -449,6 +450,7 @@ export function useEngine() {
   useEffect(() => {
     void loadUiPrefs().then((prefs) => {
       setUiPrefs(prefs);
+      setReasoningOverride(prefs.reasoningEffort || '');
       applyPrefsToDocument(prefs);
     });
 
@@ -1301,6 +1303,16 @@ export function useEngine() {
     void saveUiPrefs(next);
   }, []);
 
+  const selectReasoningOverride = useCallback(
+    (tier: ReasoningTier) => {
+      setReasoningOverride(tier);
+      const next: UiPrefs = { ...uiPrefsRef.current, reasoningEffort: tier };
+      setUiPrefs(next);
+      void saveUiPrefs(next);
+    },
+    [],
+  );
+
   const resolveApproval = useCallback(
     async (taskId: string, approvalId: string, decision: ApprovalDecision) => {
       try {
@@ -1439,7 +1451,7 @@ export function useEngine() {
     models,
     activeModelId,
     reasoningOverride,
-    setReasoningOverride,
+    setReasoningOverride: selectReasoningOverride,
     draftText,
     setDraftText,
     draftImages,

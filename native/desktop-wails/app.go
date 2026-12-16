@@ -32,6 +32,7 @@ type UiPrefs struct {
 	SendKey         string `json:"sendKey"`
 	ExpandToolSteps bool   `json:"expandToolSteps"`
 	FullAccess      bool   `json:"fullAccess"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 }
 
 // App 是 Wails 绑定给前端的薄壳控制器，所有业务持久化交由 Go 引擎处理。
@@ -282,6 +283,7 @@ func (a *App) LoadUiPrefs() UiPrefs {
 		SendKey         string `json:"sendKey"`
 		ExpandToolSteps bool   `json:"expandToolSteps"`
 		FullAccess      bool   `json:"fullAccess"`
+		ReasoningEffort string `json:"reasoningEffort"`
 		UiFontSize      int    `json:"ui_font_size"`
 		ContentWidth    int    `json:"content_width"`
 	}
@@ -310,6 +312,10 @@ func (a *App) LoadUiPrefs() UiPrefs {
 	}
 	defaults.ExpandToolSteps = parsed.ExpandToolSteps
 	defaults.FullAccess = parsed.FullAccess
+	switch parsed.ReasoningEffort {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh":
+		defaults.ReasoningEffort = parsed.ReasoningEffort
+	}
 	return defaults
 }
 
@@ -326,6 +332,11 @@ func (a *App) SaveUiPrefs(prefs UiPrefs) error {
 	}
 	if prefs.SendKey != "enter" && prefs.SendKey != "mod-enter" {
 		prefs.SendKey = "enter"
+	}
+	switch prefs.ReasoningEffort {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh":
+	default:
+		prefs.ReasoningEffort = ""
 	}
 	p := a.prefsPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {

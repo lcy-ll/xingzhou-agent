@@ -34,15 +34,22 @@ func TestUiPrefsPersistence(t *testing.T) {
 	dir := t.TempDir()
 	app := NewApp("", "core", dir)
 	def := app.LoadUiPrefs()
-	if def.FontSize != 13 || def.ReadingWidth != 780 {
+	if def.FontSize != 13 || def.CodeFontSize != 12 || def.ReadingWidth != 780 || def.SendKey != "enter" || def.ExpandToolSteps {
 		t.Fatalf("默认外观偏好异常: %+v", def)
 	}
 
-	if err := app.SaveUiPrefs(UiPrefs{FontSize: 14, ReadingWidth: 920}); err != nil {
+	want := UiPrefs{
+		FontSize:        14,
+		CodeFontSize:    13,
+		ReadingWidth:    980,
+		SendKey:         "mod-enter",
+		ExpandToolSteps: true,
+	}
+	if err := app.SaveUiPrefs(want); err != nil {
 		t.Fatalf("保存偏好失败: %v", err)
 	}
 	loaded := app.LoadUiPrefs()
-	if loaded.FontSize != 14 || loaded.ReadingWidth != 920 {
-		t.Fatalf("读取已保存偏好失败: %+v", loaded)
+	if loaded != want {
+		t.Fatalf("读取已保存偏好失败: got=%+v want=%+v", loaded, want)
 	}
 }

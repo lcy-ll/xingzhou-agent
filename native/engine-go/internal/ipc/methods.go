@@ -73,6 +73,32 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.AddProject(p.Path, p.Name)
+	case "project.rename":
+		p, err := params[struct {
+			ProjectID string `json:"projectId"`
+			Name      string `json:"name"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.RenameProject(p.ProjectID, p.Name)
+	case "project.remove":
+		p, err := params[struct {
+			ProjectID string `json:"projectId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.RemoveProject(p.ProjectID)
+	case "project.listFiles":
+		p, err := params[struct {
+			ProjectID string `json:"projectId"`
+			Dir       string `json:"dir"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.ListProjectFiles(p.ProjectID, p.Dir)
 	case "chat.create":
 		p, err := params[struct {
 			ProjectID *string `json:"projectId"`
@@ -118,6 +144,30 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.SetChatPinned(p.ChatID, p.Pinned)
+	case "chat.setArchived":
+		p, err := params[struct {
+			ChatID   string `json:"chatId"`
+			Archived bool   `json:"archived"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.SetChatArchived(p.ChatID, p.Archived)
+	case "chat.setUnread":
+		p, err := params[struct {
+			ChatID string `json:"chatId"`
+			Unread bool   `json:"unread"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.SetChatUnread(p.ChatID, p.Unread)
+	case "chat.fork":
+		p, err := params[chatParams](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.ForkChat(p.ChatID)
 	case "chat.delete":
 		p, err := params[chatParams](req)
 		if err != nil {

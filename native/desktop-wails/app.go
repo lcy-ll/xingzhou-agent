@@ -24,10 +24,13 @@ type CallResponse struct {
 	Error  *bridge.CallError `json:"error,omitempty"`
 }
 
-// UiPrefs 界面外观偏好（仅保存非敏感字号与阅读宽度）。
+// UiPrefs 界面外观偏好（仅保存非敏感界面配置）。
 type UiPrefs struct {
-	FontSize     int `json:"fontSize"`
-	ReadingWidth int `json:"readingWidth"`
+	FontSize        int    `json:"fontSize"`
+	CodeFontSize    int    `json:"codeFontSize"`
+	ReadingWidth    int    `json:"readingWidth"`
+	SendKey         string `json:"sendKey"`
+	ExpandToolSteps bool   `json:"expandToolSteps"`
 }
 
 // App 是 Wails 绑定给前端的薄壳控制器，所有业务持久化交由 Go 引擎处理。
@@ -176,6 +179,43 @@ func (a *App) RevealProjectFile(projectPath, relPath string) error {
 	return exec.Command("xdg-open", filepath.Dir(target)).Start()
 }
 
+// RevealDirectory 在 macOS Finder 中打开指定项目目录。
+func (a *App) RevealDirectory(dirPath string) error {
+	cleaned := strings.TrimSpace(dirPath)
+	if cleaned == "" {
+		return errors.New("缺少目录路径")
+	}
+	if _, err := os.Stat(cleaned); err != nil {
+		return errors.New("项目目录不存在")
+	}
+	if goruntime.GOOS == "darwin" {
+		return exec.Command("/usr/bin/open", cleaned).Start()
+	}
+	return exec.Command("xdg-open", cleaned).Start()
+}
+
+// SaveTextFile 调起系统保存对话框导出 Markdown 聊天记录。
+func (a *App) SaveTextFile(defaultName, content string) (bool, error) {
+	if strings.TrimSpace(defaultName) == "" {
+		defaultName = "chat.md"
+	}
+	dest, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "导出聊天记录",
+		DefaultFilename: defaultName,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "Markdown (*.md)", Pattern: "*.md"},
+			{DisplayName: "文本文件 (*.txt)", Pattern: "*.txt"},
+		},
+	})
+	if err != nil || dest == "" {
+		return false, err
+	}
+	if err := os.WriteFile(dest, []byte(content), 0644); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func resolveSafeProjectFile(projectPath, relPath string) (string, error) {
 	if strings.TrimSpace(projectPath) == "" || strings.TrimSpace(relPath) == "" {
 		return "", errors.New("缺少项目路径或文件名")
@@ -215,19 +255,27 @@ func (a *App) prefsPath() string {
 	return filepath.Join(dir, "desktop-ui-prefs.json")
 }
 
-// LoadUiPrefs 读取本地界面字号与阅读列宽偏好。
+// LoadUiPrefs 读取本地界面外观与操作偏好。
 func (a *App) LoadUiPrefs() UiPrefs {
-	defaults := UiPrefs{FontSize: 13, ReadingWidth: 780}
+	defaults := UiPrefs{
+		FontSize:        13,
+		CodeFontSize:    12,
+		ReadingWidth:    780,
+		SendKey:         "enter",
+		ExpandToolSteps: false,
+	}
 	raw, err := os.ReadFile(a.prefsPath())
 	if err != nil {
 		return defaults
 	}
 	var parsed struct {
-		FontSize     int `json:"fontSize"`
-		ReadingWidth int `json:"readingWidth"`
-		// 兼容旧 Python 端写入的字段名
-		UiFontSize   int `json:"ui_font_size"`
-		ContentWidth int `json:"content_width"`
+		FontSize        int    `json:"fontSize"`
+		CodeFontSize    int    `json:"codeFontSize"`
+		ReadingWidth    int    `json:"readingWidth"`
+		SendKey         string `json:"sendKey"`
+		ExpandToolSteps bool   `json:"expandToolSteps"`
+		UiFontSize      int    `json:"ui_font_size"`
+		ContentWidth    int    `json:"content_width"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return defaults
@@ -240,22 +288,35 @@ func (a *App) LoadUiPrefs() UiPrefs {
 	if rw == 0 {
 		rw = parsed.ContentWidth
 	}
-	if fs >= 11 && fs <= 16 {
+	if fs >= 12 && fs <= 15 {
 		defaults.FontSize = fs
+	}
+	if parsed.CodeFontSize >= 11 && parsed.CodeFontSize <= 14 {
+		defaults.CodeFontSize = parsed.CodeFontSize
 	}
 	if rw >= 640 && rw <= 1080 {
 		defaults.ReadingWidth = rw
 	}
+	if parsed.SendKey == "enter" || parsed.SendKey == "mod-enter" {
+		defaults.SendKey = parsed.SendKey
+	}
+	defaults.ExpandToolSteps = parsed.ExpandToolSteps
 	return defaults
 }
 
-// SaveUiPrefs 保存界面字号与阅读列宽偏好到本地资料目录。
+// SaveUiPrefs 保存界面外观与操作偏好到本地资料目录。
 func (a *App) SaveUiPrefs(prefs UiPrefs) error {
-	if prefs.FontSize < 11 || prefs.FontSize > 16 {
+	if prefs.FontSize < 12 || prefs.FontSize > 15 {
 		prefs.FontSize = 13
+	}
+	if prefs.CodeFontSize < 11 || prefs.CodeFontSize > 14 {
+		prefs.CodeFontSize = 12
 	}
 	if prefs.ReadingWidth < 640 || prefs.ReadingWidth > 1080 {
 		prefs.ReadingWidth = 780
+	}
+	if prefs.SendKey != "enter" && prefs.SendKey != "mod-enter" {
+		prefs.SendKey = "enter"
 	}
 	p := a.prefsPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {

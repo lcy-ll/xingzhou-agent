@@ -45,9 +45,50 @@ export interface ChatRecord {
   title: string;
   projectId: string | null;
   pinned?: boolean;
+  archived?: boolean;
+  unread?: boolean;
   createdAt: string;
   updatedAt: string;
   activeTaskId: string | null;
+}
+
+export interface ProjectDirEntry {
+  name: string;
+  kind: 'file' | 'directory' | string;
+}
+
+export interface FileReference {
+  path: string;
+  name: string;
+  kind: 'file' | 'directory' | string;
+}
+
+export interface ComposerContext {
+  references: FileReference[];
+  goal: string;
+  planOnly: boolean;
+}
+
+export interface PendingInstructionItem {
+  id: string;
+  text: string;
+  images: DraftImage[];
+  context: ComposerContext;
+  scenario?: string;
+}
+
+export interface ToolStepRecord {
+  id: string;
+  name: string;
+  status: 'running' | 'completed' | 'failed';
+  at: string;
+}
+
+export interface TaskLogEntry {
+  seq: number;
+  at: string;
+  type: string;
+  summary: string;
 }
 
 export interface ImageMeta {
@@ -179,7 +220,10 @@ export interface EngineConfig {
 
 export interface UiPrefs {
   fontSize: number;
+  codeFontSize: number;
   readingWidth: number;
+  sendKey: 'enter' | 'mod-enter';
+  expandToolSteps: boolean;
 }
 
 export interface Notice {

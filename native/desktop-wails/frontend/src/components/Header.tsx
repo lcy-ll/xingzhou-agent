@@ -1,7 +1,6 @@
-/** 极简 macOS 顶栏：项目位置、会话标题、状态轻提示、上下文圆环与代码审查开关。 */
+/** 极简 macOS 顶栏：项目位置、会话标题、状态轻提示与代码审查抽屉开关。 */
 
-import type { ChatRecord, ContextUsage, ProjectRecord, TaskInfo } from '../types';
-import { ContextUsagePopover } from './ContextUsagePopover';
+import type { ChatRecord, ProjectRecord, TaskInfo } from '../types';
 import { IconFolder, IconReview } from './Icons';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -16,12 +15,11 @@ interface HeaderProps {
   chat: ChatRecord | null;
   project: ProjectRecord | null;
   task: TaskInfo | null;
-  usage?: ContextUsage;
   reviewOpen: boolean;
   onToggleReview: () => void;
 }
 
-export function Header({ chat, project, task, usage, reviewOpen, onToggleReview }: HeaderProps) {
+export function Header({ chat, project, task, reviewOpen, onToggleReview }: HeaderProps) {
   const showStatus = task && task.status !== 'completed';
 
   return (
@@ -42,12 +40,11 @@ export function Header({ chat, project, task, usage, reviewOpen, onToggleReview 
             {STATUS_LABELS[task.status] || task.status}
           </span>
         )}
-        <ContextUsagePopover usage={usage} />
         <button
           type="button"
           className={`icon-btn ${reviewOpen ? 'active' : ''}`}
           onClick={onToggleReview}
-          title="切换代码审查面板"
+          title="切换右侧代码审查抽屉"
           aria-pressed={reviewOpen}
         >
           <IconReview />

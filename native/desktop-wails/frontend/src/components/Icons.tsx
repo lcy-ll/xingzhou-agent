@@ -191,3 +191,83 @@ export const IconBoat = (p: IconProps) => (
     <path d="M10 3.5v9.5M10 4.5l5 5.5h-5M10 6.5l-3.8 3.5H10M3.5 13.5h13l-1.5 2.5H5l-1.5-2.5z" />
   </BaseIcon>
 );
+
+export const IconPlus = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M10 4.5v11M4.5 10h11" />
+  </BaseIcon>
+);
+
+export const IconChevronRight = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M8 5.8L12.2 10 8 14.2" />
+  </BaseIcon>
+);
+
+export const IconArchive = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <rect x="3" y="4" width="14" height="3.4" rx="1.2" />
+    <path d="M4.4 7.4v7.4a1.6 1.6 0 0 0 1.6 1.6h8a1.6 1.6 0 0 0 1.6-1.6V7.4M8.2 11h3.6" />
+  </BaseIcon>
+);
+
+export const IconBranch = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <circle cx="6.2" cy="5.2" r="1.7" />
+    <circle cx="6.2" cy="14.8" r="1.7" />
+    <circle cx="13.8" cy="7.6" r="1.7" />
+    <path d="M6.2 6.9v6.2M13.8 9.3c0 2.5-1.8 3.2-7.6 3.5" />
+  </BaseIcon>
+);
+
+export const IconTarget = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <circle cx="10" cy="10" r="6.4" />
+    <circle cx="10" cy="10" r="3.1" />
+    <circle cx="10" cy="10" r="0.9" fill="currentColor" stroke="none" />
+  </BaseIcon>
+);
+
+export const IconCompass = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <circle cx="10" cy="10" r="6.8" />
+    <polygon points="12.6,7.4 11.1,11.1 7.4,12.6 8.9,8.9" />
+  </BaseIcon>
+);
+
+export const IconDownload = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M10 4v8.2M6.8 9.4L10 12.6l3.2-3.2M4 15.2h12" />
+  </BaseIcon>
+);
+
+export const IconTerminal = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <rect x="3" y="4.2" width="14" height="11.6" rx="2.2" />
+    <path d="M6.4 8.2L9 10.2l-2.6 2M10.8 12.2h3" />
+  </BaseIcon>
+);
+
+export const IconLog = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M5 5.5h10M5 10h10M5 14.5h6.5" />
+  </BaseIcon>
+);
+
+export const IconEdit = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M12.8 4.4l2.8 2.8-8.2 8.2-3.2.6.6-3.2 8-8.4z" />
+  </BaseIcon>
+);
+
+export const IconExternal = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M11 4.2h4.8V9M15.6 4.4L9.4 10.6M13.6 12v2.4a1.4 1.4 0 0 1-1.4 1.4H5.6a1.4 1.4 0 0 1-1.4-1.4V7.8a1.4 1.4 0 0 1 1.4-1.4H8" />
+  </BaseIcon>
+);
+
+export const IconLightbulb = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M7.6 14.2h4.8M8.3 16.4h3.4M6.4 11.4A4.6 4.6 0 1 1 13.6 11.4c-.7.8-1.2 1.6-1.3 2.8H7.7c-.1-1.2-.6-2-1.3-2.8z" />
+  </BaseIcon>
+);

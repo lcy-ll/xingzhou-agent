@@ -1,9 +1,26 @@
-/** 原生 macOS 风格左侧栏：新聊天、搜索、置顶/最近会话列表（含最后聊天时间与右键菜单）及左下角独立设置按钮。 */
+/** 原生 macOS 风格左侧栏：主导航（新聊天/代码审查）、项目树、最近与已归档会话、完整右键菜单及左下角独立设置按钮。 */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatRelativeTime } from '../format';
 import type { ChatRecord, ProjectRecord } from '../types';
-import { IconBoat, IconNewChat, IconPin, IconSearch, IconSettings, IconTrash } from './Icons';
+import {
+  IconArchive,
+  IconBoat,
+  IconBranch,
+  IconChevronDown,
+  IconChevronRight,
+  IconCopy,
+  IconDownload,
+  IconEdit,
+  IconFolder,
+  IconNewChat,
+  IconPin,
+  IconPlus,
+  IconReview,
+  IconSearch,
+  IconSettings,
+  IconTrash,
+} from './Icons';
 
 interface SidebarProps {
   mode: string;
@@ -11,14 +28,36 @@ interface SidebarProps {
   chats: ChatRecord[];
   projects: ProjectRecord[];
   activeChatId: string | null;
+  reviewOpen: boolean;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
-  onNewChat: () => void;
+  onNewChat: (projectId?: string | null) => void;
+  onToggleReview: () => void;
   onSelectChat: (chatId: string) => void;
+  onPickAddProject: () => void;
+  onRenameProject: (projectId: string, name: string) => void;
+  onRemoveProject: (projectId: string) => void;
+  onRevealProject: (projectPath: string) => void;
+  onArchiveProjectChats: (projectId: string) => void;
   onRenameChat: (chatId: string, title: string) => void;
   onTogglePin: (chatId: string, pinned: boolean) => void;
+  onToggleUnread: (chatId: string, unread: boolean) => void;
+  onToggleArchive: (chatId: string, archived: boolean) => void;
+  onForkChat: (chatId: string) => void;
+  onCopyChatPart: (chat: ChatRecord, part: 'name' | 'transcript' | 'id') => void;
+  onExportChat: (chat: ChatRecord) => void;
   onDeleteChat: (chatId: string) => void;
   onOpenSettings: () => void;
 }
+
+type ContextMenuState =
+  | { kind: 'chat'; x: number; y: number; chat: ChatRecord }
+  | { kind: 'project'; x: number; y: number; project: ProjectRecord }
+  | null;
+
+type RenameTarget =
+  | { kind: 'chat'; id: string; value: string }
+  | { kind: 'project'; id: string; value: string }
+  | null;
 
 export function Sidebar({
   mode,
@@ -26,28 +65,44 @@ export function Sidebar({
   chats,
   projects,
   activeChatId,
+  reviewOpen,
   searchInputRef,
   onNewChat,
+  onToggleReview,
   onSelectChat,
+  onPickAddProject,
+  onRenameProject,
+  onRemoveProject,
+  onRevealProject,
+  onArchiveProjectChats,
   onRenameChat,
   onTogglePin,
+  onToggleUnread,
+  onToggleArchive,
+  onForkChat,
+  onCopyChatPart,
+  onExportChat,
   onDeleteChat,
   onOpenSettings,
 }: SidebarProps) {
   const [query, setQuery] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const [menu, setMenu] = useState<{ x: number; y: number; chat: ChatRecord } | null>(null);
-  const [renameTarget, setRenameTarget] = useState<{ chat: ChatRecord; value: string } | null>(null);
+  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
+  const [menu, setMenu] = useState<ContextMenuState>(null);
+  const [copySubOpen, setCopySubOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<RenameTarget>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  // 每分钟轻量刷新相对时间文案
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
     return () => window.clearInterval(id);
   }, []);
 
   useEffect(() => {
-    if (!menu) return;
+    if (!menu) {
+      setCopySubOpen(false);
+      return;
+    }
     const close = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(null);
     };
@@ -68,21 +123,81 @@ export function Sidebar({
     return map;
   }, [projects]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return chats;
-    return chats.filter((c) => {
-      if ((c.title || '').toLowerCase().includes(q)) return true;
-      const proj = c.projectId ? projectMap.get(c.projectId) : null;
-      return Boolean(proj && proj.name.toLowerCase().includes(q));
+  const q = query.trim().toLowerCase();
+
+  const matchesQuery = (chat: ChatRecord) => {
+    if (!q) return true;
+    if ((chat.title || '').toLowerCase().includes(q)) return true;
+    const proj = chat.projectId ? projectMap.get(chat.projectId) : null;
+    return Boolean(proj && proj.name.toLowerCase().includes(q));
+  };
+
+  const recentChats = useMemo(() => chats.filter((c) => !c.archived && matchesQuery(c)), [chats, projectMap, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  const archivedChats = useMemo(() => chats.filter((c) => Boolean(c.archived) && matchesQuery(c)), [chats, projectMap, q]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const chatsByProject = useMemo(() => {
+    const grouped = new Map<string, ChatRecord[]>();
+    for (const c of chats) {
+      if (c.archived || !c.projectId) continue;
+      const list = grouped.get(c.projectId) || [];
+      list.push(c);
+      grouped.set(c.projectId, list);
+    }
+    return grouped;
+  }, [chats]);
+
+  const openChatMenu = (e: React.MouseEvent, chat: ChatRecord) => {
+    e.preventDefault();
+    setCopySubOpen(false);
+    setMenu({
+      kind: 'chat',
+      x: Math.min(e.clientX, window.innerWidth - 210),
+      y: Math.min(e.clientY, window.innerHeight - 310),
+      chat,
     });
-  }, [chats, projectMap, query]);
+  };
+
+  const openProjectMenu = (e: React.MouseEvent, project: ProjectRecord) => {
+    e.preventDefault();
+    setMenu({
+      kind: 'project',
+      x: Math.min(e.clientX, window.innerWidth - 210),
+      y: Math.min(e.clientY, window.innerHeight - 200),
+      project,
+    });
+  };
+
+  const renderChatRow = (chat: ChatRecord, showProjectSub: boolean) => {
+    const selected = chat.id === activeChatId;
+    const proj = showProjectSub && chat.projectId ? projectMap.get(chat.projectId) : null;
+    const rel = formatRelativeTime(chat.updatedAt || chat.createdAt, nowTick);
+    return (
+      <button
+        key={chat.id}
+        type="button"
+        className={`session-item ${selected ? 'selected' : ''} ${chat.pinned ? 'pinned' : ''}`}
+        onClick={() => onSelectChat(chat.id)}
+        onContextMenu={(e) => openChatMenu(e, chat)}
+      >
+        <div className="session-row-top">
+          <span className="session-title-wrap">
+            {chat.unread && <i className="unread-dot" aria-label="未读" />}
+            <span className="session-title">{chat.title || '新聊天'}</span>
+          </span>
+          <span className="session-meta">
+            {chat.activeTaskId && <i className="running-dot" />}
+            <span className="session-time">{rel}</span>
+          </span>
+        </div>
+        {proj && <div className="session-sub">{proj.name}</div>}
+      </button>
+    );
+  };
 
   const modeBadge = !connected ? '已断开' : mode === 'mock' ? '模拟' : '本地';
 
   return (
     <aside className="sidebar">
-      {/* 顶栏预留 macOS 红黄绿交通灯区域，可拖动窗口 */}
       <div className="sidebar-brand wails-drag">
         <div className="brand-left wails-no-drag">
           <span className="brand-mark">
@@ -94,10 +209,20 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-actions">
-        <button type="button" className="new-chat-btn" onClick={onNewChat} title="新建聊天（⌘N）">
+        <button type="button" className="new-chat-btn" onClick={() => onNewChat()} title="新建聊天（⌘N）">
           <IconNewChat />
           <span>新聊天</span>
           <kbd>⌘N</kbd>
+        </button>
+
+        <button
+          type="button"
+          className={`nav-entry-btn ${reviewOpen ? 'active' : ''}`}
+          onClick={onToggleReview}
+          title="打开或关闭右侧代码审查抽屉"
+        >
+          <IconReview />
+          <span>代码审查</span>
         </button>
 
         <label className="sidebar-search">
@@ -113,42 +238,87 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-list-wrap">
-        <div className="sidebar-section-label">最近</div>
-        {filtered.length === 0 ? (
-          <div className="sidebar-empty">{query ? '没有匹配的聊天' : '点击「新聊天」开始对话'}</div>
+        {/* 项目目录树 */}
+        <div className="sidebar-section-head">
+          <span className="sidebar-section-label">项目</span>
+          <button
+            type="button"
+            className="section-icon-btn"
+            onClick={onPickAddProject}
+            title="添加本地项目目录"
+          >
+            <IconPlus />
+          </button>
+        </div>
+
+        {projects.length === 0 ? (
+          <div className="sidebar-hint">点击右侧 ＋ 绑定本地项目目录</div>
         ) : (
-          <div className="session-list">
-            {filtered.map((chat) => {
-              const selected = chat.id === activeChatId;
-              const proj = chat.projectId ? projectMap.get(chat.projectId) : null;
-              const rel = formatRelativeTime(chat.updatedAt || chat.createdAt, nowTick);
+          <div className="project-tree">
+            {projects.map((proj) => {
+              const projChats = (chatsByProject.get(proj.id) || []).filter(matchesQuery);
+              const collapsed = Boolean(collapsedProjects[proj.id]);
               return (
-                <button
-                  key={chat.id}
-                  type="button"
-                  className={`session-item ${selected ? 'selected' : ''} ${chat.pinned ? 'pinned' : ''}`}
-                  onClick={() => onSelectChat(chat.id)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setMenu({ x: Math.min(e.clientX, window.innerWidth - 190), y: Math.min(e.clientY, window.innerHeight - 140), chat });
-                  }}
-                >
-                  <div className="session-row-top">
-                    <span className="session-title">{chat.title || '新聊天'}</span>
-                    <span className="session-meta">
-                      {chat.activeTaskId && <i className="running-dot" />}
-                      <span className="session-time">{rel}</span>
-                    </span>
+                <div key={proj.id} className="project-branch">
+                  <div
+                    className="project-row"
+                    title={proj.path}
+                    onContextMenu={(e) => openProjectMenu(e, proj)}
+                  >
+                    <button
+                      type="button"
+                      className="project-toggle"
+                      onClick={() =>
+                        setCollapsedProjects((prev) => ({ ...prev, [proj.id]: !prev[proj.id] }))
+                      }
+                    >
+                      {collapsed ? <IconChevronRight className="ico sm" /> : <IconChevronDown className="ico sm" />}
+                      <IconFolder className="ico sm" />
+                      <span className="project-name">{proj.name}</span>
+                      {projChats.length > 0 && <span className="project-count">{projChats.length}</span>}
+                    </button>
+                    <button
+                      type="button"
+                      className="project-add-chat"
+                      title={`在「${proj.name}」中新建聊天`}
+                      onClick={() => onNewChat(proj.id)}
+                    >
+                      <IconPlus className="ico sm" />
+                    </button>
                   </div>
-                  {proj && <div className="session-sub">{proj.name}</div>}
-                </button>
+                  {!collapsed && projChats.length > 0 && (
+                    <div className="project-children">{projChats.map((c) => renderChatRow(c, false))}</div>
+                  )}
+                </div>
               );
             })}
           </div>
         )}
+
+        {/* 最近聊天 */}
+        <div className="sidebar-section-head spaced">
+          <span className="sidebar-section-label">最近</span>
+        </div>
+        {recentChats.length === 0 ? (
+          <div className="sidebar-empty">{q ? '没有匹配的聊天' : '点击「新聊天」开始对话'}</div>
+        ) : (
+          <div className="session-list">{recentChats.map((chat) => renderChatRow(chat, true))}</div>
+        )}
+
+        {/* 已归档抽屉 */}
+        {archivedChats.length > 0 && (
+          <details className="archived-drawer">
+            <summary>
+              <IconArchive className="ico sm" />
+              <span>已归档（{archivedChats.length}）</span>
+            </summary>
+            <div className="session-list archived-list">
+              {archivedChats.map((chat) => renderChatRow(chat, true))}
+            </div>
+          </details>
+        )}
       </div>
 
-      {/* 左下角独立设置入口 */}
       <div className="sidebar-footer">
         <button type="button" className="settings-entry-btn" onClick={onOpenSettings} title="打开设置（⌘,）">
           <IconSettings />
@@ -157,13 +327,23 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* 右键会话管理菜单 */}
-      {menu && (
+      {/* 聊天右键菜单 */}
+      {menu?.kind === 'chat' && (
         <div
           ref={menuRef}
           className="context-menu"
           style={{ left: `${menu.x}px`, top: `${menu.y}px` }}
         >
+          <button
+            type="button"
+            onClick={() => {
+              setRenameTarget({ kind: 'chat', id: menu.chat.id, value: menu.chat.title || '' });
+              setMenu(null);
+            }}
+          >
+            <IconEdit />
+            <span>重命名…</span>
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -177,12 +357,85 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => {
-              setRenameTarget({ chat: menu.chat, value: menu.chat.title || '' });
+              onToggleUnread(menu.chat.id, !menu.chat.unread);
               setMenu(null);
             }}
           >
-            <span>重命名…</span>
+            <i className="menu-dot" />
+            <span>{menu.chat.unread ? '标为已读' : '标记未读'}</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              onForkChat(menu.chat.id);
+              setMenu(null);
+            }}
+          >
+            <IconBranch />
+            <span>创建分支</span>
+          </button>
+
+          <div className="context-menu-sep" />
+
+          <button type="button" onClick={() => setCopySubOpen((v) => !v)}>
+            <IconCopy />
+            <span className="menu-flex">复制</span>
+            <IconChevronRight className="ico sm" />
+          </button>
+          {copySubOpen && (
+            <div className="context-submenu-inline">
+              <button
+                type="button"
+                onClick={() => {
+                  onCopyChatPart(menu.chat, 'name');
+                  setMenu(null);
+                }}
+              >
+                <span>复制名称</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onCopyChatPart(menu.chat, 'transcript');
+                  setMenu(null);
+                }}
+              >
+                <span>复制聊天记录</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onCopyChatPart(menu.chat, 'id');
+                  setMenu(null);
+                }}
+              >
+                <span>复制 ID</span>
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              onExportChat(menu.chat);
+              setMenu(null);
+            }}
+          >
+            <IconDownload />
+            <span>导出 Markdown…</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onToggleArchive(menu.chat.id, !menu.chat.archived);
+              setMenu(null);
+            }}
+          >
+            <IconArchive />
+            <span>{menu.chat.archived ? '取消归档' : '归档聊天'}</span>
+          </button>
+
           <div className="context-menu-sep" />
           <button
             type="button"
@@ -198,6 +451,58 @@ export function Sidebar({
         </div>
       )}
 
+      {/* 项目右键菜单 */}
+      {menu?.kind === 'project' && (
+        <div
+          ref={menuRef}
+          className="context-menu"
+          style={{ left: `${menu.x}px`, top: `${menu.y}px` }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setRenameTarget({ kind: 'project', id: menu.project.id, value: menu.project.name });
+              setMenu(null);
+            }}
+          >
+            <IconEdit />
+            <span>重命名项目…</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onRevealProject(menu.project.path);
+              setMenu(null);
+            }}
+          >
+            <IconFolder />
+            <span>在 Finder 中显示</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onArchiveProjectChats(menu.project.id);
+              setMenu(null);
+            }}
+          >
+            <IconArchive />
+            <span>归档该项目聊天</span>
+          </button>
+          <div className="context-menu-sep" />
+          <button
+            type="button"
+            className="danger"
+            onClick={() => {
+              onRemoveProject(menu.project.id);
+              setMenu(null);
+            }}
+          >
+            <IconTrash />
+            <span>从侧栏移除</span>
+          </button>
+        </div>
+      )}
+
       {/* 轻量重命名弹窗 */}
       {renameTarget && (
         <div className="modal-backdrop" onMouseDown={() => setRenameTarget(null)}>
@@ -207,11 +512,14 @@ export function Sidebar({
             onSubmit={(e) => {
               e.preventDefault();
               const next = renameTarget.value.trim();
-              if (next) onRenameChat(renameTarget.chat.id, next);
+              if (next) {
+                if (renameTarget.kind === 'chat') onRenameChat(renameTarget.id, next);
+                else onRenameProject(renameTarget.id, next);
+              }
               setRenameTarget(null);
             }}
           >
-            <h3>重命名聊天</h3>
+            <h3>{renameTarget.kind === 'chat' ? '重命名聊天' : '重命名项目'}</h3>
             <input
               type="text"
               autoFocus

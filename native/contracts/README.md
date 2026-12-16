@@ -20,15 +20,21 @@
 | `hello` | `{protocolVersion}` | 版本、模式、能力和限制 |
 | `project.list` | 空 | `Project[]` |
 | `project.add` | `{path, name?}` | `Project`。路径须为绝对路径，同一规范化路径返回已有记录 |
+| `project.rename` | `{projectId, name}` | 重命名后的 `Project` |
+| `project.remove` | `{projectId}` | `{removed: true, projectId}`。清除关联聊天的项目绑定；有运行中任务返回 `busy` |
+| `project.listFiles` | `{projectId, dir?}` | `[{name, kind}]`，列出项目内相对目录的文件与文件夹（自动跳过 `.git`、`node_modules`） |
 | `chat.create` | `{projectId?}` | `Chat`。省略或传 `null` 时创建无项目聊天 |
 | `chat.list` | `{cursor?, limit?}` | `Chat` 分页 |
 | `chat.get` | `{chatId}` | `Chat` |
 | `chat.setProject` | `{chatId, projectId}` | 当前 `Chat`。清除项目传 `null` |
 | `chat.rename` | `{chatId, title}` | 重命名后的 `Chat` |
 | `chat.setPinned` | `{chatId, pinned}` | 置顶状态更新后的 `Chat` |
+| `chat.setArchived` | `{chatId, archived}` | 归档状态更新后的 `Chat` |
+| `chat.setUnread` | `{chatId, unread}` | 未读状态更新后的 `Chat` |
+| `chat.fork` | `{chatId}` | 复制消息与图片附件后的新分支 `Chat` |
 | `chat.delete` | `{chatId}` | `{deleted: true, chatId}`。运行中返回 `busy` |
 | `chat.messages` | `{chatId, cursor?, limit?}` | `Message` 分页 |
-| `chat.send` | `{chatId, clientMessageId, text?, images?, modelId?, reasoningEffort?, scenario?}` | `{task, userMessage, assistantMessage, lastSeq}` |
+| `chat.send` | `{chatId, clientMessageId, text?, images?, modelId?, reasoningEffort?, planOnly?, scenario?}` | `{task, userMessage, assistantMessage, lastSeq}`。`planOnly:true` 仅允许只读分析工具 |
 | `image.get` | `{chatId, imageId}` | 图片元数据和 `dataBase64` |
 | `model.list` | 空 | `Model[]` |
 | `model.settings.get` | 空 | `{modelId}`，无模型时值为 `null` |
@@ -46,7 +52,7 @@
 | 对象 | 字段 |
 | --- | --- |
 | `Project` | `id, name, path, directoryKey?`。目录身份由引擎管理 |
-| `Chat` | `id, title, projectId, pinned?, createdAt, updatedAt, activeTaskId`，项目和进行中任务可为 `null` |
+| `Chat` | `id, title, projectId, pinned?, archived?, unread?, createdAt, updatedAt, activeTaskId`，项目和进行中任务可为 `null` |
 | `Message` | `id, role, text, images, taskId, createdAt`，角色为 `user` 或 `assistant` |
 | `Image` | `id, mediaType, sizeBytes` |
 | `Model` | `id, name, supportsImage, reasoningEffort?, contextWindow?` |

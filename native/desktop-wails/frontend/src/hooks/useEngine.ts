@@ -1,4 +1,4 @@
-/** 集中状态管理 Hook：封装协议 v1 状态同步、35ms 流式合批、事件去重、快照恢复与草稿隔离。 */
+/** 集中状态管理 Hook：协议 v1 状态同步、35ms 流式合批、待发指令队列、工具步骤/日志与项目管理。 */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -9,13 +9,16 @@ import {
   openProjectFile,
   pickDirectory,
   restartEngine,
+  revealDirectory,
   revealProjectFile,
+  saveTextFile,
   saveUiPrefs,
   subscribeEngineEvents,
 } from '../bridge';
 import type {
   ChatRecord,
   CommandOutput,
+  ComposerContext,
   ContextUsage,
   DraftImage,
   FileDiff,
@@ -23,19 +26,72 @@ import type {
   MessageRecord,
   ModelInfo,
   Notice,
+  PendingInstructionItem,
+  ProjectDirEntry,
   ProjectRecord,
   ReasoningTier,
   TaskEvent,
   TaskInfo,
+  TaskLogEntry,
   TaskResult,
+  ToolStepRecord,
   UiPrefs,
   WebSource,
 } from '../types';
 
 const NEW_CHAT_KEY = '__new__';
 
+export const EMPTY_COMPOSER_CONTEXT: ComposerContext = {
+  references: [],
+  goal: '',
+  planOnly: false,
+};
+
+export const DEFAULT_UI_PREFS: UiPrefs = {
+  fontSize: 13,
+  codeFontSize: 12,
+  readingWidth: 780,
+  sendKey: 'enter',
+  expandToolSteps: false,
+};
+
 function isTaskActive(status?: string): boolean {
   return status === 'queued' || status === 'running';
+}
+
+export function buildPromptWithContext(rawText: string, ctx: ComposerContext): string {
+  const parts: string[] = [];
+  const trimmed = rawText.trim();
+  if (trimmed) parts.push(trimmed);
+  if (ctx.goal.trim()) {
+    parts.push(`任务目标：${ctx.goal.trim()}`);
+  }
+  if (ctx.references.length > 0) {
+    const lines = ctx.references.map(
+      (ref) => `- ${ref.kind === 'directory' ? '文件夹' : '文件'} ${JSON.stringify(ref.path)}`,
+    );
+    parts.push(['任务引用（项目相对路径，请按需通过文件工具读取）：', ...lines].join('\n'));
+  }
+  return parts.join('\n\n');
+}
+
+function summarizeEvent(event: TaskEvent): string {
+  if (event.type === 'task.status') return `状态 → ${String(event.data.status || '')}`;
+  if (event.type === 'tool.status') return `工具 ${String(event.data.name || '')}：${String(event.data.status || '')}`;
+  if (event.type === 'search.source') return `来源：${String(event.data.title || event.data.url || '')}`;
+  if (event.type === 'file.preview') return `文件 ${String(event.data.change || '')}：${String(event.data.path || '')}`;
+  if (event.type === 'command.result') return `命令 ${String(event.data.command || '')}（退出码 ${String(event.data.exitCode ?? '')}）`;
+  if (event.type === 'task.usage') return `用量累计 ${String(event.data.totalTokens ?? 0)} token`;
+  if (event.type === 'task.finished') return `结束：${String(event.data.status || '')}`;
+  if (event.type === 'task.undo') return '已撤销改动';
+  return event.type;
+}
+
+function applyPrefsToDocument(prefs: UiPrefs): void {
+  const root = document.documentElement;
+  root.style.setProperty('--ui-font-size', `${prefs.fontSize}px`);
+  root.style.setProperty('--code-font-size', `${prefs.codeFontSize}px`);
+  root.style.setProperty('--reading-width-pref', `${prefs.readingWidth}px`);
 }
 
 export function useEngine() {
@@ -48,29 +104,37 @@ export function useEngine() {
   const [tasksById, setTasksById] = useState<Record<string, TaskInfo>>({});
   const [resultsByTask, setResultsByTask] = useState<Record<string, TaskResult>>({});
   const [toolStatusByChat, setToolStatusByChat] = useState<Record<string, { name: string; status: string } | null>>({});
+  const [toolStepsByTask, setToolStepsByTask] = useState<Record<string, ToolStepRecord[]>>({});
+  const [logsByTask, setLogsByTask] = useState<Record<string, TaskLogEntry[]>>({});
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
   const [reasoningOverride, setReasoningOverride] = useState<ReasoningTier>('');
   const [draftTextByChat, setDraftTextByChat] = useState<Record<string, string>>({});
   const [draftImagesByChat, setDraftImagesByChat] = useState<Record<string, DraftImage[]>>({});
+  const [contextByChat, setContextByChat] = useState<Record<string, ComposerContext>>({});
+  const [pendingByChat, setPendingByChat] = useState<Record<string, PendingInstructionItem[]>>({});
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [uiPrefs, setUiPrefs] = useState<UiPrefs>({ fontSize: 13, readingWidth: 780 });
+  const [uiPrefs, setUiPrefs] = useState<UiPrefs>(DEFAULT_UI_PREFS);
 
-  // 并发控制、事件去重与流式 35ms 节流缓冲
   const activeChatRef = useRef<string | null>(null);
   const preferredChatRef = useRef<string | null>(null);
   const chatLoadGenRef = useRef(0);
   const lastSeqRef = useRef<Record<string, number>>({});
   const tasksRef = useRef<Record<string, TaskInfo>>({});
   const helloRef = useRef<HelloResult | null>(null);
+  const pendingRef = useRef<Record<string, PendingInstructionItem[]>>({});
   const pendingDeltasRef = useRef<Map<string, { chatId: string; messageId: string; delta: string }>>(new Map());
   const flushTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const imageCacheRef = useRef<Map<string, string>>(new Map());
+  const dispatchDirectRef = useRef<
+    ((chatId: string, text: string, images: DraftImage[], ctx: ComposerContext, scenario?: string) => Promise<void>) | null
+  >(null);
 
   activeChatRef.current = activeChatId;
   tasksRef.current = tasksById;
   helloRef.current = hello;
+  pendingRef.current = pendingByChat;
 
   const raiseNotice = useCallback((level: Notice['level'], message: string, persistent = false) => {
     setNotice({ level, message, persistent });
@@ -160,7 +224,7 @@ export function useEngine() {
         setResultsByTask((prev) => ({ ...prev, [res.taskId]: res }));
       }
     } catch {
-      // 某些模式可能无结果，静默忽略
+      // ignore
     }
   }, []);
 
@@ -178,22 +242,19 @@ export function useEngine() {
     }
   }, []);
 
-  const subscribeTask = useCallback(
-    async (taskId: string, afterSeq: number) => {
-      try {
-        await engineCall('task.subscribe', { taskId, afterSeq });
-      } catch (err) {
-        if (err instanceof ProtocolError && err.code === 'event_gap') {
-          const task = tasksRef.current[taskId];
-          if (task) {
-            void recoverTaskSnapshot(task.chatId, taskId, true);
-          }
+  const subscribeTask = useCallback(async (taskId: string, afterSeq: number) => {
+    try {
+      await engineCall('task.subscribe', { taskId, afterSeq });
+    } catch (err) {
+      if (err instanceof ProtocolError && err.code === 'event_gap') {
+        const task = tasksRef.current[taskId];
+        if (task) {
+          void recoverTaskSnapshot(task.chatId, taskId, true);
         }
       }
-    },
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
-  );
+  }, []);
 
   const recoverTaskSnapshot = useCallback(
     async (chatId: string, taskId: string, subscribeIfActive: boolean) => {
@@ -252,9 +313,13 @@ export function useEngine() {
         if (gen !== chatLoadGenRef.current) return;
         setMessagesByChat((prev) => ({ ...prev, [chatId]: collected }));
 
-        // 恢复活跃任务或末次任务的状态/产物（含 interrupted / usage / files）
         const chatMeta = await engineCall<ChatRecord>('chat.get', { chatId }).catch(() => null);
         if (gen !== chatLoadGenRef.current) return;
+        if (chatMeta?.unread) {
+          void engineCall<ChatRecord>('chat.setUnread', { chatId, unread: false })
+            .then((u) => setChats((prev) => prev.map((c) => (c.id === u.id ? u : c))))
+            .catch(() => {});
+        }
         const activeId = chatMeta?.activeTaskId || null;
         if (activeId) {
           await recoverTaskSnapshot(chatId, activeId, true);
@@ -310,6 +375,8 @@ export function useEngine() {
         setTasksById({});
         setResultsByTask({});
         setToolStatusByChat({});
+        setToolStepsByTask({});
+        setLogsByTask({});
       } else {
         setTasksById({});
         setToolStatusByChat({});
@@ -340,9 +407,11 @@ export function useEngine() {
           } while (cursor);
           setChats(allChats);
 
+          const nonArchived = allChats.filter((c) => !c.archived);
           if (allChats.length > 0) {
             const preferred = preferredChatRef.current;
-            const sorted = [...allChats].sort((a, b) => {
+            const pool = nonArchived.length > 0 ? nonArchived : allChats;
+            const sorted = [...pool].sort((a, b) => {
               if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
               return (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt);
             });
@@ -362,18 +431,14 @@ export function useEngine() {
     [dismissNotice, reportError, selectChat],
   );
 
-  // 初始化偏好、握手及订阅 Go 推送事件
   useEffect(() => {
     void loadUiPrefs().then((prefs) => {
       setUiPrefs(prefs);
-      document.documentElement.style.setProperty('--ui-font-size', `${prefs.fontSize}px`);
-      document.documentElement.style.setProperty('--reading-width-pref', `${prefs.readingWidth}px`);
+      applyPrefsToDocument(prefs);
     });
 
     const unsub = subscribeEngineEvents({
-      onConnected: (h) => {
-        void bootstrapFromHello(h);
-      },
+      onConnected: (h) => void bootstrapFromHello(h),
       onDisconnected: (reason) => {
         flushDeltas();
         setConnected(false);
@@ -383,6 +448,19 @@ export function useEngine() {
         const prevSeq = lastSeqRef.current[event.taskId] || 0;
         if (event.seq <= prevSeq) return;
         lastSeqRef.current[event.taskId] = event.seq;
+
+        if (event.type !== 'message.delta') {
+          setLogsByTask((prev) => {
+            const list = prev[event.taskId] || [];
+            const entry: TaskLogEntry = {
+              seq: event.seq,
+              at: event.at,
+              type: event.type,
+              summary: summarizeEvent(event),
+            };
+            return { ...prev, [event.taskId]: [...list.slice(-119), entry] };
+          });
+        }
 
         const task = tasksRef.current[event.taskId];
         const chatId = task?.chatId || activeChatRef.current;
@@ -399,18 +477,31 @@ export function useEngine() {
           case 'message.delta': {
             const messageId = String(event.data.messageId || task?.assistantMessageId || '');
             const text = String(event.data.text || '');
-            if (messageId && text) {
-              scheduleDelta(chatId, messageId, text);
-            }
+            if (messageId && text) scheduleDelta(chatId, messageId, text);
             break;
           }
           case 'tool.status': {
             const name = String(event.data.name || '');
-            const status = String(event.data.status || '');
+            const status = String(event.data.status || '') as ToolStepRecord['status'];
             setToolStatusByChat((prev) => ({
               ...prev,
               [chatId]: status === 'running' ? { name, status } : null,
             }));
+            setToolStepsByTask((prev) => {
+              const list = [...(prev[event.taskId] || [])];
+              if (status === 'running') {
+                list.push({ id: `${event.seq}`, name, status: 'running', at: event.at });
+              } else {
+                const runningIdx = [...list].reverse().findIndex((s) => s.name === name && s.status === 'running');
+                if (runningIdx >= 0) {
+                  const realIdx = list.length - 1 - runningIdx;
+                  list[realIdx] = { ...list[realIdx], status: status === 'failed' ? 'failed' : 'completed' };
+                } else {
+                  list.push({ id: `${event.seq}`, name, status: status === 'failed' ? 'failed' : 'completed', at: event.at });
+                }
+              }
+              return { ...prev, [event.taskId]: list };
+            });
             break;
           }
           case 'search.source': {
@@ -455,7 +546,7 @@ export function useEngine() {
           case 'task.finished': {
             flushDeltas();
             setToolStatusByChat((prev) => ({ ...prev, [chatId]: null }));
-            const status = (String(event.data.status || 'completed')) as TaskInfo['status'];
+            const status = String(event.data.status || 'completed') as TaskInfo['status'];
             const errObj = event.data.error as { code?: string; message?: string } | undefined;
             const err = errObj ? { code: errObj.code || 'internal_error', message: errObj.message || '执行失败' } : undefined;
             if (task) {
@@ -464,11 +555,27 @@ export function useEngine() {
             setChats((prev) =>
               prev.map((c) => (c.id === chatId && c.activeTaskId === event.taskId ? { ...c, activeTaskId: null } : c)),
             );
-            if (err) {
-              raiseNotice('error', err.message);
-            }
+            if (err) raiseNotice('error', err.message);
             void fetchTaskResult(event.taskId);
             void refreshChat(chatId);
+
+            // 若当前会话有排队的补充指令且任务正常结束，自动取出下一条发送。
+            if (status === 'completed') {
+              const queued = pendingRef.current[chatId] || [];
+              if (queued.length > 0) {
+                const [nextItem, ...rest] = queued;
+                setPendingByChat((prev) => ({ ...prev, [chatId]: rest }));
+                window.setTimeout(() => {
+                  void dispatchDirectRef.current?.(
+                    chatId,
+                    nextItem.text,
+                    nextItem.images,
+                    nextItem.context,
+                    nextItem.scenario,
+                  );
+                }, 60);
+              }
+            }
             break;
           }
           case 'task.undo': {
@@ -493,7 +600,6 @@ export function useEngine() {
       },
     });
 
-    // 主动拉取首屏握手，避免前端挂载晚于 startup 事件而漏接。
     void engineHello()
       .then((h) => bootstrapFromHello(h))
       .catch((err) => {
@@ -508,7 +614,7 @@ export function useEngine() {
     };
   }, [bootstrapFromHello, fetchTaskResult, flushDeltas, raiseNotice, recoverTaskSnapshot, refreshChat, scheduleDelta]);
 
-  // ---------- 用户操作 ----------
+  // ---------- 项目与会话操作 ----------
 
   const handleRestartEngine = useCallback(async () => {
     setConnected(false);
@@ -522,34 +628,28 @@ export function useEngine() {
     }
   }, [bootstrapFromHello, raiseNotice, reportError]);
 
-  const createNewChat = useCallback(async () => {
-    const current = chats.find((c) => c.id === activeChatId);
-    const projectId = current?.projectId ?? null;
-    try {
-      const created = await engineCall<ChatRecord>('chat.create', { projectId });
-      preferredChatRef.current = created.id;
-      setChats((prev) => [created, ...prev]);
-      setMessagesByChat((prev) => ({ ...prev, [created.id]: [] }));
-      setActiveChatId(created.id);
-    } catch (err) {
-      reportError(err);
-    }
-  }, [activeChatId, chats, reportError]);
+  const createNewChat = useCallback(
+    async (explicitProjectId?: string | null) => {
+      const current = chats.find((c) => c.id === activeChatId);
+      const projectId = explicitProjectId !== undefined ? explicitProjectId : (current?.projectId ?? null);
+      try {
+        const created = await engineCall<ChatRecord>('chat.create', { projectId });
+        preferredChatRef.current = created.id;
+        setChats((prev) => [created, ...prev]);
+        setMessagesByChat((prev) => ({ ...prev, [created.id]: [] }));
+        setActiveChatId(created.id);
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [activeChatId, chats, reportError],
+  );
 
   const setActiveChatProject = useCallback(
     async (projectId: string | null) => {
       const chatId = activeChatRef.current;
       if (!chatId) {
-        // 尚未建聊时先创建一个绑定该项目的聊天
-        try {
-          const created = await engineCall<ChatRecord>('chat.create', { projectId });
-          preferredChatRef.current = created.id;
-          setChats((prev) => [created, ...prev]);
-          setMessagesByChat((prev) => ({ ...prev, [created.id]: [] }));
-          setActiveChatId(created.id);
-        } catch (err) {
-          reportError(err);
-        }
+        await createNewChat(projectId);
         return;
       }
       try {
@@ -559,20 +659,85 @@ export function useEngine() {
         reportError(err);
       }
     },
+    [createNewChat, reportError],
+  );
+
+  const pickAndAddProject = useCallback(
+    async (bindToActive = true) => {
+      try {
+        const dir = await pickDirectory();
+        if (!dir) return;
+        const proj = await engineCall<ProjectRecord>('project.add', { path: dir });
+        setProjects((prev) => (prev.some((p) => p.id === proj.id) ? prev : [...prev, proj]));
+        if (bindToActive) {
+          await setActiveChatProject(proj.id);
+        }
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [reportError, setActiveChatProject],
+  );
+
+  const renameProject = useCallback(
+    async (projectId: string, name: string) => {
+      try {
+        const updated = await engineCall<ProjectRecord>('project.rename', { projectId, name });
+        setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      } catch (err) {
+        reportError(err);
+      }
+    },
     [reportError],
   );
 
-  const pickAndAddProject = useCallback(async () => {
-    try {
-      const dir = await pickDirectory();
-      if (!dir) return;
-      const proj = await engineCall<ProjectRecord>('project.add', { path: dir });
-      setProjects((prev) => (prev.some((p) => p.id === proj.id) ? prev : [...prev, proj]));
-      await setActiveChatProject(proj.id);
-    } catch (err) {
-      reportError(err);
-    }
-  }, [reportError, setActiveChatProject]);
+  const removeProject = useCallback(
+    async (projectId: string) => {
+      try {
+        await engineCall('project.remove', { projectId });
+        setProjects((prev) => prev.filter((p) => p.id !== projectId));
+        setChats((prev) => prev.map((c) => (c.projectId === projectId ? { ...c, projectId: null } : c)));
+        raiseNotice('info', '已从侧栏移除该项目（本地文件未删除）。');
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [raiseNotice, reportError],
+  );
+
+  const revealProject = useCallback(
+    async (projectPath: string) => {
+      try {
+        await revealDirectory(projectPath);
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [reportError],
+  );
+
+  const archiveProjectChats = useCallback(
+    async (projectId: string) => {
+      const targets = chats.filter((c) => c.projectId === projectId && !c.archived);
+      if (targets.length === 0) return;
+      try {
+        const updated = await Promise.all(
+          targets.map((c) => engineCall<ChatRecord>('chat.setArchived', { chatId: c.id, archived: true })),
+        );
+        const byId = new Map(updated.map((c) => [c.id, c]));
+        setChats((prev) => prev.map((c) => byId.get(c.id) || c));
+        raiseNotice('info', `已归档该项目下的 ${updated.length} 条聊天。`);
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [chats, raiseNotice, reportError],
+  );
+
+  const listProjectFiles = useCallback(async (projectId: string, dir: string): Promise<ProjectDirEntry[]> => {
+    const entries = await engineCall<ProjectDirEntry[]>('project.listFiles', { projectId, dir });
+    return Array.isArray(entries) ? entries : [];
+  }, []);
 
   const renameChat = useCallback(
     async (chatId: string, title: string) => {
@@ -598,6 +763,93 @@ export function useEngine() {
     [reportError],
   );
 
+  const toggleArchiveChat = useCallback(
+    async (chatId: string, archived: boolean) => {
+      try {
+        const updated = await engineCall<ChatRecord>('chat.setArchived', { chatId, archived });
+        setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+        raiseNotice('info', archived ? '已归档聊天。' : '已取消归档。');
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [raiseNotice, reportError],
+  );
+
+  const toggleUnreadChat = useCallback(
+    async (chatId: string, unread: boolean) => {
+      try {
+        const updated = await engineCall<ChatRecord>('chat.setUnread', { chatId, unread });
+        setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [reportError],
+  );
+
+  const forkChat = useCallback(
+    async (chatId: string) => {
+      try {
+        const created = await engineCall<ChatRecord>('chat.fork', { chatId });
+        setChats((prev) => [created, ...prev]);
+        await selectChat(created.id);
+        raiseNotice('info', '已创建聊天分支。');
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [raiseNotice, reportError, selectChat],
+  );
+
+  const formatChatMarkdown = useCallback(
+    async (chat: ChatRecord): Promise<string> => {
+      let list = messagesByChat[chat.id];
+      if (!list) {
+        const page = await engineCall<{ items: MessageRecord[] }>('chat.messages', { chatId: chat.id, limit: 50 });
+        list = page.items || [];
+      }
+      const lines = [`# ${chat.title || '新聊天'}`, ''];
+      for (const msg of list) {
+        lines.push(msg.role === 'user' ? '## 你' : '## 行舟', '');
+        if (msg.images.length > 0) {
+          lines.push(`*[附 ${msg.images.length} 张图片]*`, '');
+        }
+        if (msg.text) lines.push(msg.text, '');
+      }
+      return lines.join('\n');
+    },
+    [messagesByChat],
+  );
+
+  const copyChatPart = useCallback(
+    async (chat: ChatRecord, part: 'name' | 'transcript' | 'id') => {
+      try {
+        const content =
+          part === 'name' ? chat.title || '新聊天' : part === 'id' ? chat.id : await formatChatMarkdown(chat);
+        await navigator.clipboard.writeText(content);
+        raiseNotice('info', '已复制到剪贴板。');
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [formatChatMarkdown, raiseNotice, reportError],
+  );
+
+  const exportChatMarkdown = useCallback(
+    async (chat: ChatRecord) => {
+      try {
+        const md = await formatChatMarkdown(chat);
+        const safeName = `${(chat.title || 'chat').replace(/[\\/:*?"<>|]/g, '_')}.md`;
+        const saved = await saveTextFile(safeName, md);
+        if (saved) raiseNotice('info', '聊天记录已导出。');
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [formatChatMarkdown, raiseNotice, reportError],
+  );
+
   const deleteChat = useCallback(
     async (chatId: string) => {
       try {
@@ -605,12 +857,9 @@ export function useEngine() {
         setChats((prev) => {
           const remaining = prev.filter((c) => c.id !== chatId);
           if (activeChatRef.current === chatId) {
-            const nextId = remaining[0]?.id ?? null;
-            if (nextId) {
-              void selectChat(nextId);
-            } else {
-              setActiveChatId(null);
-            }
+            const nextId = remaining.find((c) => !c.archived)?.id ?? remaining[0]?.id ?? null;
+            if (nextId) void selectChat(nextId);
+            else setActiveChatId(null);
           }
           return remaining;
         });
@@ -638,14 +887,21 @@ export function useEngine() {
     [reportError],
   );
 
+  // ---------- 草稿、附加项与待发指令队列 ----------
+
   const draftKey = activeChatId || NEW_CHAT_KEY;
   const draftText = draftTextByChat[draftKey] || '';
   const draftImages = draftImagesByChat[draftKey] || [];
+  const composerContext = contextByChat[draftKey] || EMPTY_COMPOSER_CONTEXT;
+  const pendingInstructions = activeChatId ? pendingByChat[activeChatId] || [] : [];
 
   const setDraftText = useCallback(
-    (text: string) => {
-      setDraftTextByChat((prev) => ({ ...prev, [draftKey]: text }));
-    },
+    (text: string) => setDraftTextByChat((prev) => ({ ...prev, [draftKey]: text })),
+    [draftKey],
+  );
+
+  const setComposerContext = useCallback(
+    (next: ComposerContext) => setContextByChat((prev) => ({ ...prev, [draftKey]: next })),
     [draftKey],
   );
 
@@ -683,40 +939,25 @@ export function useEngine() {
     [draftKey],
   );
 
-  const sendMessage = useCallback(
-    async (scenario?: string) => {
-      if (!helloRef.current?.capabilities.chatSend) {
-        raiseNotice('warn', '尚未配置可用模型，请点击左下角「设置」添加提供商与 API Key。');
-        return;
+  const dispatchDirect = useCallback(
+    async (chatId: string, rawText: string, images: DraftImage[], ctx: ComposerContext, scenario?: string) => {
+      const finalText = buildPromptWithContext(rawText, ctx);
+      if (!finalText && images.length === 0) return;
+
+      const params: Record<string, unknown> = {
+        chatId,
+        clientMessageId: `msg-${crypto.randomUUID()}`,
+      };
+      if (finalText) params.text = finalText;
+      if (images.length > 0) {
+        params.images = images.map((img) => ({ mediaType: img.mediaType, dataBase64: img.dataBase64 }));
       }
-      const key = activeChatRef.current || NEW_CHAT_KEY;
-      const text = (draftTextByChat[key] || '').trim();
-      const images = draftImagesByChat[key] || [];
-      if (!text && images.length === 0) return;
+      if (activeModelId) params.modelId = activeModelId;
+      if (reasoningOverride) params.reasoningEffort = reasoningOverride;
+      if (ctx.planOnly) params.planOnly = true;
+      if (scenario && helloRef.current?.mode === 'mock') params.scenario = scenario;
 
-      let chatId = activeChatRef.current;
       try {
-        if (!chatId) {
-          const created = await engineCall<ChatRecord>('chat.create', { projectId: null });
-          chatId = created.id;
-          preferredChatRef.current = chatId;
-          setChats((prev) => [created, ...prev]);
-          setMessagesByChat((prev) => ({ ...prev, [created.id]: [] }));
-          setActiveChatId(chatId);
-        }
-
-        const params: Record<string, unknown> = {
-          chatId,
-          clientMessageId: `msg-${crypto.randomUUID()}`,
-        };
-        if (text) params.text = text;
-        if (images.length > 0) {
-          params.images = images.map((img) => ({ mediaType: img.mediaType, dataBase64: img.dataBase64 }));
-        }
-        if (activeModelId) params.modelId = activeModelId;
-        if (reasoningOverride) params.reasoningEffort = reasoningOverride;
-        if (scenario && helloRef.current?.mode === 'mock') params.scenario = scenario;
-
         const res = await engineCall<{
           task: TaskInfo;
           userMessage: MessageRecord;
@@ -724,19 +965,15 @@ export function useEngine() {
           lastSeq: number;
         }>('chat.send', params);
 
-        // 清空草稿
-        setDraftTextByChat((prev) => ({ ...prev, [key]: '', [chatId!]: '' }));
-        setDraftImagesByChat((prev) => ({ ...prev, [key]: [], [chatId!]: [] }));
-
         setMessagesByChat((prev) => {
-          const list = prev[chatId!] || [];
+          const list = prev[chatId] || [];
           const merged = [...list];
           for (const msg of [res.userMessage, res.assistantMessage]) {
             const idx = merged.findIndex((m) => m.id === msg.id);
             if (idx >= 0) merged[idx] = msg;
             else merged.push(msg);
           }
-          return { ...prev, [chatId!]: merged };
+          return { ...prev, [chatId]: merged };
         });
         setTasksById((prev) => ({ ...prev, [res.task.id]: res.task }));
         lastSeqRef.current[res.task.id] = Math.max(lastSeqRef.current[res.task.id] || 0, res.lastSeq || 0);
@@ -754,17 +991,82 @@ export function useEngine() {
         reportError(err);
       }
     },
-    [
-      activeModelId,
-      draftImagesByChat,
-      draftTextByChat,
-      fetchTaskResult,
-      raiseNotice,
-      reasoningOverride,
-      refreshChat,
-      reportError,
-      subscribeTask,
-    ],
+    [activeModelId, fetchTaskResult, reasoningOverride, refreshChat, reportError, subscribeTask],
+  );
+
+  dispatchDirectRef.current = dispatchDirect;
+
+  const sendMessage = useCallback(
+    async (scenario?: string) => {
+      if (!helloRef.current?.capabilities.chatSend) {
+        raiseNotice('warn', '尚未配置可用模型，请点击左下角「设置」添加提供商与 API Key。');
+        return;
+      }
+      const key = activeChatRef.current || NEW_CHAT_KEY;
+      const text = (draftTextByChat[key] || '').trim();
+      const images = draftImagesByChat[key] || [];
+      const ctx = contextByChat[key] || EMPTY_COMPOSER_CONTEXT;
+      if (!text && images.length === 0) return;
+
+      let chatId = activeChatRef.current;
+      // 若当前对话正在执行任务，将本条补充指令加入排队队列，当前任务结束后自动执行。
+      const currentChat = chatId ? chats.find((c) => c.id === chatId) : null;
+      const runningNow = Boolean(currentChat?.activeTaskId && isTaskActive(tasksRef.current[currentChat.activeTaskId]?.status));
+      if (chatId && runningNow) {
+        const queuedItem: PendingInstructionItem = {
+          id: `pending-${crypto.randomUUID().slice(0, 8)}`,
+          text,
+          images,
+          context: { ...ctx, references: [...ctx.references] },
+          scenario,
+        };
+        setPendingByChat((prev) => ({ ...prev, [chatId!]: [...(prev[chatId!] || []), queuedItem] }));
+        setDraftTextByChat((prev) => ({ ...prev, [key]: '' }));
+        setDraftImagesByChat((prev) => ({ ...prev, [key]: [] }));
+        setContextByChat((prev) => ({ ...prev, [key]: { ...EMPTY_COMPOSER_CONTEXT, planOnly: ctx.planOnly } }));
+        raiseNotice('info', '已加入待处理补充指令队列，当前任务完成后自动执行。');
+        return;
+      }
+
+      try {
+        if (!chatId) {
+          const created = await engineCall<ChatRecord>('chat.create', { projectId: null });
+          chatId = created.id;
+          preferredChatRef.current = chatId;
+          setChats((prev) => [created, ...prev]);
+          setMessagesByChat((prev) => ({ ...prev, [created.id]: [] }));
+          setActiveChatId(chatId);
+        }
+        setDraftTextByChat((prev) => ({ ...prev, [key]: '', [chatId!]: '' }));
+        setDraftImagesByChat((prev) => ({ ...prev, [key]: [], [chatId!]: [] }));
+        setContextByChat((prev) => ({ ...prev, [key]: { ...EMPTY_COMPOSER_CONTEXT, planOnly: ctx.planOnly } }));
+        await dispatchDirect(chatId, text, images, ctx, scenario);
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [chats, contextByChat, dispatchDirect, draftImagesByChat, draftTextByChat, raiseNotice, reportError],
+  );
+
+  const updatePendingInstruction = useCallback((id: string, nextText?: string) => {
+    const chatId = activeChatRef.current;
+    if (!chatId) return;
+    setPendingByChat((prev) => {
+      const list = prev[chatId] || [];
+      if (nextText === undefined) {
+        return { ...prev, [chatId]: list.filter((item) => item.id !== id) };
+      }
+      return { ...prev, [chatId]: list.map((item) => (item.id === id ? { ...item, text: nextText } : item)) };
+    });
+  }, []);
+
+  const retryMessage = useCallback(
+    async (userText: string) => {
+      const chatId = activeChatRef.current;
+      if (!chatId || !userText.trim()) return;
+      await dispatchDirect(chatId, userText, [], EMPTY_COMPOSER_CONTEXT);
+    },
+    [dispatchDirect],
   );
 
   const cancelActiveTask = useCallback(async () => {
@@ -818,8 +1120,7 @@ export function useEngine() {
 
   const updateUiPrefs = useCallback((next: UiPrefs) => {
     setUiPrefs(next);
-    document.documentElement.style.setProperty('--ui-font-size', `${next.fontSize}px`);
-    document.documentElement.style.setProperty('--reading-width-pref', `${next.readingWidth}px`);
+    applyPrefsToDocument(next);
     void saveUiPrefs(next);
   }, []);
 
@@ -865,7 +1166,6 @@ export function useEngine() {
     [raiseNotice, reportError, resolveProjectPathForTask],
   );
 
-  // 派生视图数据
   const orderedChats = useMemo(
     () =>
       [...chats].sort((a, b) => {
@@ -916,6 +1216,8 @@ export function useEngine() {
     activeTask,
     isRunning: Boolean(activeChat?.activeTaskId && isTaskActive(tasksById[activeChat.activeTaskId]?.status)),
     toolStatus: activeChatId ? toolStatusByChat[activeChatId] || null : null,
+    toolStepsByTask,
+    logsByTask,
     tasksById,
     resultsByTask,
     latestResult,
@@ -928,6 +1230,10 @@ export function useEngine() {
     draftImages,
     addDraftImages,
     removeDraftImage,
+    composerContext,
+    setComposerContext,
+    pendingInstructions,
+    updatePendingInstruction,
     notice,
     dismissNotice,
     raiseNotice,
@@ -937,11 +1243,22 @@ export function useEngine() {
     createNewChat,
     setActiveChatProject,
     pickAndAddProject,
+    renameProject,
+    removeProject,
+    revealProject,
+    archiveProjectChats,
+    listProjectFiles,
     renameChat,
     togglePinChat,
+    toggleArchiveChat,
+    toggleUnreadChat,
+    forkChat,
+    copyChatPart,
+    exportChatMarkdown,
     deleteChat,
     selectModel,
     sendMessage,
+    retryMessage,
     cancelActiveTask,
     undoTask,
     loadRemoteImage,

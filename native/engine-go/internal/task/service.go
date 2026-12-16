@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"xingzhou-agent/native/engine-go/internal/storage"
+	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
 type chatState struct {
@@ -155,6 +157,116 @@ func (s *Service) AddProject(path, name string) (Project, error) {
 	return project, nil
 }
 
+func (s *Service) RenameProject(projectID, rawName string) (Project, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name := strings.TrimSpace(rawName)
+	if name == "" || utf8.RuneCountInString(name) > 120 || strings.ContainsAny(name, "\r\n\x00") {
+		return Project{}, fail("invalid_params", "项目名称不能为空且不超过 120 字。")
+	}
+	for i, project := range s.projects {
+		if project.ID == projectID {
+			project.Name = name
+			if err := s.save(change{"project", project.ID, project}); err != nil {
+				return Project{}, err
+			}
+			s.projects[i] = project
+			return project, nil
+		}
+	}
+	return Project{}, fail("not_found", "未找到指定项目。")
+}
+
+func (s *Service) RemoveProject(projectID string) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i, project := range s.projects {
+		if project.ID == projectID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, fail("not_found", "未找到指定项目。")
+	}
+	var updatedChats []change
+	for _, state := range s.chatOrder {
+		if state.chat.ProjectID != nil && *state.chat.ProjectID == projectID {
+			if state.active != nil {
+				return nil, fail("busy", "该项目下仍有正在运行的任务，请先停止后再移除。")
+			}
+			updated := state.chat
+			updated.ProjectID = nil
+			updatedChats = append(updatedChats, change{"chat", updated.ID, updated})
+		}
+	}
+	if len(updatedChats) > 0 {
+		if err := s.save(updatedChats...); err != nil {
+			return nil, err
+		}
+		for _, state := range s.chatOrder {
+			if state.chat.ProjectID != nil && *state.chat.ProjectID == projectID {
+				state.chat.ProjectID = nil
+			}
+		}
+	}
+	if err := s.remove(storage.Key{Kind: "project", Key: projectID}); err != nil {
+		return nil, err
+	}
+	s.projects = append(s.projects[:idx], s.projects[idx+1:]...)
+	return map[string]any{"removed": true, "projectId": projectID}, nil
+}
+
+func (s *Service) ListProjectFiles(projectID, dir string) ([]workspace.DirEntry, error) {
+	s.mu.Lock()
+	project := s.project(&projectID)
+	runner := s.runner
+	s.mu.Unlock()
+	if project == nil {
+		return nil, fail("not_found", "未找到指定项目。")
+	}
+	if dir == "" {
+		dir = "."
+	}
+	var entries []workspace.DirEntry
+	var err error
+	if lister, ok := runner.(interface {
+		ListDir(Project, string) ([]workspace.DirEntry, error)
+	}); ok {
+		entries, err = lister.ListDir(*project, dir)
+	} else {
+		path, key := project.Path, project.DirectoryKey
+		if key == "" {
+			path, key, err = workspace.Resolve(path)
+			if err != nil {
+				return nil, fail("workspace_error", "无法访问项目目录。")
+			}
+		}
+		entries, err = workspace.List(path, key, dir)
+		if err != nil {
+			return nil, fail("workspace_error", "无法列出项目目录。")
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]workspace.DirEntry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Name == "node_modules" || entry.Name == ".DS_Store" {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	sort.Slice(filtered, func(i, j int) bool {
+		if filtered[i].Kind != filtered[j].Kind {
+			return filtered[i].Kind == "directory"
+		}
+		return strings.ToLower(filtered[i].Name) < strings.ToLower(filtered[j].Name)
+	})
+	return filtered, nil
+}
+
 func (s *Service) hasProject(projectID *string) bool {
 	return projectID == nil || s.project(projectID) != nil
 }
@@ -258,6 +370,158 @@ func (s *Service) SetChatPinned(chatID string, pinned bool) (ChatSummary, error)
 	}
 	state.chat = chat
 	return state.summary(), nil
+}
+
+func (s *Service) SetChatArchived(chatID string, archived bool) (ChatSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.chats[chatID]
+	if state == nil {
+		return ChatSummary{}, fail("not_found", "未找到指定聊天。")
+	}
+	chat := state.chat
+	chat.Archived = archived
+	if archived {
+		chat.Pinned = false
+	}
+	if err := s.save(change{"chat", chat.ID, chat}); err != nil {
+		return ChatSummary{}, err
+	}
+	state.chat = chat
+	return state.summary(), nil
+}
+
+func (s *Service) SetChatUnread(chatID string, unread bool) (ChatSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.chats[chatID]
+	if state == nil {
+		return ChatSummary{}, fail("not_found", "未找到指定聊天。")
+	}
+	chat := state.chat
+	chat.Unread = unread
+	if err := s.save(change{"chat", chat.ID, chat}); err != nil {
+		return ChatSummary{}, err
+	}
+	state.chat = chat
+	return state.summary(), nil
+}
+
+func (s *Service) ForkChat(chatID string) (ChatSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := s.chats[chatID]
+	if src == nil {
+		return ChatSummary{}, fail("not_found", "未找到指定聊天。")
+	}
+	now := time.Now().UTC()
+	newTitle := strings.TrimSpace(src.chat.Title)
+	if newTitle == "" {
+		newTitle = "新聊天"
+	}
+	if !strings.HasSuffix(newTitle, "（分支）") {
+		newTitle += "（分支）"
+	}
+	var projCopy *string
+	if src.chat.ProjectID != nil {
+		v := *src.chat.ProjectID
+		projCopy = &v
+	}
+	forked := &chatState{
+		chat: Chat{
+			ID: s.id("chat"), Title: newTitle, ProjectID: projCopy,
+			CreatedAt: now, UpdatedAt: now,
+		},
+		sent: make(map[string]*runState),
+	}
+	changes := []change{{"chat", forked.chat.ID, forked.chat}}
+	newRuns := make([]*runState, 0)
+	newImages := make([]storedImage, 0)
+
+	// 按 user/assistant 成对复制历史消息并建立完整已结算 run，确保 SQLite 重启恢复一致。
+	for i := 0; i < len(src.messages); i += 2 {
+		uSrc := src.messages[i]
+		var aSrc *Message
+		if i+1 < len(src.messages) {
+			aSrc = src.messages[i+1]
+		}
+		taskID := s.id("task")
+		userMsg := &Message{
+			ID: s.id("msg"), Role: uSrc.Role, Text: uSrc.Text,
+			TaskID: taskID, CreatedAt: uSrc.CreatedAt, Images: []Image{},
+		}
+		for _, meta := range uSrc.Images {
+			rawBytes, err := s.readImageBytesLocked(meta.ID)
+			if err != nil || len(rawBytes) == 0 {
+				continue
+			}
+			copiedMeta := Image{ID: s.id("img"), MediaType: meta.MediaType, SizeBytes: len(rawBytes)}
+			userMsg.Images = append(userMsg.Images, copiedMeta)
+			stored := storedImage{image: copiedMeta, chatID: forked.chat.ID}
+			if s.db != nil {
+				changes = append(changes, change{"image", copiedMeta.ID, rawBytes})
+			} else {
+				stored.bytes = rawBytes
+			}
+			newImages = append(newImages, stored)
+		}
+		assistantMsg := &Message{
+			ID: s.id("msg"), Role: "assistant", TaskID: taskID, CreatedAt: uSrc.CreatedAt, Images: []Image{},
+		}
+		if aSrc != nil {
+			assistantMsg.Text = aSrc.Text
+			assistantMsg.CreatedAt = aSrc.CreatedAt
+		}
+		event := Event{TaskID: taskID, Seq: 1, At: now, Type: "task.finished", Data: statusData{Status: "completed"}}
+		run := &runState{
+			record: Record{
+				ID: taskID, ChatID: forked.chat.ID, ProjectID: projCopy,
+				UserMessageID: userMsg.ID, AssistantMessageID: assistantMsg.ID,
+				Status: "completed", CreatedAt: userMsg.CreatedAt,
+			},
+			chat: forked, user: userMsg, assistant: assistantMsg,
+			result: emptyResult(taskID), events: []Event{event}, lastSeq: 1,
+			clientMessageID: fmt.Sprintf("fork-%s", taskID),
+		}
+		forked.messages = append(forked.messages, userMsg, assistantMsg)
+		forked.sent[run.clientMessageID] = run
+		newRuns = append(newRuns, run)
+		changes = append(changes,
+			change{"message", userMsg.ID, *userMsg},
+			change{"message", assistantMsg.ID, *assistantMsg},
+			change{"run", taskID, storedRun{Record: run.record, ClientMessageID: run.clientMessageID, LastSeq: 1}},
+			change{"result", taskID, run.result},
+			change{"event", fmt.Sprintf("%s/%03d", taskID, 1%MaxEvents), event},
+		)
+	}
+
+	if err := s.save(changes...); err != nil {
+		return ChatSummary{}, err
+	}
+	s.chats[forked.chat.ID] = forked
+	s.chatOrder = append(s.chatOrder, forked)
+	for _, r := range newRuns {
+		s.runs[r.record.ID] = r
+	}
+	for _, img := range newImages {
+		s.images[img.image.ID] = img
+		s.imageBytes += len(img.bytes)
+	}
+	return forked.summary(), nil
+}
+
+func (s *Service) readImageBytesLocked(imageID string) ([]byte, error) {
+	stored, ok := s.images[imageID]
+	if !ok {
+		return nil, fail("not_found", "图片不存在")
+	}
+	if len(stored.bytes) > 0 {
+		return append([]byte(nil), stored.bytes...), nil
+	}
+	if s.db != nil {
+		return s.db.Read("image", imageID)
+	}
+	return nil, nil
 }
 
 func (s *Service) DeleteChat(chatID string) (map[string]any, error) {

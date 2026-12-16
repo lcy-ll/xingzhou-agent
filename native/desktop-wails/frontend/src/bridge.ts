@@ -15,6 +15,8 @@ interface WailsAppBinding {
   OpenExternalURL(rawURL: string): Promise<void>;
   OpenProjectFile(projectPath: string, relPath: string): Promise<void>;
   RevealProjectFile(projectPath: string, relPath: string): Promise<void>;
+  RevealDirectory(dirPath: string): Promise<void>;
+  SaveTextFile(defaultName: string, content: string): Promise<boolean>;
   LoadUiPrefs(): Promise<UiPrefs>;
   SaveUiPrefs(prefs: UiPrefs): Promise<void>;
 }
@@ -86,11 +88,26 @@ export async function revealProjectFile(projectPath: string, relPath: string): P
   return getApp().RevealProjectFile(projectPath, relPath);
 }
 
+export async function revealDirectory(dirPath: string): Promise<void> {
+  return getApp().RevealDirectory(dirPath);
+}
+
+export async function saveTextFile(defaultName: string, content: string): Promise<boolean> {
+  return getApp().SaveTextFile(defaultName, content);
+}
+
 export async function loadUiPrefs(): Promise<UiPrefs> {
   try {
-    return await getApp().LoadUiPrefs();
+    const res = await getApp().LoadUiPrefs();
+    return {
+      fontSize: res.fontSize || 13,
+      codeFontSize: res.codeFontSize || 12,
+      readingWidth: res.readingWidth || 780,
+      sendKey: res.sendKey === 'mod-enter' ? 'mod-enter' : 'enter',
+      expandToolSteps: Boolean(res.expandToolSteps),
+    };
   } catch {
-    return { fontSize: 13, readingWidth: 780 };
+    return { fontSize: 13, codeFontSize: 12, readingWidth: 780, sendKey: 'enter', expandToolSteps: false };
   }
 }
 

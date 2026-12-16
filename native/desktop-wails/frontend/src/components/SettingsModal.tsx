@@ -1,12 +1,67 @@
-/** 原生 macOS 双栏极简设置弹窗：模型提供商（钥匙串/显隐眼睛/拉取远端模型/测试连接）、联网搜索、常规外观。 */
+/** 原生 macOS 双栏极简设置弹窗：模型提供商（快速模板/钥匙串/显隐眼睛/拉取远端模型与一键加入/简写窗口）、联网搜索、常规与外观。 */
 
 import { useCallback, useEffect, useState } from 'react';
 import { ProtocolError, engineCall } from '../bridge';
+import { DEFAULT_UI_PREFS } from '../hooks/useEngine';
 import { REASONING_TIERS } from '../types';
 import type { EngineConfig, ProviderModelConfig, UiPrefs } from '../types';
 import { IconClose, IconCpu, IconEye, IconEyeOff, IconGlobe, IconSliders, IconTrash } from './Icons';
 
 type SettingsTab = 'providers' | 'search' | 'general';
+
+interface ProviderPreset {
+  key: string;
+  label: string;
+  name: string;
+  baseUrl: string;
+  sampleModel?: string;
+}
+
+const PROVIDER_PRESETS: ProviderPreset[] = [
+  { key: 'openai', label: 'OpenAI', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', sampleModel: 'gpt-4o' },
+  {
+    key: 'deepseek',
+    label: 'DeepSeek',
+    name: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    sampleModel: 'deepseek-chat',
+  },
+  {
+    key: 'ollama',
+    label: '本机 Ollama',
+    name: '本机 Ollama',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    sampleModel: 'qwen2.5-coder',
+  },
+  { key: 'custom', label: '中转 / 自定义', name: '本机中转', baseUrl: 'http://127.0.0.1:7864/v1' },
+];
+
+/** 解析 128K / 200K / 1M / 128000 等上下文窗口简写 */
+function parseTokenLimit(raw: string): number {
+  const s = raw.trim().toUpperCase().replaceAll(',', '');
+  if (!s) return 0;
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*([KM])?$/);
+  if (!m) {
+    const n = Number(s);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  }
+  const num = parseFloat(m[1]);
+  const unit = m[2];
+  if (unit === 'M') return Math.round(num * 1_000_000);
+  if (unit === 'K') return Math.round(num * 1_000);
+  return Math.round(num);
+}
+
+function formatTokenLimit(tokens: number): string {
+  if (!tokens || tokens <= 0) return '';
+  if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) return `${tokens / 1_000_000}M`;
+  if (tokens >= 1_000 && tokens % 1_000 === 0) return `${tokens / 1_000}K`;
+  return String(tokens);
+}
+
+interface EditableModel extends ProviderModelConfig {
+  windowInput: string;
+}
 
 interface SettingsModalProps {
   providerSettingsEnabled: boolean;
@@ -38,7 +93,7 @@ export function SettingsModal({
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [clearKey, setClearKey] = useState(false);
-  const [models, setModels] = useState<ProviderModelConfig[]>([]);
+  const [models, setModels] = useState<EditableModel[]>([]);
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
   const [pickedRemote, setPickedRemote] = useState('');
 
@@ -53,7 +108,7 @@ export function SettingsModal({
       setDraftId(found.id);
       setName(found.name);
       setBaseUrl(found.baseUrl || 'https://api.openai.com/v1');
-      setModels(found.models.map((m) => ({ ...m })));
+      setModels(found.models.map((m) => ({ ...m, windowInput: formatTokenLimit(m.contextWindow) })));
     } else {
       setSelectedId('');
       setDraftId(crypto.randomUUID().replaceAll('-', ''));
@@ -113,6 +168,32 @@ export function SettingsModal({
   const activeProvider = config?.providers.find((p) => p.id === selectedId) || null;
   const keychainAvailable = Boolean(config?.keychainAvailable);
 
+  const applyPreset = (preset: ProviderPreset) => {
+    setSelectedId('');
+    setDraftId(crypto.randomUUID().replaceAll('-', ''));
+    setName(preset.name);
+    setBaseUrl(preset.baseUrl);
+    setApiKey('');
+    setClearKey(false);
+    setRemoteModels([]);
+    setPickedRemote('');
+    if (preset.sampleModel) {
+      setModels([
+        {
+          id: preset.sampleModel,
+          name: '',
+          supportsImage: preset.key === 'openai',
+          reasoningEffort: '',
+          contextWindow: 128000,
+          windowInput: '128K',
+        },
+      ]);
+    } else {
+      setModels([]);
+    }
+    setStatusText(`已套用「${preset.label}」模板，填入 API Key 或拉取远端模型后保存即可。`);
+  };
+
   const probe = async (method: 'provider.test' | 'provider.models') => {
     setBusy(true);
     setStatusText(method === 'provider.test' ? '正在测试连接…' : '正在拉取远端模型列表…');
@@ -129,7 +210,7 @@ export function SettingsModal({
         const ids = Array.isArray(res.modelIds) ? res.modelIds : [];
         setRemoteModels(ids);
         setPickedRemote(ids[0] || '');
-        setStatusText(`已拉取 ${ids.length} 个远端模型，可一键加入下方列表。`);
+        setStatusText(`已拉取 ${ids.length} 个远端模型，可逐个添加或点击「全部加入」。`);
       }
     } catch (err) {
       setStatusText(err instanceof ProtocolError ? err.message : '连接探测失败，请检查地址与 API Key。');
@@ -151,7 +232,7 @@ export function SettingsModal({
           name: m.name.trim(),
           supportsImage: Boolean(m.supportsImage),
           reasoningEffort: m.reasoningEffort || '',
-          contextWindow: Number(m.contextWindow) || 0,
+          contextWindow: parseTokenLimit(m.windowInput),
         })),
         clearApiKey: clearKey,
       };
@@ -203,8 +284,30 @@ export function SettingsModal({
     if (id && models.some((m) => m.id === id)) return;
     setModels((prev) => [
       ...prev,
-      { id, name: '', supportsImage: true, reasoningEffort: '', contextWindow: 128000 },
+      { id, name: '', supportsImage: true, reasoningEffort: '', contextWindow: 128000, windowInput: '128K' },
     ]);
+  };
+
+  const addAllRemoteModels = () => {
+    if (remoteModels.length === 0) return;
+    setModels((prev) => {
+      const existing = new Set(prev.map((m) => m.id));
+      const added: EditableModel[] = [];
+      for (const id of remoteModels) {
+        if (!existing.has(id)) {
+          added.push({
+            id,
+            name: '',
+            supportsImage: true,
+            reasoningEffort: '',
+            contextWindow: 128000,
+            windowInput: '128K',
+          });
+        }
+      }
+      return [...prev, ...added];
+    });
+    setStatusText(`已将远端列表中的模型全部加入，别忘了点击下方「保存提供商」。`);
   };
 
   return (
@@ -254,6 +357,22 @@ export function SettingsModal({
                 <p className="settings-sub">
                   支持任意 OpenAI 兼容接口（OpenAI、DeepSeek、Ollama、本机中转），API Key 仅保存在 macOS 系统钥匙串。
                 </p>
+
+                {/* 快速模板条 */}
+                <div className="preset-bar">
+                  <span>快速新建模板：</span>
+                  {PROVIDER_PRESETS.map((p) => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      className="preset-chip"
+                      disabled={busy}
+                      onClick={() => applyPreset(p)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
 
                 <div className="settings-card">
                   <div className="form-grid">
@@ -374,6 +493,11 @@ export function SettingsModal({
                     >
                       添加所选
                     </button>
+                    {remoteModels.length > 1 && (
+                      <button type="button" className="btn-outline" disabled={busy} onClick={addAllRemoteModels}>
+                        全部加入
+                      </button>
+                    )}
                     <button type="button" className="btn-outline" disabled={busy} onClick={() => addModelRow('')}>
                       + 自定义
                     </button>
@@ -404,7 +528,7 @@ export function SettingsModal({
                               <input
                                 type="text"
                                 value={m.name}
-                                placeholder="可选"
+                                placeholder="可选，例如 DeepSeek-V4.1-Flash"
                                 onChange={(e) =>
                                   setModels((prev) =>
                                     prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
@@ -413,7 +537,7 @@ export function SettingsModal({
                               />
                             </div>
                             <div>
-                              <span className="mini-label">推理等级</span>
+                              <span className="mini-label">默认推理等级</span>
                               <select
                                 value={m.reasoningEffort}
                                 onChange={(e) =>
@@ -432,17 +556,21 @@ export function SettingsModal({
                               </select>
                             </div>
                             <div>
-                              <span className="mini-label">上下文窗口</span>
+                              <span className="mini-label">上下文窗口（支持 128K、200K、1M）</span>
                               <input
-                                type="number"
-                                min={0}
-                                max={10_000_000}
-                                value={m.contextWindow || ''}
-                                placeholder="例如 128000"
+                                type="text"
+                                value={m.windowInput}
+                                placeholder="例如 128K、200K、1M"
                                 onChange={(e) =>
                                   setModels((prev) =>
                                     prev.map((row, i) =>
-                                      i === idx ? { ...row, contextWindow: Number(e.target.value) || 0 } : row,
+                                      i === idx
+                                        ? {
+                                            ...row,
+                                            windowInput: e.target.value,
+                                            contextWindow: parseTokenLimit(e.target.value),
+                                          }
+                                        : row,
                                     ),
                                   )
                                 }
@@ -530,15 +658,16 @@ export function SettingsModal({
             {tab === 'general' && (
               <div className="settings-pane">
                 <h2>常规与外观</h2>
-                <p className="settings-sub">调节界面字号与对话阅读宽度，立即生效并自动保存。</p>
+                <p className="settings-sub">调节界面与代码字号、阅读宽度、发送快捷键及工具过程默认展开状态，立即生效并自动保存。</p>
                 <div className="settings-card">
                   <div className="form-grid">
                     <label>界面字号</label>
                     <div className="segmented-group">
                       {[
-                        { label: '紧凑 12px', value: 12 },
-                        { label: '标准 13px', value: 13 },
-                        { label: '舒适 14px', value: 14 },
+                        { label: '12px', value: 12 },
+                        { label: '13px', value: 13 },
+                        { label: '14px', value: 14 },
+                        { label: '15px', value: 15 },
                       ].map((opt) => (
                         <button
                           key={opt.value}
@@ -551,11 +680,31 @@ export function SettingsModal({
                       ))}
                     </div>
 
+                    <label>代码字号</label>
+                    <div className="segmented-group">
+                      {[
+                        { label: '11px', value: 11 },
+                        { label: '12px', value: 12 },
+                        { label: '13px', value: 13 },
+                        { label: '14px', value: 14 },
+                      ].map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          className={uiPrefs.codeFontSize === opt.value ? 'active' : ''}
+                          onClick={() => onUpdateUiPrefs({ ...uiPrefs, codeFontSize: opt.value })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
                     <label>阅读列宽</label>
                     <div className="segmented-group">
                       {[
-                        { label: '标准 780px', value: 780 },
-                        { label: '宽屏 920px', value: 920 },
+                        { label: '紧凑 680', value: 680 },
+                        { label: '标准 780', value: 780 },
+                        { label: '宽屏 980', value: 980 },
                       ].map((opt) => (
                         <button
                           key={opt.value}
@@ -567,7 +716,47 @@ export function SettingsModal({
                         </button>
                       ))}
                     </div>
+
+                    <label>发送按键</label>
+                    <div className="segmented-group">
+                      {[
+                        { label: 'Enter 发送', value: 'enter' as const },
+                        { label: '⌘+Enter 发送', value: 'mod-enter' as const },
+                      ].map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          className={uiPrefs.sendKey === opt.value ? 'active' : ''}
+                          onClick={() => onUpdateUiPrefs({ ...uiPrefs, sendKey: opt.value })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <label>工具过程</label>
+                    <label className="checkbox-inline">
+                      <input
+                        type="checkbox"
+                        checked={uiPrefs.expandToolSteps}
+                        onChange={(e) => onUpdateUiPrefs({ ...uiPrefs, expandToolSteps: e.target.checked })}
+                      />
+                      <span>默认展开每轮对话中的工具调用步骤</span>
+                    </label>
                   </div>
+                </div>
+
+                <div className="settings-actions-row end">
+                  <button
+                    type="button"
+                    className="btn-outline"
+                    onClick={() => {
+                      onUpdateUiPrefs(DEFAULT_UI_PREFS);
+                      setStatusText('已恢复常规与外观默认设置。');
+                    }}
+                  >
+                    恢复默认
+                  </button>
                 </div>
               </div>
             )}

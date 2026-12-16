@@ -50,6 +50,8 @@ type Chat struct {
 	Title     string    `json:"title"`
 	ProjectID *string   `json:"projectId"`
 	Pinned    bool      `json:"pinned,omitempty"`
+	Archived  bool      `json:"archived,omitempty"`
+	Unread    bool      `json:"unread,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
@@ -136,6 +138,7 @@ type SendInput struct {
 	Images          []ImageInput `json:"images"`
 	ModelID         string       `json:"modelId"`
 	ReasoningEffort string       `json:"reasoningEffort,omitempty"`
+	PlanOnly        bool         `json:"planOnly,omitempty"`
 	Scenario        string       `json:"scenario"`
 }
 
@@ -168,6 +171,7 @@ type RunInput struct {
 	Scenario        string
 	ModelID         string
 	ReasoningEffort string
+	PlanOnly        bool
 	Project         *Project
 	Turns           []Turn
 }

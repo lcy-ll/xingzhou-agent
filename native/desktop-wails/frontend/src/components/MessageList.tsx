@@ -1,12 +1,26 @@
-/** 居中对话流视图：智能吸底滚动、左侧轮次导航、异步图片缩略图与点击预览、极简产出条。 */
+/** 居中对话流视图：智能吸底滚动、左侧轮次导航、折叠工具过程、失败重试、HTML/文档一键本地打开与异步图片预览。 */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openExternalUrl } from '../bridge';
 import { countDiffLines, formatBytes } from '../format';
-import type { ImageMeta, MessageRecord, ProjectRecord, TaskInfo, TaskResult } from '../types';
-import { IconClose, IconFile, IconLink, IconSparkle, IconUndo } from './Icons';
+import type { ImageMeta, MessageRecord, ProjectRecord, TaskInfo, TaskResult, ToolStepRecord } from '../types';
+import {
+  IconClose,
+  IconExternal,
+  IconFile,
+  IconLink,
+  IconRefresh,
+  IconSparkle,
+  IconUndo,
+} from './Icons';
 import { MarkdownView } from './MarkdownView';
 import { TurnNav, extractTurnMarkers } from './TurnNav';
+
+const DIRECT_OPEN_EXT = /\.(html?|svg|pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|gif)$/i;
+
+function isDirectOpenFile(path: string): boolean {
+  return DIRECT_OPEN_EXT.test(path);
+}
 
 interface RemoteImageThumbProps {
   chatId: string;
@@ -49,12 +63,16 @@ interface MessageListProps {
   messages: MessageRecord[];
   tasksById: Record<string, TaskInfo>;
   resultsByTask: Record<string, TaskResult>;
+  toolStepsByTask: Record<string, ToolStepRecord[]>;
   toolStatus: { name: string; status: string } | null;
+  expandToolSteps: boolean;
+  isRunning: boolean;
   loadRemoteImage: (chatId: string, imageId: string) => Promise<string | null>;
   onOpenReviewFile: (taskId: string, filePath: string) => void;
   onOpenProjectFile: (taskId: string, filePath: string) => void;
   onRevealProjectFile: (taskId: string, filePath: string) => void;
   onUndoTask: (taskId: string) => void;
+  onRetryMessage: (userText: string) => void;
 }
 
 export function MessageList({
@@ -63,12 +81,16 @@ export function MessageList({
   messages,
   tasksById,
   resultsByTask,
+  toolStepsByTask,
   toolStatus,
+  expandToolSteps,
+  isRunning,
   loadRemoteImage,
   onOpenReviewFile,
   onOpenProjectFile,
   onRevealProjectFile,
   onUndoTask,
+  onRetryMessage,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -85,7 +107,6 @@ export function MessageList({
     return () => window.removeEventListener('mousedown', close);
   }, [fileMenu]);
 
-  // 切换会话或新消息到达时，若用户未手动上滑则平滑吸底。
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !stickToBottomRef.current) return;
@@ -103,7 +124,6 @@ export function MessageList({
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     stickToBottomRef.current = distFromBottom < 48;
 
-    // 同步当前可见的轮次高亮
     const topThreshold = el.scrollTop + 60;
     let current = turns[0]?.id ?? null;
     for (const turn of turns) {
@@ -139,12 +159,12 @@ export function MessageList({
               <h2>新聊天</h2>
               <p>
                 {project
-                  ? `当前在项目「${project.name}」中工作，可直接读写文件、执行命令、搜索或粘贴截图。`
-                  : '直接提问、联网搜索或粘贴截图，也可以随时在底部选择本地项目目录。'}
+                  ? `当前在项目「${project.name}」中工作，可直接读写文件、执行命令、引用文件、联网搜索或粘贴截图。`
+                  : '直接提问、联网搜索或粘贴截图，也可以随时在底部或左侧绑定本地项目目录。'}
               </p>
             </div>
           ) : (
-            messages.map((msg) => {
+            messages.map((msg, idx) => {
               if (msg.role === 'user') {
                 return (
                   <div key={msg.id} data-message-id={msg.id} className="msg-row user">
@@ -170,14 +190,46 @@ export function MessageList({
 
               const task = msg.taskId ? tasksById[msg.taskId] : undefined;
               const result = msg.taskId ? resultsByTask[msg.taskId] : undefined;
+              const steps = msg.taskId ? toolStepsByTask[msg.taskId] || [] : [];
               const errorText =
                 task?.error?.message ||
                 (task?.status === 'interrupted' ? '上次任务因进程退出而中断，已保留已生成的部分回复。' : null);
+              const canRetry =
+                !isRunning && (task?.status === 'failed' || task?.status === 'interrupted');
+              let retryPrompt = '';
+              if (canRetry) {
+                for (let j = idx - 1; j >= 0; j -= 1) {
+                  if (messages[j].role === 'user' && messages[j].text.trim()) {
+                    retryPrompt = messages[j].text;
+                    break;
+                  }
+                }
+              }
+
               const showOutputs =
                 result && (result.files.length > 0 || result.sources.length > 0 || result.undo !== 'unavailable');
 
               return (
                 <div key={msg.id} data-message-id={msg.id} className="msg-row assistant">
+                  {steps.length > 0 && (
+                    <details className="tool-steps-box" open={expandToolSteps}>
+                      <summary>
+                        <span>工具过程 · {steps.length} 步</span>
+                      </summary>
+                      <div className="tool-steps-list">
+                        {steps.map((step) => (
+                          <div key={step.id} className={`tool-step-row st-${step.status}`}>
+                            <i className="step-dot" />
+                            <span className="step-name">{step.name}</span>
+                            <span className="step-state">
+                              {step.status === 'running' ? '执行中' : step.status === 'failed' ? '失败' : '完成'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+
                   {msg.text ? (
                     <MarkdownView text={msg.text} />
                   ) : task && (task.status === 'queued' || task.status === 'running') ? (
@@ -188,37 +240,64 @@ export function MessageList({
                     </div>
                   ) : null}
 
-                  {errorText && <div className="msg-error">{errorText}</div>}
+                  {errorText && (
+                    <div className="msg-error-row">
+                      <div className="msg-error">{errorText}</div>
+                      {canRetry && retryPrompt && (
+                        <button
+                          type="button"
+                          className="btn-outline sm retry-btn"
+                          onClick={() => onRetryMessage(retryPrompt)}
+                        >
+                          <IconRefresh className="ico sm" />
+                          <span>重试</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {showOutputs && result && (
                     <div className="output-chips">
                       {result.files.map((f) => {
                         const { added, removed } = countDiffLines(f.diff);
+                        const directOpen = isDirectOpenFile(f.path);
                         return (
-                          <button
-                            key={f.path}
-                            type="button"
-                            className="chip-file"
-                            title="左键查看差异，右键本地打开或在 Finder 显示"
-                            onClick={() => onOpenReviewFile(result.taskId, f.path)}
-                            onContextMenu={(e) => {
-                              e.preventDefault();
-                              setFileMenu({
-                                x: Math.min(e.clientX, window.innerWidth - 200),
-                                y: Math.min(e.clientY, window.innerHeight - 130),
-                                taskId: result.taskId,
-                                path: f.path,
-                              });
-                            }}
-                          >
-                            <IconFile />
-                            <span>{f.path}</span>
-                            {(added > 0 || removed > 0) && (
-                              <span className="diff-stat">
-                                <em className="add">+{added}</em> <em className="del">−{removed}</em>
-                              </span>
+                          <div key={f.path} className="chip-file-group">
+                            <button
+                              type="button"
+                              className="chip-file"
+                              title="左键查看差异，右键本地打开或在 Finder 显示"
+                              onClick={() => onOpenReviewFile(result.taskId, f.path)}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                setFileMenu({
+                                  x: Math.min(e.clientX, window.innerWidth - 200),
+                                  y: Math.min(e.clientY, window.innerHeight - 130),
+                                  taskId: result.taskId,
+                                  path: f.path,
+                                });
+                              }}
+                            >
+                              <IconFile />
+                              <span>{f.path}</span>
+                              {(added > 0 || removed > 0) && (
+                                <span className="diff-stat">
+                                  <em className="add">+{added}</em> <em className="del">−{removed}</em>
+                                </span>
+                              )}
+                            </button>
+                            {directOpen && (
+                              <button
+                                type="button"
+                                className="chip-open-local"
+                                title={`使用系统默认应用本地打开 ${f.path}`}
+                                onClick={() => onOpenProjectFile(result.taskId, f.path)}
+                              >
+                                <IconExternal className="ico sm" />
+                                <span>本地打开</span>
+                              </button>
                             )}
-                          </button>
+                          </div>
                         );
                       })}
 

@@ -165,7 +165,7 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	s.workers.Add(1)
 	go func() {
 		defer s.workers.Done()
-		s.execute(ctx, run, input.Scenario, input.ReasoningEffort)
+		s.execute(ctx, run, input.Scenario, input.ReasoningEffort, input.PlanOnly)
 	}()
 	return run.sendResult(), nil
 }
@@ -215,7 +215,7 @@ func (r *runState) sendResult() SendResult {
 	return SendResult{Task: r.record, UserMessage: *r.user, AssistantMessage: *r.assistant, LastSeq: r.lastSeq}
 }
 
-func (s *Service) execute(ctx context.Context, run *runState, scenario, reasoningEffort string) {
+func (s *Service) execute(ctx context.Context, run *runState, scenario, reasoningEffort string, planOnly bool) {
 	s.mu.Lock()
 	if run.chat.active != run {
 		s.mu.Unlock()
@@ -229,7 +229,7 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 	}
 	input := RunInput{
 		ID: run.record.ID, Scenario: scenario, ModelID: run.record.ModelID,
-		ReasoningEffort: reasoningEffort, Project: s.project(run.record.ProjectID),
+		ReasoningEffort: reasoningEffort, PlanOnly: planOnly, Project: s.project(run.record.ProjectID),
 	}
 	var err error
 	if s.db != nil {

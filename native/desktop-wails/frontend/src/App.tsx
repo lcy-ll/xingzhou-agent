@@ -38,8 +38,10 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [engine]);
 
+  const activeReviewTaskId = reviewTaskId || engine.activeTask?.id || engine.latestResult?.taskId || null;
   const activeReviewResult =
-    (reviewTaskId ? engine.resultsByTask[reviewTaskId] : null) || engine.latestResult || null;
+    (activeReviewTaskId ? engine.resultsByTask[activeReviewTaskId] : null) || engine.latestResult || null;
+  const activeReviewLogs = activeReviewTaskId ? engine.logsByTask[activeReviewTaskId] || [] : [];
 
   return (
     <div className={`app-shell ${reviewOpen ? 'with-review' : ''}`}>
@@ -49,14 +51,26 @@ export function App() {
         chats={engine.chats}
         projects={engine.projects}
         activeChatId={engine.activeChatId}
+        reviewOpen={reviewOpen}
         searchInputRef={searchInputRef}
-        onNewChat={() => void engine.createNewChat()}
+        onNewChat={(pid) => void engine.createNewChat(pid)}
+        onToggleReview={() => setReviewOpen((v) => !v)}
         onSelectChat={(id) => {
           setReviewTaskId(null);
           void engine.selectChat(id);
         }}
+        onPickAddProject={() => void engine.pickAndAddProject(false)}
+        onRenameProject={(pid, name) => void engine.renameProject(pid, name)}
+        onRemoveProject={(pid) => void engine.removeProject(pid)}
+        onRevealProject={(path) => void engine.revealProject(path)}
+        onArchiveProjectChats={(pid) => void engine.archiveProjectChats(pid)}
         onRenameChat={(id, title) => void engine.renameChat(id, title)}
         onTogglePin={(id, pinned) => void engine.togglePinChat(id, pinned)}
+        onToggleUnread={(id, unread) => void engine.toggleUnreadChat(id, unread)}
+        onToggleArchive={(id, archived) => void engine.toggleArchiveChat(id, archived)}
+        onForkChat={(id) => void engine.forkChat(id)}
+        onCopyChatPart={(chat, part) => void engine.copyChatPart(chat, part)}
+        onExportChat={(chat) => void engine.exportChatMarkdown(chat)}
         onDeleteChat={(id) => void engine.deleteChat(id)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
@@ -66,7 +80,6 @@ export function App() {
           chat={engine.activeChat}
           project={engine.activeProject}
           task={engine.activeTask}
-          usage={engine.latestResult?.usage}
           reviewOpen={reviewOpen}
           onToggleReview={() => setReviewOpen((v) => !v)}
         />
@@ -96,7 +109,10 @@ export function App() {
           messages={engine.activeMessages}
           tasksById={engine.tasksById}
           resultsByTask={engine.resultsByTask}
+          toolStepsByTask={engine.toolStepsByTask}
           toolStatus={engine.toolStatus}
+          expandToolSteps={engine.uiPrefs.expandToolSteps}
+          isRunning={engine.isRunning}
           loadRemoteImage={engine.loadRemoteImage}
           onOpenReviewFile={(taskId, path) => {
             setReviewTaskId(taskId);
@@ -106,6 +122,7 @@ export function App() {
           onOpenProjectFile={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
           onRevealProjectFile={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
           onUndoTask={(taskId) => void engine.undoTask(taskId)}
+          onRetryMessage={(text) => void engine.retryMessage(text)}
         />
 
         <Composer
@@ -117,15 +134,24 @@ export function App() {
           models={engine.models}
           activeModelId={engine.activeModelId}
           reasoningOverride={engine.reasoningOverride}
+          usage={engine.latestResult?.usage}
+          messages={engine.activeMessages}
+          uiPrefs={engine.uiPrefs}
           draftText={engine.draftText}
           draftImages={engine.draftImages}
+          composerContext={engine.composerContext}
+          pendingInstructions={engine.pendingInstructions}
           onDraftTextChange={engine.setDraftText}
           onAddImages={engine.addDraftImages}
           onRemoveImage={engine.removeDraftImage}
+          onComposerContextChange={engine.setComposerContext}
+          onUpdatePending={engine.updatePendingInstruction}
+          onListProjectFiles={engine.listProjectFiles}
           onSelectProject={(pid) => void engine.setActiveChatProject(pid)}
-          onPickNewProject={() => void engine.pickAndAddProject()}
+          onPickNewProject={() => void engine.pickAndAddProject(true)}
           onSelectModel={(mid) => void engine.selectModel(mid)}
           onSelectReasoning={engine.setReasoningOverride}
+          onOpenSettings={() => setSettingsOpen(true)}
           onSend={(scenario) => void engine.sendMessage(scenario)}
           onCancel={() => void engine.cancelActiveTask()}
           onWarn={(msg) => engine.raiseNotice('warn', msg)}
@@ -135,6 +161,7 @@ export function App() {
       {reviewOpen && (
         <ReviewDrawer
           result={activeReviewResult}
+          logs={activeReviewLogs}
           focusPath={reviewFocusPath}
           onClose={() => setReviewOpen(false)}
           onUndo={(taskId) => void engine.undoTask(taskId)}

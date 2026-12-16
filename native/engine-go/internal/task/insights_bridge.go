@@ -16,6 +16,11 @@ func (s *Service) ContextInsights(chatID string) (insights.Report, error) {
 		return insights.Report{}, fail("not_found", "未找到指定聊天。")
 	}
 	input := insights.Input{ChatID: chatID, Title: state.chat.Title, Now: time.Now().UTC()}
+	for _, msg := range state.messages {
+		if msg != nil && msg.Role == "user" {
+			input.UserMessages++
+		}
+	}
 	for _, run := range s.runs {
 		if run.record.ChatID != chatID {
 			continue
@@ -28,19 +33,30 @@ func (s *Service) ContextInsights(chatID string) (insights.Report, error) {
 			}
 		}
 		for _, step := range run.result.ContextSteps {
-			item.Steps = append(item.Steps, insights.Step{
+			mapped := insights.Step{
 				TaskID: step.TaskID, Round: step.Round, At: step.At,
 				InputTokens: step.InputTokens, OutputTokens: step.OutputTokens,
 				ContextTokens: step.ContextTokens, ContextWindow: step.ContextWindow, Source: step.Source,
 				Breakdown: insights.Breakdown{
-					System: step.Breakdown.System, Tools: step.Breakdown.Tools, User: step.Breakdown.User,
+					System: step.Breakdown.System, Skills: step.Breakdown.Skills, Injected: step.Breakdown.Injected,
+					Tools: step.Breakdown.Tools, User: step.Breakdown.User,
 					Assistant: step.Breakdown.Assistant, Reasoning: step.Breakdown.Reasoning,
 					ToolCalls: step.Breakdown.ToolCalls, ToolResults: step.Breakdown.ToolResults, Images: step.Breakdown.Images,
 				},
-			})
+				Replied: step.Replied, DurationMS: step.DurationMS, WaitMS: step.WaitMS,
+				ThinkMS: step.ThinkMS, ReplyMS: step.ReplyMS, Compactions: step.Compactions, Prunes: step.Prunes,
+			}
+			for _, group := range step.Groups {
+				mappedGroup := insights.Group{Category: group.Category, Count: group.Count, Tokens: group.Tokens}
+				for _, entry := range group.Items {
+					mappedGroup.Items = append(mappedGroup.Items, insights.Item{Label: entry.Label, Tokens: entry.Tokens, Preview: entry.Preview})
+				}
+				mapped.Groups = append(mapped.Groups, mappedGroup)
+			}
+			item.Steps = append(item.Steps, mapped)
 		}
 		for _, step := range run.result.ToolSteps {
-			item.ToolSteps = append(item.ToolSteps, insights.ToolStep{Name: step.Name, Status: step.Status})
+			item.ToolSteps = append(item.ToolSteps, insights.ToolStep{Name: step.Name, Status: step.Status, DurationMS: step.DurationMS})
 		}
 		for _, file := range run.result.Files {
 			entry := insights.File{Path: file.Path, Change: file.Change}

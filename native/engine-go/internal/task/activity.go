@@ -30,6 +30,9 @@ func (r *runState) trackToolStep(event Event) {
 			step := &r.result.ToolSteps[i]
 			if step.Name == data.Name && step.Status == "running" {
 				step.Status = data.Status
+				if event.At.After(step.At) {
+					step.DurationMS = event.At.Sub(step.At).Milliseconds()
+				}
 				if data.Detail != "" {
 					step.Detail = data.Detail
 				}

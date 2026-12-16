@@ -134,7 +134,7 @@
 
 ## 上下文与命令结果
 
-`Usage` 为 `{inputTokens, outputTokens, totalTokens, contextTokens, contextWindow?, source, contextSource, rounds, breakdown?}`。`breakdown` 与 `contextSteps[]` 记录每次模型请求的八类上下文估算（`system/tools/user/assistant/reasoning/toolCalls/toolResults/images`），服务商实报总量与分类估算不一致时以前者为准。`context.insights` 汇总该聊天所有任务的逐轮快照（最多返回最近 240 轮）以及工具、改动文件和命令活动。前三项累计每次模型请求的用量，重复发送到模型的上下文也计入。 `contextTokens` 是最近一次模型请求的输入量，`contextWindow` 来自该模型自定义设置。 `source` 为 `reported`、`estimated` 或 `mixed`，`contextSource` 说明最近一次上下文数的来源。任务回看直接读取 `task.result.usage`。
+`Usage` 为 `{inputTokens, outputTokens, totalTokens, contextTokens, contextWindow?, source, contextSource, rounds, breakdown?}`。`breakdown` 与 `contextSteps[]` 记录每次模型请求的十类上下文估算（`system/skills/injected/tools/user/assistant/reasoning/toolCalls/toolResults/images`），服务商实报总量与分类估算不一致时以前者为准。每个 `contextSteps` 条目还带 `groups[]`（分类条目数、估算 token 与标签/预览明细，超限折叠为「其余 N 项」）、`replied`、`durationMs/waitMs/thinkMs/replyMs` 以及 `compactions/prunes` 事件计数。`context.insights` 汇总该聊天所有任务的逐轮快照（最多返回最近 240 轮）、`totals`（含 `steps/skillLoads/modelReplies/injections/compactions/prunes/userMessages/fileReads/fileWrites` 与 `requestMs/waitMs/thinkMs/replyMs/toolMs/otherMs`）以及工具（含累计 `durationMs`）、改动文件和命令活动。前三项累计每次模型请求的用量，重复发送到模型的上下文也计入。 `contextTokens` 是最近一次模型请求的输入量，`contextWindow` 来自该模型自定义设置。 `source` 为 `reported`、`estimated` 或 `mixed`，`contextSource` 说明最近一次上下文数的来源。任务回看直接读取 `task.result.usage`。
 
 助手消息的 `durationMs` 记录从任务创建到结束的用时，异常退出而无法确认结束时间时省略。打开历史轮次时可通过 `task.result.toolSteps` 读取步骤，参数为 `{id, name, status, at, detail?}`。步骤独立于滚动事件窗口保存。旧档案从仍在事件窗口中的记录恢复，已裁剪的历史步骤无法找回。
 

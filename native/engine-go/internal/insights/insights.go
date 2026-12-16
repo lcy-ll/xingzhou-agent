@@ -11,6 +11,8 @@ import (
 // Breakdown 是单次模型请求的上下文分类估算（单位 token）。
 type Breakdown struct {
 	System      int `json:"system"`
+	Skills      int `json:"skills"`
+	Injected    int `json:"injected"`
 	Tools       int `json:"tools"`
 	User        int `json:"user"`
 	Assistant   int `json:"assistant"`
@@ -18,6 +20,21 @@ type Breakdown struct {
 	ToolCalls   int `json:"toolCalls"`
 	ToolResults int `json:"toolResults"`
 	Images      int `json:"images"`
+}
+
+// Item 是上下文浏览器中的单个条目。
+type Item struct {
+	Label   string `json:"label"`
+	Tokens  int    `json:"tokens"`
+	Preview string `json:"preview,omitempty"`
+}
+
+// Group 是某一类上下文的条目汇总。
+type Group struct {
+	Category string `json:"category"`
+	Count    int    `json:"count"`
+	Tokens   int    `json:"tokens"`
+	Items    []Item `json:"items,omitempty"`
 }
 
 // Step 是一次模型请求的上下文快照。
@@ -31,6 +48,14 @@ type Step struct {
 	ContextWindow int       `json:"contextWindow,omitempty"`
 	Source        string    `json:"source"`
 	Breakdown     Breakdown `json:"breakdown"`
+	Groups        []Group   `json:"groups,omitempty"`
+	Replied       bool      `json:"replied,omitempty"`
+	DurationMS    int64     `json:"durationMs,omitempty"`
+	WaitMS        int64     `json:"waitMs,omitempty"`
+	ThinkMS       int64     `json:"thinkMs,omitempty"`
+	ReplyMS       int64     `json:"replyMs,omitempty"`
+	Compactions   int       `json:"compactions,omitempty"`
+	Prunes        int       `json:"prunes,omitempty"`
 }
 
 // Usage 是任务累计用量输入。
@@ -44,8 +69,9 @@ type Usage struct {
 }
 
 type ToolStep struct {
-	Name   string
-	Status string
+	Name       string
+	Status     string
+	DurationMS int64
 }
 
 type File struct {
@@ -76,33 +102,50 @@ type Run struct {
 
 // Input 是单个聊天的洞察输入。
 type Input struct {
-	ChatID string
-	Title  string
-	Now    time.Time
-	Runs   []Run
+	ChatID       string
+	Title        string
+	Now          time.Time
+	UserMessages int
+	Runs         []Run
 }
 
 // Totals 是聊天内任务汇总，供上下文洞察页顶部卡片使用。
 type Totals struct {
-	Tasks               int `json:"tasks"`
-	Requests            int `json:"requests"`
-	InputTokens         int `json:"inputTokens"`
-	OutputTokens        int `json:"outputTokens"`
-	TotalTokens         int `json:"totalTokens"`
-	PeakContextTokens   int `json:"peakContextTokens"`
-	LatestContextTokens int `json:"latestContextTokens"`
-	ContextWindow       int `json:"contextWindow,omitempty"`
-	ToolCalls           int `json:"toolCalls"`
-	FailedToolCalls     int `json:"failedToolCalls"`
-	Commands            int `json:"commands"`
-	FailedCommands      int `json:"failedCommands"`
-	ChangedFiles        int `json:"changedFiles"`
+	Tasks               int   `json:"tasks"`
+	Requests            int   `json:"requests"`
+	Steps               int   `json:"steps"`
+	SkillLoads          int   `json:"skillLoads"`
+	ModelReplies        int   `json:"modelReplies"`
+	Injections          int   `json:"injections"`
+	Compactions         int   `json:"compactions"`
+	Prunes              int   `json:"prunes"`
+	UserMessages        int   `json:"userMessages"`
+	FileReads           int   `json:"fileReads"`
+	FileWrites          int   `json:"fileWrites"`
+	InputTokens         int   `json:"inputTokens"`
+	OutputTokens        int   `json:"outputTokens"`
+	TotalTokens         int   `json:"totalTokens"`
+	PeakContextTokens   int   `json:"peakContextTokens"`
+	LatestContextTokens int   `json:"latestContextTokens"`
+	ContextWindow       int   `json:"contextWindow,omitempty"`
+	ToolCalls           int   `json:"toolCalls"`
+	FailedToolCalls     int   `json:"failedToolCalls"`
+	Commands            int   `json:"commands"`
+	FailedCommands      int   `json:"failedCommands"`
+	ChangedFiles        int   `json:"changedFiles"`
+	RequestMS           int64 `json:"requestMs"`
+	WaitMS              int64 `json:"waitMs"`
+	ThinkMS             int64 `json:"thinkMs"`
+	ReplyMS             int64 `json:"replyMs"`
+	ToolMS              int64 `json:"toolMs"`
+	OtherMS             int64 `json:"otherMs"`
 }
 
 type ToolStat struct {
-	Name   string `json:"name"`
-	Count  int    `json:"count"`
-	Failed int    `json:"failed"`
+	Name       string `json:"name"`
+	Count      int    `json:"count"`
+	Failed     int    `json:"failed"`
+	DurationMS int64  `json:"durationMs,omitempty"`
 }
 
 type FileStat struct {
@@ -150,6 +193,7 @@ func Build(in Input) Report {
 		ChatID: in.ChatID, Title: in.Title, GeneratedAt: now,
 		Steps: []Step{}, Tools: []ToolStat{}, Files: []FileStat{}, Commands: []CommandStat{},
 	}
+	out.Totals.UserMessages = in.UserMessages
 	runs := append([]Run(nil), in.Runs...)
 	sort.SliceStable(runs, func(i, j int) bool {
 		if !runs[i].CreatedAt.Equal(runs[j].CreatedAt) {
@@ -185,6 +229,23 @@ func Build(in Input) Report {
 				out.Totals.ContextWindow = step.ContextWindow
 			}
 			out.Totals.LatestContextTokens = step.InputTokens
+			out.Totals.RequestMS += step.DurationMS
+			out.Totals.WaitMS += step.WaitMS
+			out.Totals.ThinkMS += step.ThinkMS
+			out.Totals.ReplyMS += step.ReplyMS
+			out.Totals.Compactions += step.Compactions
+			out.Totals.Prunes += step.Prunes
+			if step.Replied {
+				out.Totals.ModelReplies++
+			}
+			for _, group := range step.Groups {
+				switch group.Category {
+				case "skills":
+					out.Totals.SkillLoads += group.Count
+				case "injected":
+					out.Totals.Injections += group.Count
+				}
+			}
 			out.Steps = append(out.Steps, step)
 		}
 		if len(run.Steps) > 0 && (run.Usage == nil || run.Usage.Rounds == 0) {
@@ -200,11 +261,20 @@ func Build(in Input) Report {
 				toolMap[step.Name] = item
 			}
 			item.Count++
+			item.DurationMS += step.DurationMS
+			out.Totals.ToolMS += step.DurationMS
+			switch step.Name {
+			case "read_file", "read_image":
+				out.Totals.FileReads++
+			case "write_file", "edit_file", "apply_patch":
+				out.Totals.FileWrites++
+			}
 			if step.Status == "failed" {
 				item.Failed++
 				out.Totals.FailedToolCalls++
 			}
 			out.Totals.ToolCalls++
+			out.Totals.Steps++
 		}
 		for _, file := range run.Files {
 			item := fileMap[file.Path]
@@ -229,6 +299,9 @@ func Build(in Input) Report {
 				ExitCode: command.ExitCode, DurationMS: command.DurationMS, TimedOut: command.TimedOut, Cancelled: command.Cancelled,
 			})
 		}
+	}
+	if other := out.Totals.RequestMS - out.Totals.WaitMS - out.Totals.ThinkMS - out.Totals.ReplyMS; other > 0 {
+		out.Totals.OtherMS = other
 	}
 	if len(out.Steps) > MaxSteps {
 		out.Steps = out.Steps[len(out.Steps)-MaxSteps:]

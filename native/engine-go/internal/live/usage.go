@@ -2,6 +2,8 @@ package live
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -15,8 +17,18 @@ type usageTracker struct {
 	reported int
 }
 
+// roundMeta 记录一次模型请求的耗时与上下文事件，由运行器在请求前后测量。
+type roundMeta struct {
+	DurationMS  int64
+	WaitMS      int64
+	ThinkMS     int64
+	ReplyMS     int64
+	Compactions int
+	Prunes      int
+}
+
 func (u *usageTracker) record(messages []model.Message, tools []model.Tool, text string, calls []model.Call,
-	reported *model.Usage, emit func(task.Update)) {
+	reported *model.Usage, meta roundMeta, emit func(task.Update)) {
 	prompt, output, total := 0, 0, 0
 	u.value.Rounds++
 	source := "estimated"
@@ -34,7 +46,7 @@ func (u *usageTracker) record(messages []model.Message, tools []model.Tool, text
 	if total == 0 {
 		total = prompt + output
 	}
-	breakdown := estimateBreakdown(messages, tools)
+	breakdown, groups := estimateContext(messages, tools)
 	roundSource := "estimated"
 	if reported != nil {
 		roundSource = "reported"
@@ -57,6 +69,9 @@ func (u *usageTracker) record(messages []model.Message, tools []model.Tool, text
 	step := &task.ContextStep{
 		Round: u.value.Rounds, At: time.Now().UTC(), InputTokens: prompt, OutputTokens: output,
 		ContextTokens: prompt, ContextWindow: u.value.ContextWindow, Source: roundSource, Breakdown: breakdown,
+		Groups: groups, Replied: strings.TrimSpace(text) != "",
+		DurationMS: meta.DurationMS, WaitMS: meta.WaitMS, ThinkMS: meta.ThinkMS, ReplyMS: meta.ReplyMS,
+		Compactions: meta.Compactions, Prunes: meta.Prunes,
 	}
 	emit(task.Update{Usage: &snapshot, ContextStep: step})
 }
@@ -67,8 +82,43 @@ func estimatePrompt(messages []model.Message, tools []model.Tool) int {
 }
 
 // estimateBreakdown 按上下文类别拆分估算，和 estimatePrompt 使用同一套字符/字符数折算规则。
-func estimateBreakdown(messages []model.Message, tools []model.Tool) (b task.ContextBreakdown) {
-	b.System = 3
+func estimateBreakdown(messages []model.Message, tools []model.Tool) task.ContextBreakdown {
+	b, _ := estimateContext(messages, tools)
+	return b
+}
+
+var contextCategoryOrder = []string{
+	"system", "skills", "injected", "tools", "user", "assistant", "reasoning", "toolCalls", "toolResults", "images",
+}
+
+type contextCollector struct {
+	breakdown task.ContextBreakdown
+	items     map[string][]task.ContextItem
+}
+
+func (c *contextCollector) add(category, label string, tokens int, preview string) {
+	if tokens <= 0 && preview == "" {
+		return
+	}
+	c.items[category] = append(c.items[category], task.ContextItem{
+		Label: clipRunes(label, 48), Tokens: tokens, Preview: clipPreview(preview, 60),
+	})
+}
+
+func (c *contextCollector) tokenMap() map[string]int {
+	b := c.breakdown
+	return map[string]int{
+		"system": b.System, "skills": b.Skills, "injected": b.Injected, "tools": b.Tools,
+		"user": b.User, "assistant": b.Assistant, "reasoning": b.Reasoning,
+		"toolCalls": b.ToolCalls, "toolResults": b.ToolResults, "images": b.Images,
+	}
+}
+
+// estimateContext 同时返回分类估算与上下文浏览器的分组明细。
+// 系统提示词按二级标题拆成基础规则（system）、专项规范（skills）与环境/项目约定/恢复记录（injected）。
+func estimateContext(messages []model.Message, tools []model.Tool) (task.ContextBreakdown, []task.ContextGroup) {
+	c := &contextCollector{items: map[string][]task.ContextItem{}}
+	c.breakdown.System = 3
 	for _, tool := range tools {
 		params := 0
 		if tool.Function.Parameters != nil {
@@ -76,51 +126,157 @@ func estimateBreakdown(messages []model.Message, tools []model.Tool) (b task.Con
 				params = estimateText(string(raw))
 			}
 		}
-		b.Tools += 24 + estimateText(tool.Function.Name) + estimateText(tool.Function.Description) + params
+		tokens := 24 + estimateText(tool.Function.Name) + estimateText(tool.Function.Description) + params
+		c.breakdown.Tools += tokens
+		c.add("tools", tool.Function.Name, tokens, tool.Function.Description)
 	}
-	for _, msg := range messages {
+	for index, msg := range messages {
 		overhead := 4 + estimateText(msg.Role)
-		b.Reasoning += estimateText(msg.ReasoningContent)
+		textContent, textTokens, imageTokens, imageCount := messageContentStats(msg)
+		reasoningTokens := estimateText(msg.ReasoningContent)
+		c.breakdown.Reasoning += reasoningTokens
+		if reasoningTokens > 0 {
+			c.add("reasoning", fmt.Sprintf("思考 #%d", index+1), reasoningTokens, msg.ReasoningContent)
+		}
 		switch msg.Role {
 		case "system":
-			b.System += overhead
-		case "user":
-			b.User += overhead
-		case "assistant":
-			b.Assistant += overhead
-		default:
-			b.ToolResults += overhead
-		}
-		switch content := msg.Content.(type) {
-		case string:
-			addBreakdownContent(&b, msg.Role, estimateText(content))
-		case []model.Part:
-			for _, part := range content {
-				if part.ImageURL != nil {
-					b.Images += 768
-				} else {
-					addBreakdownContent(&b, msg.Role, estimateText(part.Text))
+			sections := splitPromptSections(textContent)
+			for _, section := range sections {
+				tokens := estimateText(section.title) + estimateText(section.body)
+				if tokens == 0 {
+					continue
+				}
+				switch {
+				case strings.HasPrefix(section.title, "专项规范"):
+					c.breakdown.Skills += tokens
+					c.add("skills", section.title, tokens, section.body)
+				case strings.HasPrefix(section.title, "项目协作约定"), strings.HasPrefix(section.title, "当前本机与工作区环境"):
+					c.breakdown.Injected += tokens
+					c.add("injected", section.title, tokens, section.body)
+				default:
+					c.breakdown.System += tokens
+					label := section.title
+					if label == "" {
+						label = "基础设定"
+					}
+					c.add("system", label, tokens, section.body)
 				}
 			}
+			c.breakdown.System += overhead
+		case "user":
+			c.breakdown.User += overhead + textTokens
+			c.add("user", fmt.Sprintf("用户消息 #%d", index+1), textTokens, textContent)
+			c.breakdown.Images += imageTokens
+			for n := 0; n < imageCount; n++ {
+				c.add("images", fmt.Sprintf("图片 #%d", n+1), 768, "")
+			}
+		case "assistant":
+			if isInjectedSummary(textContent) {
+				c.breakdown.Injected += overhead + textTokens
+				c.add("injected", "早期工作记忆摘要", textTokens, textContent)
+			} else {
+				c.breakdown.Assistant += overhead + textTokens
+				c.add("assistant", fmt.Sprintf("助手消息 #%d", index+1), textTokens, textContent)
+			}
+			c.breakdown.Images += imageTokens
+		default:
+			c.breakdown.ToolResults += overhead + textTokens
+			c.add("toolResults", fmt.Sprintf("工具结果 #%d", index+1), textTokens, textContent)
+			c.breakdown.Images += imageTokens
 		}
 		for _, call := range msg.Calls {
-			b.ToolCalls += estimateText(call.Function.Name) + estimateText(call.Function.Arguments)
+			tokens := estimateText(call.Function.Name) + estimateText(call.Function.Arguments)
+			c.breakdown.ToolCalls += tokens
+			c.add("toolCalls", call.Function.Name, tokens, call.Function.Arguments)
 		}
 	}
-	return b
+	return c.breakdown, buildContextGroups(c)
 }
 
-func addBreakdownContent(b *task.ContextBreakdown, role string, tokens int) {
-	switch role {
-	case "system":
-		b.System += tokens
-	case "user":
-		b.User += tokens
-	case "assistant":
-		b.Assistant += tokens
-	default:
-		b.ToolResults += tokens
+func buildContextGroups(c *contextCollector) []task.ContextGroup {
+	const maxGroupItems = 60
+	const maxTotalItems = 90
+	tokensByCategory := c.tokenMap()
+	groups := make([]task.ContextGroup, 0, len(contextCategoryOrder))
+	remaining := maxTotalItems
+	for _, category := range contextCategoryOrder {
+		items := c.items[category]
+		total := tokensByCategory[category]
+		if len(items) == 0 && total == 0 {
+			continue
+		}
+		group := task.ContextGroup{Category: category, Count: len(items), Tokens: total}
+		limit := min(len(items), maxGroupItems, max(0, remaining))
+		shownTokens := 0
+		for i := 0; i < limit; i++ {
+			group.Items = append(group.Items, items[i])
+			shownTokens += items[i].Tokens
+		}
+		remaining -= limit
+		if limit < len(items) {
+			group.Items = append(group.Items, task.ContextItem{
+				Label: fmt.Sprintf("其余 %d 项", len(items)-limit), Tokens: max(0, total-shownTokens),
+			})
+		}
+		groups = append(groups, group)
 	}
+	return groups
+}
+
+func messageContentStats(msg model.Message) (text string, textTokens, imageTokens, imageCount int) {
+	switch content := msg.Content.(type) {
+	case string:
+		text = content
+		textTokens = estimateText(content)
+	case []model.Part:
+		var parts []string
+		for _, part := range content {
+			if part.ImageURL != nil {
+				imageTokens += 768
+				imageCount++
+			} else if part.Text != "" {
+				parts = append(parts, part.Text)
+				textTokens += estimateText(part.Text)
+			}
+		}
+		text = strings.Join(parts, "\n")
+	}
+	return text, textTokens, imageTokens, imageCount
+}
+
+type promptSection struct {
+	title string
+	body  string
+}
+
+func splitPromptSections(content string) []promptSection {
+	lines := strings.Split(content, "\n")
+	sections := make([]promptSection, 0, 4)
+	current := promptSection{}
+	for _, line := range lines {
+		if strings.HasPrefix(line, "## ") {
+			sections = append(sections, current)
+			current = promptSection{title: strings.TrimSpace(strings.TrimPrefix(line, "## "))}
+			continue
+		}
+		current.body += line + "\n"
+	}
+	sections = append(sections, current)
+	return sections
+}
+
+func isInjectedSummary(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	return strings.HasPrefix(trimmed, "此前工具执行记录") || strings.HasPrefix(trimmed, "[早期对话工作记忆摘要")
+}
+
+func clipPreview(text string, limit int) string {
+	collapsed := strings.Join(strings.Fields(text), " ")
+	runes := []rune(collapsed)
+	if len(runes) <= limit {
+		return collapsed
+	}
+	return string(runes[:limit]) + "…"
 }
 
 func estimateText(value string) int {

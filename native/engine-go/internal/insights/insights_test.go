@@ -8,24 +8,35 @@ import (
 func TestBuildAggregatesAndSortsRuns(t *testing.T) {
 	created := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
 	in := Input{
-		ChatID: "chat_1", Title: "测试聊天", Now: created.Add(2 * time.Hour),
+		ChatID: "chat_1", Title: "测试聊天", Now: created.Add(2 * time.Hour), UserMessages: 3,
 		Runs: []Run{
 			{
 				ID: "task_b", CreatedAt: created.Add(time.Minute),
-				Usage:     &Usage{InputTokens: 640, OutputTokens: 90, TotalTokens: 730, ContextTokens: 640, ContextWindow: 100000, Rounds: 1},
-				Steps:     []Step{{Round: 1, At: created.Add(time.Minute), InputTokens: 640, OutputTokens: 90, ContextTokens: 640, ContextWindow: 100000, Source: "reported"}},
-				ToolSteps: []ToolStep{{Name: "read_file", Status: "completed"}},
+				Usage: &Usage{InputTokens: 640, OutputTokens: 90, TotalTokens: 730, ContextTokens: 640, ContextWindow: 100000, Rounds: 1},
+				Steps: []Step{{
+					Round: 1, At: created.Add(time.Minute), InputTokens: 640, OutputTokens: 90, ContextTokens: 640, ContextWindow: 100000, Source: "reported",
+					DurationMS: 800, WaitMS: 100, ThinkMS: 200, ReplyMS: 500, Prunes: 1,
+					Groups: []Group{{Category: "injected", Count: 1, Tokens: 50, Items: []Item{{Label: "当前本机与工作区环境", Tokens: 50}}}},
+				}},
+				ToolSteps: []ToolStep{{Name: "read_file", Status: "completed", DurationMS: 30}},
 				Files:     []File{{Path: "a.go", Change: "modified", Added: 3, Removed: 1}},
 				Commands:  []Command{{Command: "go test ./...", ExitCode: 0, DurationMS: 30}},
 			},
 			{
 				ID: "task_a", CreatedAt: created,
 				Usage: &Usage{InputTokens: 1000, OutputTokens: 120, TotalTokens: 1120, ContextTokens: 1000, ContextWindow: 100000, Rounds: 1},
-				Steps: []Step{{Round: 1, At: created.Add(time.Second), InputTokens: 1000, OutputTokens: 120, ContextTokens: 1000, ContextWindow: 100000, Source: "reported"}},
+				Steps: []Step{{
+					Round: 1, At: created.Add(time.Second), InputTokens: 1000, OutputTokens: 120, ContextTokens: 1000, ContextWindow: 100000, Source: "reported",
+					Replied: true, DurationMS: 1000, WaitMS: 200, ThinkMS: 300, ReplyMS: 500, Compactions: 1,
+					Groups: []Group{
+						{Category: "skills", Count: 1, Tokens: 100, Items: []Item{{Label: "专项规范", Tokens: 100}}},
+						{Category: "injected", Count: 2, Tokens: 200, Items: []Item{{Label: "项目协作约定", Tokens: 120}, {Label: "当前本机与工作区环境", Tokens: 80}}},
+					},
+				}},
 				ToolSteps: []ToolStep{
 					{Name: "thinking", Status: "completed"},
-					{Name: "read_file", Status: "completed"},
-					{Name: "run_command", Status: "failed"},
+					{Name: "read_file", Status: "completed", DurationMS: 50},
+					{Name: "run_command", Status: "failed", DurationMS: 20},
 				},
 				Files:    []File{{Path: "a.go", Change: "modified", Added: 2, Removed: 1}},
 				Commands: []Command{{Command: "/usr/bin/go test ./...", ExitCode: 1, DurationMS: 20}},
@@ -51,6 +62,21 @@ func TestBuildAggregatesAndSortsRuns(t *testing.T) {
 	}
 	if got.ChatID != "chat_1" || got.Title != "测试聊天" || !got.GeneratedAt.Equal(in.Now) {
 		t.Fatalf("报告头信息异常: %+v", got)
+	}
+	if got.Totals.Steps != 3 || got.Totals.ModelReplies != 1 || got.Totals.SkillLoads != 1 || got.Totals.Injections != 3 ||
+		got.Totals.Compactions != 1 || got.Totals.Prunes != 1 || got.Totals.UserMessages != 3 ||
+		got.Totals.FileReads != 2 || got.Totals.FileWrites != 0 {
+		t.Fatalf("活动统计异常: %+v", got.Totals)
+	}
+	if got.Totals.RequestMS != 1800 || got.Totals.WaitMS != 300 || got.Totals.ThinkMS != 500 || got.Totals.ReplyMS != 1000 ||
+		got.Totals.ToolMS != 100 || got.Totals.OtherMS != 0 {
+		t.Fatalf("耗时汇总异常: %+v", got.Totals)
+	}
+	if len(got.Steps[0].Groups) != 2 || got.Steps[0].Groups[0].Category != "skills" || got.Steps[0].Groups[0].Items[0].Label != "专项规范" {
+		t.Fatalf("上下文分组明细未透传: %+v", got.Steps[0].Groups)
+	}
+	if len(got.Tools) != 2 || got.Tools[0].Name != "read_file" || got.Tools[0].DurationMS != 80 {
+		t.Fatalf("工具耗时汇总异常: %+v", got.Tools)
 	}
 }
 

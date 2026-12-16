@@ -101,6 +101,7 @@ export interface ToolStepRecord {
   name: string;
   status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
   at: string;
+  durationMs?: number;
   detail?: string;
   output?: string;
   added?: number;
@@ -192,6 +193,8 @@ export interface WebSource {
 
 export interface ContextBreakdown {
   system: number;
+  skills?: number;
+  injected?: number;
   tools: number;
   user: number;
   assistant: number;
@@ -199,6 +202,19 @@ export interface ContextBreakdown {
   toolCalls: number;
   toolResults: number;
   images: number;
+}
+
+export interface ContextItem {
+  label: string;
+  tokens: number;
+  preview?: string;
+}
+
+export interface ContextGroup {
+  category: string;
+  count: number;
+  tokens: number;
+  items?: ContextItem[];
 }
 
 export interface ContextStep {
@@ -211,6 +227,14 @@ export interface ContextStep {
   contextWindow?: number;
   source: string;
   breakdown: ContextBreakdown;
+  groups?: ContextGroup[];
+  replied?: boolean;
+  durationMs?: number;
+  waitMs?: number;
+  thinkMs?: number;
+  replyMs?: number;
+  compactions?: number;
+  prunes?: number;
 }
 
 export interface ContextUsage {

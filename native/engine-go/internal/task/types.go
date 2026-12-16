@@ -224,14 +224,15 @@ type Result struct {
 }
 
 type ToolStep struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	Status  string    `json:"status"`
-	At      time.Time `json:"at"`
-	Detail  string    `json:"detail,omitempty"`
-	Output  string    `json:"output,omitempty"`
-	Added   int       `json:"added,omitempty"`
-	Removed int       `json:"removed,omitempty"`
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Status     string    `json:"status"`
+	At         time.Time `json:"at"`
+	DurationMS int64     `json:"durationMs,omitempty"`
+	Detail     string    `json:"detail,omitempty"`
+	Output     string    `json:"output,omitempty"`
+	Added      int       `json:"added,omitempty"`
+	Removed    int       `json:"removed,omitempty"`
 }
 
 type Usage struct {
@@ -249,6 +250,8 @@ type Usage struct {
 // ContextBreakdown 是单次模型请求的上下文分类估算（单位 token）。
 type ContextBreakdown struct {
 	System      int `json:"system"`
+	Skills      int `json:"skills"`
+	Injected    int `json:"injected"`
 	Tools       int `json:"tools"`
 	User        int `json:"user"`
 	Assistant   int `json:"assistant"`
@@ -259,7 +262,22 @@ type ContextBreakdown struct {
 }
 
 func (b ContextBreakdown) Sum() int {
-	return b.System + b.Tools + b.User + b.Assistant + b.Reasoning + b.ToolCalls + b.ToolResults + b.Images
+	return b.System + b.Skills + b.Injected + b.Tools + b.User + b.Assistant + b.Reasoning + b.ToolCalls + b.ToolResults + b.Images
+}
+
+// ContextItem 是上下文浏览器里的单个条目，如一个工具定义、一条用户消息或一段注入内容。
+type ContextItem struct {
+	Label   string `json:"label"`
+	Tokens  int    `json:"tokens"`
+	Preview string `json:"preview,omitempty"`
+}
+
+// ContextGroup 汇总某一类上下文的条目数量、token 与明细（明细超限时折叠为「其余 N 项」）。
+type ContextGroup struct {
+	Category string        `json:"category"`
+	Count    int           `json:"count"`
+	Tokens   int           `json:"tokens"`
+	Items    []ContextItem `json:"items,omitempty"`
 }
 
 // ContextStep 保存一次模型请求的上下文快照，用于逐轮时间线与构成洞察。
@@ -273,6 +291,14 @@ type ContextStep struct {
 	ContextWindow int              `json:"contextWindow,omitempty"`
 	Source        string           `json:"source"`
 	Breakdown     ContextBreakdown `json:"breakdown"`
+	Groups        []ContextGroup   `json:"groups,omitempty"`
+	Replied       bool             `json:"replied,omitempty"`
+	DurationMS    int64            `json:"durationMs,omitempty"`
+	WaitMS        int64            `json:"waitMs,omitempty"`
+	ThinkMS       int64            `json:"thinkMs,omitempty"`
+	ReplyMS       int64            `json:"replyMs,omitempty"`
+	Compactions   int              `json:"compactions,omitempty"`
+	Prunes        int              `json:"prunes,omitempty"`
 }
 
 type Activity struct {

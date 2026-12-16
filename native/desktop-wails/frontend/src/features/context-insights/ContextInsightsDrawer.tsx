@@ -1,25 +1,45 @@
-/** 右侧「上下文洞察」抽屉：上下文构成、逐轮时间线、文件/命令/工具活动。 */
+/** 右侧「上下文洞察」抽屉：上下文统计、Token 构成、耗时、逐轮时间线、上下文浏览器与文件/命令/工具活动。 */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { engineCall, handleTitlebarDoubleClick } from '../../bridge';
 import { formatCompactTokens } from '../../format';
-import type { ContextBreakdown, ContextStep } from '../../types';
-import type { ContextInsightsData } from './types';
+import type { ContextBreakdown, ContextGroup, ContextStep } from '../../types';
+import type { ContextInsightsData, InsightTotals } from './types';
 import { IconClose, IconFile, IconRefresh, IconSearch, IconTerminal } from '../../components/Icons';
 import { IconInsights } from './InsightsIcon';
 import './context-insights.css';
 
 type InsightsTab = 'context' | 'files' | 'commands' | 'tools';
+type TimelineMetric = 'tokens' | 'time';
 
-const CATEGORIES: { key: keyof ContextBreakdown; label: string; color: string; hint: string }[] = [
-  { key: 'system', label: '系统提示词', color: 'var(--ci-system)', hint: '角色、规则、项目说明与技能注入' },
+interface CategoryDef {
+  key: keyof ContextBreakdown;
+  label: string;
+  color: string;
+  hint: string;
+}
+
+const CATEGORIES: CategoryDef[] = [
+  { key: 'system', label: '系统提示词', color: 'var(--ci-system)', hint: '角色设定与核心行动规则' },
+  { key: 'skills', label: '技能注入', color: 'var(--ci-skills)', hint: '按任务自动挂载的专项规范手册' },
+  { key: 'injected', label: '注入内容', color: 'var(--ci-injected)', hint: '工作区环境、项目规则、恢复记录与工作记忆摘要' },
   { key: 'tools', label: '工具定义', color: 'var(--ci-tools)', hint: '工具名称、说明与 JSON 参数定义' },
   { key: 'user', label: '用户消息', color: 'var(--ci-user)', hint: '当前与历史用户输入' },
-  { key: 'assistant', label: '助手回复', color: 'var(--ci-assistant)', hint: '历史助手正文' },
-  { key: 'reasoning', label: '推理内容', color: 'var(--ci-reasoning)', hint: '回传的思考链' },
+  { key: 'assistant', label: '助手消息', color: 'var(--ci-assistant)', hint: '历史助手正文' },
+  { key: 'reasoning', label: '模型思考', color: 'var(--ci-reasoning)', hint: '回传的思考链' },
   { key: 'toolCalls', label: '工具调用', color: 'var(--ci-calls)', hint: '工具名与参数' },
   { key: 'toolResults', label: '工具结果', color: 'var(--ci-results)', hint: '读取、搜索与命令输出' },
   { key: 'images', label: '图片附件', color: 'var(--ci-images)', hint: '按 768 token/张估算' },
+];
+
+const CATEGORY_BY_KEY: Record<string, CategoryDef> = Object.fromEntries(CATEGORIES.map((item) => [item.key, item]));
+
+const PHASE_DEFS: { key: 'waitMs' | 'thinkMs' | 'replyMs' | 'toolMs' | 'otherMs'; label: string; color: string }[] = [
+  { key: 'waitMs', label: '模型等待', color: 'var(--ci-phase-wait)' },
+  { key: 'thinkMs', label: '模型思考', color: 'var(--ci-phase-think)' },
+  { key: 'replyMs', label: '模型回复', color: 'var(--ci-phase-reply)' },
+  { key: 'toolMs', label: '工具执行', color: 'var(--ci-phase-tool)' },
+  { key: 'otherMs', label: '其他开销', color: 'var(--ci-phase-other)' },
 ];
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -30,7 +50,7 @@ const SOURCE_LABELS: Record<string, string> = {
 
 function breakdownSum(value?: ContextBreakdown): number {
   if (!value) return 0;
-  return CATEGORIES.reduce((sum, item) => sum + (value[item.key] || 0), 0);
+  return CATEGORIES.reduce((sum, item) => sum + (Number(value[item.key]) || 0), 0);
 }
 
 function stepKey(step: ContextStep): string {
@@ -52,6 +72,89 @@ function percentText(part: number, total: number): string {
   return `${((part / total) * 100).toFixed(1)}%`;
 }
 
+function formatDuration(ms?: number): string {
+  if (!ms || ms <= 0) return '0ms';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+  const minutes = Math.floor(ms / 60000);
+  const seconds = Math.round((ms % 60000) / 1000);
+  return `${minutes}m ${seconds}s`;
+}
+
+interface DonutSegment {
+  key: string;
+  label: string;
+  value: number;
+  color: string;
+}
+
+function Donut({ segments, centerTop, centerBottom, size = 92, thickness = 13 }: {
+  segments: DonutSegment[];
+  centerTop: string;
+  centerBottom: string;
+  size?: number;
+  thickness?: number;
+}) {
+  const total = segments.reduce((sum, item) => sum + item.value, 0);
+  const radius = (size - thickness) / 2;
+  const circumference = 2 * Math.PI * radius;
+  let offset = 0;
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="insights-donut" aria-hidden="true">
+      <circle cx={size / 2} cy={size / 2} r={radius} fill="none" stroke="var(--line)" strokeWidth={thickness} />
+      {total > 0 &&
+        segments
+          .filter((item) => item.value > 0)
+          .map((item) => {
+            const length = (item.value / total) * circumference;
+            const visible = Math.max(length - 1.2, 0.5);
+            const dash = `${visible} ${Math.max(circumference - visible, 0)}`;
+            const node = (
+              <circle
+                key={item.key}
+                cx={size / 2}
+                cy={size / 2}
+                r={radius}
+                fill="none"
+                stroke={item.color}
+                strokeWidth={thickness}
+                strokeDasharray={dash}
+                strokeDashoffset={-offset}
+                transform={`rotate(-90 ${size / 2} ${size / 2})`}
+              >
+                <title>{`${item.label} ${formatNumber(item.value)}（${percentText(item.value, total)}）`}</title>
+              </circle>
+            );
+            offset += length;
+            return node;
+          })}
+      <text x="50%" y="45%" textAnchor="middle" className="insights-donut-value">{centerTop}</text>
+      <text x="50%" y="61%" textAnchor="middle" className="insights-donut-label">{centerBottom}</text>
+    </svg>
+  );
+}
+
+function stepDuration(step: ContextStep): number {
+  return Math.max(0, Number(step.durationMs) || 0);
+}
+
+function stepPhase(step: ContextStep, key: 'waitMs' | 'thinkMs' | 'replyMs' | 'otherMs'): number {
+  const duration = stepDuration(step);
+  const wait = Math.max(0, Number(step.waitMs) || 0);
+  const think = Math.max(0, Number(step.thinkMs) || 0);
+  const reply = Math.max(0, Number(step.replyMs) || 0);
+  if (key === 'waitMs') return wait;
+  if (key === 'thinkMs') return think;
+  if (key === 'replyMs') return reply;
+  return Math.max(0, duration - wait - think - reply);
+}
+
+function totalsNumber(totals: InsightTotals | undefined, key: keyof InsightTotals): number {
+  if (!totals) return 0;
+  const value = totals[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
 interface ContextInsightsDrawerProps {
   chatId: string | null;
   isRunning: boolean;
@@ -65,6 +168,9 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [timelineMetric, setTimelineMetric] = useState<TimelineMetric>('tokens');
+  const [timelineDelta, setTimelineDelta] = useState(false);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const requestRef = useRef(0);
 
   const load = useCallback(
@@ -94,6 +200,7 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
   useEffect(() => {
     setData(null);
     setSelectedKey(null);
+    setExpandedGroups({});
     void load(true);
   }, [chatId, load]);
 
@@ -126,19 +233,71 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
   const occupancy = windowSize > 0 ? Math.min(100, (totalContext / windowSize) * 100) : null;
 
   const recentSteps = steps.length > 36 ? steps.slice(steps.length - 36) : steps;
-  const maxInput = recentSteps.reduce((max, step) => Math.max(max, step.inputTokens), 1);
   const selectedTokens = selectedStep?.inputTokens || 0;
 
   const composition = useMemo(() => {
     if (!breakdown) return [];
     return CATEGORIES.map((category) => {
-      const raw = breakdown[category.key] || 0;
+      const raw = Number(breakdown[category.key]) || 0;
       const tokens = rawSum > 0 ? (raw / rawSum) * scaledTokens : 0;
       return { ...category, raw, tokens, percent: scaledTokens > 0 ? (tokens / scaledTokens) * 100 : 0 };
     }).filter((item) => item.raw > 0);
   }, [breakdown, rawSum, scaledTokens]);
 
+  const cumulativeTokens = useMemo(() => {
+    const sums: Record<string, number> = {};
+    let total = 0;
+    for (const step of steps) {
+      const b = step.breakdown;
+      const raw = breakdownSum(b);
+      if (!b || raw <= 0) continue;
+      const scale = step.inputTokens > 0 ? step.inputTokens / raw : 0;
+      total += step.inputTokens;
+      for (const category of CATEGORIES) {
+        sums[category.key] = (sums[category.key] || 0) + (Number(b[category.key]) || 0) * scale;
+      }
+    }
+    const rows = CATEGORIES.map((category) => {
+      const tokens = sums[category.key] || 0;
+      return { ...category, tokens, percent: total > 0 ? (tokens / total) * 100 : 0 };
+    }).filter((item) => item.tokens > 0.5);
+    return { rows, total };
+  }, [steps]);
+
+  const timingSegments = useMemo(() => {
+    if (!totals) return [] as (DonutSegment & { ms: number })[];
+    return PHASE_DEFS.map((phase) => ({
+      key: phase.key,
+      label: phase.label,
+      color: phase.color,
+      value: totalsNumber(totals, phase.key),
+      ms: totalsNumber(totals, phase.key),
+    })).filter((item) => item.value > 0);
+  }, [totals]);
+  const activeMs = timingSegments.reduce((sum, item) => sum + item.ms, 0);
+
+  const timelineValues = useMemo(
+    () =>
+      recentSteps.map((step) => {
+        const value = timelineMetric === 'time' ? stepDuration(step) : step.inputTokens;
+        if (!timelineDelta) return value;
+        const index = steps.findIndex((item) => stepKey(item) === stepKey(step));
+        const prev = index > 0 ? steps[index - 1] : null;
+        const prevValue = prev ? (timelineMetric === 'time' ? stepDuration(prev) : prev.inputTokens) : 0;
+        return Math.max(0, value - prevValue);
+      }),
+    [recentSteps, steps, timelineMetric, timelineDelta],
+  );
+  const maxTimelineValue = Math.max(...timelineValues, 1);
+
+  const browserGroups: ContextGroup[] = selectedStep?.groups || [];
+  const browserScale = rawSum > 0 && selectedStep ? selectedStep.inputTokens / rawSum : 1;
+
   const hasAnyData = Boolean(steps.length > 0 || totals?.requests || totals?.totalTokens);
+
+  const toggleGroup = (key: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const tabButton = (id: InsightsTab, label: string, badge?: number, Icon = IconFile) => (
     <button type="button" className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>
@@ -184,71 +343,86 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
         {chatId && data && hasAnyData && tab === 'context' && (
           <>
             {totals && (
-              <div className="insights-kpis">
-                <div className="insights-kpi">
-                  <span>累计 Token</span>
-                  <strong>{formatCompactTokens(totals.totalTokens)}</strong>
-                  <small>
-                    输入 {formatCompactTokens(totals.inputTokens)} · 输出 {formatCompactTokens(totals.outputTokens)}
-                  </small>
+              <section className="insights-card insights-summary-card">
+                <div className="insights-summary-grid">
+                  <div className="insights-summary-item">
+                    <span>轮次</span>
+                    <strong>{formatNumber(totals.requests)}</strong>
+                  </div>
+                  <div className="insights-summary-item">
+                    <span>步数</span>
+                    <strong>{formatNumber(totalsNumber(totals, 'steps') || totals.toolCalls)}</strong>
+                  </div>
+                  <div className="insights-summary-item">
+                    <span>技能注入</span>
+                    <strong>{formatNumber(totalsNumber(totals, 'skillLoads'))}</strong>
+                  </div>
+                  <div className="insights-summary-item">
+                    <span>模型回复</span>
+                    <strong>{formatNumber(totalsNumber(totals, 'modelReplies'))}</strong>
+                  </div>
                 </div>
-                <div className="insights-kpi">
-                  <span>模型请求</span>
-                  <strong>{formatNumber(totals.requests)}</strong>
-                  <small>{totals.tasks} 个任务{totals.changedFiles > 0 ? ` · 改动 ${totals.changedFiles} 个文件` : ''}</small>
+                <div className="insights-events-line">
+                  <span>上下文事件</span>
+                  <em className="insights-event-chip inject">注入 {formatNumber(totalsNumber(totals, 'injections'))}</em>
+                  <em className="insights-event-chip compact">压缩 {formatNumber(totalsNumber(totals, 'compactions'))}</em>
+                  <em className="insights-event-chip prune">剪枝 {formatNumber(totalsNumber(totals, 'prunes'))}</em>
                 </div>
-                <div className="insights-kpi">
-                  <span>峰值上下文</span>
-                  <strong>{formatCompactTokens(totals.peakContextTokens)}</strong>
-                  <small>
-                    {totals.contextWindow ? `窗口占用 ${percentText(totals.peakContextTokens, totals.contextWindow)}` : '未配置上下文窗口'}
-                  </small>
+              </section>
+            )}
+
+            {totals && (
+              <section className="insights-card">
+                <div className="insights-activity-grid">
+                  <div className="insights-activity-item">
+                    <span>输入输出</span>
+                    <strong>用户 {formatNumber(totalsNumber(totals, 'userMessages'))}</strong>
+                    <small>
+                      读取 {formatNumber(totalsNumber(totals, 'fileReads'))} · 写入 {formatNumber(totalsNumber(totals, 'fileWrites'))}
+                    </small>
+                  </div>
+                  <div className="insights-activity-item">
+                    <span>工具调用</span>
+                    <strong>{formatNumber(totals.toolCalls)}</strong>
+                    <small>{totals.failedToolCalls > 0 ? `失败 ${formatNumber(totals.failedToolCalls)}` : '全部成功'}</small>
+                  </div>
+                  <div className="insights-activity-item">
+                    <span>命令执行</span>
+                    <strong>{formatNumber(totals.commands)}</strong>
+                    <small>{totals.failedCommands > 0 ? `失败/停止 ${formatNumber(totals.failedCommands)}` : '无失败'}</small>
+                  </div>
                 </div>
-                <div className="insights-kpi">
-                  <span>工具调用</span>
-                  <strong>{formatNumber(totals.toolCalls)}</strong>
-                  <small>
-                    命令 {formatNumber(totals.commands)}
-                    {totals.failedToolCalls > 0 ? ` · 失败步骤 ${totals.failedToolCalls}` : ''}
-                  </small>
-                </div>
-              </div>
+              </section>
             )}
 
             {selectedStep && breakdown && rawSum > 0 ? (
               <section className="insights-card">
                 <div className="insights-card-head">
                   <div>
-                    <strong>上下文构成</strong>
+                    <strong>当前上下文</strong>
                     <span>
                       第 {selectedStep.round} 次请求 · {formatClock(selectedStep.at)}
                     </span>
                   </div>
                   <span className="usage-source-tag">{SOURCE_LABELS[selectedStep.source] || selectedStep.source || '估算'}</span>
                 </div>
-                <div className="insights-composition-total">
-                  <strong>{formatNumber(selectedStep.inputTokens)}</strong>
+                <div className="insights-current-head">
+                  <strong>{formatCompactTokens(totalContext)}</strong>
                   <small>
-                    token
-                    {windowSize > 0 && ` / ${formatCompactTokens(windowSize)}（${occupancy?.toFixed(1)}%）`}
+                    {windowSize > 0 ? ` / ${formatCompactTokens(windowSize)} tokens` : ' tokens'}
+                    {occupancy !== null && ` · ${occupancy.toFixed(1)}% 上下文已用`}
                     {' · '}输出 {formatNumber(selectedStep.outputTokens)}
                   </small>
                 </div>
-                <div className="insights-stack-bar" aria-label="上下文构成占比">
-                  {composition.map((item) => (
-                    <span
-                      key={item.key}
-                      style={{ width: `${item.percent}%`, background: item.color }}
-                      title={`${item.label} ${formatNumber(item.tokens)} token（${item.percent.toFixed(1)}%）`}
-                    />
-                  ))}
+                <div className="insights-progress" title={windowSize > 0 ? `${percentText(totalContext, windowSize)} 已用` : '未配置上下文窗口'}>
+                  <span style={{ width: `${occupancy ?? 0}%` }} />
                 </div>
-                <div className="insights-legend">
+                <div className="insights-cat-grid">
                   {composition.map((item) => (
-                    <div key={item.key} className="insights-legend-row" title={item.hint}>
+                    <div key={item.key} className="insights-cat-item" title={item.hint}>
                       <i style={{ background: item.color }} />
                       <span>{item.label}</span>
-                      <strong>{formatNumber(item.tokens)}</strong>
+                      <strong>≈{formatCompactTokens(item.tokens)}</strong>
                       <small>{item.percent.toFixed(1)}%</small>
                     </div>
                   ))}
@@ -263,6 +437,73 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
               )
             )}
 
+            {cumulativeTokens.total > 0 && (
+              <section className="insights-card">
+                <div className="insights-card-head">
+                  <div>
+                    <strong>Token 统计</strong>
+                    <span>累计输入 {formatCompactTokens(cumulativeTokens.total)} token</span>
+                  </div>
+                  <span className="usage-source-tag">共 {steps.length} 次请求</span>
+                </div>
+                <div className="insights-donut-wrap">
+                  <Donut
+                    segments={cumulativeTokens.rows.map((item) => ({ key: item.key, label: item.label, value: item.tokens, color: item.color }))}
+                    centerTop={formatCompactTokens(cumulativeTokens.total)}
+                    centerBottom="Token 用量"
+                  />
+                  <div className="insights-donut-legend">
+                    {cumulativeTokens.rows.map((item) => (
+                      <div key={item.key} className="insights-donut-row" title={item.hint}>
+                        <i style={{ background: item.color }} />
+                        <span>{item.label}</span>
+                        <strong>≈{formatCompactTokens(item.tokens)}</strong>
+                        <small>{item.percent.toFixed(1)}%</small>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {totals && activeMs > 0 && (
+              <section className="insights-card">
+                <div className="insights-card-head">
+                  <div>
+                    <strong>耗时统计</strong>
+                    <span>活跃时长 {formatDuration(activeMs)}</span>
+                  </div>
+                  <span className="usage-source-tag">共 {formatNumber(totals.requests)} 次请求</span>
+                </div>
+                <div className="insights-donut-wrap">
+                  <Donut
+                    segments={timingSegments}
+                    centerTop={formatDuration(activeMs)}
+                    centerBottom="活跃时长"
+                  />
+                  <div className="insights-donut-legend single">
+                    {timingSegments.map((item) => (
+                      <div key={item.key} className="insights-donut-row phase">
+                        <i style={{ background: item.color }} />
+                        <span>{item.label}</span>
+                        <strong>{formatDuration(item.ms)}</strong>
+                        <small>{percentText(item.ms, activeMs)}</small>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="insights-seg-bar" aria-label="耗时构成">
+                  {timingSegments.map((item) => (
+                    <span
+                      key={item.key}
+                      style={{ width: `${(item.ms / activeMs) * 100}%`, background: item.color }}
+                      title={`${item.label} ${formatDuration(item.ms)}（${percentText(item.ms, activeMs)}）`}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+
             {steps.length > 0 && (
               <section className="insights-card">
                 <div className="insights-card-head">
@@ -272,18 +513,52 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
                       共 {steps.length} 次请求{steps.length > recentSteps.length ? `，显示最近 ${recentSteps.length} 次` : ''}
                     </span>
                   </div>
-                  <span className="insights-timeline-scale">峰值 {formatCompactTokens(maxInput)} token</span>
+                  <div className="insights-timeline-controls">
+                    <button
+                      type="button"
+                      className={timelineMetric === 'tokens' ? 'active' : ''}
+                      onClick={() => setTimelineMetric('tokens')}
+                    >
+                      Token
+                    </button>
+                    <button
+                      type="button"
+                      className={timelineMetric === 'time' ? 'active' : ''}
+                      onClick={() => setTimelineMetric('time')}
+                    >
+                      耗时
+                    </button>
+                    <button
+                      type="button"
+                      className={timelineDelta ? 'active' : ''}
+                      onClick={() => setTimelineDelta((v) => !v)}
+                    >
+                      {timelineDelta ? '增量' : '全量'}
+                    </button>
+                  </div>
                 </div>
                 <div className="insights-timeline" role="list" aria-label="每次模型请求的上下文组成">
-                  {recentSteps.map((step) => {
+                  {recentSteps.map((step, index) => {
                     const b = step.breakdown;
                     const sum = breakdownSum(b);
-                    const height = Math.max(5, (step.inputTokens / maxInput) * 116);
+                    const value = timelineValues[index];
+                    const height = Math.max(5, (value / maxTimelineValue) * 116);
                     const key = stepKey(step);
                     const active = selectedStep ? stepKey(selectedStep) === key : false;
-                    const prevIndex = steps.indexOf(step) - 1;
+                    const prevIndex = steps.findIndex((item) => stepKey(item) === key) - 1;
                     const prev = prevIndex >= 0 ? steps[prevIndex] : null;
-                    const dropped = prev && prev.inputTokens > 0 && step.inputTokens < prev.inputTokens * 0.82;
+                    const dropped = !timelineDelta && prev && prev.inputTokens > 0 && step.inputTokens < prev.inputTokens * 0.82;
+                    const duration = stepDuration(step);
+                    const other = stepPhase(step, 'otherMs');
+                    const titleParts = [
+                      `第 ${step.round} 次请求 · ${formatClock(step.at)}`,
+                      `上下文 ${formatNumber(step.inputTokens)} token · 输出 ${formatNumber(step.outputTokens)} token`,
+                    ];
+                    if (duration > 0) {
+                      titleParts.push(`耗时 ${formatDuration(duration)}（等待 ${formatDuration(step.waitMs)} · 思考 ${formatDuration(step.thinkMs)} · 回复 ${formatDuration(step.replyMs)}）`);
+                    }
+                    if (timelineDelta) titleParts.push('当前为增量视图（较上一次请求的增量）');
+                    if (dropped) titleParts.push('上下文较上次明显下降（压缩/裁剪）');
                     return (
                       <button
                         key={key}
@@ -291,17 +566,36 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
                         role="listitem"
                         className={`insights-bar-col ${active ? 'active' : ''}`}
                         onClick={() => setSelectedKey(key)}
-                        title={`第 ${step.round} 次请求 · ${formatClock(step.at)}\n上下文 ${formatNumber(step.inputTokens)} token · 输出 ${formatNumber(step.outputTokens)} token${dropped ? '\n上下文较上次明显下降（压缩/裁剪）' : ''}`}
+                        title={titleParts.join('\n')}
                       >
                         {dropped && <span className="insights-drop-mark">↓</span>}
                         <span className="insights-bar-stack" style={{ height: `${height}px` }}>
-                          {sum > 0 ? (
-                            CATEGORIES.filter((c) => (b[c.key] || 0) > 0).map((c) => (
-                              <i
-                                key={c.key}
-                                style={{ height: `${((b[c.key] || 0) / sum) * 100}%`, background: c.color }}
-                              />
-                            ))
+                          {timelineMetric === 'tokens' ? (
+                            sum > 0 ? (
+                              CATEGORIES.filter((c) => (Number(b[c.key]) || 0) > 0).map((c) => (
+                                <i
+                                  key={c.key}
+                                  style={{ height: `${((Number(b[c.key]) || 0) / sum) * 100}%`, background: c.color }}
+                                />
+                              ))
+                            ) : (
+                              <i style={{ height: '100%', background: 'var(--line-strong)' }} />
+                            )
+                          ) : duration > 0 ? (
+                            <>
+                              {stepPhase(step, 'waitMs') > 0 && (
+                                <i style={{ height: `${(stepPhase(step, 'waitMs') / duration) * 100}%`, background: 'var(--ci-phase-wait)' }} />
+                              )}
+                              {stepPhase(step, 'thinkMs') > 0 && (
+                                <i style={{ height: `${(stepPhase(step, 'thinkMs') / duration) * 100}%`, background: 'var(--ci-phase-think)' }} />
+                              )}
+                              {stepPhase(step, 'replyMs') > 0 && (
+                                <i style={{ height: `${(stepPhase(step, 'replyMs') / duration) * 100}%`, background: 'var(--ci-phase-reply)' }} />
+                              )}
+                              {other > 0 && (
+                                <i style={{ height: `${(other / duration) * 100}%`, background: 'var(--ci-phase-other)' }} />
+                              )}
+                            </>
                           ) : (
                             <i style={{ height: '100%', background: 'var(--line-strong)' }} />
                           )}
@@ -312,8 +606,76 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
                 </div>
                 <div className="insights-timeline-foot">
                   <span>点击柱子查看该次请求构成</span>
-                  <span>当前选中 {selectedStep ? `#${selectedStep.round} · ${formatNumber(selectedTokens)} token` : '—'}</span>
+                  <span>
+                    当前选中 {selectedStep ? `#${selectedStep.round} · ${formatNumber(selectedTokens)} token` : '—'}
+                    {timelineMetric === 'time' && selectedStep ? ` · ${formatDuration(stepDuration(selectedStep))}` : ''}
+                  </span>
                 </div>
+              </section>
+            )}
+
+            {selectedStep && (
+              <section className="insights-card">
+                <div className="insights-card-head">
+                  <div>
+                    <strong>上下文浏览器</strong>
+                    <span>
+                      第 {selectedStep.round} 次请求 · 估算合计 ≈{formatCompactTokens(scaledTokens)} · 实际 {formatCompactTokens(selectedStep.inputTokens)}
+                    </span>
+                  </div>
+                </div>
+                {browserGroups.length === 0 ? (
+                  <div className="insights-empty">该次请求没有记录分组明细；新产生的请求会自动记录每类上下文的条目与预览。</div>
+                ) : (
+                  <div className="insights-browser">
+                    {browserGroups.map((group) => {
+                      const meta = CATEGORY_BY_KEY[group.category] || {
+                        key: group.category,
+                        label: group.category,
+                        color: 'var(--line-strong)',
+                        hint: '',
+                      };
+                      const tokens = group.tokens * browserScale;
+                      const percent = selectedStep.inputTokens > 0 ? (tokens / selectedStep.inputTokens) * 100 : 0;
+                      const expandKey = `${stepKey(selectedStep)}:${group.category}`;
+                      const expanded = Boolean(expandedGroups[expandKey]);
+                      const items = group.items || [];
+                      return (
+                        <div key={group.category} className={`insights-browser-group ${expanded ? 'expanded' : ''}`}>
+                          <button
+                            type="button"
+                            className="insights-browser-head"
+                            onClick={() => toggleGroup(expandKey)}
+                            aria-expanded={expanded}
+                          >
+                            <span className="insights-browser-caret">{expanded ? '▾' : '▸'}</span>
+                            <i style={{ background: meta.color }} />
+                            <span className="insights-browser-label">{meta.label}</span>
+                            <small>{group.count} 项</small>
+                            <strong>≈{formatCompactTokens(tokens)}</strong>
+                            <em>{percent.toFixed(0)}%</em>
+                          </button>
+                          {expanded && (
+                            <div className="insights-browser-items">
+                              {items.map((item, index) => (
+                                <div key={`${item.label}-${index}`} className="insights-browser-item">
+                                  <div className="insights-browser-item-main">
+                                    <span className="insights-browser-item-label" title={item.label}>{item.label}</span>
+                                    {item.preview && (
+                                      <span className="insights-browser-item-preview" title={item.preview}>{item.preview}</span>
+                                    )}
+                                  </div>
+                                  <small>≈{formatNumber(item.tokens * browserScale)}</small>
+                                </div>
+                              ))}
+                              {items.length === 0 && <div className="insights-browser-empty">该分类没有条目明细。</div>}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </section>
             )}
           </>
@@ -410,7 +772,8 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
                       <div className="insights-tool-label">
                         <code>{tool.name}</code>
                         <span>
-                          {tool.count} 次{tool.failed > 0 ? ` · 失败 ${tool.failed}` : ''}
+                          {tool.count} 次{tool.durationMs ? ` · ${formatDuration(tool.durationMs)}` : ''}
+                          {tool.failed > 0 ? ` · 失败 ${tool.failed}` : ''}
                         </span>
                       </div>
                       <div className="insights-tool-track">

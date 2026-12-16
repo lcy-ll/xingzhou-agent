@@ -3,6 +3,15 @@ import type { ContextStep } from '../../types';
 export interface InsightTotals {
   tasks: number;
   requests: number;
+  steps?: number;
+  skillLoads?: number;
+  modelReplies?: number;
+  injections?: number;
+  compactions?: number;
+  prunes?: number;
+  userMessages?: number;
+  fileReads?: number;
+  fileWrites?: number;
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
@@ -14,12 +23,19 @@ export interface InsightTotals {
   commands: number;
   failedCommands: number;
   changedFiles: number;
+  requestMs?: number;
+  waitMs?: number;
+  thinkMs?: number;
+  replyMs?: number;
+  toolMs?: number;
+  otherMs?: number;
 }
 
 export interface InsightTool {
   name: string;
   count: number;
   failed: number;
+  durationMs?: number;
 }
 
 export interface InsightFile {

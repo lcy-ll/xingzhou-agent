@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"xingzhou-agent/native/engine-go/internal/model"
@@ -164,29 +165,55 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		beforeTokens := estimatePrompt(messages, tools)
+		beforeCount := len(messages)
+		previousTurnStart := turnStart
 		messages, turnStart = compactConversation(messages, tools, selected.ContextWindow, turnStart, mem)
+		roundCompactions, roundPrunes := 0, 0
+		if afterTokens := estimatePrompt(messages, tools); afterTokens < beforeTokens {
+			if len(messages) < beforeCount || turnStart != previousTurnStart {
+				roundCompactions = 1
+			} else {
+				roundPrunes = 1
+			}
+		}
 		waitLabel := "正在连接模型思考…"
 		if round > 0 {
 			waitLabel = "正在整理结果并继续思考…"
 		}
 		emit(task.Update{Activity: &task.Activity{Phase: "waiting", Label: waitLabel}})
+		requestStart := time.Now()
+		var firstAt, thinkingStart, thinkingEnd time.Time
+		markFirst := func() {
+			if firstAt.IsZero() {
+				firstAt = time.Now()
+			}
+		}
 		var reported *model.Usage
 		thinkingOpen := false
 		onDelta := func(delta string) {
+			markFirst()
 			emit(task.Update{Text: delta})
 		}
 		onUsage := func(value model.Usage) {
 			reported = &value
 		}
 		onProgress := func(p model.StreamProgress) {
+			markFirst()
 			switch p.Phase {
 			case "thinking":
+				if thinkingStart.IsZero() {
+					thinkingStart = time.Now()
+				}
 				if !thinkingOpen {
 					thinkingOpen = true
 					emit(task.Update{ToolName: "thinking", ToolStatus: "running"})
 				}
 				emit(task.Update{Activity: &task.Activity{Phase: "thinking", Label: "正在深度思考", Bytes: p.Bytes}})
 			case "thinking_done":
+				if !thinkingStart.IsZero() && thinkingEnd.IsZero() {
+					thinkingEnd = time.Now()
+				}
 				if thinkingOpen {
 					thinkingOpen = false
 					emit(task.Update{
@@ -215,7 +242,30 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		if err != nil {
 			return &task.Error{Code: "model_error", Message: err.Error()}
 		}
-		usage.record(messages, tools, text, calls, reported, emit)
+		requestEnd := time.Now()
+		durationMS := requestEnd.Sub(requestStart).Milliseconds()
+		waitEnd := firstAt
+		if waitEnd.IsZero() {
+			waitEnd = requestEnd
+		}
+		waitMS := waitEnd.Sub(requestStart).Milliseconds()
+		var thinkMS int64
+		if !thinkingStart.IsZero() {
+			end := thinkingEnd
+			if end.IsZero() {
+				end = requestEnd
+			}
+			thinkMS = end.Sub(thinkingStart).Milliseconds()
+		}
+		replyMS := durationMS - waitMS - thinkMS
+		if replyMS < 0 {
+			replyMS = 0
+		}
+		meta := roundMeta{
+			DurationMS: durationMS, WaitMS: waitMS, ThinkMS: thinkMS, ReplyMS: replyMS,
+			Compactions: roundCompactions, Prunes: roundPrunes,
+		}
+		usage.record(messages, tools, text, calls, reported, meta, emit)
 		if len(calls) == 0 {
 			return nil
 		}

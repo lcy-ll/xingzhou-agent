@@ -2,12 +2,9 @@ package settings
 
 import (
 	"context"
-	"crypto/rand"
-	"database/sql"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -66,21 +63,13 @@ type View struct {
 	EnvironmentModel  bool           `json:"environmentModel"`
 }
 
-type savedProvider struct {
-	Provider
-	SecretRef string
-}
-
-type saved struct {
-	Providers []savedProvider
-	Search    *Search
-}
+const maxProviders = 20
 
 type Store struct {
 	mu            sync.RWMutex
 	db            *storage.DB
-	secrets       *credentialFile
-	data          saved
+	providers     []savedProvider
+	search        *Search
 	env           Model
 	envBase       string
 	envKey        string
@@ -90,11 +79,7 @@ type Store struct {
 }
 
 func New(db *storage.DB) (*Store, error) {
-	secrets, err := openCredentials(db.ProfileDir())
-	if err != nil {
-		return nil, err
-	}
-	s := &Store{db: db, secrets: secrets}
+	s := &Store{db: db}
 	key := os.Getenv("XINGZHOU_SEARCH_API_KEY")
 	s.searchDefault = Search{Enabled: true, Provider: "bing"}
 	if provider := strings.TrimSpace(os.Getenv("XINGZHOU_SEARCH_PROVIDER")); provider != "" {
@@ -120,23 +105,15 @@ func New(db *storage.DB) (*Store, error) {
 			return nil, err
 		}
 	}
-	raw, err := db.Read("config", "settings")
-	if err == nil {
-		if err := json.Unmarshal(raw, &s.data); err != nil {
-			return nil, errors.New("无法读取模型和搜索设置")
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	if err := s.loadProfile(); err != nil {
 		return nil, err
-	}
-	if err := s.secrets.retain(s.data.Providers); err != nil {
-		return nil, errors.New("无法整理本地密钥文件")
 	}
 	return s, nil
 }
 
 func (s *Store) searchSettings() Search {
-	if s.data.Search != nil {
-		return *s.data.Search
+	if s.search != nil {
+		return *s.search
 	}
 	return s.searchDefault
 }
@@ -148,12 +125,11 @@ func (s *Store) Get() View {
 }
 
 func (s *Store) view() View {
-	val := View{Providers: make([]ProviderView, 0, len(s.data.Providers)), Search: s.searchSettings(),
+	val := View{Providers: make([]ProviderView, 0, len(s.providers)), Search: s.searchSettings(),
 		CredentialStorage: "file", EnvironmentModel: s.env.ID != ""}
-	for _, provider := range s.data.Providers {
-		hasKey := s.secrets.keys[provider.SecretRef] != ""
+	for _, provider := range s.providers {
 		val.Providers = append(val.Providers, ProviderView{Provider: provider.Provider,
-			HasAPIKey: hasKey, NeedsAPIKey: provider.SecretRef != "" && !hasKey})
+			HasAPIKey: provider.APIKey != "", NeedsAPIKey: provider.NeedsAPIKey})
 	}
 	return val
 }
@@ -169,41 +145,27 @@ func (s *Store) SaveProvider(input ProviderInput) (View, error) {
 		return View{}, problem("invalid_params", "密钥格式或操作无效。")
 	}
 	previous, index := s.provider(input.ID)
-	if index < 0 && len(s.data.Providers) >= 20 {
+	if index < 0 && len(s.providers) >= maxProviders {
 		return View{}, problem("capacity_exceeded", "最多保存 20 个提供商。")
 	}
 	input.Base = base
-	current := savedProvider{Provider: input.Provider, SecretRef: previous.SecretRef}
+	current := savedProvider{Provider: input.Provider, APIKey: previous.APIKey, NeedsAPIKey: previous.NeedsAPIKey}
 	switch {
 	case input.APIKey != "":
-		var unique [16]byte
-		if _, err := rand.Read(unique[:]); err != nil {
-			return View{}, problem("internal_error", "无法生成密钥存储标识。")
-		}
-		current.SecretRef = "local-" + hex.EncodeToString(unique[:])
-		if err := s.secrets.put(current.SecretRef, input.APIKey); err != nil {
-			return View{}, problem("credential_error", "无法保存本地密钥文件。")
-		}
+		current.APIKey, current.NeedsAPIKey = input.APIKey, false
 	case input.ClearKey:
-		current.SecretRef = ""
-	case current.SecretRef != "" && previous.Base != current.Base:
+		current.APIKey, current.NeedsAPIKey = "", false
+	case (current.APIKey != "" || current.NeedsAPIKey) && previous.Base != current.Base:
 		return View{}, problem("key_required", "服务地址已更改，请为新地址输入密钥或清除旧密钥。")
 	}
-	next := s.data
-	next.Providers = append([]savedProvider{}, s.data.Providers...)
+	next := slices.Clone(s.providers)
 	if index < 0 {
-		next.Providers = append(next.Providers, current)
+		next = append(next, current)
 	} else {
-		next.Providers[index] = current
+		next[index] = current
 	}
-	if err := s.save(next); err != nil {
-		if current.SecretRef != "" && current.SecretRef != previous.SecretRef {
-			_ = s.secrets.remove(current.SecretRef)
-		}
+	if err := s.saveModels(next); err != nil {
 		return View{}, err
-	}
-	if previous.SecretRef != "" && previous.SecretRef != current.SecretRef {
-		_ = s.secrets.remove(previous.SecretRef)
 	}
 	return s.view(), nil
 }
@@ -211,17 +173,13 @@ func (s *Store) SaveProvider(input ProviderInput) (View, error) {
 func (s *Store) RemoveProvider(id string) (View, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	item, index := s.provider(id)
+	_, index := s.provider(id)
 	if index < 0 {
 		return View{}, problem("not_found", "未找到提供商。")
 	}
-	next := s.data
-	next.Providers = append(append([]savedProvider{}, next.Providers[:index]...), next.Providers[index+1:]...)
-	if err := s.save(next); err != nil {
+	next := slices.Delete(slices.Clone(s.providers), index, index+1)
+	if err := s.saveModels(next); err != nil {
 		return View{}, err
-	}
-	if item.SecretRef != "" {
-		_ = s.secrets.remove(item.SecretRef)
 	}
 	return s.view(), nil
 }
@@ -237,16 +195,14 @@ func (s *Store) SetSearch(value Search) (View, error) {
 			return View{}, problem("search_config_error", "无法启用此搜索提供商，请检查搜索配置。")
 		}
 	}
-	next := s.data
-	next.Search = &value
-	if err := s.save(next); err != nil {
+	if err := s.saveSearch(&value); err != nil {
 		return View{}, err
 	}
 	return s.view(), nil
 }
 
 func (s *Store) provider(id string) (savedProvider, int) {
-	for i, item := range s.data.Providers {
+	for i, item := range s.providers {
 		if item.ID == id {
 			return item, i
 		}
@@ -254,15 +210,15 @@ func (s *Store) provider(id string) (savedProvider, int) {
 	return savedProvider{}, -1
 }
 
-func (s *Store) save(value saved) error {
-	raw, err := json.Marshal(value)
+func (s *Store) saveSearch(value *Search) error {
+	raw, err := json.Marshal(struct{ Search *Search }{Search: value})
 	if err == nil {
 		err = s.db.Save(storage.Entry{Kind: "config", Key: "settings", Value: raw})
 	}
 	if err != nil {
 		return problem("storage_error", "设置写入失败。")
 	}
-	s.data = value
+	s.search = value
 	return nil
 }
 
@@ -270,7 +226,7 @@ func (s *Store) Models() []task.Model {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	models := []task.Model{}
-	for _, provider := range s.data.Providers {
+	for _, provider := range s.providers {
 		for _, m := range provider.Models {
 			models = append(models, task.Model{
 				ID:                provider.ID + ":" + m.ID,
@@ -293,10 +249,10 @@ func (s *Store) Models() []task.Model {
 func (s *Store) ModelClient(id string) (*model.Client, Model, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, provider := range s.data.Providers {
+	for _, provider := range s.providers {
 		for _, selected := range provider.Models {
 			if id == provider.ID+":"+selected.ID {
-				key, err := s.secret(provider.SecretRef)
+				key, err := provider.key()
 				if err != nil {
 					return nil, Model{}, err
 				}
@@ -330,11 +286,11 @@ func (s *Store) Probe(ctx context.Context, input ProbeInput) ([]string, error) {
 	if key == "" && input.ID != "" {
 		s.mu.RLock()
 		provider, _ := s.provider(input.ID)
-		if provider.SecretRef != "" && provider.Base != base {
+		if (provider.APIKey != "" || provider.NeedsAPIKey) && provider.Base != base {
 			s.mu.RUnlock()
 			return nil, problem("key_required", "测试新地址时请提供密钥。")
 		}
-		key, err = s.secret(provider.SecretRef)
+		key, err = provider.key()
 		s.mu.RUnlock()
 		if err != nil {
 			return nil, err
@@ -353,15 +309,11 @@ func (s *Store) Probe(ctx context.Context, input ProbeInput) ([]string, error) {
 	return ids, nil
 }
 
-func (s *Store) secret(ref string) (string, error) {
-	if ref == "" {
-		return "", nil
-	}
-	key := s.secrets.keys[ref]
-	if key == "" {
+func (p savedProvider) key() (string, error) {
+	if p.NeedsAPIKey {
 		return "", problem("key_required", "此提供商还没有可用的本地密钥，请在设置中输入并保存 API Key。")
 	}
-	return key, nil
+	return p.APIKey, nil
 }
 
 func (s *Store) SearchClient() (*search.Client, error) {

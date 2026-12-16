@@ -103,7 +103,7 @@
 | `provider.models` | `{id?, baseUrl?, apiKey?}` | `{modelIds}` 拿到建议项，由用户选择后保存自定义能力 |
 | `search.settings.set` | `{enabled, provider}` | 最新设置，`provider` 为 `bing` 或 `brave` |
 
-设置列表里的提供商为 `{id, name, baseUrl, models, hasApiKey, needsApiKey?}`。有本地密钥时返回 `hasApiKey:true`。旧档案有密钥引用、但本地文件无对应条目时返回 `needsApiKey:true`，提示重新输入并保存。密钥原文只保存在档案目录的 `credentials.json`，设置读取仅返回状态。保存时空密钥保留旧值，`clearApiKey:true` 清除密钥。修改服务地址时重新输入或清除密钥。探测未保存的地址可以临时提供密钥，该请求不会保存它。已保存的密钥仅用于相同地址。真实远程地址使用 HTTPS，本机回环可用 HTTP。相关错误是 `credential_error`、`key_required`、`provider_error` 和 `search_config_error`。
+设置列表里的提供商为 `{id, name, baseUrl, models, hasApiKey, needsApiKey?}`。有本地密钥时返回 `hasApiKey:true`。旧档案只保存过钥匙串引用时返回 `needsApiKey:true`，提示重新输入并保存。提供商、模型和密钥统一保存在档案目录的 `models.json`，协议响应仅包含密钥状态。保存时空密钥保留旧值，`clearApiKey:true` 清除密钥。修改服务地址时重新输入或清除密钥。探测未保存的地址可以临时提供密钥，该请求不会保存它。已保存的密钥仅用于相同地址。真实远程地址使用 HTTPS，本机回环可用 HTTP。相关错误是 `credential_error`、`key_required`、`provider_error` 和 `search_config_error`。
 
 启动和保存设置使用本地已选模型，发起 `provider.test` 或 `provider.models` 才查询远端模型列表。一次测试连接的响应例如 `{"ok":true,"modelCount":1,"modelIds":["model-a"]}`。
 

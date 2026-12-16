@@ -42,8 +42,34 @@ export XINGZHOU_MODEL_BASE_URL=https://your-provider.example/v1
 - 用户选择的项目目录按真实路径登记。模型有 `list_dir`、`read_file`、`write_file` 三个项目工具。支持在现有目录里创建和修改 UTF-8 文本。工具检查路径与文件身份，并在写入前保存撤销原件。撤销根据原任务的项目执行，遇到外部修改或目录身份变化会报告冲突。
 - 无项目聊天和有项目聊天均可使用同一搜索工具。搜索来源和文件差异通过事件及 `task.result` 展示。
 - `mock` 模式继续供界面团队使用。示例聊天、模拟模型、文件差异和撤销保存在内存，随进程退出清空。
-- 在桌面真实模式的「设置」中可保存提供商和模型。API Key 以明文保存在档案目录的 `credentials.json`，权限为 `0600`，SQLite 保留随机引用。引擎启动时载入文件，聊天直接复用已保存的 Key。旧版存放在 macOS 钥匙串的 Key 需要重新输入并保存一次，升级时保留提供商和模型配置。
+- 桌面「设置」保存的提供商、模型参数和 API Key 共用档案目录的 `models.json`。文件以 `0600` 权限保存，API Key 是明文。引擎启动时载入文件，聊天使用已保存的 Key。已有本地密钥的旧档案首次启动时会合并 SQLite 中的提供商设置和 `credentials.json`。更早只保存在 macOS 钥匙串的 Key 需要补填一次。
 - 保存设置只写本地。需要发现新模型时可手动拉取列表，也可直接勾选测试连接返回的模型。[模型列表接口](https://developers.openai.com/api/reference/resources/models/methods/list)
+
+退出桌面后也可以直接编辑 `models.json`，修改在下次启动时生效。提供商的 `id` 对应应用内模型标识的前缀，保留它可以继续使用已有的模型选择。一个提供商下的多个模型共用 `baseUrl` 和 `apiKey`。
+
+```json
+{
+  "providers": [
+    {
+      "id": "local",
+      "name": "本地模型",
+      "baseUrl": "http://127.0.0.1:7864/v1",
+      "models": [
+        {
+          "id": "example-model",
+          "supportsImage": true,
+          "supportsReasoning": true,
+          "reasoningLevels": ["low", "high"],
+          "contextWindow": 32000,
+          "maxOutputTokens": 8192
+        }
+      ]
+    }
+  ]
+}
+```
+
+需要认证时，在提供商中填写 `apiKey`。有完整的 `/chat/completions` 地址也可以填写，引擎会归一化为服务基础地址。
 - 上下文用量优先读取模型流里的 token 统计。兼容接口省略用量时使用估算，界面明确标识来源。自定义模型可填写上下文窗口与推理等级。
 - `run_command` 支持从选中的项目执行构建、测试和其他本地开发命令。兼容旧版的 `XINGZHOU_DESKTOP_ALLOWED_COMMANDS` 逗号分隔选项，未配置时按项目命令策略检查。Finder 启动会补充常见系统和 Homebrew 路径。命令以当前用户权限执行，工作目录是项目内路径，应用的文件撤销覆盖文件工具写入。
 

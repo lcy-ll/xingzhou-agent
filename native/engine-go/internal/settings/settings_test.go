@@ -3,6 +3,9 @@ package settings
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,16 +33,22 @@ func TestProviderSecretRotationAndAddressBinding(t *testing.T) {
 		}},
 	}, APIKey: "test-secret-a"}
 	view, err := store.SaveProvider(input)
-	if err != nil || len(store.secrets.keys) != 1 || !view.Providers[0].HasAPIKey {
+	if err != nil || len(store.providers) != 1 || !view.Providers[0].HasAPIKey {
 		t.Fatalf("保存失败 %v", err)
 	}
-	info, err := os.Stat(filepath.Join(dir, credentialsFilename))
+	path := filepath.Join(dir, modelsFilename)
+	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("本地密钥文件权限无效: %v %v", info, err)
 	}
-	data, err := db.Read("config", "settings")
-	if err != nil || bytes.Contains(data, []byte(input.APIKey)) {
-		t.Fatalf("密钥不应存入 SQLite: %v", err)
+	var saved modelsFile
+	if err := readPrivateJSON(path, maxModelsFileBytes, &saved); err != nil ||
+		len(saved.Providers) != 1 || saved.Providers[0].APIKey != input.APIKey ||
+		saved.Providers[0].Models[0].ID != "global:vision" {
+		t.Fatal("提供商、模型和密钥应写入同一个文件")
+	}
+	if _, err := db.Read("config", "settings"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("保存模型配置不应写入 SQLite: %v", err)
 	}
 	_, err = store.Probe(context.Background(), ProbeInput{ID: "sample", Base: "https://different.example/v1"})
 	if task.ProtocolError(err).Code != "key_required" {
@@ -50,7 +59,7 @@ func TestProviderSecretRotationAndAddressBinding(t *testing.T) {
 		t.Fatalf("更换地址应要求提供新的密钥: %v", err)
 	}
 	input.APIKey = "test-secret-b"
-	if _, err := store.SaveProvider(input); err != nil || len(store.secrets.keys) != 1 {
+	if _, err := store.SaveProvider(input); err != nil || len(store.providers) != 1 {
 		t.Fatalf("轮换密钥失败: %v", err)
 	}
 	reopened, err := New(db)
@@ -64,12 +73,16 @@ func TestProviderSecretRotationAndAddressBinding(t *testing.T) {
 	}
 	input.APIKey, input.ClearKey = "", true
 	view, err = reopened.SaveProvider(input)
-	if err != nil || view.Providers[0].HasAPIKey || len(reopened.secrets.keys) != 0 {
+	if err != nil || view.Providers[0].HasAPIKey {
 		t.Fatalf("清除密钥失败: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(raw, []byte("test-secret-")) {
+		t.Fatal("清除后文件不应保留旧密钥")
 	}
 }
 
-func TestLegacyReferenceKeepsProviderAndModels(t *testing.T) {
+func TestLegacyModelSettingsMigration(t *testing.T) {
 	dir := t.TempDir()
 	db, err := storage.Open(dir)
 	if err != nil {
@@ -77,32 +90,56 @@ func TestLegacyReferenceKeepsProviderAndModels(t *testing.T) {
 	}
 	defer db.Close()
 	provider := Provider{ID: "legacy", Name: "旧提供商", Base: "https://example.com/v1", Models: []Model{{ID: "sample"}}}
+	old := Provider{ID: "keychain", Name: "早期提供商", Base: provider.Base, Models: provider.Models}
+	type legacyProvider struct {
+		Provider
+		SecretRef string
+	}
+	legacy, err := json.Marshal(struct {
+		Providers []legacyProvider
+		Search    *Search
+	}{
+		Providers: []legacyProvider{{Provider: provider, SecretRef: "local-legacy-key"}, {Provider: old, SecretRef: "old-keychain-reference"}},
+		Search:    &Search{Enabled: false, Provider: "bing"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Save(storage.Entry{Kind: "config", Key: "settings", Value: legacy}); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(dir, legacyCredentialsFilename)
+	if err := os.WriteFile(legacyPath, []byte(`{"local-legacy-key":"test-saved-key"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	store, err := New(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.save(saved{Providers: []savedProvider{{Provider: provider, SecretRef: "old-keychain-reference"}}}); err != nil {
-		t.Fatal(err)
+	view := store.Get()
+	if view.Search.Enabled || len(view.Providers) != 2 || !view.Providers[0].HasAPIKey ||
+		view.Providers[1].HasAPIKey || !view.Providers[1].NeedsAPIKey || view.Providers[1].Models[0].ID != "sample" {
+		t.Fatal("迁移应保留搜索偏好、提供商、模型与原本的本地密钥")
+	}
+	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+		t.Fatalf("迁移后应清理旧的明文文件: %v", err)
+	}
+	raw, err := db.Read("config", "settings")
+	if err != nil || bytes.Contains(raw, []byte("SecretRef")) || bytes.Contains(raw, []byte("test-saved-key")) {
+		t.Fatal("迁移后 SQLite 只应保留搜索偏好")
 	}
 	reopened, err := New(db)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || reopened.providers[0].APIKey != "test-saved-key" {
+		t.Fatalf("重启后应从 models.json 恢复迁移的本地密钥: %v", err)
 	}
-	view := reopened.Get().Providers[0]
-	if view.HasAPIKey || !view.NeedsAPIKey || len(view.Models) != 1 || view.Models[0].ID != "sample" {
-		t.Fatal("旧提供商应保留模型并提示补填密钥")
-	}
-	if _, err := os.Stat(filepath.Join(dir, credentialsFilename)); !os.IsNotExist(err) {
-		t.Fatalf("读取旧配置时不应创建密钥文件: %v", err)
-	}
-	if _, _, err := reopened.ModelClient("legacy:sample"); err == nil || task.ProtocolError(err).Code != "key_required" {
+	if _, _, err := reopened.ModelClient("keychain:sample"); err == nil || task.ProtocolError(err).Code != "key_required" {
 		t.Fatalf("旧密钥应提示补填: %v", err)
 	}
-	updated, err := reopened.SaveProvider(ProviderInput{Provider: provider, APIKey: "test-secret-replacement"})
-	if err != nil || !updated.Providers[0].HasAPIKey || updated.Providers[0].NeedsAPIKey {
+	updated, err := reopened.SaveProvider(ProviderInput{Provider: old, APIKey: "test-secret-replacement"})
+	if err != nil || !updated.Providers[1].HasAPIKey || updated.Providers[1].NeedsAPIKey {
 		t.Fatalf("补填本地密钥失败: %v", err)
 	}
-	if _, _, err := reopened.ModelClient("legacy:sample"); err != nil {
+	if _, _, err := reopened.ModelClient("keychain:sample"); err != nil {
 		t.Fatalf("旧模型无法使用新保存的本地密钥: %v", err)
 	}
 }

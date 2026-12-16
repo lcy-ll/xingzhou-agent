@@ -249,7 +249,12 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(config["providers"][0]["hasApiKey"])
         self.assertNotIn("fixture-model-token", json.dumps(config))
         self.assertTrue(engine.call("provider.save", provider)["providers"][0]["hasApiKey"])
-        self.assertEqual((Path(self.profile) / "credentials.json").stat().st_mode & 0o777, 0o600)
+        models_file = Path(self.profile) / "models.json"
+        self.assertEqual(models_file.stat().st_mode & 0o777, 0o600)
+        provider_on_disk = json.loads(models_file.read_text(encoding="utf-8"))["providers"][0]
+        self.assertEqual(provider_on_disk["apiKey"], "fixture-model-token")
+        self.assertEqual(provider_on_disk["baseUrl"], base)
+        self.assertEqual(provider_on_disk["models"][0]["id"], "fixture-model")
         self.assertFalse(engine.call("search.settings.set", {"enabled": False, "provider": "bing"})["search"]["enabled"])
         self.assertFalse(engine.call("hello", {"protocolVersion": 1})["capabilities"]["search"])
         engine.call("model.settings.set", {"modelId": "local:fixture-model"})
@@ -266,11 +271,17 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(engine.until_finished(next_task)["data"]["status"], "completed")
         self.assertEqual(engine.call("task.result", {"taskId": next_task})["usage"]["source"], "estimated")
         engine.close()
+        local_models = json.loads(models_file.read_text(encoding="utf-8"))
+        local_models["providers"][0]["name"] = "本地编辑"
+        local_models["providers"][0]["baseUrl"] = base + "/chat/completions"
+        models_file.write_text(json.dumps(local_models, ensure_ascii=False), encoding="utf-8")
         env = {k: v for k, v in self.env.items() if k not in ("XINGZHOU_MODEL_NAME", "XINGZHOU_MODEL_API_KEY")}
         reopened = self.engine("core", data_dir=self.profile, env=env)
         saved = reopened.call("config.get")
         self.assertFalse(saved["search"]["enabled"])
         self.assertTrue(saved["providers"][0]["hasApiKey"])
+        self.assertEqual(saved["providers"][0]["name"], "本地编辑")
+        self.assertEqual(saved["providers"][0]["baseUrl"], base)
         self.assertFalse(saved["environmentModel"])
         self.assertTrue(saved["providers"][0]["models"][0]["supportsImage"])
         self.assertEqual(saved["providers"][0]["models"][0]["contextWindow"], 32000)

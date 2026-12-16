@@ -126,7 +126,7 @@ func checkFreshProfile(app *App) error {
 	if len(config.Providers) != 1 || !config.Providers[0].HasAPIKey || strings.Contains(savedProvider.Result, fakeKey) {
 		return errors.New("保存设置后密钥状态或脱敏结果错误")
 	}
-	info, err := os.Stat(filepath.Join(app.dataDir, "credentials.json"))
+	info, err := os.Stat(filepath.Join(app.dataDir, "models.json"))
 	if err != nil || info.Mode().Perm() != 0600 {
 		return errors.New("本地密钥文件应只允许当前用户读写")
 	}

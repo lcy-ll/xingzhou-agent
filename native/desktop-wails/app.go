@@ -11,12 +11,14 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"xingzhou-agent/native/desktop-wails/internal/bridge"
+	"xingzhou-agent/native/desktop-wails/internal/terminal"
 )
 
 // CallResponse 透传协议结果与结构化错误码，方便前端按 code 精准提示。
@@ -44,6 +46,8 @@ type App struct {
 	dataDir     string
 	client      *bridge.Client
 	editorDirty atomic.Bool
+	terminalMu  sync.Mutex
+	terminals   *terminal.Manager
 }
 
 // SetEditorDirty 让系统关窗操作知道编辑器中有未保存的内容。
@@ -109,6 +113,13 @@ func (a *App) startEngine(ctx context.Context, extraEnv map[string]string, callb
 }
 
 func (a *App) shutdown(_ context.Context) {
+	a.terminalMu.Lock()
+	manager := a.terminals
+	a.terminals = nil
+	a.terminalMu.Unlock()
+	if manager != nil {
+		manager.CloseAll()
+	}
 	if a.client != nil {
 		a.client.Stop()
 	}

@@ -3,6 +3,7 @@
 import { handleTitlebarDoubleClick } from '../bridge';
 import type { ChatRecord, ProjectRecord, TaskInfo } from '../types';
 import { InsightsHeaderButton } from '../features/context-insights';
+import { TerminalHeaderButton } from '../features/terminal';
 import { IconFolder, IconReview, IconSideAsk, IconSidebar } from './Icons';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -75,6 +76,7 @@ export function Header({
           </span>
         )}
         <InsightsHeaderButton open={insightsOpen} onToggle={onToggleInsights} />
+        <TerminalHeaderButton />
         <button
           type="button"
           className={`icon-btn ${sideAskOpen ? 'active' : ''}`}

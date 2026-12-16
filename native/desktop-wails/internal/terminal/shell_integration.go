@@ -1,0 +1,70 @@
+package terminal
+
+import (
+	"os"
+	"path/filepath"
+)
+
+// zsh 集成脚本：在不覆盖用户配置的前提下，通过 ZDOTDIR 包装注入 OSC 133/633/7 标记，
+// 让前端可以获知命令开始/结束、退出码与当前工作目录，用于历史记忆、自动补全和标签标题。
+const zshEnvFile = `# Xingzhou terminal shell integration (auto-generated)
+if [[ -n "$XZ_ORIG_ZDOTDIR" ]]; then
+  [[ -f "$XZ_ORIG_ZDOTDIR/.zshenv" ]] && source "$XZ_ORIG_ZDOTDIR/.zshenv"
+else
+  [[ -f "$HOME/.zshenv" ]] && source "$HOME/.zshenv"
+fi
+if [[ -n "$XZ_WRAPPER_ZDOTDIR" ]]; then
+  ZDOTDIR="$XZ_WRAPPER_ZDOTDIR"
+fi
+`
+
+const zshProfileFile = `# Xingzhou terminal shell integration (auto-generated)
+if [[ -n "$XZ_ORIG_ZDOTDIR" ]]; then
+  [[ -f "$XZ_ORIG_ZDOTDIR/.zprofile" ]] && source "$XZ_ORIG_ZDOTDIR/.zprofile"
+else
+  [[ -f "$HOME/.zprofile" ]] && source "$HOME/.zprofile"
+fi
+`
+
+const zshRcFile = `# Xingzhou terminal shell integration (auto-generated)
+if [[ -n "$XZ_ORIG_ZDOTDIR" ]]; then
+  [[ -f "$XZ_ORIG_ZDOTDIR/.zshrc" ]] && source "$XZ_ORIG_ZDOTDIR/.zshrc"
+else
+  [[ -f "$HOME/.zshrc" ]] && source "$HOME/.zshrc"
+fi
+
+__xz_osc_precmd() {
+  local __xz_status=$?
+  printf '\033]133;D;%s\007\033]133;A\007\033]7;file://%s%s\007' "$__xz_status" "${HOST:-localhost}" "$PWD"
+}
+__xz_osc_preexec() {
+  local __xz_cmd="${1//$'\n'/ }"
+  __xz_cmd="${__xz_cmd//$'\a'/ }"
+  printf '\033]133;C\007\033]633;E;%s\007' "$__xz_cmd"
+}
+if whence -w add-zsh-hook >/dev/null 2>&1; then
+  add-zsh-hook precmd __xz_osc_precmd 2>/dev/null
+  add-zsh-hook preexec __xz_osc_preexec 2>/dev/null
+else
+  typeset -ga precmd_functions preexec_functions
+  precmd_functions+=(__xz_osc_precmd)
+  preexec_functions+=(__xz_osc_preexec)
+fi
+`
+
+func writeZshIntegration(dir string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	files := map[string]string{
+		".zshenv":   zshEnvFile,
+		".zprofile": zshProfileFile,
+		".zshrc":    zshRcFile,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			return err
+		}
+	}
+	return nil
+}

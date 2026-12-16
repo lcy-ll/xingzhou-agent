@@ -1,0 +1,443 @@
+// Package terminal 管理行舟内置终端的 PTY 会话、输出缓冲与命令历史。
+package terminal
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/creack/pty"
+)
+
+const (
+	defaultCols     = 100
+	defaultRows     = 28
+	maxBufferBytes  = 512 * 1024
+	maxCols         = 500
+	maxRows         = 200
+	shutdownGraceMS = 400
+	terminalDataEvt = "terminal:data"
+	terminalExitEvt = "terminal:exit"
+)
+
+// SessionInfo 是返回给前端的终端会话摘要。
+type SessionInfo struct {
+	ID          string    `json:"id"`
+	Title       string    `json:"title"`
+	Cwd         string    `json:"cwd"`
+	Shell       string    `json:"shell"`
+	Integration bool      `json:"integration"`
+	Alive       bool      `json:"alive"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// CreateOptions 是创建终端会话的参数。
+type CreateOptions struct {
+	Cwd   string `json:"cwd"`
+	Cols  int    `json:"cols"`
+	Rows  int    `json:"rows"`
+	Shell string `json:"shell"`
+}
+
+// Snapshot 是会话回放缓冲，Seq 为已写入的总字节数（字节流末尾偏移）。
+type Snapshot struct {
+	Data string `json:"data"`
+	Seq  int64  `json:"seq"`
+}
+
+type dataEvent struct {
+	ID   string `json:"id"`
+	Seq  int64  `json:"seq"`
+	Data string `json:"data"`
+}
+
+type exitEvent struct {
+	ID       string `json:"id"`
+	ExitCode int    `json:"exitCode"`
+}
+
+type session struct {
+	id          string
+	title       string
+	cwd         string
+	shell       string
+	integration bool
+	createdAt   time.Time
+
+	mu    sync.Mutex
+	cmd   *exec.Cmd
+	ptmx  *os.File
+	alive bool
+	seq   int64
+	buf   []byte
+}
+
+// Manager 管理所有终端会话与历史记录。
+type Manager struct {
+	mu       sync.Mutex
+	sessions map[string]*session
+	order    []string
+	nextID   uint64
+	dataDir  string
+	emit     func(event string, payload any)
+	history  *History
+	integDir string
+	closed   bool
+}
+
+// NewManager 创建终端管理器；emit 用于向前端推送 terminal:data / terminal:exit 事件。
+func NewManager(dataDir string, emit func(event string, payload any)) *Manager {
+	if strings.TrimSpace(dataDir) == "" {
+		dataDir = filepath.Join(os.TempDir(), "xingzhou-terminal")
+	}
+	m := &Manager{
+		sessions: make(map[string]*session),
+		dataDir:  dataDir,
+		emit:     emit,
+		history:  NewHistory(filepath.Join(dataDir, "terminal", "history.jsonl")),
+	}
+	m.integDir = filepath.Join(dataDir, "terminal", "zsh")
+	_ = writeZshIntegration(m.integDir)
+	return m
+}
+
+// HistoryStore 暴露历史存储，便于测试与绑定层查询。
+func (m *Manager) HistoryStore() *History { return m.history }
+
+// Create 启动一个新的 PTY 会话。
+func (m *Manager) Create(opts CreateOptions) (SessionInfo, error) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return SessionInfo{}, errors.New("终端服务已关闭")
+	}
+	m.mu.Unlock()
+
+	shell := resolveShell(opts.Shell)
+	cwd := resolveCwd(opts.Cwd)
+	cols := opts.Cols
+	rows := opts.Rows
+	if cols <= 0 {
+		cols = defaultCols
+	}
+	if rows <= 0 {
+		rows = defaultRows
+	}
+	cols = min(cols, maxCols)
+	rows = min(rows, maxRows)
+
+	integration := filepath.Base(shell) == "zsh" && m.integDir != ""
+	cmd := exec.Command(shell, "-l")
+	cmd.Dir = cwd
+	cmd.Env = buildEnv(integration, m.integDir)
+
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
+	if err != nil {
+		return SessionInfo{}, fmt.Errorf("无法启动终端：%w", err)
+	}
+
+	m.mu.Lock()
+	m.nextID++
+	id := fmt.Sprintf("term_%d", m.nextID)
+	s := &session{
+		id: id, title: cwdTitle(cwd), cwd: cwd, shell: shell, integration: integration,
+		createdAt: time.Now(), cmd: cmd, ptmx: ptmx, alive: true,
+	}
+	m.sessions[id] = s
+	m.order = append(m.order, id)
+	m.mu.Unlock()
+
+	go m.readLoop(s)
+	return s.info(), nil
+}
+
+// List 返回当前所有会话（按创建顺序）。
+func (m *Manager) List() []SessionInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]SessionInfo, 0, len(m.order))
+	for _, id := range m.order {
+		if s := m.sessions[id]; s != nil {
+			out = append(out, s.info())
+		}
+	}
+	return out
+}
+
+// Write 向会话发送输入文本。
+func (m *Manager) Write(id, data string) error {
+	s := m.session(id)
+	if s == nil {
+		return errors.New("终端会话不存在")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.alive || s.ptmx == nil {
+		return errors.New("终端进程已退出")
+	}
+	if data == "" {
+		return nil
+	}
+	_, err := s.ptmx.WriteString(data)
+	return err
+}
+
+// Resize 调整 PTY 尺寸。
+func (m *Manager) Resize(id string, cols, rows int) error {
+	s := m.session(id)
+	if s == nil {
+		return errors.New("终端会话不存在")
+	}
+	if cols <= 0 || rows <= 0 {
+		return nil
+	}
+	cols = min(cols, maxCols)
+	rows = min(rows, maxRows)
+	s.mu.Lock()
+	ptmx := s.ptmx
+	alive := s.alive
+	s.mu.Unlock()
+	if !alive || ptmx == nil {
+		return nil
+	}
+	return pty.Setsize(ptmx, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
+}
+
+// Snapshot 返回会话最近的输出缓冲与字节偏移，用于重连/重新打开面板时恢复画面。
+func (m *Manager) Snapshot(id string) (Snapshot, error) {
+	s := m.session(id)
+	if s == nil {
+		return Snapshot{}, errors.New("终端会话不存在")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Snapshot{
+		Data: base64.StdEncoding.EncodeToString(s.buf),
+		Seq:  s.seq,
+	}, nil
+}
+
+// Close 结束并移除一个终端会话。
+func (m *Manager) Close(id string) error {
+	m.mu.Lock()
+	s := m.sessions[id]
+	if s == nil {
+		m.mu.Unlock()
+		return nil
+	}
+	delete(m.sessions, id)
+	for i, item := range m.order {
+		if item == id {
+			m.order = append(m.order[:i], m.order[i+1:]...)
+			break
+		}
+	}
+	m.mu.Unlock()
+	s.terminate()
+	return nil
+}
+
+// CloseAll 关闭所有终端会话（应用退出时调用）。
+func (m *Manager) CloseAll() {
+	m.mu.Lock()
+	m.closed = true
+	list := make([]*session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		list = append(list, s)
+	}
+	m.sessions = make(map[string]*session)
+	m.order = nil
+	m.mu.Unlock()
+	for _, s := range list {
+		s.terminate()
+	}
+}
+
+func (m *Manager) session(id string) *session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sessions[id]
+}
+
+func (m *Manager) readLoop(s *session) {
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := s.ptmx.Read(buf)
+		if n > 0 {
+			chunk := append([]byte(nil), buf[:n]...)
+			s.mu.Lock()
+			s.seq += int64(n)
+			seq := s.seq
+			s.appendBuffer(chunk)
+			s.mu.Unlock()
+			if m.emit != nil {
+				m.emit(terminalDataEvt, dataEvent{
+					ID: s.id, Seq: seq, Data: base64.StdEncoding.EncodeToString(chunk),
+				})
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	exitCode := 0
+	if err := s.cmd.Wait(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+			if exitCode < 0 {
+				exitCode = 128
+			}
+		}
+	}
+	s.mu.Lock()
+	s.alive = false
+	if s.ptmx != nil {
+		_ = s.ptmx.Close()
+		s.ptmx = nil
+	}
+	s.mu.Unlock()
+	if m.emit != nil {
+		m.emit(terminalExitEvt, exitEvent{ID: s.id, ExitCode: exitCode})
+	}
+}
+
+func (s *session) info() SessionInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return SessionInfo{
+		ID: s.id, Title: s.title, Cwd: s.cwd, Shell: s.shell,
+		Integration: s.integration, Alive: s.alive, CreatedAt: s.createdAt,
+	}
+}
+
+func (s *session) appendBuffer(chunk []byte) {
+	s.buf = append(s.buf, chunk...)
+	if len(s.buf) > maxBufferBytes {
+		excess := len(s.buf) - maxBufferBytes
+		copy(s.buf, s.buf[excess:])
+		s.buf = s.buf[:maxBufferBytes]
+	}
+}
+
+func (s *session) terminate() {
+	s.mu.Lock()
+	alive := s.alive
+	cmd := s.cmd
+	s.mu.Unlock()
+	if !alive || cmd == nil || cmd.Process == nil {
+		return
+	}
+	pid := cmd.Process.Pid
+	// 子进程是独立会话组，先发 SIGHUP 给整个进程组，再兜底 SIGKILL。
+	_ = syscall.Kill(-pid, syscall.SIGHUP)
+	time.AfterFunc(shutdownGraceMS*time.Millisecond, func() {
+		s.mu.Lock()
+		still := s.alive
+		s.mu.Unlock()
+		if still {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
+	})
+}
+
+func resolveShell(requested string) string {
+	candidates := []string{}
+	if strings.TrimSpace(requested) != "" {
+		candidates = append(candidates, requested)
+	}
+	if env := strings.TrimSpace(os.Getenv("SHELL")); env != "" {
+		candidates = append(candidates, env)
+	}
+	candidates = append(candidates, "/bin/zsh", "/bin/bash", "/bin/sh")
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0111 != 0 {
+			return candidate
+		}
+	}
+	return "/bin/sh"
+}
+
+func resolveCwd(requested string) string {
+	if strings.TrimSpace(requested) != "" {
+		cleaned := filepath.Clean(requested)
+		if info, err := os.Stat(cleaned); err == nil && info.IsDir() {
+			return cleaned
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	return "/"
+}
+
+func cwdTitle(cwd string) string {
+	if home, err := os.UserHomeDir(); err == nil && cwd == home {
+		return "~"
+	}
+	base := filepath.Base(cwd)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return "终端"
+	}
+	return base
+}
+
+func buildEnv(integration bool, integDir string) []string {
+	env := os.Environ()
+	set := func(key, value string) {
+		prefix := key + "="
+		for i, item := range env {
+			if strings.HasPrefix(item, prefix) {
+				env[i] = prefix + value
+				return
+			}
+		}
+		env = append(env, prefix+value)
+	}
+	set("TERM", "xterm-256color")
+	set("COLORTERM", "truecolor")
+	set("TERM_PROGRAM", "Xingzhou")
+	set("TERM_PROGRAM_VERSION", "0.23.6")
+	if strings.TrimSpace(os.Getenv("LANG")) == "" {
+		set("LANG", "en_US.UTF-8")
+	}
+	path := os.Getenv("PATH")
+	extra := []string{"/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"}
+	parts := strings.Split(path, ":")
+	prefix := make([]string, 0, len(extra))
+	for _, dir := range extra {
+		if !containsString(parts, dir) {
+			prefix = append(prefix, dir)
+		}
+	}
+	if len(prefix) > 0 {
+		if path != "" {
+			set("PATH", strings.Join(append(prefix, path), ":"))
+		} else {
+			set("PATH", strings.Join(append(prefix, "/usr/bin:/bin:/usr/sbin:/sbin"), ":"))
+		}
+	}
+	if integration && integDir != "" {
+		orig := strings.TrimSpace(os.Getenv("ZDOTDIR"))
+		set("XZ_ORIG_ZDOTDIR", orig)
+		set("XZ_WRAPPER_ZDOTDIR", integDir)
+		set("ZDOTDIR", integDir)
+	}
+	return env
+}
+
+func containsString(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}

@@ -1,0 +1,471 @@
+/* 底部终端面板：与主界面深色主题一致的停靠终端、标签、补全弹层、搜索与历史面板。 */
+
+html.terminal-open .app-shell {
+  height: calc(100vh - var(--xz-terminal-h, 280px)) !important;
+}
+
+body.term-resizing {
+  cursor: row-resize !important;
+  user-select: none;
+}
+
+body.term-resizing * {
+  cursor: row-resize !important;
+}
+
+.terminal-dock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  background: #0d1015;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.38);
+  color: #d7dde8;
+  font-size: 12px;
+}
+
+.terminal-resize-handle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -3px;
+  height: 6px;
+  cursor: row-resize;
+  z-index: 5;
+}
+
+.terminal-resize-handle:hover,
+.terminal-resize-handle:active {
+  background: rgba(122, 162, 247, 0.45);
+}
+
+.terminal-tabs {
+  flex: none;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px 0 10px;
+  background: #10141b;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.terminal-tabs-list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.terminal-tabs-list::-webkit-scrollbar {
+  display: none;
+}
+
+.terminal-tab {
+  display: flex;
+  align-items: center;
+  height: 26px;
+  border-radius: 6px;
+  color: #8b95a7;
+  flex: none;
+}
+
+.terminal-tab.active {
+  background: rgba(255, 255, 255, 0.08);
+  color: #e6edf7;
+}
+
+.terminal-tab-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 8px;
+  height: 100%;
+  color: inherit;
+  font-size: 12px;
+}
+
+.terminal-tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6ee7a0;
+  flex: none;
+}
+
+.terminal-tab-dot.dead {
+  background: #ff7b72;
+}
+
+.terminal-tab-title {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-tab-close {
+  width: 20px;
+  height: 20px;
+  margin-right: 2px;
+  border-radius: 4px;
+  color: #7c8698;
+  font-size: 14px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+}
+
+.terminal-tab-close:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.terminal-tab-add {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: #9aa4b5;
+  font-size: 16px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.terminal-tab-add:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.terminal-tab-add:disabled {
+  opacity: 0.45;
+}
+
+.terminal-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.terminal-toolbar .icon-btn {
+  width: 26px;
+  height: 26px;
+  color: #9aa4b5;
+}
+
+.terminal-toolbar .icon-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.terminal-toolbar .icon-btn.active {
+  background: rgba(122, 162, 247, 0.2);
+  color: #cfe0ff;
+}
+
+.terminal-error {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  background: rgba(255, 107, 99, 0.14);
+  color: #ffb3ae;
+  font-size: 11.5px;
+}
+
+.terminal-error button {
+  color: inherit;
+  padding: 0 4px;
+}
+
+.terminal-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  background: #0d1015;
+}
+
+.terminal-empty {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: #7c8698;
+}
+
+.term-pane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.term-xterm {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 10px 4px;
+  overflow: hidden;
+}
+
+.term-xterm .xterm {
+  height: 100%;
+}
+
+.term-xterm .xterm-viewport {
+  background: transparent !important;
+}
+
+.term-xterm .xterm-viewport::-webkit-scrollbar {
+  width: 8px;
+}
+
+.term-xterm .xterm-viewport::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+}
+
+.term-suggest {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  z-index: 6;
+  width: min(520px, calc(100% - 28px));
+  max-height: 220px;
+  overflow: auto;
+  background: #141a24;
+  border: 1px solid rgba(122, 162, 247, 0.28);
+  border-radius: 9px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  padding: 4px;
+}
+
+.term-suggest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 7px 5px;
+  font-size: 10.5px;
+  color: #7c8698;
+}
+
+.term-suggest-head small {
+  font-size: 10px;
+  color: #667085;
+}
+
+.term-suggest-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  text-align: left;
+  color: #cfd6e3;
+}
+
+.term-suggest-item.active,
+.term-suggest-item:hover {
+  background: rgba(122, 162, 247, 0.18);
+  color: #fff;
+}
+
+.term-suggest-cmd {
+  font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.term-suggest-item small {
+  font-size: 10px;
+  color: #7c8698;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+.term-search {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  background: #141a24;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+.term-search input {
+  width: 180px;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #e6edf7;
+  font-size: 12px;
+}
+
+.term-search button {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  color: #9aa4b5;
+  font-size: 12px;
+}
+
+.term-search button:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.term-exit {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  background: #1a202b;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 9px;
+  font-size: 12px;
+  color: #cfd6e3;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  z-index: 6;
+}
+
+.terminal-history-panel {
+  position: absolute;
+  top: 34px;
+  right: 0;
+  bottom: 0;
+  width: min(340px, 100%);
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  background: #10141b;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: -12px 0 28px rgba(0, 0, 0, 0.35);
+}
+
+.terminal-history-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.terminal-history-head strong {
+  font-size: 12px;
+  color: #e6edf7;
+  flex: none;
+}
+
+.terminal-history-head input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  padding: 4px 8px;
+  color: #e6edf7;
+  font-size: 12px;
+  outline: none;
+}
+
+.terminal-history-head input:focus {
+  border-color: rgba(122, 162, 247, 0.55);
+}
+
+.terminal-history-head button {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: #9aa4b5;
+  font-size: 15px;
+}
+
+.terminal-history-head button:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.terminal-history-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.terminal-history-empty {
+  padding: 12px 8px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: #7c8698;
+}
+
+.terminal-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.terminal-history-item:hover {
+  background: rgba(122, 162, 247, 0.14);
+}
+
+.terminal-history-item code {
+  font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: #d7dde8;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.terminal-history-item small {
+  font-size: 10px;
+  color: #7c8698;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-history-foot {
+  flex: none;
+  padding: 6px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 10.5px;
+  color: #667085;
+}

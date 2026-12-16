@@ -9,8 +9,10 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
+	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
@@ -25,10 +27,15 @@ type Server struct {
 	version       string
 	ready         bool
 	subscriptions map[string]int
+	config        *settings.Store
+	pending       sync.WaitGroup
+	slots         chan struct{}
+	completed     chan response
 }
 
-func New(service *task.Service, mode, version string) *Server {
-	return &Server{service: service, mode: mode, version: version, subscriptions: make(map[string]int)}
+func New(service *task.Service, mode, version string, config *settings.Store) *Server {
+	return &Server{service: service, mode: mode, version: version, config: config, subscriptions: make(map[string]int),
+		slots: make(chan struct{}, 4), completed: make(chan response)}
 }
 
 type request struct {
@@ -62,7 +69,10 @@ type frame struct {
 
 func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	defer func() {
+		cancel()
+		s.pending.Wait()
+	}()
 	incoming := make(chan frame)
 	go scanFrames(ctx, input, incoming)
 
@@ -88,14 +98,20 @@ func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) e
 			if next.err != nil {
 				return next.err
 			}
-			reply, pump := s.handle(next.line)
-			if err := write(reply); err != nil {
-				return err
+			reply, pump := s.handle(ctx, next.line)
+			if reply.Type != "" {
+				if err := write(reply); err != nil {
+					return err
+				}
 			}
 			if pump {
 				if err := s.publish(write); err != nil {
 					return err
 				}
+			}
+		case reply := <-s.completed:
+			if err := write(reply); err != nil {
+				return err
 			}
 		case <-s.service.Changed():
 			if err := s.publish(write); err != nil {
@@ -131,7 +147,7 @@ func scanFrames(ctx context.Context, input io.Reader, out chan<- frame) {
 	}
 }
 
-func (s *Server) handle(line []byte) (response, bool) {
+func (s *Server) handle(ctx context.Context, line []byte) (response, bool) {
 	reply := response{Type: "response"}
 	var req request
 	if !utf8.Valid(line) || !utf8Object(line) || json.Unmarshal(line, &req) != nil {
@@ -154,6 +170,21 @@ func (s *Server) handle(line []byte) (response, bool) {
 	if err := s.service.StorageError(); err != nil {
 		reply.Error = task.ProtocolError(err)
 		return reply, false
+	}
+	if configMethod(req.Method) {
+		if s.config == nil {
+			reply.Error = &task.Error{Code: "unsupported", Message: "请切换到真实引擎以配置提供商。"}
+			return reply, false
+		}
+		select {
+		case s.slots <- struct{}{}:
+			s.pending.Add(1)
+			go s.respondConfig(ctx, req, reply)
+			return response{}, false
+		default:
+			reply.Error = &task.Error{Code: "busy", Message: "正在处理设置，请稍后重试。"}
+			return reply, false
+		}
 	}
 	result, err := s.dispatch(req)
 	if err != nil {

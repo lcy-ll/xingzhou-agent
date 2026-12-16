@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -89,8 +90,10 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	}
 
 	modelID := input.ModelID
-	if modelID == "" && s.model != nil {
-		modelID = *s.model
+	if modelID == "" {
+		if active := s.activeModel(); active != nil {
+			modelID = *active
+		}
 	}
 	var chosen *Model
 	for _, model := range s.Models() {
@@ -305,6 +308,15 @@ func (s *Service) applyUpdate(run *runState, update Update) {
 			run.result.Files = append(run.result.Files, *update.File)
 		}
 		s.appendEvent(run, "file.preview", *update.File)
+	case update.Usage != nil:
+		run.result.Usage = update.Usage
+		s.appendEvent(run, "task.usage", *update.Usage)
+	case update.Command != nil:
+		if len(run.result.Commands) == 16 {
+			run.result.Commands = append(run.result.Commands[:0], run.result.Commands[1:]...)
+		}
+		run.result.Commands = append(run.result.Commands, *update.Command)
+		s.appendEvent(run, "command.result", *update.Command)
 	}
 }
 
@@ -419,6 +431,7 @@ func (s *Service) Result(id string) (Result, error) {
 	}
 	result.Files = append([]FileResult{}, result.Files...)
 	result.Sources = append([]Source{}, result.Sources...)
+	result.Commands = slices.Clone(result.Commands)
 	return result, nil
 }
 
@@ -459,5 +472,6 @@ func (s *Service) Undo(id string) (Result, error) {
 	result := run.result
 	result.Files = append([]FileResult{}, result.Files...)
 	result.Sources = append([]Source{}, result.Sources...)
+	result.Commands = slices.Clone(result.Commands)
 	return result, nil
 }

@@ -17,6 +17,14 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path)
+        if route.path == "/v1/models":
+            if self.headers["Authorization"] != "Bearer fixture-model-token":
+                self.send_error(401)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"fixture-model"},{"id":"second-model"},{"id":"fixture-model"}]}')
+            return
         assert route.path in ("/search", "/rss")
         params = parse_qs(route.query)
         assert params["q"] == ["行舟"]
@@ -57,13 +65,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if text == "挂起":
                 self.delta({"content": "部分回答"})
                 self.server.unblock.wait(timeout=12)
-            elif messages[-1]["role"] != "tool" and text in ("搜索", "写文件", "拒绝越界"):
+            elif messages[-1]["role"] != "tool" and text in ("搜索", "写文件", "拒绝越界", "运行命令"):
                 tools = {tool["function"]["name"] for tool in data["tools"]}
-                name = "web_search" if text == "搜索" else "write_file"
+                name = {"搜索": "web_search", "运行命令": "run_command"}.get(text, "write_file")
                 assert name in tools
                 args = {"query": "行舟"} if name == "web_search" else {
                     "path": "../outside.txt" if text == "拒绝越界" else "demo.txt", "text": "新版写入\n",
                 }
+                if name == "run_command":
+                    args = {"command": "printf", "args": ["工作区命令已运行"], "timeoutMs": 1000}
                 encoded = json.dumps(args, ensure_ascii=False)
                 split = len(encoded) // 2
                 self.delta({"tool_calls": [{
@@ -72,6 +82,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 }]})
                 self.delta({"tool_calls": [{"index": 0, "function": {"arguments": encoded[split:]}}]})
                 self.delta({}, "tool_calls")
+                self.usage()
                 return
             elif messages[-1]["role"] == "tool":
                 outcome = json.loads(messages[-1]["content"])
@@ -79,18 +90,26 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     assert outcome[0]["url"] == "https://example.com/reference"
                 if text == "拒绝越界":
                     assert "error" in outcome
+                if text == "运行命令":
+                    assert outcome["exitCode"] == 0 and outcome["stdout"] == "工作区命令已运行"
                 self.delta({"content": "工具完成"})
             else:
                 self.delta({"reasoning_content": "内部思考"})
                 self.delta({"content": "模型回复<ds_sa"})
                 self.delta({"content": "fety>内部标记</ds_safety>Safe"})
             self.delta({}, "stop")
+            if text != "估算":
+                self.usage()
         except (BrokenPipeError, ConnectionResetError):
             pass
 
     def delta(self, data, finish=None):
         body = {"choices": [{"delta": data, "finish_reason": finish}]}
         self.wfile.write(("data: " + json.dumps(body, ensure_ascii=False) + "\n\n").encode())
+        self.wfile.flush()
+
+    def usage(self):
+        self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}}\n\ndata: [DONE]\n\n')
         self.wfile.flush()
 
 
@@ -197,6 +216,43 @@ class LiveTests(unittest.TestCase):
         task, _, _ = self.send(engine, chat, "搜索")
         self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
         self.assertEqual(engine.call("task.result", {"taskId": task})["sources"][0]["title"], "RSS")
+
+    def test_settings_usage_commands_and_restart(self):
+        engine = self.start()
+        config = engine.call("config.get")
+        self.assertEqual(config["providers"], [])
+        base = self.env["XINGZHOU_MODEL_BASE_URL"]
+        probe = {"baseUrl": base, "apiKey": "fixture-model-token"}
+        self.assertEqual(engine.call("provider.test", probe), {"ok": True, "modelCount": 2})
+        self.assertEqual(engine.call("provider.models", probe)["modelIds"], ["fixture-model", "second-model"])
+        self.assert_error(engine, "provider.test", "provider_error", {"baseUrl": base})
+        config = engine.call("provider.save", {"id": "local", "name": "联调", "baseUrl": base, "models": [
+            {"id": "fixture-model", "supportsImage": True, "reasoningEffort": "high", "contextWindow": 32000},
+        ]})
+        self.assertFalse(config["providers"][0]["hasApiKey"])
+        self.assertNotIn("apiKey", config["providers"][0])
+        self.assertFalse(engine.call("search.settings.set", {"enabled": False, "provider": "bing"})["search"]["enabled"])
+        self.assertFalse(engine.call("hello", {"protocolVersion": 1})["capabilities"]["search"])
+        engine.call("model.settings.set", {"modelId": "fixture-model"})
+        project = engine.call("project.add", {"path": str(self.project)})["id"]
+        chat = engine.call("chat.create", {"projectId": project})["id"]
+        task, _, _ = self.send(engine, chat, "运行命令")
+        self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
+        result = engine.call("task.result", {"taskId": task})
+        self.assertEqual(result["commands"][0]["stdout"], "工作区命令已运行")
+        self.assertEqual(result["usage"]["totalTokens"], 240)
+        self.assertEqual(result["usage"]["contextTokens"], 100)
+        self.assertEqual(result["usage"]["source"], "reported")
+        next_task, _, _ = self.send(engine, chat, "估算")
+        self.assertEqual(engine.until_finished(next_task)["data"]["status"], "completed")
+        self.assertEqual(engine.call("task.result", {"taskId": next_task})["usage"]["source"], "estimated")
+        engine.close()
+        reopened = self.start()
+        saved = reopened.call("config.get")
+        self.assertFalse(saved["search"]["enabled"])
+        self.assertTrue(saved["providers"][0]["models"][0]["supportsImage"])
+        self.assertEqual(saved["providers"][0]["models"][0]["contextWindow"], 32000)
+        self.assertEqual(reopened.call("task.result", {"taskId": task})["usage"]["rounds"], 2)
 
     def test_interrupted_task_is_not_replayed(self):
         engine = self.start()

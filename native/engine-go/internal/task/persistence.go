@@ -205,7 +205,7 @@ func (s *Service) persistEvent(run *runState, event Event, extra []change) error
 	case "task.finished":
 		changes = append(changes, change{"message", run.assistant.ID, *run.assistant},
 			change{"chat", run.chat.chat.ID, run.chat.chat}, change{"result", run.record.ID, run.result})
-	case "file.preview", "search.source", "task.undo":
+	case "file.preview", "search.source", "task.undo", "task.usage", "command.result":
 		changes = append(changes, change{"result", run.record.ID, run.result})
 	}
 	return s.save(changes...)

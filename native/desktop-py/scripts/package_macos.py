@@ -49,10 +49,12 @@ EXCLUDED_QT_MODULES = (
 
 
 def build_go_engine(go_dir: Path, output_path: Path) -> Path:
-    """编译当前架构的 Go 引擎二进制。"""
+    """编译当前架构的 Go 引擎二进制（macOS 开启 CGO 以启用系统钥匙串）。"""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env["PATH"] = f"/usr/local/go/bin:/opt/homebrew/bin:{env.get('PATH', '')}"
+    if sys.platform == "darwin":
+        env["CGO_ENABLED"] = "1"
     subprocess.run(
         ["go", "build", "-trimpath", "-o", str(output_path), "./cmd/engine"],
         cwd=str(go_dir),

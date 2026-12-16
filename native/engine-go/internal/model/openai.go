@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -53,25 +55,74 @@ type ToolDefinition struct {
 }
 
 type Client struct {
-	endpoint string
-	key      string
-	http     *http.Client
+	endpoint  string
+	base      string
+	key       string
+	http      *http.Client
+	omitUsage bool
 }
 
-func New(base, key string) (*Client, error) {
-	base = strings.TrimRight(base, "/")
-	if !strings.HasSuffix(base, "/chat/completions") {
-		base += "/chat/completions"
-	}
+const DefaultBase = "https://api.openai.com/v1"
+
+func NormalizeBase(base string) (string, error) {
+	base = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(base), "/"), "/chat/completions")
 	parsed, err := url.Parse(base)
 	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" ||
 		(parsed.Scheme != "https" && (parsed.Scheme != "http" || !loopback(parsed.Hostname()))) {
-		return nil, errors.New("模型地址必须使用 HTTPS，本机测试可使用 HTTP")
+		return "", errors.New("模型地址必须使用 HTTPS，本机测试可使用 HTTP")
 	}
-	return &Client{endpoint: base, key: key, http: &http.Client{
+	return parsed.String(), nil
+}
+
+func New(base, key string) (*Client, error) {
+	base, err := NormalizeBase(base)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{endpoint: base + "/chat/completions", base: base, key: key, http: &http.Client{
 		Timeout:       120 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
+}
+
+func (c *Client) ListModels(ctx context.Context) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/models", nil)
+	if err != nil {
+		return nil, errors.New("模型列表请求无法构建")
+	}
+	c.auth(req)
+	req.Header.Set("Accept", "application/json")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, errors.New("无法连接提供商")
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return nil, errors.New("提供商模型列表请求失败（HTTP " + strconv.Itoa(res.StatusCode) + "）")
+	}
+	var body struct {
+		Data *[]struct{ ID string } `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 2*1024*1024)).Decode(&body); err != nil || body.Data == nil {
+		return nil, errors.New("提供商模型列表格式无效")
+	}
+	seen := make(map[string]bool)
+	models := []string{}
+	for _, item := range *body.Data {
+		id := item.ID
+		if id != "" && len(id) <= 200 && id == strings.TrimSpace(id) && !strings.ContainsAny(id, "\r\n\x00") && !seen[id] {
+			seen[id] = true
+			models = append(models, id)
+		}
+	}
+	slices.Sort(models)
+	return models, nil
+}
+
+func (c *Client) auth(req *http.Request) {
+	if c.key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.key)
+	}
 }
 
 func loopback(host string) bool {
@@ -80,6 +131,7 @@ func loopback(host string) bool {
 
 type chunk struct {
 	Error   json.RawMessage `json:"error"`
+	Usage   *Usage          `json:"usage"`
 	Choices []struct {
 		Finish string `json:"finish_reason"`
 		Delta  struct {
@@ -92,37 +144,66 @@ type chunk struct {
 	} `json:"choices"`
 }
 
-func (c *Client) Stream(ctx context.Context, id string, messages []Message, tools []Tool, emit func(string)) (string, []Call, error) {
-	payload, err := json.Marshal(struct {
-		Model    string    `json:"model"`
-		Messages []Message `json:"messages"`
-		Tools    []Tool    `json:"tools,omitempty"`
-		Stream   bool      `json:"stream"`
-	}{Model: id, Messages: messages, Tools: tools, Stream: true})
+type Usage struct {
+	Prompt     int `json:"prompt_tokens"`
+	Completion int `json:"completion_tokens"`
+	Total      int `json:"total_tokens"`
+}
+
+func (c *Client) Stream(ctx context.Context, id, effort string, messages []Message, tools []Tool, emit func(string), usage func(Usage)) (string, []Call, error) {
+	body := map[string]any{"model": id, "messages": messages, "stream": true}
+	if len(tools) > 0 {
+		body["tools"] = tools
+	}
+	if effort != "" {
+		body["reasoning_effort"] = effort
+	}
+	if !c.omitUsage {
+		body["stream_options"] = map[string]bool{"include_usage": true}
+	}
+	response, err := c.send(ctx, body)
 	if err != nil {
 		return "", nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return "", nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	if c.key != "" {
-		req.Header.Set("Authorization", "Bearer "+c.key)
-	}
-	response, err := c.http.Do(req)
-	if err != nil {
-		return "", nil, errors.New("无法连接模型服务")
+	if !c.omitUsage && (response.StatusCode == 400 || response.StatusCode == 422) {
+		diagnostic, _ := io.ReadAll(io.LimitReader(response.Body, 16*1024))
+		if strings.Contains(strings.ToLower(string(diagnostic)), "stream_options") {
+			response.Body.Close()
+			c.omitUsage = true
+			delete(body, "stream_options")
+			response, err = c.send(ctx, body)
+			if err != nil {
+				return "", nil, err
+			}
+		}
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return "", nil, errors.New("模型服务返回 HTTP " + http.StatusText(response.StatusCode))
 	}
-	return readStream(response.Body, emit)
+	return readStream(response.Body, emit, usage)
 }
 
-func readStream(reader io.Reader, emit func(string)) (string, []Call, error) {
+func (c *Client) send(ctx context.Context, body map[string]any) (*http.Response, error) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	c.auth(req)
+	response, err := c.http.Do(req)
+	if err != nil {
+		return nil, errors.New("无法连接模型服务")
+	}
+	return response, nil
+}
+
+func readStream(reader io.Reader, emit func(string), usage func(Usage)) (string, []Call, error) {
 	scan := bufio.NewScanner(reader)
 	scan.Buffer(make([]byte, 4096), 1024*1024)
 	gate := textGate{}
@@ -132,6 +213,7 @@ func readStream(reader io.Reader, emit func(string)) (string, []Call, error) {
 	var pending strings.Builder
 	var lastFlush time.Time
 	finished := false
+	done := false
 	flush := func() {
 		if pending.Len() > 0 {
 			emit(pending.String())
@@ -152,11 +234,16 @@ func readStream(reader io.Reader, emit func(string)) (string, []Call, error) {
 	event := func(data string) error {
 		if data == "[DONE]" {
 			finished = true
+			done = true
 			return nil
 		}
 		var item chunk
 		if json.Unmarshal([]byte(data), &item) != nil || len(item.Error) > 0 && string(item.Error) != "null" {
 			return errors.New("模型返回无法处理的流式事件")
+		}
+		if item.Usage != nil && item.Usage.Prompt >= 0 && item.Usage.Completion >= 0 && item.Usage.Total >= 0 &&
+			item.Usage.Prompt <= 100_000_000 && item.Usage.Completion <= 100_000_000 && item.Usage.Total <= 200_000_000 {
+			usage(*item.Usage)
 		}
 		if len(item.Choices) == 0 {
 			return nil
@@ -193,7 +280,7 @@ func readStream(reader io.Reader, emit func(string)) (string, []Call, error) {
 				return "", nil, err
 			}
 			raw.Reset()
-			if finished {
+			if done {
 				break
 			}
 		}

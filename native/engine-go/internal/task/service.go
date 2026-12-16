@@ -80,7 +80,20 @@ func (s *Service) SearchEnabled() bool {
 func (s *Service) Settings() ModelSettings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return ModelSettings{ModelID: s.model}
+	return ModelSettings{ModelID: s.activeModel()}
+}
+
+func (s *Service) activeModel() *string {
+	models := s.Models()
+	for _, model := range models {
+		if s.model != nil && model.ID == *s.model {
+			return s.model
+		}
+	}
+	if len(models) > 0 {
+		return &models[0].ID
+	}
+	return nil
 }
 
 func (s *Service) SetModel(modelID string) (ModelSettings, error) {

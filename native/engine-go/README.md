@@ -4,11 +4,13 @@
 
 ```sh
 mkdir -p dist
-go build -trimpath -o dist/xingzhou-engine ./cmd/engine
+CGO_ENABLED=1 go build -trimpath -o dist/xingzhou-engine ./cmd/engine
 ./dist/xingzhou-engine --mode mock
 ```
 
 程序从 stdin 等待一行一条的 JSON 请求，stdout 输出响应和事件，stderr 输出进程诊断。第一条请求发 `hello`。GUI 接入见[反重力对接说明](../contracts/python-handoff.md)。
+
+macOS 构建开启 CGO 并使用 Xcode Command Line Tools，以便链接系统的 Security 和 CoreFoundation 框架。SQLite 仍由纯 Go 驱动提供。测试或其他平台可用无 CGO 构建，并通过启动环境提供凭据。
 
 ## 启动真实引擎
 
@@ -22,7 +24,7 @@ export XINGZHOU_MODEL_BASE_URL=https://your-provider.example/v1
 
 | 配置 | 用途 |
 | --- | --- |
-| `--mode core` | 默认模式。SQLite 持久化、真实模型、搜索、项目工具和撤销。 |
+| `--mode core` 或 `--mode live` | 默认真实模式。SQLite 持久化、真实模型、搜索、项目工具和撤销。 |
 | `--data-dir` 或 `XINGZHOU_DATA_DIR` | 指定独立资料目录，命令行优先。macOS 默认是 `~/Library/Application Support/行舟 Native`。同一档案只允许一个引擎进程使用。 |
 | `XINGZHOU_MODEL_NAME` | 模型名称。缺省时可浏览资料和撤销历史，并且 `chatSend` 为 `false`。 |
 | `XINGZHOU_MODEL_BASE_URL` | 默认 `https://api.openai.com/v1`，支持 OpenAI 兼容的 Chat Completions 流。 |
@@ -40,7 +42,9 @@ export XINGZHOU_MODEL_BASE_URL=https://your-provider.example/v1
 - 用户选择的项目目录按真实路径登记。模型有 `list_dir`、`read_file`、`write_file` 三个项目工具。支持在现有目录里创建和修改 UTF-8 文本。工具检查路径与文件身份，并在写入前保存撤销原件。撤销根据原任务的项目执行，遇到外部修改或目录身份变化会报告冲突。
 - 无项目聊天和有项目聊天均可使用同一搜索工具。搜索来源和文件差异通过事件及 `task.result` 展示。
 - `mock` 模式继续供界面团队使用。示例聊天、模拟模型、文件差异和撤销保存在内存，随进程退出清空。
-- 这一阶段的凭据由启动环境提供。桌面钥匙串配置界面、通用命令执行与更完整的文件编辑功能随后接入。
+- 在桌面真实模式的「设置」中可保存提供商和模型。密钥只写入 macOS 钥匙串，SQLite 记录密钥的随机引用，设置读取只返回是否已保存。支持测试连接、读取远端模型列表、添加自定义模型及保存搜索开关。[Apple Keychain Services](https://developer.apple.com/documentation/security/keychain-services) · [模型列表接口](https://developers.openai.com/api/reference/resources/models/methods/list)
+- 上下文用量优先读取模型流里的 token 统计。兼容接口省略用量时使用估算，界面明确标识来源。自定义模型可填写上下文窗口与推理等级。
+- `run_command` 支持从选中的项目执行构建、测试和其他本地开发命令。兼容旧版的 `XINGZHOU_DESKTOP_ALLOWED_COMMANDS` 逗号分隔选项，未配置时按项目命令策略检查。Finder 启动会补充常见系统和 Homebrew 路径。命令以当前用户权限执行，工作目录是项目内路径，应用的文件撤销覆盖文件工具写入。
 
 | 目录 | 职责 |
 | --- | --- |

@@ -9,7 +9,7 @@
 - 首条请求发 `hello`。成功回复包含 `protocolVersion`、`engineVersion`、`mode`、`capabilities` 和 `limits`。默认模式是 `core`，模拟端为 `mock`。能力为 `false` 时，界面应禁用相应入口。支持的协议目前为整数 `1`。
 - 成功响应为 `{"type":"response","id":"r1","result":{...}}`，失败响应把 `result` 换成 `"error":{"code":"…","message":"…","details":{...}}`。`details` 可省略。无法识别请求 ID 的错误使用 `id:null`。事件可在其他请求等待响应时到达。
 - 请求上限为每行 18 MiB，能够容纳四张各 3 MiB 的图片经 Base64 编码后的请求。超限属于传输错误，进程退出。写端关闭或进程终止会结束连接。进程重启后重新握手并刷新列表，清空旧进程的待响应请求。按 `persistence` 判断旧聊天、图片和任务 ID 是否可以重新打开。真实模式见[运行配置](../engine-go/README.md#启动真实引擎)。
-- `capabilities` 的键为 `projects`、`chats`、`taskEvents`、`chatSend`、`images`、`modelSettings`、`search`、`fileResults`、`undo`、`persistence`、`realExecution`。`limits` 提供 `maxFrameBytes`、`maxImagesPerMessage`、`maxImageBytes`、`maxTextBytes` 和 `maxPageSize`。
+- `capabilities` 的键为 `projects`、`chats`、`taskEvents`、`chatSend`、`images`、`modelSettings`、`search`、`fileResults`、`undo`、`persistence`、`realExecution`、`providerSettings`、`tokenUsage` 和 `commandExecution`。`limits` 提供 `maxFrameBytes`、`maxImagesPerMessage`、`maxImageBytes`、`maxTextBytes` 和 `maxPageSize`。
 
 ## 请求方法
 
@@ -35,7 +35,7 @@
 | `task.subscribe` | `{taskId, afterSeq?}` | `{taskId, afterSeq, firstAvailableSeq, lastSeq}`，之后推送事件 |
 | `task.unsubscribe` | `{taskId}` | `{unsubscribed}` |
 | `task.cancel` | `{taskId}` | `Task`。等待 `task.finished` 确认取消；对已结束任务返回当前状态 |
-| `task.result` | `{taskId}` | `{taskId, files, sources, undo}` |
+| `task.result` | `{taskId}` | `{taskId, files, sources, undo, usage?, commands?}` |
 | `task.undo` | `{taskId}` | 更新后的任务结果。重复撤销返回同一状态 |
 
 ### 数据对象
@@ -46,7 +46,7 @@
 | `Chat` | `id, title, projectId, createdAt, updatedAt, activeTaskId`，项目和进行中任务可为 `null` |
 | `Message` | `id, role, text, images, taskId, createdAt`，角色为 `user` 或 `assistant` |
 | `Image` | `id, mediaType, sizeBytes` |
-| `Model` | `id, name, supportsImage` |
+| `Model` | `id, name, supportsImage, reasoningEffort?, contextWindow?` |
 | `Task` | `id, chatId, projectId, userMessageId, assistantMessageId, modelId, status, createdAt, error?` |
 | `File` | `path, change, diff`，`diff` 是统一差异文本 |
 | `Source` | `title, url` |
@@ -66,6 +66,8 @@
 | `tool.status` | `{name, status}`，状态为 `running`、`completed` 或 `failed` |
 | `search.source` | `{title, url}` |
 | `file.preview` | `{path, change, diff}` |
+| `task.usage` | `Usage`，本轮模型流结束后的累计快照 |
+| `command.result` | `CommandResult`，一条项目命令的结算结果 |
 | `task.finished` | `{status, error?}`，该次任务结束 |
 | `task.undo` | `{status:"undone"}` |
 
@@ -75,3 +77,26 @@
 - 连接仍在时，等待响应超时可按原参数重试发送或读取任务快照。进程退出时清理等待状态；若新进程报告 `persistence:false`，旧 ID 和游标一并废弃。
 
 错误码可用于 UI 提示。请求阶段包括 `invalid_request`、`invalid_params`、`handshake_required`、`version_mismatch`、`unknown_method`、`unsupported`。数据和执行阶段包括 `not_found`、`invalid_cursor`、`event_gap`、`conflict`、`busy`、`capacity_exceeded`、`invalid_image`、`image_too_large`、`model_image_unsupported`、`model_not_configured`、`project_required`、`workspace_error`、`storage_error`、`model_error`、`tool_limit`、`interrupted`、`undo_unavailable`、`undo_conflict`、`internal_error`。
+
+## 提供商、模型与搜索
+
+这组方法由真实引擎版本 0.3 提供。收到 `providerSettings:true` 后可打开设置，即使当前 `chatSend:false`。HTTP 探测在后台执行，等待期间聊天事件照常接收。保存成功后可再次请求 `hello`、`model.list` 和 `model.settings.get` 刷新能力与选中模型。
+
+| 方法 | 参数 | 成功结果 |
+| --- | --- | --- |
+| `config.get` | 空 | `{providers, search, keychainAvailable, environmentModel}` |
+| `provider.save` | `{id, name, baseUrl, models, apiKey?, clearApiKey?}` | 最新设置，保存或更新一个提供商 |
+| `provider.remove` | `{id}` | 最新设置，移除提供商与对应钥匙串项目 |
+| `provider.test` | `{id?, baseUrl?, apiKey?}` | `{ok:true, modelCount}`，以 `GET /models` 检查地址与认证 |
+| `provider.models` | `{id?, baseUrl?, apiKey?}` | `{modelIds}` 拿到建议项，由用户选择后保存自定义能力 |
+| `search.settings.set` | `{enabled, provider}` | 最新设置，`provider` 为 `bing` 或 `brave` |
+
+设置列表里的提供商为 `{id, name, baseUrl, models, hasApiKey}`。只返回 `hasApiKey`，钥匙串中的原文不出现在响应中。保存时空密钥保留旧值，`clearApiKey:true` 清除密钥。修改服务地址时重新输入或清除密钥。探测未保存的地址可以临时提供密钥，该请求不会保存它。已保存的密钥仅用于相同地址。真实远程地址使用 HTTPS，本机回环可用 HTTP。相关错误是 `keychain_error`、`key_required`、`provider_error` 和 `search_config_error`。
+
+自定义模型填 `{id, name?, supportsImage, reasoningEffort?, contextWindow?}`。上下文窗口用 token 数填写，0 表示未知。推理等级可选空字符串（服务默认）、`none`、`minimal`、`low`、`medium`、`high`、`xhigh`，以提供商支持范围为准。模型选择时使用 `model.list` 返回的 ID。搜索设置跨重启保留，Brave 凭据仍由启动环境注入。
+
+## 上下文与命令结果
+
+`Usage` 为 `{inputTokens, outputTokens, totalTokens, contextTokens, contextWindow?, source, contextSource, rounds}`。前三项累计每次模型请求的用量，重复发送到模型的上下文也计入。 `contextTokens` 是最近一次模型请求的输入量，`contextWindow` 来自该模型自定义设置。 `source` 为 `reported`、`estimated` 或 `mixed`，`contextSource` 说明最近一次上下文数的来源。任务回看直接读取 `task.result.usage`。
+
+`CommandResult` 为 `{command, cwd, purpose?, exitCode, stdout, stderr, durationMs, timedOut, cancelled, truncated}`。真实工作区任务通过模型工具 `run_command` 执行命令。参数为 `{command, args?, cwd?, timeoutMs?, purpose?}`，默认工作目录为项目根，默认 30 秒，最长 120 秒。工具启动可执行文件并原样传递参数数组。进程退出、超时或取消时清理该命令进程组。最近 16 条结果保存在任务中，stdout 和 stderr 各保留前 16 KiB。命令对磁盘造成的改动由该命令管理，文件工具的撤销只覆盖文件工具记录的改动。

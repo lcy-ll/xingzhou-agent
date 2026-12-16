@@ -11,11 +11,12 @@ import (
 
 	"xingzhou-agent/native/engine-go/internal/ipc"
 	"xingzhou-agent/native/engine-go/internal/live"
+	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/storage"
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func main() {
 	if err := run(); err != nil {
@@ -25,9 +26,12 @@ func main() {
 }
 
 func run() error {
-	mode := flag.String("mode", "core", "运行模式，可选 core 或 mock")
+	mode := flag.String("mode", "core", "运行模式，可选 core（live）或 mock")
 	dataDir := flag.String("data-dir", os.Getenv("XINGZHOU_DATA_DIR"), "真实引擎的资料目录")
 	flag.Parse()
+	if *mode == "live" {
+		*mode = "core"
+	}
 	if flag.NArg() != 0 || (*mode != "core" && *mode != "mock") {
 		return fmt.Errorf("请使用 --mode core 或 --mode mock")
 	}
@@ -35,6 +39,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var service *task.Service
+	var config *settings.Store
 	if *mode == "mock" {
 		service = task.New(ctx, task.MockRunner{})
 		service.SeedMock()
@@ -55,12 +60,13 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		config = runner.Settings()
 		service, err = task.NewPersistent(ctx, runner, db)
 		if err != nil {
 			return fmt.Errorf("无法恢复新版 SQLite 资料: %w", err)
 		}
 	}
-	err := ipc.New(service, *mode, version).Serve(ctx, os.Stdin, os.Stdout)
+	err := ipc.New(service, *mode, version, config).Serve(ctx, os.Stdin, os.Stdout)
 	stop()
 	service.Wait()
 	return err

@@ -52,6 +52,7 @@ func (s *Server) dispatch(req request) (any, error) {
 				"projects": true, "chats": true, "taskEvents": true, "chatSend": canSend, "images": hasImageModel(s.service.Models()),
 				"modelSettings": canSend, "search": mock || s.service.SearchEnabled(), "fileResults": true, "undo": true,
 				"persistence": !mock, "realExecution": !mock,
+				"providerSettings": s.config != nil, "tokenUsage": !mock, "commandExecution": !mock,
 			},
 			"limits": map[string]int{
 				"maxFrameBytes": MaxFrameBytes, "maxImagesPerMessage": task.MaxImages,

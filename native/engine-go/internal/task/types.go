@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
 const (
@@ -82,9 +84,11 @@ type Message struct {
 }
 
 type Model struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	SupportsImage bool   `json:"supportsImage"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	SupportsImage   bool   `json:"supportsImage"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+	ContextWindow   int    `json:"contextWindow,omitempty"`
 }
 
 type ModelSettings struct {
@@ -166,10 +170,23 @@ type RunInput struct {
 }
 
 type Result struct {
-	TaskID  string       `json:"taskId"`
-	Files   []FileResult `json:"files"`
-	Sources []Source     `json:"sources"`
-	Undo    string       `json:"undo"`
+	TaskID   string                    `json:"taskId"`
+	Files    []FileResult              `json:"files"`
+	Sources  []Source                  `json:"sources"`
+	Undo     string                    `json:"undo"`
+	Usage    *Usage                    `json:"usage,omitempty"`
+	Commands []workspace.CommandResult `json:"commands,omitempty"`
+}
+
+type Usage struct {
+	InputTokens   int    `json:"inputTokens"`
+	OutputTokens  int    `json:"outputTokens"`
+	TotalTokens   int    `json:"totalTokens"`
+	ContextTokens int    `json:"contextTokens"`
+	ContextWindow int    `json:"contextWindow,omitempty"`
+	Source        string `json:"source"`
+	ContextSource string `json:"contextSource"`
+	Rounds        int    `json:"rounds"`
 }
 
 type Update struct {
@@ -178,6 +195,8 @@ type Update struct {
 	ToolStatus string
 	Source     *Source
 	File       *FileResult
+	Usage      *Usage
+	Command    *workspace.CommandResult
 }
 
 type Runner interface {

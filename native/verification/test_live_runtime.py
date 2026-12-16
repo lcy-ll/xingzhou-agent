@@ -65,12 +65,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if text == "挂起":
                 self.delta({"content": "部分回答"})
                 self.server.unblock.wait(timeout=12)
-            elif messages[-1]["role"] != "tool" and text in ("搜索", "写文件", "拒绝越界", "运行命令"):
+            elif messages[-1]["role"] != "tool" and text in ("搜索", "写文件", "跨目录写入", "运行命令"):
                 tools = {tool["function"]["name"] for tool in data["tools"]}
                 name = {"搜索": "web_search", "运行命令": "run_command"}.get(text, "write_file")
                 assert name in tools
                 args = {"query": "行舟"} if name == "web_search" else {
-                    "path": "../outside.txt" if text == "拒绝越界" else "demo.txt", "text": "新版写入\n",
+                    "path": "../outside.txt" if text == "跨目录写入" else "demo.txt", "text": "新版写入\n",
                 }
                 if name == "run_command":
                     args = {"command": "printf", "args": ["工作区命令已运行"], "timeoutMs": 1000}
@@ -88,8 +88,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 outcome = json.loads(messages[-1]["content"])
                 if text == "搜索":
                     assert outcome[0]["url"] == "https://example.com/reference"
-                if text == "拒绝越界":
-                    assert "error" in outcome
+                if text == "跨目录写入":
+                    assert outcome["change"] == "created"
                 if text == "运行命令":
                     assert outcome["exitCode"] == 0 and outcome["stdout"] == "工作区命令已运行"
                 self.delta({"content": "工具完成"})
@@ -207,9 +207,9 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
         self.assertEqual(file.read_text(), "新版写入\n")
         self.assertIn("+新版写入", engine.call("task.result", {"taskId": task})["files"][0]["diff"])
-        invalid, _, _ = self.send(engine, chat, "拒绝越界")
-        self.assertEqual(engine.until_finished(invalid)["data"]["status"], "completed")
-        self.assertFalse((self.path / "outside.txt").exists())
+        cross, _, _ = self.send(engine, chat, "跨目录写入")
+        self.assertEqual(engine.until_finished(cross)["data"]["status"], "completed")
+        self.assertEqual((self.path / "outside.txt").read_text(), "新版写入\n")
         engine.close()
         reopened = self.start()
         file.write_text("外部修改\n")

@@ -190,8 +190,8 @@ func validateCommand(input CommandInput) error {
 
 func commandEnvironment() ([]string, []string) {
 	prefix := filepath.SplitList(os.Getenv("PATH"))
-	dirs := make([]string, 0, len(prefix)+5)
-	for _, dir := range append(prefix, "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin") {
+	dirs := make([]string, 0, len(prefix)+6)
+	for _, dir := range append(prefix, "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/go/bin", "/usr/local/bin", "/usr/bin", "/bin") {
 		if filepath.IsAbs(dir) && !slices.Contains(dirs, dir) {
 			dirs = append(dirs, dir)
 		}
@@ -207,13 +207,145 @@ func commandEnvironment() ([]string, []string) {
 	return env, dirs
 }
 
+// RunLocalCommand 以当前本机用户完整权限执行任意本地命令或 Shell 表达式（不做命令名单、路径或固定超时限制）。
+func RunLocalCommand(ctx context.Context, baseDir string, input CommandInput) (CommandResult, error) {
+	if err := ctx.Err(); err != nil {
+		return CommandResult{}, err
+	}
+	rawCmd := strings.TrimSpace(input.Command)
+	if rawCmd == "" {
+		return CommandResult{}, errors.New("命令不能为空")
+	}
+
+	cwd := strings.TrimSpace(input.Cwd)
+	if cwd == "" || cwd == "." {
+		cwd = baseDir
+	} else if strings.HasPrefix(cwd, "~/") || cwd == "~" {
+		if home, err := os.UserHomeDir(); err == nil {
+			if cwd == "~" {
+				cwd = home
+			} else {
+				cwd = filepath.Join(home, cwd[2:])
+			}
+		}
+	} else if !filepath.IsAbs(cwd) && baseDir != "" {
+		cwd = filepath.Join(baseDir, cwd)
+	}
+	if cwd == "" {
+		cwd, _ = os.UserHomeDir()
+	}
+	cwd = filepath.Clean(cwd)
+	if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
+		return CommandResult{}, errors.New("工作目录不存在或不是目录: " + cwd)
+	}
+
+	env, dirs := commandEnvironment()
+	runCtx := ctx
+	var stop context.CancelFunc
+	if input.TimeoutMS > 0 {
+		runCtx, stop = context.WithTimeout(ctx, time.Duration(input.TimeoutMS)*time.Millisecond)
+		defer stop()
+	}
+	if err := runCtx.Err(); err != nil {
+		return CommandResult{}, err
+	}
+
+	var cmd *exec.Cmd
+	useShell := len(input.Args) == 0 && strings.ContainsAny(rawCmd, " \t\n|&;><$`\"'()*?~")
+	if useShell {
+		shell := "/bin/zsh"
+		if _, err := os.Stat(shell); err != nil {
+			shell = "/bin/sh"
+		}
+		cmd = exec.CommandContext(runCtx, shell, "-c", rawCmd)
+	} else {
+		executable := resolveExecutable(rawCmd, cwd, dirs)
+		if executable == "" {
+			return CommandResult{}, errors.New("找不到可执行命令: " + rawCmd)
+		}
+		cmd = exec.CommandContext(runCtx, executable, input.Args...)
+	}
+
+	cmd.Dir, cmd.Env = cwd, env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 750 * time.Millisecond
+	stdout := cappedOutput{limit: 256 * 1024}
+	stderr := cappedOutput{limit: 256 * 1024}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.Cancel = func() error {
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+			if errors.Is(err, syscall.ESRCH) {
+				return os.ErrProcessDone
+			}
+			return err
+		}
+		return nil
+	}
+	started := time.Now()
+	if err := cmd.Start(); err != nil {
+		return CommandResult{}, errors.New("无法启动本地命令: " + err.Error())
+	}
+	err := cmd.Wait()
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	exit := 0
+	if cmd.ProcessState != nil {
+		exit = cmd.ProcessState.ExitCode()
+	}
+	if errors.Is(err, exec.ErrWaitDelay) && exit == 0 {
+		exit = -1
+	}
+	displayCwd := input.Cwd
+	if displayCwd == "" {
+		displayCwd = cwd
+	}
+	return CommandResult{
+		Command: rawCmd, Cwd: displayCwd, Purpose: input.Purpose, ExitCode: exit,
+		Stdout: strings.ToValidUTF8(stdout.String(), ""), Stderr: strings.ToValidUTF8(stderr.String(), ""),
+		DurationMS: time.Since(started).Milliseconds(), TimedOut: errors.Is(runCtx.Err(), context.DeadlineExceeded),
+		Cancelled: errors.Is(runCtx.Err(), context.Canceled), Truncated: stdout.truncated || stderr.truncated,
+	}, nil
+}
+
+func resolveExecutable(name, cwd string, pathDirs []string) string {
+	if strings.HasPrefix(name, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			name = filepath.Join(home, name[2:])
+		}
+	}
+	if strings.ContainsRune(name, filepath.Separator) {
+		p := name
+		if !filepath.IsAbs(p) && cwd != "" {
+			p = filepath.Join(cwd, p)
+		}
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+			return p
+		}
+		return ""
+	}
+	for _, dir := range pathDirs {
+		p := filepath.Join(dir, name)
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+			return p
+		}
+	}
+	return ""
+}
+
 type cappedOutput struct {
 	bytes.Buffer
+	limit     int
 	truncated bool
 }
 
 func (out *cappedOutput) Write(data []byte) (int, error) {
-	size := min(len(data), 16*1024-out.Len())
+	maxBytes := out.limit
+	if maxBytes <= 0 {
+		maxBytes = 16 * 1024
+	}
+	size := min(len(data), maxBytes-out.Len())
+	if size < 0 {
+		size = 0
+	}
 	_, _ = out.Buffer.Write(data[:size])
 	out.truncated = out.truncated || size < len(data)
 	return len(data), nil

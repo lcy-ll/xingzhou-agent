@@ -57,3 +57,30 @@ func TestRunCommandPolicyOutputAndCancellation(t *testing.T) {
 		t.Fatalf("取消状态错误: %+v", stopped)
 	}
 }
+
+func TestRunLocalCommandUnrestricted(t *testing.T) {
+	base := t.TempDir()
+	res, err := RunLocalCommand(context.Background(), base, CommandInput{
+		Command: "printf 'hello' | tr a-z A-Z",
+	})
+	if err != nil || res.ExitCode != 0 || res.Stdout != "HELLO" {
+		t.Fatalf("Shell 管道命令执行失败: res=%+v err=%v", res, err)
+	}
+
+	parent := filepath.Dir(base)
+	res2, err := RunLocalCommand(context.Background(), base, CommandInput{
+		Command: "pwd",
+		Cwd:     parent,
+	})
+	if err != nil || res2.ExitCode != 0 || res2.Stdout == "" {
+		t.Fatalf("跨目录命令执行失败: res=%+v err=%v", res2, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(120*time.Millisecond, cancel)
+	res3, err := RunLocalCommand(ctx, base, CommandInput{Command: "sleep", Args: []string{"10"}})
+	if err != nil || !res3.Cancelled {
+		t.Fatalf("无限制模式取消命令失败: res=%+v err=%v", res3, err)
+	}
+}

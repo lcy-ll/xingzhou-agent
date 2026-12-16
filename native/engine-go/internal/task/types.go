@@ -1,0 +1,172 @@
+package task
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+const (
+	MaxImages      = 4
+	MaxImageBytes  = 3 * 1024 * 1024
+	MaxTextBytes   = 64 * 1024
+	MaxPageSize    = 50
+	MaxEvents      = 128
+	MaxStoredChats = 128
+	MaxStoredTasks = 256
+	MaxActiveTasks = 8
+	MaxImageMemory = 64 * 1024 * 1024
+)
+
+type Error struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Details any    `json:"details,omitempty"`
+}
+
+func (e *Error) Error() string { return e.Message }
+
+func fail(code, message string) error { return &Error{Code: code, Message: message} }
+
+func ProtocolError(err error) *Error {
+	var known *Error
+	if errors.As(err, &known) {
+		return known
+	}
+	return &Error{Code: "internal_error", Message: "引擎处理请求失败。"}
+}
+
+type Project struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+type Chat struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	ProjectID *string   `json:"projectId"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type ChatSummary struct {
+	Chat
+	ActiveTaskID *string `json:"activeTaskId"`
+}
+
+type ImageInput struct {
+	MediaType  string `json:"mediaType"`
+	DataBase64 string `json:"dataBase64"`
+}
+
+type Image struct {
+	ID        string `json:"id"`
+	MediaType string `json:"mediaType"`
+	SizeBytes int    `json:"sizeBytes"`
+}
+
+type ImageData struct {
+	Image
+	DataBase64 string `json:"dataBase64"`
+}
+
+type Message struct {
+	ID        string    `json:"id"`
+	Role      string    `json:"role"`
+	Text      string    `json:"text"`
+	Images    []Image   `json:"images"`
+	TaskID    string    `json:"taskId"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type Model struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	SupportsImage bool   `json:"supportsImage"`
+}
+
+type ModelSettings struct {
+	ModelID *string `json:"modelId"`
+}
+
+type Record struct {
+	ID                 string    `json:"id"`
+	ChatID             string    `json:"chatId"`
+	ProjectID          *string   `json:"projectId"`
+	UserMessageID      string    `json:"userMessageId"`
+	AssistantMessageID string    `json:"assistantMessageId"`
+	ModelID            string    `json:"modelId"`
+	Status             string    `json:"status"`
+	Error              *Error    `json:"error,omitempty"`
+	CreatedAt          time.Time `json:"createdAt"`
+}
+
+type Event struct {
+	TaskID string    `json:"taskId"`
+	Seq    int       `json:"seq"`
+	At     time.Time `json:"at"`
+	Type   string    `json:"type"`
+	Data   any       `json:"data"`
+}
+
+type EventPage struct {
+	Events            []Event `json:"events"`
+	NextSeq           int     `json:"nextSeq"`
+	FirstAvailableSeq int     `json:"firstAvailableSeq"`
+	LastSeq           int     `json:"lastSeq"`
+	HasMore           bool    `json:"hasMore"`
+}
+
+type Page[T any] struct {
+	Items      []T     `json:"items"`
+	NextCursor *string `json:"nextCursor"`
+}
+
+type SendInput struct {
+	ChatID          string       `json:"chatId"`
+	ClientMessageID string       `json:"clientMessageId"`
+	Text            string       `json:"text"`
+	Images          []ImageInput `json:"images"`
+	ModelID         string       `json:"modelId"`
+	Scenario        string       `json:"scenario"`
+}
+
+type SendResult struct {
+	Task             Record  `json:"task"`
+	UserMessage      Message `json:"userMessage"`
+	AssistantMessage Message `json:"assistantMessage"`
+	LastSeq          int     `json:"lastSeq"`
+}
+
+type Source struct {
+	Title string `json:"title"`
+	URL   string `json:"url"`
+}
+
+type FileResult struct {
+	Path   string `json:"path"`
+	Change string `json:"change"`
+	Diff   string `json:"diff"`
+}
+
+type Result struct {
+	TaskID  string       `json:"taskId"`
+	Files   []FileResult `json:"files"`
+	Sources []Source     `json:"sources"`
+	Undo    string       `json:"undo"`
+}
+
+type Update struct {
+	Text       string
+	ToolName   string
+	ToolStatus string
+	Source     *Source
+	File       *FileResult
+}
+
+type Runner interface {
+	Models() []Model
+	Validate(scenario string, project *string) error
+	Run(ctx context.Context, scenario string, emit func(Update)) error
+}

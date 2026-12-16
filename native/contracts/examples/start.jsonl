@@ -1,0 +1,6 @@
+{"id":"hello","method":"hello","params":{"protocolVersion":1}}
+{"id":"projects","method":"project.list"}
+{"id":"chats","method":"chat.list","params":{"limit":20}}
+{"id":"history","method":"chat.messages","params":{"chatId":"chat_demo","limit":20}}
+{"id":"models","method":"model.list"}
+{"id":"settings","method":"model.settings.get"}

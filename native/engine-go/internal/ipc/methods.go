@@ -1,0 +1,191 @@
+package ipc
+
+import (
+	"encoding/json"
+
+	"xingzhou-agent/native/engine-go/internal/task"
+)
+
+type pageParams struct {
+	Cursor string `json:"cursor"`
+	Limit  int    `json:"limit"`
+}
+
+type chatParams struct {
+	ChatID string `json:"chatId"`
+}
+
+type taskParams struct {
+	TaskID string `json:"taskId"`
+}
+
+type eventParams struct {
+	TaskID   string `json:"taskId"`
+	AfterSeq int    `json:"afterSeq"`
+	Limit    int    `json:"limit"`
+}
+
+type subscribeParams struct {
+	TaskID   string `json:"taskId"`
+	AfterSeq int    `json:"afterSeq"`
+}
+
+func (s *Server) dispatch(req request) (any, error) {
+	switch req.Method {
+	case "hello":
+		p, err := params[struct {
+			Version int `json:"protocolVersion"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		if p.Version != ProtocolVersion {
+			return nil, &task.Error{Code: "version_mismatch", Message: "协议版本不兼容。",
+				Details: map[string]int{"supportedProtocolVersion": ProtocolVersion}}
+		}
+		s.ready = true
+		mock := s.mode == "mock"
+		return map[string]any{
+			"protocolVersion": ProtocolVersion, "engineVersion": s.version, "mode": s.mode,
+			"capabilities": map[string]bool{
+				"projects": true, "chats": true, "taskEvents": mock, "chatSend": mock, "images": mock,
+				"modelSettings": mock, "search": mock, "fileResults": mock, "undo": mock,
+				"persistence": false, "realExecution": false,
+			},
+			"limits": map[string]int{
+				"maxFrameBytes": MaxFrameBytes, "maxImagesPerMessage": task.MaxImages,
+				"maxImageBytes": task.MaxImageBytes, "maxTextBytes": task.MaxTextBytes, "maxPageSize": task.MaxPageSize,
+			},
+		}, nil
+	case "project.list":
+		if _, err := params[struct{}](req); err != nil {
+			return nil, err
+		}
+		return s.service.Projects(), nil
+	case "project.add":
+		p, err := params[struct {
+			Path string `json:"path"`
+			Name string `json:"name"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.AddProject(p.Path, p.Name)
+	case "chat.create":
+		p, err := params[struct {
+			ProjectID *string `json:"projectId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.CreateChat(p.ProjectID)
+	case "chat.get":
+		p, err := params[chatParams](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Chat(p.ChatID)
+	case "chat.setProject":
+		p, err := params[struct {
+			ChatID    string          `json:"chatId"`
+			ProjectID json.RawMessage `json:"projectId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		var project *string
+		if len(p.ProjectID) == 0 || json.Unmarshal(p.ProjectID, &project) != nil {
+			return nil, &task.Error{Code: "invalid_params", Message: "请提供 projectId，清除项目时传 null。"}
+		}
+		return s.service.SetProject(p.ChatID, project)
+	case "chat.list":
+		p, err := params[pageParams](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Chats(p.Cursor, p.Limit)
+	case "chat.messages":
+		p, err := params[struct {
+			chatParams
+			pageParams
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Messages(p.ChatID, p.Cursor, p.Limit)
+	case "chat.send":
+		p, err := params[task.SendInput](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Send(p)
+	case "image.get":
+		p, err := params[struct {
+			ChatID  string `json:"chatId"`
+			ImageID string `json:"imageId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Image(p.ChatID, p.ImageID)
+	case "model.list", "model.settings.get":
+		if _, err := params[struct{}](req); err != nil {
+			return nil, err
+		}
+		if req.Method == "model.list" {
+			return s.service.Models(), nil
+		}
+		return s.service.Settings(), nil
+	case "model.settings.set":
+		p, err := params[struct {
+			ModelID string `json:"modelId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.SetModel(p.ModelID)
+	case "task.events":
+		p, err := params[eventParams](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Events(p.TaskID, p.AfterSeq, p.Limit)
+	case "task.subscribe":
+		p, err := params[subscribeParams](req)
+		if err != nil {
+			return nil, err
+		}
+		page, err := s.service.Events(p.TaskID, p.AfterSeq, 1)
+		if err != nil {
+			return nil, err
+		}
+		s.subscriptions[p.TaskID] = p.AfterSeq
+		return map[string]any{"taskId": p.TaskID, "afterSeq": p.AfterSeq,
+			"firstAvailableSeq": page.FirstAvailableSeq, "lastSeq": page.LastSeq}, nil
+	case "task.unsubscribe", "task.get", "task.cancel", "task.result", "task.undo":
+		p, err := params[taskParams](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.taskAction(req.Method, p.TaskID)
+	default:
+		return nil, &task.Error{Code: "unknown_method", Message: "引擎不支持该请求方法。"}
+	}
+}
+
+func (s *Server) taskAction(method, id string) (any, error) {
+	switch method {
+	case "task.get":
+		return s.service.Snapshot(id)
+	case "task.cancel":
+		return s.service.Cancel(id)
+	case "task.result":
+		return s.service.Result(id)
+	case "task.undo":
+		return s.service.Undo(id)
+	default:
+		_, existed := s.subscriptions[id]
+		delete(s.subscriptions, id)
+		return map[string]bool{"unsubscribed": existed}, nil
+	}
+}

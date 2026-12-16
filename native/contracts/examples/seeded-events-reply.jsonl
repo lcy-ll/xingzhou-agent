@@ -1,0 +1,4 @@
+{"type":"response","id":"subscribe","result":{"taskId":"task_demo","afterSeq":0,"firstAvailableSeq":1,"lastSeq":3}}
+{"type":"event","event":{"taskId":"task_demo","seq":1,"at":"2026-01-01T09:00:00Z","type":"task.status","data":{"status":"running"}}}
+{"type":"event","event":{"taskId":"task_demo","seq":2,"at":"2026-01-01T09:00:00Z","type":"message.delta","data":{"messageId":"msg_demo_assistant","text":"你好，这是模拟引擎。"}}}
+{"type":"event","event":{"taskId":"task_demo","seq":3,"at":"2026-01-01T09:00:00Z","type":"task.finished","data":{"status":"completed"}}}

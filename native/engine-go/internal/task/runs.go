@@ -1,0 +1,356 @@
+package task
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+)
+
+type runState struct {
+	record    Record
+	chat      *chatState
+	user      *Message
+	assistant *Message
+	inputHash [32]byte
+	cancel    context.CancelFunc
+	result    Result
+	events    []Event
+	lastSeq   int
+}
+
+type statusData struct {
+	Status string `json:"status"`
+	Error  *Error `json:"error,omitempty"`
+}
+
+type deltaData struct {
+	MessageID string `json:"messageId"`
+	Text      string `json:"text"`
+}
+
+type toolData struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+}
+
+type TaskSnapshot struct {
+	Task              Record  `json:"task"`
+	AssistantMessage  Message `json:"assistantMessage"`
+	FirstAvailableSeq int     `json:"firstAvailableSeq"`
+	LastSeq           int     `json:"lastSeq"`
+}
+
+func (s *Service) Send(input SendInput) (SendResult, error) {
+	if s.runner == nil {
+		return SendResult{}, fail("unsupported", "当前引擎未启用任务执行。")
+	}
+	if input.ClientMessageID == "" || len(input.ClientMessageID) > 128 || strings.TrimSpace(input.ClientMessageID) != input.ClientMessageID ||
+		len(input.Text) > MaxTextBytes || len(input.Images) > MaxImages ||
+		(strings.TrimSpace(input.Text) == "" && len(input.Images) == 0) {
+		return SendResult{}, fail("invalid_params", "请提供有效的消息 ID，以及文字或图片。")
+	}
+	if input.Scenario == "" {
+		input.Scenario = "reply"
+	}
+	if len(input.Images) == 0 {
+		input.Images = nil
+	}
+	// 以类型化输入算摘要，重复请求只复用一次任务，不额外保存图片正文副本。
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return SendResult{}, err
+	}
+	fingerprint := sha256.Sum256(raw)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	chat := s.chats[input.ChatID]
+	if chat == nil {
+		return SendResult{}, fail("not_found", "未找到指定聊天。")
+	}
+	if prior := chat.sent[input.ClientMessageID]; prior != nil {
+		if prior.inputHash != fingerprint {
+			return SendResult{}, fail("conflict", "该消息 ID 已用于另一条消息。")
+		}
+		return prior.sendResult(), nil
+	}
+	if chat.active != nil || s.active >= MaxActiveTasks {
+		return SendResult{}, fail("busy", "当前任务正在运行，请稍后重试。")
+	}
+	if len(s.runs) >= MaxStoredTasks {
+		return SendResult{}, fail("capacity_exceeded", "当前会话进程的任务数量已达上限。")
+	}
+	if err := s.runner.Validate(input.Scenario, chat.chat.ProjectID); err != nil {
+		return SendResult{}, err
+	}
+
+	modelID := input.ModelID
+	if modelID == "" && s.model != nil {
+		modelID = *s.model
+	}
+	var chosen *Model
+	for _, model := range s.Models() {
+		if model.ID == modelID {
+			chosen = &model
+			break
+		}
+	}
+	if chosen == nil {
+		return SendResult{}, fail("not_found", "未找到指定模型。")
+	}
+	if len(input.Images) > 0 && !chosen.SupportsImage {
+		return SendResult{}, fail("model_image_unsupported", "当前模型不支持图片。")
+	}
+
+	blobs, bytes, err := decodeImages(input.Images)
+	if err != nil {
+		return SendResult{}, err
+	}
+	if s.imageBytes+bytes > MaxImageMemory {
+		return SendResult{}, fail("capacity_exceeded", "当前会话进程的图片容量已达上限。")
+	}
+	now := time.Now().UTC()
+	taskID := s.id("task")
+	user := &Message{ID: s.id("msg"), Role: "user", Text: input.Text, TaskID: taskID, CreatedAt: now, Images: []Image{}}
+	assistant := &Message{ID: s.id("msg"), Role: "assistant", TaskID: taskID, CreatedAt: now, Images: []Image{}}
+	for _, blob := range blobs {
+		blob.image.ID = s.id("img")
+		blob.chatID = input.ChatID
+		s.images[blob.image.ID] = blob
+		user.Images = append(user.Images, blob.image)
+	}
+	s.imageBytes += bytes
+	if len(chat.messages) == 0 {
+		chat.chat.Title = title(input.Text)
+	}
+	chat.chat.UpdatedAt = now
+	chat.messages = append(chat.messages, user, assistant)
+
+	ctx, cancel := context.WithCancel(s.ctx)
+	run := &runState{
+		record: Record{ID: taskID, ChatID: input.ChatID, ProjectID: chat.chat.ProjectID, UserMessageID: user.ID,
+			AssistantMessageID: assistant.ID, ModelID: modelID, Status: "queued", CreatedAt: now},
+		chat: chat, user: user, assistant: assistant, inputHash: fingerprint, cancel: cancel, result: emptyResult(taskID),
+	}
+	s.runs[taskID] = run
+	chat.sent[input.ClientMessageID] = run
+	chat.active = run
+	s.active++
+	s.appendEvent(run, "task.status", statusData{Status: "queued"})
+	go s.execute(ctx, run, input.Scenario)
+	return run.sendResult(), nil
+}
+
+func decodeImages(inputs []ImageInput) ([]storedImage, int, error) {
+	blobs := make([]storedImage, 0, len(inputs))
+	total := 0
+	for _, input := range inputs {
+		switch input.MediaType {
+		case "image/png", "image/jpeg", "image/webp", "image/gif":
+		default:
+			return nil, 0, fail("invalid_image", "仅支持 PNG、JPEG、WebP 和 GIF 图片。")
+		}
+		if len(input.DataBase64) > base64.StdEncoding.EncodedLen(MaxImageBytes) {
+			return nil, 0, fail("image_too_large", "单张图片最多 3 MiB。")
+		}
+		bytes, err := base64.StdEncoding.Strict().DecodeString(input.DataBase64)
+		if err != nil || len(bytes) == 0 || http.DetectContentType(bytes) != input.MediaType {
+			return nil, 0, fail("invalid_image", "图片内容与媒体类型不符或编码无效。")
+		}
+		if len(bytes) > MaxImageBytes {
+			return nil, 0, fail("image_too_large", "单张图片最多 3 MiB。")
+		}
+		blobs = append(blobs, storedImage{image: Image{MediaType: input.MediaType, SizeBytes: len(bytes)}, bytes: bytes})
+		total += len(bytes)
+	}
+	return blobs, total, nil
+}
+
+func title(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "图片聊天"
+	}
+	if index := strings.IndexAny(text, "\n\r"); index >= 0 {
+		text = text[:index]
+	}
+	runes := []rune(text)
+	return string(runes[:min(40, len(runes))])
+}
+
+func emptyResult(id string) Result {
+	return Result{TaskID: id, Files: []FileResult{}, Sources: []Source{}, Undo: "unavailable"}
+}
+
+func (r *runState) sendResult() SendResult {
+	return SendResult{Task: r.record, UserMessage: *r.user, AssistantMessage: *r.assistant, LastSeq: r.lastSeq}
+}
+
+func (s *Service) execute(ctx context.Context, run *runState, scenario string) {
+	s.mu.Lock()
+	if run.chat.active != run {
+		s.mu.Unlock()
+		return
+	}
+	run.record.Status = "running"
+	s.appendEvent(run, "task.status", statusData{Status: "running"})
+	s.mu.Unlock()
+
+	err := s.runner.Run(ctx, scenario, func(update Update) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if run.chat.active == run {
+			s.applyUpdate(run, update)
+		}
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if run.chat.active != run {
+		return
+	}
+	switch {
+	case ctx.Err() != nil:
+		s.finish(run, "cancelled", nil)
+	case err != nil:
+		s.finish(run, "failed", ProtocolError(err))
+	default:
+		s.finish(run, "completed", nil)
+	}
+}
+
+func (s *Service) applyUpdate(run *runState, update Update) {
+	switch {
+	case update.Text != "":
+		run.assistant.Text += update.Text
+		s.appendEvent(run, "message.delta", deltaData{MessageID: run.assistant.ID, Text: update.Text})
+	case update.ToolName != "":
+		s.appendEvent(run, "tool.status", toolData{Name: update.ToolName, Status: update.ToolStatus})
+	case update.Source != nil:
+		run.result.Sources = append(run.result.Sources, *update.Source)
+		s.appendEvent(run, "search.source", *update.Source)
+	case update.File != nil:
+		run.result.Files = append(run.result.Files, *update.File)
+		s.appendEvent(run, "file.preview", *update.File)
+	}
+}
+
+func (s *Service) appendEvent(run *runState, kind string, data any) {
+	if len(run.events) == MaxEvents {
+		run.events = append(run.events[:0], run.events[1:]...)
+	}
+	run.lastSeq++
+	run.events = append(run.events, Event{
+		TaskID: run.record.ID, Seq: run.lastSeq, At: time.Now().UTC(), Type: kind, Data: data,
+	})
+	// 唤醒可合并，事件以各任务的序号回放，不依赖通知次数。
+	select {
+	case s.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) finish(run *runState, status string, problem *Error) {
+	run.cancel()
+	run.chat.active = nil
+	s.active--
+	run.record.Status = status
+	run.record.Error = problem
+	run.chat.chat.UpdatedAt = time.Now().UTC()
+	if status == "completed" && len(run.result.Files) > 0 {
+		run.result.Undo = "available"
+	}
+	s.appendEvent(run, "task.finished", statusData{Status: status, Error: problem})
+}
+
+func (s *Service) Cancel(id string) (Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.runs[id]
+	if run == nil {
+		return Record{}, fail("not_found", "未找到指定任务。")
+	}
+	if run.chat.active == run {
+		s.finish(run, "cancelled", nil)
+	}
+	return run.record, nil
+}
+
+func (s *Service) Snapshot(id string) (TaskSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.runs[id]
+	if run == nil {
+		return TaskSnapshot{}, fail("not_found", "未找到指定任务。")
+	}
+	return TaskSnapshot{Task: run.record, AssistantMessage: *run.assistant,
+		LastSeq: run.lastSeq, FirstAvailableSeq: run.firstSeq()}, nil
+}
+
+func (r *runState) firstSeq() int { return r.lastSeq - len(r.events) + 1 }
+
+func (s *Service) Events(id string, after, limit int) (EventPage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.runs[id]
+	if run == nil {
+		return EventPage{}, fail("not_found", "未找到指定任务。")
+	}
+	size, err := pageSize(limit)
+	if err != nil {
+		return EventPage{}, err
+	}
+	first := run.firstSeq()
+	if after < 0 || after > run.lastSeq {
+		return EventPage{}, fail("invalid_cursor", "事件游标无效。")
+	}
+	if after < first-1 {
+		return EventPage{}, &Error{Code: "event_gap", Message: "事件已裁剪，请先读取任务快照。",
+			Details: map[string]int{"firstAvailableSeq": first, "lastSeq": run.lastSeq}}
+	}
+	start := after - first + 1
+	end := min(start+size, len(run.events))
+	next := after + (end - start)
+	return EventPage{
+		Events: append([]Event{}, run.events[start:end]...), NextSeq: next,
+		FirstAvailableSeq: first, LastSeq: run.lastSeq, HasMore: next < run.lastSeq,
+	}, nil
+}
+
+func (s *Service) Result(id string) (Result, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.runs[id]
+	if run == nil {
+		return Result{}, fail("not_found", "未找到指定任务。")
+	}
+	result := run.result
+	result.Files = append([]FileResult{}, result.Files...)
+	result.Sources = append([]Source{}, result.Sources...)
+	return result, nil
+}
+
+func (s *Service) Undo(id string) (Result, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.runs[id]
+	if run == nil {
+		return Result{}, fail("not_found", "未找到指定任务。")
+	}
+	switch run.result.Undo {
+	case "available":
+		run.result.Undo = "undone"
+		s.appendEvent(run, "task.undo", struct {
+			Status string `json:"status"`
+		}{Status: "undone"})
+	case "undone":
+	default:
+		return Result{}, fail("undo_unavailable", "当前任务没有可撤销的模拟改动。")
+	}
+	result := run.result
+	result.Files = append([]FileResult{}, result.Files...)
+	result.Sources = append([]Source{}, result.Sources...)
+	return result, nil
+}

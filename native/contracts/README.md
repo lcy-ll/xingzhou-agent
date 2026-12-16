@@ -1,0 +1,77 @@
+# 行舟本机协议 v1
+
+[Python 对接说明](python-handoff.md)提供构建命令和界面联调顺序。 [examples/](examples/) 中的 JSON Lines 样例由[实际子进程验证](../verification/check-protocol.sh)。
+
+## 传输与生命周期
+
+- Python 启动 Go 进程，通过 stdin/stdout 双向传输 UTF-8 JSON Lines。每行一个 JSON 对象，发送方用 LF 结束。stderr 是独立日志流。一次读到的字节可能是半行、几行或半个 UTF-8 字符。
+- 请求为 `{"id":"r1","method":"hello","params":{"protocolVersion":1}}`。当前连接内由客户端为每个在途请求分配不同的非空字符串 ID，最长 128 字节。`params` 可以省略，有参数时传对象。服务器校验字段和类型。
+- 首条请求发 `hello`。成功回复包含 `protocolVersion`、`engineVersion`、`mode`、`capabilities` 和 `limits`。默认模式是 `core`，模拟端为 `mock`。能力为 `false` 时，界面应禁用相应入口。支持的协议目前为整数 `1`。
+- 成功响应为 `{"type":"response","id":"r1","result":{...}}`，失败响应把 `result` 换成 `"error":{"code":"…","message":"…","details":{...}}`。`details` 可省略。无法识别请求 ID 的错误使用 `id:null`。事件可在其他请求等待响应时到达。
+- 请求上限为每行 18 MiB，能够容纳四张各 3 MiB 的图片经 Base64 编码后的请求。超限属于传输错误，进程退出。写端关闭或进程终止会结束连接。两种模式的能力中 `persistence` 和 `realExecution` 均为 `false`。进程重启后重新握手并刷新列表，清空旧进程的待响应请求和事件游标。
+- `capabilities` 的键为 `projects`、`chats`、`taskEvents`、`chatSend`、`images`、`modelSettings`、`search`、`fileResults`、`undo`、`persistence`、`realExecution`。`limits` 提供 `maxFrameBytes`、`maxImagesPerMessage`、`maxImageBytes`、`maxTextBytes` 和 `maxPageSize`。
+
+## 请求方法
+
+下表中 `?` 表示字段可省略。分页结果为 `{items, nextCursor}`，最后一页的游标为 `null`。默认 20 条，最多 50 条。聊天列表按创建顺序从早到晚返回，消息按轮次顺序从早到晚返回。客户端可自行排列侧栏。
+
+| 方法 | 参数 | 成功结果 |
+| --- | --- | --- |
+| `hello` | `{protocolVersion}` | 版本、模式、能力和限制 |
+| `project.list` | 空 | `Project[]` |
+| `project.add` | `{path, name?}` | `Project`。路径须为绝对路径，同一规范化路径返回已有记录 |
+| `chat.create` | `{projectId?}` | `Chat`。省略或传 `null` 时创建无项目聊天 |
+| `chat.list` | `{cursor?, limit?}` | `Chat` 分页 |
+| `chat.get` | `{chatId}` | `Chat` |
+| `chat.setProject` | `{chatId, projectId}` | 当前 `Chat`。清除项目传 `null` |
+| `chat.messages` | `{chatId, cursor?, limit?}` | `Message` 分页 |
+| `chat.send` | `{chatId, clientMessageId, text?, images?, modelId?, scenario?}` | `{task, userMessage, assistantMessage, lastSeq}` |
+| `image.get` | `{chatId, imageId}` | 图片元数据和 `dataBase64` |
+| `model.list` | 空 | `Model[]` |
+| `model.settings.get` | 空 | `{modelId}`，无模型时值为 `null` |
+| `model.settings.set` | `{modelId}` | `{modelId}` |
+| `task.get` | `{taskId}` | `{task, assistantMessage, firstAvailableSeq, lastSeq}`，同一时刻的快照 |
+| `task.events` | `{taskId, afterSeq?, limit?}` | `{events, nextSeq, firstAvailableSeq, lastSeq, hasMore}` |
+| `task.subscribe` | `{taskId, afterSeq?}` | `{taskId, afterSeq, firstAvailableSeq, lastSeq}`，之后推送事件 |
+| `task.unsubscribe` | `{taskId}` | `{unsubscribed}` |
+| `task.cancel` | `{taskId}` | `Task`。对已结束任务返回当前状态 |
+| `task.result` | `{taskId}` | `{taskId, files, sources, undo}` |
+| `task.undo` | `{taskId}` | 更新后的任务结果。重复撤销返回同一状态 |
+
+### 数据对象
+
+| 对象 | 字段 |
+| --- | --- |
+| `Project` | `id, name, path` |
+| `Chat` | `id, title, projectId, createdAt, updatedAt, activeTaskId`，项目和进行中任务可为 `null` |
+| `Message` | `id, role, text, images, taskId, createdAt`，角色为 `user` 或 `assistant` |
+| `Image` | `id, mediaType, sizeBytes` |
+| `Model` | `id, name, supportsImage` |
+| `Task` | `id, chatId, projectId, userMessageId, assistantMessageId, modelId, status, createdAt, error?` |
+| `File` | `path, change, diff`，`diff` 是统一差异文本 |
+| `Source` | `title, url` |
+
+时间使用 UTC RFC 3339，ID 当作不透明字符串处理。任务状态为 `queued`、`running`、`completed`、`failed` 或 `cancelled`。结果中 `files`、`sources` 始终为数组，`undo` 为 `unavailable`、`available` 或 `undone`。
+
+`images` 输入为 `[{mediaType, dataBase64}]`，用标准 Base64，允许 PNG、JPEG、WebP 和 GIF。一条消息可只发图片，文字上限为 64 KiB。客户端给每次发送生成一个 `clientMessageId`，如果因超时重试，使用同一 ID 和完整的原参数。服务在同一聊天内复用已有任务。重复 ID 的输入发生变化时返回 `conflict`。同一聊天一次运行一个任务，任务运行中切换项目返回 `busy`。
+
+### 事件与恢复
+
+事件外层为 `{"type":"event","event":{...}}`。事件含 `taskId`、从 1 开始的整数 `seq`、`at`、`type` 和 `data`。
+
+| 事件类型 | data |
+| --- | --- |
+| `task.status` | `{status}` |
+| `message.delta` | `{messageId, text}`，只把新文本追加到对应助手消息 |
+| `tool.status` | `{name, status}`，模拟状态为 `running` 或 `completed` |
+| `search.source` | `{title, url}` |
+| `file.preview` | `{path, change, diff}` |
+| `task.finished` | `{status, error?}`，该次任务结束 |
+| `task.undo` | `{status:"undone"}` |
+
+- 新一轮发送成功后，用返回的消息 ID 创建或更新聊天轮次，订阅时将返回的 `lastSeq` 传给 `afterSeq`。这样重试拿到已部分生成的助手消息时，可以从快照末尾继续。想查看完整事件历史可以单独从 0 分页读取。同一任务至多一个订阅。订阅响应先返回，随后按序号回放到实时事件。同一任务重新订阅可要求重新回放，客户端按 `(taskId, seq)` 去重。
+- 若界面重开聊天且任务仍运行，调用 `task.get`，以其 `assistantMessage` 覆盖已显示文本，再以其 `lastSeq` 订阅。已有辅助栏若需搜索来源或差异，可单独调用 `task.result`，避免在完整快照上重叠追加旧增量。
+- 回放只取 `seq > afterSeq`。每个任务最多保留最近 128 条事件。游标落在保留范围前会收到 `event_gap`。若订阅推送时遇到缺口，收到 `{"type":"subscription_error","taskId":"…","error":{...}}`，该订阅已解除。按上一条重新获取快照和订阅。
+- 连接仍在时，等待响应超时可按原参数重试发送或读取任务快照。进程退出时清理等待状态；若新进程报告 `persistence:false`，旧 ID 和游标一并废弃。
+
+错误码可用于 UI 提示。请求阶段包括 `invalid_request`、`invalid_params`、`handshake_required`、`version_mismatch`、`unknown_method`、`unsupported`。数据和执行阶段包括 `not_found`、`invalid_cursor`、`event_gap`、`conflict`、`busy`、`capacity_exceeded`、`invalid_image`、`image_too_large`、`model_image_unsupported`、`project_required`、`model_error`、`undo_unavailable`、`internal_error`。

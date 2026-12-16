@@ -1,0 +1,4 @@
+{"id":"subscribe","method":"task.subscribe","params":{"taskId":"task_demo","afterSeq":0}}
+{"id":"snapshot","method":"task.get","params":{"taskId":"task_demo"}}
+{"id":"events","method":"task.events","params":{"taskId":"task_demo","afterSeq":0,"limit":2}}
+{"id":"unsubscribe","method":"task.unsubscribe","params":{"taskId":"task_demo"}}

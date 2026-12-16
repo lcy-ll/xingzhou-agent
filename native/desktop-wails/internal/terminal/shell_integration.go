@@ -1,9 +1,13 @@
 package terminal
 
 import (
+	_ "embed"
 	"os"
 	"path/filepath"
 )
+
+//go:embed assets/zsh-autosuggestions.zsh
+var zshAutosuggestionsScript string
 
 // zsh 集成脚本：在不覆盖用户配置的前提下，通过 ZDOTDIR 包装注入 OSC 133/633/7 标记，
 // 让前端可以获知命令开始/结束、退出码与当前工作目录，用于历史记忆、自动补全和标签标题。
@@ -50,6 +54,14 @@ else
   precmd_functions+=(__xz_osc_precmd)
   preexec_functions+=(__xz_osc_preexec)
 fi
+
+# Inline gray history suggestions (vendored zsh-autosuggestions, MIT)
+if [[ -r "$XZ_WRAPPER_ZDOTDIR/zsh-autosuggestions.zsh" ]] && (( ! $+functions[_zsh_autosuggest_start] )); then
+  ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE='fg=8'
+  ZSH_AUTOSUGGEST_STRATEGY=(history)
+  ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=80
+  source "$XZ_WRAPPER_ZDOTDIR/zsh-autosuggestions.zsh"
+fi
 `
 
 func writeZshIntegration(dir string) error {
@@ -65,6 +77,9 @@ func writeZshIntegration(dir string) error {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
 			return err
 		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "zsh-autosuggestions.zsh"), []byte(zshAutosuggestionsScript), 0600); err != nil {
+		return err
 	}
 	return nil
 }

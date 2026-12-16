@@ -4,11 +4,18 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07`)
+
+func stripANSI(text string) string {
+	return ansiPattern.ReplaceAllString(text, "")
+}
 
 func TestHistoryRecordSuggestAndPathCompletion(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -208,5 +215,82 @@ func TestManagerZshIntegrationEmitsMarkers(t *testing.T) {
 	}
 	if !strings.Contains(text, "file://") {
 		t.Fatalf("缺少 OSC 7 工作目录标记: %q", text)
+	}
+}
+
+func TestManagerZshInlineSuggestionFromHistory(t *testing.T) {
+	if _, err := os.Stat("/bin/zsh"); err != nil {
+		t.Skip("/bin/zsh 不存在")
+	}
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".zsh_history"), []byte(": 1700000000:0;echo xz-inline-ok\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("HISTFILE=$HOME/.zsh_history\nHISTSIZE=1000\nSAVEHIST=1000\nsetopt EXTENDED_HISTORY\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var raw strings.Builder
+	exited := make(chan struct{}, 1)
+	manager := NewManager(dir, func(event string, payload any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if data, ok := payload.(dataEvent); ok {
+			decoded, _ := base64.StdEncoding.DecodeString(data.Data)
+			raw.Write(decoded)
+		}
+		if _, ok := payload.(exitEvent); ok {
+			select {
+			case exited <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer manager.CloseAll()
+
+	info, err := manager.Create(CreateOptions{Shell: "/bin/zsh", Cwd: t.TempDir(), Cols: 120, Rows: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Write(info.ID, "echo xz-inline"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	suggestionShown := false
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		text := stripANSI(raw.String())
+		mu.Unlock()
+		if strings.Contains(text, "echo xz-inline-ok") {
+			suggestionShown = true
+			break
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	if !suggestionShown {
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("输入前缀后应出现行内灰色补全: %q", stripANSI(raw.String()))
+	}
+	// 右方向键接受补全并回车执行
+	if err := manager.Write(info.ID, "\x1b[C\r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Write(info.ID, "exit\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(6 * time.Second):
+		t.Fatal("等待 zsh 退出超时")
+	}
+	mu.Lock()
+	final := stripANSI(raw.String())
+	mu.Unlock()
+	if strings.Count(final, "xz-inline-ok") < 2 {
+		t.Fatalf("接受补全后应执行完整命令并输出结果: %q", final)
 	}
 }

@@ -1,4 +1,4 @@
-/** 单个终端标签页：xterm.js 渲染、PTY 输入输出、OSC 集成、历史补全弹层与终端内搜索。 */
+/** 单个终端标签页：xterm.js 渲染、PTY 输入输出、OSC 集成、行内灰色补全（zsh-autosuggestions）与终端内搜索。 */
 
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
@@ -10,13 +10,12 @@ import { openExternalUrl } from '../../bridge';
 import {
   decodeBase64,
   onTerminalEvent,
-  terminalHistory,
   terminalRecordCommand,
   terminalResize,
   terminalSnapshot,
   terminalWrite,
 } from './terminal-bridge';
-import type { TerminalDataEvent, TerminalExitEvent, TerminalHistoryEntry, TerminalSessionInfo } from './terminal-bridge';
+import type { TerminalDataEvent, TerminalExitEvent, TerminalSessionInfo } from './terminal-bridge';
 
 export interface TerminalPaneHandle {
   focus(): void;
@@ -69,11 +68,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
   const activeRef = useRef(active);
   const cwdRef = useRef(session.cwd || '');
   const bufferRef = useRef('');
-  const suggestionsRef = useRef<TerminalHistoryEntry[]>([]);
-  const suggestionIndexRef = useRef(0);
   const pendingCommandRef = useRef('');
   const writtenSeqRef = useRef(0);
-  const acceptSuggestionRef = useRef<((index?: number, remainderOnly?: boolean) => void) | null>(null);
   const onCwdRef = useRef(onCwd);
   const onExitRef = useRef(onExit);
   const onHistoryChangedRef = useRef(onHistoryChanged);
@@ -81,9 +77,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
   onExitRef.current = onExit;
   onHistoryChangedRef.current = onHistoryChanged;
 
-  const [lineText, setLineText] = useState('');
-  const [suggestions, setSuggestions] = useState<TerminalHistoryEntry[]>([]);
-  const [suggestionIndex, setSuggestionIndex] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [exited, setExited] = useState<number | null>(null);
@@ -137,64 +130,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
     searchRef.current = search;
     writtenSeqRef.current = 0;
     bufferRef.current = '';
-    suggestionsRef.current = [];
-    suggestionIndexRef.current = 0;
     pendingCommandRef.current = '';
-    setLineText('');
-    setSuggestions([]);
-    setSuggestionIndex(0);
     setExited(null);
-
-    const setBuffer = (value: string) => {
-      bufferRef.current = value;
-      setLineText(value);
-    };
-    const clearSuggest = () => {
-      suggestionsRef.current = [];
-      suggestionIndexRef.current = 0;
-      setSuggestions([]);
-      setSuggestionIndex(0);
-    };
-    let suggestTimer: number | undefined;
-    const requestSuggest = (value: string) => {
-      if (suggestTimer) window.clearTimeout(suggestTimer);
-      if (!value.trim()) {
-        clearSuggest();
-        return;
-      }
-      suggestTimer = window.setTimeout(() => {
-        void terminalHistory(value, cwdRef.current, 8)
-          .then((list) => {
-            if (bufferRef.current !== value) return;
-            const filtered = list.filter((item) => item.command && item.command !== value.trim()).slice(0, 8);
-            suggestionsRef.current = filtered;
-            suggestionIndexRef.current = 0;
-            setSuggestions(filtered);
-            setSuggestionIndex(0);
-          })
-          .catch(() => {
-            // 补全失败不影响输入
-          });
-      }, 55);
-    };
-    const acceptSuggestion = (index?: number, remainderOnly = false) => {
-      const list = suggestionsRef.current;
-      if (list.length === 0) return;
-      const idx = Math.min(Math.max(index ?? suggestionIndexRef.current, 0), list.length - 1);
-      const command = list[idx].command;
-      const current = bufferRef.current;
-      if (remainderOnly) {
-        if (!command.startsWith(current) || command.length <= current.length) return;
-        void terminalWrite(session.id, command.slice(current.length));
-        setBuffer(command);
-      } else {
-        void terminalWrite(session.id, '\x15' + command);
-        setBuffer(command);
-      }
-      clearSuggest();
-      term.focus();
-    };
-    acceptSuggestionRef.current = acceptSuggestion;
 
     // ---- OSC 标记：工作目录、命令边界与命令文本 ----
     const cwdSub = term.parser.registerOscHandler(7, (data) => {
@@ -214,12 +151,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
     });
     const markerSub = term.parser.registerOscHandler(133, (data) => {
       const [kind, ...rest] = data.split(';');
-      if (kind === 'A') {
-        setBuffer('');
-        clearSuggest();
-      } else if (kind === 'C') {
-        setBuffer('');
-        clearSuggest();
+      if (kind === 'A' || kind === 'C') {
+        bufferRef.current = '';
       } else if (kind === 'D') {
         const code = Number.parseInt(rest[0] || '0', 10);
         const command = pendingCommandRef.current;
@@ -257,46 +190,30 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
             .then(() => onHistoryChangedRef.current())
             .catch(() => {});
         }
-        setBuffer('');
-        clearSuggest();
+        bufferRef.current = '';
         return;
       }
       if (data === '\x7f' || data === '\b') {
-        const next = bufferRef.current.slice(0, -1);
-        setBuffer(next);
-        requestSuggest(next);
+        bufferRef.current = bufferRef.current.slice(0, -1);
         return;
       }
-      if (data === '\t') {
-        // 交给 shell 原生补全时无法跟踪行内容，清空本地缓冲避免后续建议错位。
-        setBuffer('');
-        clearSuggest();
-        return;
-      }
-      if (data === '\x03' || data === '\x15' || data === '\x0b') {
-        setBuffer('');
-        clearSuggest();
+      if (data === '\x03' || data === '\x15' || data === '\x0b' || data === '\t') {
+        bufferRef.current = '';
         if (data === '\x03') pendingCommandRef.current = '';
         return;
       }
       if (data.includes('\x1b')) {
         const pasteMatch = /^\x1b\[200~([\s\S]*?)\x1b\[201~$/.exec(data);
         if (pasteMatch) {
-          const pasted = pasteMatch[1].replace(/\r?\n/g, ' ');
-          const next = bufferRef.current + pasted;
-          setBuffer(next);
-          requestSuggest(next);
+          bufferRef.current += pasteMatch[1].replace(/\r?\n/g, ' ');
           return;
         }
-        setBuffer('');
-        clearSuggest();
+        bufferRef.current = '';
         return;
       }
       const printable = data.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
       if (printable) {
-        const next = bufferRef.current + printable;
-        setBuffer(next);
-        requestSuggest(next);
+        bufferRef.current += printable;
       }
     });
 
@@ -314,47 +231,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
         event.stopPropagation();
         term.clear();
         return false;
-      }
-      const list = suggestionsRef.current;
-      if (list.length > 0) {
-        if (event.key === 'Tab' && !event.shiftKey) {
-          event.preventDefault();
-          event.stopPropagation();
-          acceptSuggestion();
-          return false;
-        }
-        if (event.key === 'ArrowDown') {
-          event.preventDefault();
-          event.stopPropagation();
-          const next = (suggestionIndexRef.current + 1) % list.length;
-          suggestionIndexRef.current = next;
-          setSuggestionIndex(next);
-          return false;
-        }
-        if (event.key === 'ArrowUp') {
-          event.preventDefault();
-          event.stopPropagation();
-          const next = (suggestionIndexRef.current - 1 + list.length) % list.length;
-          suggestionIndexRef.current = next;
-          setSuggestionIndex(next);
-          return false;
-        }
-        if (event.key === 'ArrowRight') {
-          event.preventDefault();
-          event.stopPropagation();
-          acceptSuggestion(undefined, true);
-          return false;
-        }
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          event.stopPropagation();
-          clearSuggest();
-          return false;
-        }
-        if (event.key === 'Enter') {
-          clearSuggest();
-          return true;
-        }
       }
       return true;
     });
@@ -425,14 +301,12 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
     return () => {
       cancelAnimationFrame(raf);
       observer.disconnect();
-      if (suggestTimer) window.clearTimeout(suggestTimer);
       unsubscribe();
       dataSub.dispose();
       resizeSub.dispose();
       cwdSub.dispose();
       markerSub.dispose();
       commandSub.dispose();
-      acceptSuggestionRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
@@ -457,11 +331,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
         term.focus();
         void terminalWrite(session.id, '\x15' + command + (execute ? '\r' : ''));
         bufferRef.current = execute ? '' : command;
-        setLineText(bufferRef.current);
-        suggestionsRef.current = [];
-        suggestionIndexRef.current = 0;
-        setSuggestions([]);
-        setSuggestionIndex(0);
         if (execute && !session.integration) {
           void terminalRecordCommand({ command, cwd: cwdRef.current, at: new Date().toISOString() })
             .then(() => onHistoryChangedRef.current())
@@ -491,8 +360,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
     searchRef.current?.clearDecorations();
     termRef.current?.focus();
   };
-
-  const showSuggestions = suggestions.length > 0 && lineText.trim().length > 0 && exited === null;
 
   return (
     <div className="term-pane" style={{ display: active ? 'flex' : 'none' }}>
@@ -524,31 +391,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
           <button type="button" onClick={() => runSearch(searchQuery, true)} title="上一个匹配">↑</button>
           <button type="button" onClick={() => runSearch(searchQuery, false)} title="下一个匹配">↓</button>
           <button type="button" onClick={closeSearch} title="关闭搜索">×</button>
-        </div>
-      )}
-      {showSuggestions && (
-        <div className="term-suggest" role="listbox" aria-label="命令补全建议">
-          <div className="term-suggest-head">
-            <span>历史与路径补全</span>
-            <small>Tab 接受 · ↑↓ 选择 · → 补全剩余 · Esc 关闭</small>
-          </div>
-          {suggestions.map((item, index) => (
-            <button
-              key={`${item.command}-${index}`}
-              type="button"
-              role="option"
-              aria-selected={index === suggestionIndex}
-              className={`term-suggest-item ${index === suggestionIndex ? 'active' : ''}`}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                acceptSuggestionRef.current?.(index, false);
-              }}
-              title={item.cwd || item.command}
-            >
-              <span className="term-suggest-cmd">{item.command}</span>
-              {item.cwd && <small>{item.cwd}</small>}
-            </button>
-          ))}
         </div>
       )}
       {exited !== null && (

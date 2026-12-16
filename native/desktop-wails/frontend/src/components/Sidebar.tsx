@@ -88,6 +88,7 @@ export function Sidebar({
   const [query, setQuery] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
+  const [searchCollapsedProjects, setSearchCollapsedProjects] = useState<Record<string, boolean>>({});
   const [menu, setMenu] = useState<ContextMenuState>(null);
   const [copySubOpen, setCopySubOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget>(null);
@@ -132,7 +133,10 @@ export function Sidebar({
     return Boolean(proj && proj.name.toLowerCase().includes(q));
   };
 
-  const recentChats = useMemo(() => chats.filter((c) => !c.archived && matchesQuery(c)), [chats, projectMap, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  const recentChats = useMemo(
+    () => chats.filter((c) => !c.projectId && !c.archived && matchesQuery(c)),
+    [chats, projectMap, q], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const archivedChats = useMemo(() => chats.filter((c) => Boolean(c.archived) && matchesQuery(c)), [chats, projectMap, q]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const chatsByProject = useMemo(() => {
@@ -231,7 +235,10 @@ export function Sidebar({
             ref={searchInputRef}
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSearchCollapsedProjects({});
+            }}
             placeholder="搜索聊天或项目…"
           />
         </label>
@@ -257,7 +264,8 @@ export function Sidebar({
           <div className="project-tree">
             {projects.map((proj) => {
               const projChats = (chatsByProject.get(proj.id) || []).filter(matchesQuery);
-              const collapsed = Boolean(collapsedProjects[proj.id]);
+              const collapsed = Boolean((q ? searchCollapsedProjects : collapsedProjects)[proj.id]);
+              const setCollapsed = q ? setSearchCollapsedProjects : setCollapsedProjects;
               return (
                 <div key={proj.id} className="project-branch">
                   <div
@@ -269,7 +277,7 @@ export function Sidebar({
                       type="button"
                       className="project-toggle"
                       onClick={() =>
-                        setCollapsedProjects((prev) => ({ ...prev, [proj.id]: !prev[proj.id] }))
+                        setCollapsed((prev) => ({ ...prev, [proj.id]: !prev[proj.id] }))
                       }
                     >
                       {collapsed ? <IconChevronRight className="ico sm" /> : <IconChevronDown className="ico sm" />}
@@ -300,9 +308,9 @@ export function Sidebar({
           <span className="sidebar-section-label">最近</span>
         </div>
         {recentChats.length === 0 ? (
-          <div className="sidebar-empty">{q ? '没有匹配的聊天' : '点击「新聊天」开始对话'}</div>
+          <div className="sidebar-empty">{q ? '没有匹配的未绑定聊天' : '暂无未绑定项目的聊天'}</div>
         ) : (
-          <div className="session-list">{recentChats.map((chat) => renderChatRow(chat, true))}</div>
+          <div className="session-list">{recentChats.map((chat) => renderChatRow(chat, false))}</div>
         )}
 
         {/* 已归档抽屉 */}

@@ -3,6 +3,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -62,7 +63,20 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         try:
-            if text == "挂起":
+            if text.startswith("恢复测试"):
+                phase = text.splitlines()[0]
+                if messages[-1]["role"] != "tool":
+                    self.recovery_calls(phase)
+                    return
+                if phase == "恢复测试原稿":
+                    # 文件与命令已经运行，此时主动截断下一轮回复。
+                    return
+                if phase == "恢复测试继续":
+                    # 再次截断，下一次从最早的失败轮次点重试。
+                    return
+                self.delta({"content": "恢复完成"}, "stop")
+                self.usage()
+            elif text == "挂起":
                 self.delta({"content": "部分回答"})
                 self.server.unblock.wait(timeout=12)
             elif messages[-1]["role"] != "tool" and text in ("搜索", "写文件", "跨目录写入", "运行命令", "生成网页", "查看工作目录"):
@@ -106,6 +120,30 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.usage()
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def recovery_calls(self, phase):
+        if phase == "恢复测试原稿":
+            calls = [
+                ("run_command", {"command": "sh", "args": ["-c", "printf '一次\n' >> receipt.txt"]}),
+                ("write_file", {"path": "done.txt", "text": "前一次已经写好\n"}),
+            ]
+        else:
+            calls = [
+                ("run_command", {"args": ["-c", "printf '一次\n' >> receipt.txt"], "cwd": "./",
+                                 "purpose": "同一条命令换了参数顺序与备注", "command": " sh "}),
+                ("write_file", {"path": "./done.txt", "text": "不得覆盖前一次文件\n"}),
+                ("run_command", {"command": "sh", "args": ["-c", "printf '新命令\n' >> next.txt"]}),
+                ("write_file", {"path": "next-file.txt", "text": "随后生成的文件\n"}),
+            ]
+        if phase == "恢复测试最后":
+            calls.append(("write_file", {"path": "last.txt", "text": "最后完成\n"}))
+        self.delta({"tool_calls": [
+            {"index": i, "id": f"call_{i}", "type": "function",
+             "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
+            for i, (name, args) in enumerate(calls)
+        ]})
+        self.delta({}, "tool_calls")
+        self.usage()
 
     def delta(self, data, finish=None):
         body = {"choices": [{"delta": data, "finish_reason": finish}]}
@@ -293,6 +331,78 @@ class LiveTests(unittest.TestCase):
         undone = reopened.call("editor.undo", {**target, "undoId": saved["undoId"]})
         self.assertEqual(undone["text"], before)
         self.assertEqual(filename.read_text(encoding="utf-8"), before)
+
+    def test_retry_restores_draft_and_reuses_effects_across_attempts(self):
+        engine = self.start()
+        project = engine.call("project.add", {"path": str(self.project)})["id"]
+        chat = engine.call("chat.create", {"projectId": project})["id"]
+        picture = test_protocol.png()
+        draft = {"text": "恢复测试原稿", "context": {
+            "goal": "完成剩余工作", "quote": "", "planOnly": False,
+            "references": [{"path": "done.txt", "name": "done.txt", "kind": "file"}],
+        }}
+        original, result, _ = self.send(engine, chat, "恢复测试原稿\n\n任务目标：完成剩余工作",
+                                        images=[picture], draft=draft)
+        self.assertEqual(engine.until_finished(original)["data"]["status"], "failed")
+        self.assertEqual((self.project / "receipt.txt").read_text(), "一次\n")
+        self.assertEqual((self.project / "done.txt").read_text(), "前一次已经写好\n")
+        engine.close()
+
+        reopened = self.start()
+        restored = reopened.call("task.retryDraft", {"chatId": chat, "taskId": original})
+        self.assertEqual(restored["draft"], draft)
+        self.assertEqual(restored["projectId"], project)
+        image_id = result["userMessage"]["images"][0]["id"]
+        self.assertEqual(restored["images"][0]["id"], image_id)
+        image = reopened.call("image.get", {"chatId": chat, "imageId": image_id})
+        self.assertEqual(image["dataBase64"], picture["dataBase64"])
+        self.assertFalse((self.project / "next.txt").exists())
+
+        resumed, _, _ = self.send(reopened, chat, "恢复测试继续", images=[picture], retryTaskId=original)
+        self.assertEqual(reopened.until_finished(resumed)["data"]["status"], "failed")
+        self.assertEqual((self.project / "next.txt").read_text(), "新命令\n")
+        self.assertEqual((self.project / "next-file.txt").read_text(), "随后生成的文件\n")
+
+        finished, _, _ = self.send(reopened, chat, "恢复测试最后", retryTaskId=original)
+        self.assertEqual(reopened.until_finished(finished)["data"]["status"], "completed")
+        self.assertEqual((self.project / "receipt.txt").read_text(), "一次\n")
+        self.assertEqual((self.project / "done.txt").read_text(), "前一次已经写好\n")
+        self.assertEqual((self.project / "next.txt").read_text(), "新命令\n")
+        self.assertEqual((self.project / "last.txt").read_text(), "最后完成\n")
+        new_result = reopened.call("task.result", {"taskId": finished})
+        self.assertEqual([file["path"] for file in new_result["files"]], ["last.txt"])
+        self.assertFalse(new_result.get("commands"))
+        self.assertTrue(any("历史操作" in step.get("output", "") for step in new_result["toolSteps"]))
+
+        reopened.call("chat.setProject", {"chatId": chat, "projectId": None})
+        self.assert_error(reopened, "chat.send", "retry_workspace_changed", {
+            "chatId": chat, "clientMessageId": "wrong-workspace", "text": "继续", "retryTaskId": original,
+        })
+
+    def test_retry_uses_legacy_file_and_command_history(self):
+        engine = self.start()
+        project = engine.call("project.add", {"path": str(self.project)})["id"]
+        chat = engine.call("chat.create", {"projectId": project})["id"]
+        source, _, _ = self.send(engine, chat, "恢复测试原稿")
+        self.assertEqual(engine.until_finished(source)["data"]["status"], "failed")
+        engine.close()
+        # 模拟尚未记录结构化原稿与操作回执的档案。
+        with sqlite3.connect(Path(self.profile) / "engine.sqlite") as db:
+            data, = db.execute("SELECT value FROM state WHERE kind = 'run' AND key = ?", (source,)).fetchone()
+            legacy = json.loads(data)
+            legacy.pop("EffectsTracked", None)
+            db.execute("UPDATE state SET value = ? WHERE kind = 'run' AND key = ?", (json.dumps(legacy), source))
+            db.execute("DELETE FROM state WHERE kind = ?", (f"effect/{source}",))
+        db.close()
+        reopened = self.start()
+        draft = reopened.call("task.retryDraft", {"chatId": chat, "taskId": source})
+        self.assertNotIn("draft", draft)
+        self.assertEqual(draft["text"], "恢复测试原稿")
+        finished, _, _ = self.send(reopened, chat, "恢复测试最后", retryTaskId=source)
+        self.assertEqual(reopened.until_finished(finished)["data"]["status"], "completed")
+        self.assertEqual((self.project / "receipt.txt").read_text(), "一次\n")
+        self.assertEqual((self.project / "done.txt").read_text(), "前一次已经写好\n")
+        self.assertEqual((self.project / "last.txt").read_text(), "最后完成\n")
 
     def test_default_search_without_key(self):
         env = dict(self.env)

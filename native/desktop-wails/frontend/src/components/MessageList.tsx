@@ -153,7 +153,7 @@ interface MessageListProps {
   onOpenProjectFile: (taskId: string, filePath: string) => void;
   onRevealProjectFile: (taskId: string, filePath: string) => void;
   onUndoTask: (taskId: string) => void;
-  onRetryMessage: (userText: string) => void;
+  onRetryMessage: (taskId: string) => void;
   onQuoteSelection: (selectedText: string) => void;
   onSideAskSelection: (selectedText: string, sourceText?: string) => void;
   onCopiedSelection: () => void;
@@ -315,7 +315,7 @@ export function MessageList({
               </p>
             </div>
           ) : (
-            messages.map((msg, idx) => {
+            messages.map((msg) => {
               if (msg.role === 'user') {
                 return (
                   <div key={msg.id} data-message-id={msg.id} className="msg-row user">
@@ -348,17 +348,8 @@ export function MessageList({
               const errorText =
                 task?.error?.message ||
                 (task?.status === 'interrupted' ? '上次任务因进程退出而中断，已保留已生成的部分回复。' : null);
-              const canRetry =
-                !isRunning && (task?.status === 'failed' || task?.status === 'interrupted');
-              let retryPrompt = '';
-              if (canRetry) {
-                for (let j = idx - 1; j >= 0; j -= 1) {
-                  if (messages[j].role === 'user' && messages[j].text.trim()) {
-                    retryPrompt = messages[j].text;
-                    break;
-                  }
-                }
-              }
+              const retryTaskId = !isRunning && task &&
+                (task.status === 'failed' || task.status === 'interrupted') ? task.id : null;
 
               const showOutputs =
                 result && (result.files.length > 0 || result.sources.length > 0 || result.undo !== 'unavailable');
@@ -389,11 +380,12 @@ export function MessageList({
                   {errorText && (
                     <div className="msg-error-row">
                       <div className="msg-error">{errorText}</div>
-                      {canRetry && retryPrompt && (
+                      {retryTaskId && (
                         <button
                           type="button"
                           className="btn-outline sm retry-btn"
-                          onClick={() => onRetryMessage(retryPrompt)}
+                          title="恢复到输入框，编辑后再发送"
+                          onClick={() => onRetryMessage(retryTaskId)}
                         >
                           <IconRefresh className="ico sm" />
                           <span>重试</span>

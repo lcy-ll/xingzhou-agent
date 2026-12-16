@@ -34,12 +34,13 @@
 | `chat.fork` | `{chatId}` | 复制消息与图片附件后的新分支 `Chat` |
 | `chat.delete` | `{chatId}` | `{deleted: true, chatId}`。运行中返回 `busy` |
 | `chat.messages` | `{chatId, cursor?, limit?}` | `Message` 分页 |
-| `chat.send` | `{chatId, clientMessageId, text?, images?, modelId?, reasoningEffort?, planOnly?, requireApproval?, scenario?}` | `{task, userMessage, assistantMessage, lastSeq}`。`planOnly:true` 仅允许只读分析工具；`requireApproval:true` 启用安全审批模式 |
+| `chat.send` | `{chatId, clientMessageId, text?, images?, modelId?, reasoningEffort?, planOnly?, requireApproval?, scenario?, draft?, retryTaskId?}` | `{task, userMessage, assistantMessage, lastSeq}`。`planOnly:true` 仅允许只读分析工具。`requireApproval:true` 启用安全审批模式。 |
 | `image.get` | `{chatId, imageId}` | 图片元数据和 `dataBase64` |
 | `model.list` | 空 | `Model[]` |
 | `model.settings.get` | 空 | `{modelId}`，无模型时值为 `null` |
 | `model.settings.set` | `{modelId}` | `{modelId}` |
 | `task.get` | `{taskId}` | `{task, assistantMessage, firstAvailableSeq, lastSeq}`，同一时刻的快照 |
+| `task.retryDraft` | `{chatId, taskId}` | `{taskId, projectId, text, images, draft?, planOnly, scenario?}`，读取失败、停止或中断任务的原稿 |
 | `task.events` | `{taskId, afterSeq?, limit?}` | `{events, nextSeq, firstAvailableSeq, lastSeq, hasMore}` |
 | `task.subscribe` | `{taskId, afterSeq?}` | `{taskId, afterSeq, firstAvailableSeq, lastSeq}`，之后推送事件 |
 | `task.unsubscribe` | `{taskId}` | `{unsubscribed}` |
@@ -90,6 +91,12 @@
 - 连接仍在时，等待响应超时可按原参数重试发送或读取任务快照。进程退出时清理等待状态；若新进程报告 `persistence:false`，旧 ID 和游标一并废弃。
 
 错误码可用于 UI 提示。请求阶段包括 `invalid_request`、`invalid_params`、`handshake_required`、`version_mismatch`、`unknown_method`、`unsupported`。数据和执行阶段包括 `not_found`、`invalid_cursor`、`event_gap`、`conflict`、`busy`、`capacity_exceeded`、`invalid_image`、`image_too_large`、`model_image_unsupported`、`model_not_configured`、`project_required`、`workspace_error`、`storage_error`、`model_error`、`tool_limit`、`interrupted`、`undo_unavailable`、`undo_conflict`、`internal_error`。
+
+## 从失败任务继续
+
+`chat.send.draft` 是编辑器的原稿 `{text, context:{references, goal, quote, planOnly}}`。原稿独立于发给模型的 `text` 保存。文件引用项为 `{name, path, kind}`，`kind` 为 `file` 或 `directory`。客户端调用 `task.retryDraft` 获取原稿和图片 ID，再用 `image.get` 装回输入框。旧记录缺少结构化原稿时，客户端从原消息末尾恢复可识别的文件引用。
+
+用户发送恢复草稿时附带 `retryTaskId`，引擎从同一聊天历史继续。需要保持原任务的项目绑定，切换工作区会返回 `retry_workspace_changed`。引擎在执行命令或写文件前持久化操作记录。恢复时按命令、参数、工作目录识别已记录命令，按实际路径识别写入。跳过的历史操作通过工具步骤展示，其结果不会成为新一轮的文件改动或命令输出。中断前开始但结果未确认的操作保留为待核对状态。旧任务使用已保留的变更、命令及工具步骤摘要判断。
 
 ## 手动文件编辑
 

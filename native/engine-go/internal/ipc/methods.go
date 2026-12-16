@@ -203,6 +203,15 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.Send(p)
+	case "task.retryDraft":
+		p, err := params[struct {
+			ChatID string `json:"chatId"`
+			TaskID string `json:"taskId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.GetRetryDraft(p.ChatID, p.TaskID)
 	case "image.get":
 		p, err := params[struct {
 			ChatID  string `json:"chatId"`

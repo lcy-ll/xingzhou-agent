@@ -32,6 +32,7 @@ type Runner struct {
 	settings *settings.Store
 	files    *workspace.Manager
 	profile  string
+	db       *storage.DB
 }
 
 func New(db *storage.DB) (*Runner, error) {
@@ -39,7 +40,7 @@ func New(db *storage.DB) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Runner{settings: config, files: workspace.New(db), profile: db.ProfileDir()}, nil
+	return &Runner{settings: config, files: workspace.New(db), profile: db.ProfileDir(), db: db}, nil
 }
 
 func (r *Runner) Settings() *settings.Store { return r.settings }
@@ -106,6 +107,13 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 	}
 	searcher, _ := r.settings.SearchClient()
 	systemPrompt := buildSystemPrompt(ctx, input, selected.SupportsImage)
+	recovery, err := r.loadToolRecovery(input)
+	if err != nil {
+		return &task.Error{Code: "storage_error", Message: "无法读取历史操作记录，已停止继续执行。"}
+	}
+	if len(input.Recovery) > 0 {
+		systemPrompt += recovery.prompt()
+	}
 	messages := []model.Message{{Role: "system", Content: systemPrompt}}
 	for _, turn := range input.Turns {
 		var content any = turn.Text
@@ -201,6 +209,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		type callOutcome struct {
 			msg model.Message
 			img *injectedImage
+			err error
 		}
 		outcomes := make([]callOutcome, len(calls))
 
@@ -225,10 +234,18 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 			}
 			detail := toolDetail(call.Function)
 			emit(task.Update{ToolName: name, ToolStatus: "running", ToolDetail: detail})
+			effect := buildToolEffect(input.Project, call.Function)
+			if receipt, found := recovery.match(effect); found {
+				content, note := effectResult(receipt)
+				emit(task.Update{ToolName: name, ToolStatus: "completed", ToolDetail: detail, ToolOutput: note})
+				outcomes[idx].msg = model.Message{Role: "tool", CallID: call.ID, Content: content}
+				return
+			}
 			emit(task.Update{Activity: &task.Activity{Phase: "tool", Label: "正在执行工具", Tool: name, Detail: detail}})
 			if req, need := needsApproval(input, call.Function); need {
 				allowed, approveErr := input.Approve(ctx, *req)
 				if approveErr != nil {
+					outcomes[idx].err = approveErr
 					return
 				}
 				if !allowed {
@@ -238,6 +255,12 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 						CallID:  call.ID,
 						Content: `{"error":"用户拒绝了本次权限申请，请勿重试相同操作，可告知用户或采用其他方式。"}`,
 					}}
+					return
+				}
+			}
+			if effect.kind != "" {
+				if err := r.saveToolEffect(input.ID, effect, "started", nil); err != nil {
+					outcomes[idx].err = err
 					return
 				}
 			}
@@ -275,6 +298,16 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 			if mErr != nil {
 				encoded = []byte(`{"error":"工具结果无法编码"}`)
 			}
+			if effect.kind != "" {
+				receiptState := "finished"
+				if invokeErr != nil || (lastCmd != nil && (lastCmd.Cancelled || lastCmd.TimedOut)) {
+					receiptState = "uncertain"
+				}
+				if err := r.saveToolEffect(input.ID, effect, receiptState, recordedEffectResult(string(encoded), lastCmd)); err != nil {
+					outcomes[idx].err = err
+					return
+				}
+			}
 			outcomes[idx] = callOutcome{
 				msg: model.Message{Role: "tool", CallID: call.ID, Content: string(encoded)},
 				img: img,
@@ -309,6 +342,9 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 					repeatCount = 1
 				}
 				execOne(i, call)
+				if outcomes[i].err != nil {
+					return outcomes[i].err
+				}
 				if err := ctx.Err(); err != nil {
 					return err
 				}
@@ -322,6 +358,9 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 
 		var visualParts []model.Part
 		for _, out := range outcomes {
+			if out.err != nil {
+				return out.err
+			}
 			if out.msg.Role != "" {
 				messages = append(messages, out.msg)
 			}

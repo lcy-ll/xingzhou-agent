@@ -151,7 +151,11 @@ func (db *DB) Read(kind, key string) ([]byte, error) {
 }
 
 func (db *DB) Delete(keys ...Key) error {
-	if len(keys) == 0 {
+	return db.DeleteRecords(keys, nil)
+}
+
+func (db *DB) DeleteRecords(keys []Key, collections []string) error {
+	if len(keys) == 0 && len(collections) == 0 {
 		return nil
 	}
 	tx, err := db.db.Begin()
@@ -161,6 +165,11 @@ func (db *DB) Delete(keys ...Key) error {
 	defer tx.Rollback()
 	for _, item := range keys {
 		if _, err := tx.Exec("DELETE FROM state WHERE kind=? AND key=?", item.Kind, item.Key); err != nil {
+			return err
+		}
+	}
+	for _, kind := range collections {
+		if _, err := tx.Exec("DELETE FROM state WHERE kind=?", kind); err != nil {
 			return err
 		}
 	}

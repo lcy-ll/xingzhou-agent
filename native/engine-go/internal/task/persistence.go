@@ -17,6 +17,11 @@ type storedRun struct {
 	ClientMessageID string
 	InputHash       [32]byte
 	LastSeq         int
+	Draft           *ComposerDraft `json:",omitempty"`
+	RetryTaskID     string         `json:",omitempty"`
+	PlanOnly        bool           `json:",omitempty"`
+	Scenario        string         `json:",omitempty"`
+	EffectsTracked  bool           `json:",omitempty"`
 }
 
 func NewPersistent(ctx context.Context, runner Runner, db *storage.DB) (*Service, error) {
@@ -68,7 +73,8 @@ func (s *Service) restore() error {
 			return errors.New("任务指向不存在的聊天")
 		}
 		run := &runState{record: saved.Record, result: emptyResult(saved.Record.ID), chat: chat, clientMessageID: saved.ClientMessageID,
-			inputHash: saved.InputHash, lastSeq: saved.LastSeq}
+			inputHash: saved.InputHash, lastSeq: saved.LastSeq, draft: saved.Draft, retryTaskID: saved.RetryTaskID,
+			planOnly: saved.PlanOnly, scenario: saved.Scenario, effectsTracked: saved.EffectsTracked}
 		s.runs[run.record.ID] = run
 		chat.sent[run.clientMessageID] = run
 		s.advanceID(run.record.ID)
@@ -195,10 +201,14 @@ func (s *Service) save(changes ...change) error {
 }
 
 func (s *Service) remove(keys ...storage.Key) error {
+	return s.removeRecords(keys, nil)
+}
+
+func (s *Service) removeRecords(keys []storage.Key, collections []string) error {
 	if s.db == nil || s.storageFailure != nil {
 		return s.storageFailure
 	}
-	if err := s.db.Delete(keys...); err != nil {
+	if err := s.db.DeleteRecords(keys, collections); err != nil {
 		s.storageFailure = &Error{Code: "storage_error", Message: "SQLite 删除失败，已停止引擎写入。"}
 	}
 	return s.storageFailure
@@ -209,7 +219,8 @@ func (s *Service) persistEvent(run *runState, event Event, extra []change) error
 		return nil
 	}
 	state := storedRun{Record: run.record, LastSeq: run.lastSeq,
-		ClientMessageID: run.clientMessageID, InputHash: run.inputHash}
+		ClientMessageID: run.clientMessageID, InputHash: run.inputHash, Draft: run.draft,
+		RetryTaskID: run.retryTaskID, PlanOnly: run.planOnly, Scenario: run.scenario, EffectsTracked: run.effectsTracked}
 	changes := append(extra, change{"run", run.record.ID, state},
 		change{"event", fmt.Sprintf("%s/%03d", run.record.ID, event.Seq%MaxEvents), event})
 	switch event.Type {

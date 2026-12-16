@@ -551,10 +551,12 @@ func (s *Service) DeleteChat(chatID string) (map[string]any, error) {
 		return nil, fail("busy", "请先停止当前运行中的任务再删除聊天。")
 	}
 	keys := []storage.Key{{Kind: "chat", Key: chatID}}
+	var collections []string
 	runIDs := make([]string, 0)
 	for id, run := range s.runs {
 		if run.chat == state {
 			runIDs = append(runIDs, id)
+			collections = append(collections, EffectKind(id))
 			keys = append(keys, storage.Key{Kind: "run", Key: id}, storage.Key{Kind: "result", Key: id})
 			for _, ev := range run.events {
 				keys = append(keys, storage.Key{Kind: "event", Key: fmt.Sprintf("%s/%03d", id, ev.Seq%MaxEvents)})
@@ -569,7 +571,7 @@ func (s *Service) DeleteChat(chatID string) (map[string]any, error) {
 			keys = append(keys, storage.Key{Kind: "image", Key: img.ID})
 		}
 	}
-	if err := s.remove(keys...); err != nil {
+	if err := s.removeRecords(keys, collections); err != nil {
 		return nil, err
 	}
 	delete(s.chats, chatID)

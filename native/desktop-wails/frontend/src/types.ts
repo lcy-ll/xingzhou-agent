@@ -72,6 +72,16 @@ export interface ComposerContext {
   quote: string;
 }
 
+export interface RetryDraft {
+  taskId: string;
+  projectId: string | null;
+  text: string;
+  images: ImageMeta[];
+  draft?: { text: string; context: ComposerContext };
+  planOnly: boolean;
+  scenario?: string;
+}
+
 export interface SideQuoteContext {
   text: string;
   sourceText?: string;

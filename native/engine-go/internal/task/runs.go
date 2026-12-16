@@ -114,7 +114,8 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	if chat.active != nil || s.active >= MaxActiveTasks {
 		return SendResult{}, fail("busy", "当前任务正在运行，请稍后重试。")
 	}
-	if input.RetryTaskID != "" {
+	retryTaskID := input.RetryTaskID
+	if retryTaskID != "" {
 		previous, err := s.retrySource(chat, input.RetryTaskID)
 		if err != nil {
 			return SendResult{}, err
@@ -122,6 +123,7 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 		if !sameRetryProject(previous.record.ProjectID, chat.chat.ProjectID) {
 			return SendResult{}, fail("retry_workspace_changed", "继续前请切回原任务的工作区。")
 		}
+		retryTaskID = s.latestRetry(previous)
 	}
 	if s.db == nil && len(s.runs) >= MaxStoredTasks {
 		return SendResult{}, fail("capacity_exceeded", "当前会话进程的任务数量已达上限。")
@@ -187,7 +189,7 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 			AssistantMessageID: assistant.ID, ModelID: modelID, Status: "queued", CreatedAt: now},
 		chat: chat, user: user, assistant: assistant, inputHash: fingerprint, cancel: cancel, result: emptyResult(taskID),
 		clientMessageID: input.ClientMessageID,
-		draft: input.Draft, retryTaskID: input.RetryTaskID, planOnly: input.PlanOnly,
+		draft:           input.Draft, retryTaskID: retryTaskID, planOnly: input.PlanOnly,
 		scenario: input.Scenario, effectsTracked: s.db != nil,
 	}
 	s.runs[taskID] = run

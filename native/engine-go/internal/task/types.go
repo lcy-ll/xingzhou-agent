@@ -138,15 +138,17 @@ type Page[T any] struct {
 }
 
 type SendInput struct {
-	ChatID          string       `json:"chatId"`
-	ClientMessageID string       `json:"clientMessageId"`
-	Text            string       `json:"text"`
-	Images          []ImageInput `json:"images"`
-	ModelID         string       `json:"modelId"`
-	ReasoningEffort string       `json:"reasoningEffort,omitempty"`
-	PlanOnly        bool         `json:"planOnly,omitempty"`
-	RequireApproval bool         `json:"requireApproval,omitempty"`
-	Scenario        string       `json:"scenario"`
+	ChatID          string         `json:"chatId"`
+	ClientMessageID string         `json:"clientMessageId"`
+	Text            string         `json:"text"`
+	Images          []ImageInput   `json:"images"`
+	ModelID         string         `json:"modelId"`
+	ReasoningEffort string         `json:"reasoningEffort,omitempty"`
+	PlanOnly        bool           `json:"planOnly,omitempty"`
+	RequireApproval bool           `json:"requireApproval,omitempty"`
+	Scenario        string         `json:"scenario"`
+	Draft           *ComposerDraft `json:"draft,omitempty"`
+	RetryTaskID     string         `json:"retryTaskId,omitempty"`
 }
 
 type SendResult struct {
@@ -195,6 +197,7 @@ type RunInput struct {
 	Project         *Project
 	WorkspacePath   string
 	Turns           []Turn
+	Recovery        []RecoveryRun
 	Approve         func(ctx context.Context, req ApprovalRequest) (bool, error)
 }
 

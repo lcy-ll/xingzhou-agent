@@ -32,6 +32,7 @@ import type {
   ProjectDirEntry,
   ProjectRecord,
   ReasoningTier,
+  RetryDraft,
   SideQuoteContext,
   TaskActivity,
   TaskEvent,
@@ -41,8 +42,15 @@ import type {
   UiPrefs,
   WebSource,
 } from '../types';
+import { restoreRetryContent } from '../retryDraft';
 
 const NEW_CHAT_KEY = '__new__';
+
+interface RetrySession {
+  taskId: string;
+  scenario?: string;
+  previous: { text: string; images: DraftImage[]; context: ComposerContext };
+}
 
 export const EMPTY_COMPOSER_CONTEXT: ComposerContext = {
   references: [],
@@ -115,6 +123,7 @@ export function useEngine() {
   const [draftTextByChat, setDraftTextByChat] = useState<Record<string, string>>({});
   const [draftImagesByChat, setDraftImagesByChat] = useState<Record<string, DraftImage[]>>({});
   const [contextByChat, setContextByChat] = useState<Record<string, ComposerContext>>({});
+  const [retryByChat, setRetryByChat] = useState<Record<string, RetrySession>>({});
   const [pendingByChat, setPendingByChat] = useState<Record<string, PendingInstructionItem[]>>({});
   const [notice, setNotice] = useState<Notice | null>(null);
   const [uiPrefs, setUiPrefs] = useState<UiPrefs>(DEFAULT_UI_PREFS);
@@ -139,8 +148,11 @@ export function useEngine() {
   const flushTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const imageCacheRef = useRef<Map<string, string>>(new Map());
+  const retryRequestRef = useRef(0);
+  const sendingRetryRef = useRef(new Set<string>());
+  const composerStateRef = useRef({ draftTextByChat, draftImagesByChat, contextByChat, retryByChat });
   const dispatchDirectRef = useRef<
-    ((chatId: string, text: string, images: DraftImage[], ctx: ComposerContext, scenario?: string) => Promise<void>) | null
+    ((chatId: string, text: string, images: DraftImage[], ctx: ComposerContext, scenario?: string, retryTaskId?: string) => Promise<boolean>) | null
   >(null);
 
   activeChatRef.current = activeChatId;
@@ -149,6 +161,7 @@ export function useEngine() {
   pendingRef.current = pendingByChat;
   uiPrefsRef.current = uiPrefs;
   pendingApprovalRef.current = pendingApprovalByTask;
+  composerStateRef.current = { draftTextByChat, draftImagesByChat, contextByChat, retryByChat };
 
   const raiseNotice = useCallback((level: Notice['level'], message: string, persistent = false) => {
     setNotice({ level, message, persistent });
@@ -393,6 +406,7 @@ export function useEngine() {
         setResultsByTask({});
         setToolStatusByChat({});
         setToolStepsByTask({});
+        setRetryByChat({});
       } else {
         setTasksById({});
         setToolStatusByChat({});
@@ -931,6 +945,10 @@ export function useEngine() {
           delete copy[chatId];
           return copy;
         });
+        setDraftTextByChat(({ [chatId]: _text, ...prev }) => prev);
+        setDraftImagesByChat(({ [chatId]: _images, ...prev }) => prev);
+        setContextByChat(({ [chatId]: _context, ...prev }) => prev);
+        setRetryByChat(({ [chatId]: _retry, ...prev }) => prev);
       } catch (err) {
         reportError(err);
       }
@@ -956,6 +974,7 @@ export function useEngine() {
   const draftText = draftTextByChat[draftKey] || '';
   const draftImages = draftImagesByChat[draftKey] || [];
   const composerContext = contextByChat[draftKey] || EMPTY_COMPOSER_CONTEXT;
+  const retryReady = Boolean(retryByChat[draftKey]);
   const pendingInstructions = activeChatId ? pendingByChat[activeChatId] || [] : [];
 
   const setDraftText = useCallback(
@@ -1140,14 +1159,16 @@ export function useEngine() {
   );
 
   const dispatchDirect = useCallback(
-    async (chatId: string, rawText: string, images: DraftImage[], ctx: ComposerContext, scenario?: string) => {
+    async (chatId: string, rawText: string, images: DraftImage[], ctx: ComposerContext, scenario?: string, retryTaskId?: string) => {
       const finalText = buildPromptWithContext(rawText, ctx);
-      if (!finalText && images.length === 0) return;
+      if (!finalText && images.length === 0) return false;
 
       const params: Record<string, unknown> = {
         chatId,
         clientMessageId: `msg-${crypto.randomUUID()}`,
+        draft: { text: rawText, context: ctx },
       };
+      if (retryTaskId) params.retryTaskId = retryTaskId;
       if (finalText) params.text = finalText;
       if (images.length > 0) {
         params.images = images.map((img) => ({ mediaType: img.mediaType, dataBase64: img.dataBase64 }));
@@ -1183,19 +1204,32 @@ export function useEngine() {
         );
 
         void refreshChat(chatId);
-        if (isTaskActive(res.task.status)) {
-          await subscribeTask(res.task.id, res.lastSeq || 0);
-        } else {
-          await fetchTaskResult(res.task.id);
-        }
+        if (isTaskActive(res.task.status)) void subscribeTask(res.task.id, res.lastSeq || 0).catch(reportError);
+        else void fetchTaskResult(res.task.id);
+        return true;
       } catch (err) {
         reportError(err);
+        return false;
       }
     },
     [activeModelId, fetchTaskResult, reasoningOverride, refreshChat, reportError, subscribeTask],
   );
 
   dispatchDirectRef.current = dispatchDirect;
+
+  const restorePreviousDraft = useCallback((chatId: string, retry: RetrySession) => {
+    setDraftTextByChat((prev) => ({ ...prev, [chatId]: retry.previous.text }));
+    setDraftImagesByChat((prev) => ({ ...prev, [chatId]: retry.previous.images }));
+    setContextByChat((prev) => ({ ...prev, [chatId]: retry.previous.context }));
+    setRetryByChat(({ [chatId]: _removed, ...prev }) => prev);
+  }, []);
+
+  const cancelRetry = useCallback(() => {
+    const chatId = activeChatRef.current;
+    if (!chatId || sendingRetryRef.current.has(chatId)) return;
+    const retry = composerStateRef.current.retryByChat[chatId];
+    if (retry) restorePreviousDraft(chatId, retry);
+  }, [restorePreviousDraft]);
 
   const sendMessage = useCallback(
     async (scenario?: string) => {
@@ -1204,15 +1238,41 @@ export function useEngine() {
         return;
       }
       const key = activeChatRef.current || NEW_CHAT_KEY;
-      const text = (draftTextByChat[key] || '').trim();
-      const images = draftImagesByChat[key] || [];
-      const ctx = contextByChat[key] || EMPTY_COMPOSER_CONTEXT;
-      if (!text && images.length === 0) return;
+      const current = composerStateRef.current;
+      const rawText = current.draftTextByChat[key] || '';
+      const text = rawText.trim();
+      const images = current.draftImagesByChat[key] || [];
+      const ctx = current.contextByChat[key] || EMPTY_COMPOSER_CONTEXT;
+      const retry = current.retryByChat[key];
+      if (!buildPromptWithContext(text, ctx) && images.length === 0) return;
 
       let chatId = activeChatRef.current;
       // 若当前对话正在执行任务，将本条补充指令加入排队队列，当前任务结束后自动执行。
       const currentChat = chatId ? chats.find((c) => c.id === chatId) : null;
       const runningNow = Boolean(currentChat?.activeTaskId && isTaskActive(tasksRef.current[currentChat.activeTaskId]?.status));
+      if (chatId && retry) {
+        if (sendingRetryRef.current.has(chatId)) return;
+        if (runningNow) {
+          raiseNotice('warn', '此聊天还有任务正在运行，结束后可发送继续草稿。');
+          return;
+        }
+        sendingRetryRef.current.add(chatId);
+        try {
+          const sent = await dispatchDirect(chatId, text, images, ctx, scenario || retry.scenario, retry.taskId);
+          if (!sent) return;
+          const latest = composerStateRef.current;
+          if (
+            (latest.draftTextByChat[key] || '') === rawText &&
+            latest.draftImagesByChat[key] === current.draftImagesByChat[key] &&
+            latest.contextByChat[key] === current.contextByChat[key]
+          ) {
+            restorePreviousDraft(chatId, retry);
+          }
+        } finally {
+          sendingRetryRef.current.delete(chatId);
+        }
+        return;
+      }
       if (chatId && runningNow) {
         const queuedItem: PendingInstructionItem = {
           id: `pending-${crypto.randomUUID().slice(0, 8)}`,
@@ -1246,7 +1306,7 @@ export function useEngine() {
         reportError(err);
       }
     },
-    [chats, contextByChat, dispatchDirect, draftImagesByChat, draftTextByChat, raiseNotice, reportError],
+    [chats, dispatchDirect, raiseNotice, reportError, restorePreviousDraft],
   );
 
   const updatePendingInstruction = useCallback((id: string, nextText?: string) => {
@@ -1262,12 +1322,52 @@ export function useEngine() {
   }, []);
 
   const retryMessage = useCallback(
-    async (userText: string) => {
+    async (taskId: string) => {
       const chatId = activeChatRef.current;
-      if (!chatId || !userText.trim()) return;
-      await dispatchDirect(chatId, userText, [], EMPTY_COMPOSER_CONTEXT);
+      if (!chatId || sendingRetryRef.current.has(chatId)) return;
+      if (composerStateRef.current.retryByChat[chatId]) {
+        raiseNotice('info', '已有继续草稿，可以编辑后发送，也可以先取消继续。');
+        setComposerFocusSeq((n) => n + 1);
+        return;
+      }
+      const request = ++retryRequestRef.current;
+      try {
+        const retry = await engineCall<RetryDraft>('task.retryDraft', { chatId, taskId });
+        const images = await Promise.all(retry.images.map(async (meta, index): Promise<DraftImage> => {
+          const image = await engineCall<{ mediaType: string; dataBase64: string }>('image.get', { chatId, imageId: meta.id });
+          return {
+            localId: `retry-${meta.id}`,
+            mediaType: image.mediaType,
+            dataBase64: image.dataBase64,
+            sizeBytes: meta.sizeBytes,
+            filename: `原图 ${index + 1}`,
+            previewUrl: `data:${image.mediaType};base64,${image.dataBase64}`,
+          };
+        }));
+        if (activeChatRef.current !== chatId || retryRequestRef.current !== request) return;
+        const current = composerStateRef.current;
+        const { text, context } = restoreRetryContent(retry);
+        setRetryByChat((prev) => ({
+          ...prev,
+          [chatId]: {
+            taskId, scenario: retry.scenario,
+            previous: {
+              text: current.draftTextByChat[chatId] || '',
+              images: current.draftImagesByChat[chatId] || [],
+              context: current.contextByChat[chatId] || EMPTY_COMPOSER_CONTEXT,
+            },
+          },
+        }));
+        setDraftTextByChat((prev) => ({ ...prev, [chatId]: text }));
+        setDraftImagesByChat((prev) => ({ ...prev, [chatId]: images }));
+        setContextByChat((prev) => ({ ...prev, [chatId]: context }));
+        setComposerFocusSeq((n) => n + 1);
+        raiseNotice('info', '已恢复到输入框，可以修改后发送。');
+      } catch (err) {
+        if (activeChatRef.current === chatId && retryRequestRef.current === request) reportError(err);
+      }
     },
-    [dispatchDirect],
+    [raiseNotice, reportError],
   );
 
   const cancelActiveTask = useCallback(async () => {
@@ -1520,6 +1620,8 @@ export function useEngine() {
     selectModel,
     sendMessage,
     retryMessage,
+    retryReady,
+    cancelRetry,
     cancelActiveTask,
     undoTask,
     loadRemoteImage,

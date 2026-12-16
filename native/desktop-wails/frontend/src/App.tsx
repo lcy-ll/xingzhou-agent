@@ -150,7 +150,7 @@ export function App() {
           onOpenProjectFile={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
           onRevealProjectFile={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
           onUndoTask={(taskId) => void engine.undoTask(taskId)}
-          onRetryMessage={(text) => void engine.retryMessage(text)}
+          onRetryMessage={(taskId) => void engine.retryMessage(taskId)}
           onQuoteSelection={(text) => engine.quoteToComposer(text)}
           onSideAskSelection={(text, sourceText) => {
             engine.startSideAsk({ text, sourceText }, false);
@@ -175,6 +175,7 @@ export function App() {
           draftText={engine.draftText}
           draftImages={engine.draftImages}
           composerContext={engine.composerContext}
+          retryReady={engine.retryReady}
           pendingInstructions={engine.pendingInstructions}
           pendingApproval={engine.pendingApproval}
           activeTaskId={engine.activeChat?.activeTaskId || null}
@@ -195,6 +196,7 @@ export function App() {
           onSend={(scenario) => void engine.sendMessage(scenario)}
           onCancel={() => void engine.cancelActiveTask()}
           onWarn={(msg) => engine.raiseNotice('warn', msg)}
+          onCancelRetry={engine.cancelRetry}
         />
       </main>
 

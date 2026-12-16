@@ -31,6 +31,7 @@ import {
   IconLightbulb,
   IconPlus,
   IconQuote,
+  IconRefresh,
   IconSearch,
   IconSend,
   IconSettings,
@@ -88,6 +89,7 @@ interface ComposerProps {
   draftText: string;
   draftImages: DraftImage[];
   composerContext: ComposerContext;
+  retryReady?: boolean;
   pendingInstructions: PendingInstructionItem[];
   pendingApproval: ApprovalRequest | null;
   activeTaskId: string | null;
@@ -108,6 +110,7 @@ interface ComposerProps {
   onSend: (scenario?: string) => void;
   onCancel: () => void;
   onWarn: (message: string) => void;
+  onCancelRetry?: () => void;
 }
 
 export function Composer({
@@ -125,6 +128,7 @@ export function Composer({
   draftText,
   draftImages,
   composerContext,
+  retryReady,
   pendingInstructions,
   pendingApproval,
   activeTaskId,
@@ -145,6 +149,7 @@ export function Composer({
   onSend,
   onCancel,
   onWarn,
+  onCancelRetry,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -259,7 +264,8 @@ export function Composer({
   }, [activeModel]);
   const effectiveReasoning = reasoningOverride || (activeModel?.reasoningEffort as ReasoningTier) || '';
   const reasoningLabel = REASONING_TIERS.find((t) => t.value === effectiveReasoning)?.label || '默认';
-  const hasContent = draftText.trim().length > 0 || draftImages.length > 0;
+  const hasContent = Boolean(draftText.trim() || draftImages.length ||
+    composerContext.references.length || composerContext.goal.trim() || composerContext.quote?.trim());
 
   const filteredModels = useMemo(() => {
     const kw = modelSearch.trim().toLowerCase();
@@ -301,7 +307,7 @@ export function Composer({
     uiPrefs.sendKey === 'mod-enter' ? '⌘+Enter 发送，Enter 换行' : 'Enter 发送，Shift+Enter 换行';
 
   const hasContextChips =
-    composerContext.planOnly || Boolean(composerContext.goal.trim()) || composerContext.references.length > 0;
+    retryReady || composerContext.planOnly || Boolean(composerContext.goal.trim()) || composerContext.references.length > 0;
 
   return (
     <div className="composer-dock" ref={menuWrapRef}>
@@ -491,6 +497,15 @@ export function Composer({
         {/* 附加上下文芯片行：计划模式 / 任务目标 / 项目文件引用 */}
         {hasContextChips && (
           <div className="context-chip-strip">
+            {retryReady && (
+              <span className="ctx-chip plan">
+                <IconRefresh className="ico sm" />
+                <span>继续上次任务</span>
+                <button type="button" onClick={onCancelRetry} aria-label="取消继续并恢复原草稿">
+                  <IconClose className="ico xs" />
+                </button>
+              </span>
+            )}
             {composerContext.planOnly && (
               <span className="ctx-chip plan">
                 <IconCompass className="ico sm" />

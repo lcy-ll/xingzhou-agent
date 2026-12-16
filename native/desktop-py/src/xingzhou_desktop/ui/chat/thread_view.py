@@ -16,6 +16,8 @@ class ThreadView(QWidget):
     """承载整段对话流，并支持按消息 ID 精准跳转到历史轮次。"""
 
     file_clicked = Signal(str, str)  # task_id, file_path
+    file_open_requested = Signal(str, str)  # task_id, file_path
+    file_reveal_requested = Signal(str, str)  # task_id, file_path
     undo_requested = Signal(str)  # task_id
 
     def __init__(self, image_loader: ImageLoaderFn, parent: QWidget | None = None) -> None:
@@ -198,6 +200,8 @@ class ThreadView(QWidget):
         else:
             assistant = AssistantMessageWidget(message, self._column)
             assistant.file_clicked.connect(self.file_clicked.emit)
+            assistant.file_open_requested.connect(self.file_open_requested.emit)
+            assistant.file_reveal_requested.connect(self.file_reveal_requested.emit)
             assistant.undo_requested.connect(self.undo_requested.emit)
             if message.task_id:
                 self._assistant_by_task[message.task_id] = assistant

@@ -56,6 +56,8 @@ class ReviewDrawer(QWidget):
     """展示当前任务的文件差异、网页来源及撤销操作。"""
 
     undo_requested = Signal(str)  # task_id
+    file_open_requested = Signal(str, str)  # task_id, file_path
+    file_reveal_requested = Signal(str, str)  # task_id, file_path
     close_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -105,6 +107,29 @@ class ReviewDrawer(QWidget):
         self._file_row.setContentsMargins(0, 0, 0, 0)
         self._file_row.setSpacing(6)
         layout.addLayout(self._file_row)
+
+        # 当前文件快捷操作（本地用浏览器/默认应用打开、在 Finder 中显示）
+        file_actions = QHBoxLayout()
+        file_actions.setContentsMargins(0, 0, 0, 0)
+        file_actions.setSpacing(6)
+        self.open_local_btn = QPushButton("本地打开", self)
+        self.open_local_btn.setProperty("variant", "outline")
+        self.open_local_btn.setIcon(svg_icon("link", TOKENS.text_primary, 13))
+        self.open_local_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_local_btn.setToolTip("使用系统默认应用或浏览器打开当前文件（适合 HTML / SVG / Word）")
+        self.open_local_btn.setVisible(False)
+        self.open_local_btn.clicked.connect(self._on_open_local)
+        file_actions.addWidget(self.open_local_btn)
+
+        self.reveal_finder_btn = QPushButton("在 Finder 中显示", self)
+        self.reveal_finder_btn.setProperty("variant", "ghost")
+        self.reveal_finder_btn.setIcon(svg_icon("folder", TOKENS.text_secondary, 13))
+        self.reveal_finder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reveal_finder_btn.setVisible(False)
+        self.reveal_finder_btn.clicked.connect(self._on_reveal_finder)
+        file_actions.addWidget(self.reveal_finder_btn)
+        file_actions.addStretch(1)
+        layout.addLayout(file_actions)
 
         # 差异查看器
         self._diff_editor = QPlainTextEdit(self)
@@ -159,6 +184,9 @@ class ReviewDrawer(QWidget):
 
         if result is None:
             self.undo_btn.setVisible(False)
+            self.open_local_btn.setVisible(False)
+            self.reveal_finder_btn.setVisible(False)
+            self._selected_path = None
             self._status_label.setText("当前会话还没有文件改动或搜索来源。")
             self._status_label.setVisible(True)
             self._diff_editor.setPlainText("")
@@ -166,6 +194,9 @@ class ReviewDrawer(QWidget):
             return
 
         self.undo_btn.setVisible(result.undo == "available")
+        has_files = bool(result.files)
+        self.open_local_btn.setVisible(has_files)
+        self.reveal_finder_btn.setVisible(has_files)
         if result.undo == "undone":
             self._status_label.setText("该任务的文件改动已撤销。")
             self._status_label.setVisible(True)
@@ -206,6 +237,14 @@ class ReviewDrawer(QWidget):
     def _on_undo(self) -> None:
         if self._result is not None:
             self.undo_requested.emit(self._result.task_id)
+
+    def _on_open_local(self) -> None:
+        if self._result is not None and self._selected_path:
+            self.file_open_requested.emit(self._result.task_id, self._selected_path)
+
+    def _on_reveal_finder(self) -> None:
+        if self._result is not None and self._selected_path:
+            self.file_reveal_requested.emit(self._result.task_id, self._selected_path)
 
     @staticmethod
     def _open_url(raw_url: str) -> None:

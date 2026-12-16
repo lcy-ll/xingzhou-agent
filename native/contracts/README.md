@@ -24,8 +24,11 @@
 | `chat.list` | `{cursor?, limit?}` | `Chat` 分页 |
 | `chat.get` | `{chatId}` | `Chat` |
 | `chat.setProject` | `{chatId, projectId}` | 当前 `Chat`。清除项目传 `null` |
+| `chat.rename` | `{chatId, title}` | 重命名后的 `Chat` |
+| `chat.setPinned` | `{chatId, pinned}` | 置顶状态更新后的 `Chat` |
+| `chat.delete` | `{chatId}` | `{deleted: true, chatId}`。运行中返回 `busy` |
 | `chat.messages` | `{chatId, cursor?, limit?}` | `Message` 分页 |
-| `chat.send` | `{chatId, clientMessageId, text?, images?, modelId?, scenario?}` | `{task, userMessage, assistantMessage, lastSeq}` |
+| `chat.send` | `{chatId, clientMessageId, text?, images?, modelId?, reasoningEffort?, scenario?}` | `{task, userMessage, assistantMessage, lastSeq}` |
 | `image.get` | `{chatId, imageId}` | 图片元数据和 `dataBase64` |
 | `model.list` | 空 | `Model[]` |
 | `model.settings.get` | 空 | `{modelId}`，无模型时值为 `null` |
@@ -43,7 +46,7 @@
 | 对象 | 字段 |
 | --- | --- |
 | `Project` | `id, name, path, directoryKey?`。目录身份由引擎管理 |
-| `Chat` | `id, title, projectId, createdAt, updatedAt, activeTaskId`，项目和进行中任务可为 `null` |
+| `Chat` | `id, title, projectId, pinned?, createdAt, updatedAt, activeTaskId`，项目和进行中任务可为 `null` |
 | `Message` | `id, role, text, images, taskId, createdAt`，角色为 `user` 或 `assistant` |
 | `Image` | `id, mediaType, sizeBytes` |
 | `Model` | `id, name, supportsImage, reasoningEffort?, contextWindow?` |

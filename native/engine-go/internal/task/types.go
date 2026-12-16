@@ -49,6 +49,7 @@ type Chat struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
 	ProjectID *string   `json:"projectId"`
+	Pinned    bool      `json:"pinned,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
@@ -134,6 +135,7 @@ type SendInput struct {
 	Text            string       `json:"text"`
 	Images          []ImageInput `json:"images"`
 	ModelID         string       `json:"modelId"`
+	ReasoningEffort string       `json:"reasoningEffort,omitempty"`
 	Scenario        string       `json:"scenario"`
 }
 
@@ -162,11 +164,12 @@ type Turn struct {
 }
 
 type RunInput struct {
-	ID       string
-	Scenario string
-	ModelID  string
-	Project  *Project
-	Turns    []Turn
+	ID              string
+	Scenario        string
+	ModelID         string
+	ReasoningEffort string
+	Project         *Project
+	Turns           []Turn
 }
 
 type Result struct {

@@ -6,13 +6,16 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListView,
+    QMenu,
+    QMessageBox,
     QPushButton,
     QStyle,
     QStyledItemDelegate,
@@ -28,6 +31,7 @@ ROLE_CHAT_ID = Qt.ItemDataRole.UserRole + 1
 ROLE_PROJECT_NAME = Qt.ItemDataRole.UserRole + 2
 ROLE_UPDATED_AT = Qt.ItemDataRole.UserRole + 3
 ROLE_IS_ACTIVE = Qt.ItemDataRole.UserRole + 4
+ROLE_IS_PINNED = Qt.ItemDataRole.UserRole + 5
 
 
 class SessionListModel(QAbstractListModel):
@@ -78,6 +82,8 @@ class SessionListModel(QAbstractListModel):
             return chat.updated_at or chat.created_at
         if role == ROLE_IS_ACTIVE:
             return bool(chat.active_task_id)
+        if role == ROLE_IS_PINNED:
+            return bool(chat.pinned)
         return None
 
     def _rebuild_visible(self) -> None:
@@ -125,7 +131,14 @@ class SessionItemDelegate(QStyledItemDelegate):
         project_name = str(index.data(ROLE_PROJECT_NAME) or "")
         updated_at = str(index.data(ROLE_UPDATED_AT) or "")
         is_running = bool(index.data(ROLE_IS_ACTIVE))
+        is_pinned = bool(index.data(ROLE_IS_PINNED))
         rel_time = format_relative_time(updated_at)
+
+        # 置顶会话左侧点缀一条克制的蓝色竖线，不额外增加冗余角标。
+        if is_pinned:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(TOKENS.accent))
+            painter.drawRoundedRect(QRectF(rect.left() + 2.5, rect.top() + 9.0, 2.5, rect.height() - 18.0), 1.2, 1.2)
 
         # 右侧时间与运行中蓝点
         right_edge = rect.right() - 9.0
@@ -188,6 +201,9 @@ class SidebarPanel(QWidget):
 
     new_chat_requested = Signal()
     chat_selected = Signal(str)  # chat_id
+    chat_rename_requested = Signal(str, str)  # chat_id, new_title
+    chat_pin_toggled = Signal(str, bool)  # chat_id, pinned
+    chat_delete_requested = Signal(str)  # chat_id
     settings_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -245,7 +261,9 @@ class SidebarPanel(QWidget):
         self.list_view.setMouseTracking(True)
         self.list_view.setUniformItemSizes(True)
         self.list_view.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        self.list_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list_view.clicked.connect(self._on_clicked)
+        self.list_view.customContextMenuRequested.connect(self._on_context_menu)
         layout.addWidget(self.list_view, 1)
 
         # 左下角独立设置入口（原生 macOS 极简底部栏）
@@ -298,3 +316,41 @@ class SidebarPanel(QWidget):
         chat_id = index.data(ROLE_CHAT_ID)
         if isinstance(chat_id, str) and chat_id:
             self.chat_selected.emit(chat_id)
+
+    def _on_context_menu(self, pos: QPoint) -> None:
+        index = self.list_view.indexAt(pos)
+        if not index.isValid():
+            return
+        chat_id = str(index.data(ROLE_CHAT_ID) or "")
+        title = str(index.data(Qt.ItemDataRole.DisplayRole) or "新聊天")
+        is_pinned = bool(index.data(ROLE_IS_PINNED))
+        if not chat_id:
+            return
+
+        menu = QMenu(self)
+        pin_action = menu.addAction("取消置顶" if is_pinned else "置顶聊天")
+        pin_action.triggered.connect(lambda: self.chat_pin_toggled.emit(chat_id, not is_pinned))
+
+        rename_action = menu.addAction("重命名…")
+        rename_action.triggered.connect(lambda: self._prompt_rename(chat_id, title))
+
+        menu.addSeparator()
+        delete_action = menu.addAction("删除聊天")
+        delete_action.triggered.connect(lambda: self._confirm_delete(chat_id, title))
+        menu.exec(self.list_view.viewport().mapToGlobal(pos))
+
+    def _prompt_rename(self, chat_id: str, current_title: str) -> None:
+        new_title, ok = QInputDialog.getText(self, "重命名聊天", "新标题：", text=current_title)
+        if ok and new_title.strip() and new_title.strip() != current_title:
+            self.chat_rename_requested.emit(chat_id, new_title.strip())
+
+    def _confirm_delete(self, chat_id: str, title: str) -> None:
+        answer = QMessageBox.question(
+            self,
+            "删除聊天",
+            f"确定永久删除「{title}」及其历史消息和图片吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.chat_delete_requested.emit(chat_id)

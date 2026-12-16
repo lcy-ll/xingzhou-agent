@@ -100,6 +100,30 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, &task.Error{Code: "invalid_params", Message: "请提供 projectId，清除项目时传 null。"}
 		}
 		return s.service.SetProject(p.ChatID, project)
+	case "chat.rename":
+		p, err := params[struct {
+			ChatID string `json:"chatId"`
+			Title  string `json:"title"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.RenameChat(p.ChatID, p.Title)
+	case "chat.setPinned":
+		p, err := params[struct {
+			ChatID string `json:"chatId"`
+			Pinned bool   `json:"pinned"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.SetChatPinned(p.ChatID, p.Pinned)
+	case "chat.delete":
+		p, err := params[chatParams](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.DeleteChat(p.ChatID)
 	case "chat.list":
 		p, err := params[pageParams](req)
 		if err != nil {

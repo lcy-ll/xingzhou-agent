@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QPoint, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QWidget
 
 from ...engine.protocol import TaskResult
 from ...theme import TOKENS, svg_icon
@@ -28,6 +28,8 @@ class OutputChipsBar(QWidget):
     """展示单轮任务产出的文件芯片、网页来源芯片及撤销按钮。"""
 
     file_clicked = Signal(str, str)  # task_id, file_path
+    file_open_requested = Signal(str, str)  # task_id, file_path
+    file_reveal_requested = Signal(str, str)  # task_id, file_path
     undo_requested = Signal(str)  # task_id
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -59,9 +61,13 @@ class OutputChipsBar(QWidget):
             btn.setProperty("variant", "chip")
             btn.setIcon(svg_icon("file", "#6BB4FF", 13))
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(f"查看 {file_diff.path} 的差异")
+            btn.setToolTip(f"左键查看 {file_diff.path} 差异，右键本地打开或在 Finder 显示")
+            btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             btn.clicked.connect(
                 lambda _checked=False, tid=result.task_id, p=file_diff.path: self.file_clicked.emit(tid, p)
+            )
+            btn.customContextMenuRequested.connect(
+                lambda pos, b=btn, tid=result.task_id, p=file_diff.path: self._open_file_menu(b, pos, tid, p)
             )
             self._layout.addWidget(btn)
 
@@ -88,6 +94,17 @@ class OutputChipsBar(QWidget):
 
         self._layout.addStretch(1)
         self.setVisible(True)
+
+    def _open_file_menu(self, button: QPushButton, pos: QPoint, task_id: str, file_path: str) -> None:
+        menu = QMenu(button)
+        menu.addAction("查看差异").triggered.connect(lambda: self.file_clicked.emit(task_id, file_path))
+        menu.addAction("本地打开（浏览器 / 默认应用）").triggered.connect(
+            lambda: self.file_open_requested.emit(task_id, file_path)
+        )
+        menu.addAction("在 Finder 中显示").triggered.connect(
+            lambda: self.file_reveal_requested.emit(task_id, file_path)
+        )
+        menu.exec(button.mapToGlobal(pos))
 
     @staticmethod
     def _open_source(raw_url: str) -> None:

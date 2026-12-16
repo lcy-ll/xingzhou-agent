@@ -155,6 +155,8 @@ class AssistantMessageWidget(QWidget):
     """左对齐的助手消息容器：Markdown 正文 + 错误提示 + 极简产出条。"""
 
     file_clicked = Signal(str, str)  # task_id, file_path
+    file_open_requested = Signal(str, str)  # task_id, file_path
+    file_reveal_requested = Signal(str, str)  # task_id, file_path
     undo_requested = Signal(str)  # task_id
 
     def __init__(self, message: MessageRecord, parent: QWidget | None = None) -> None:
@@ -177,6 +179,8 @@ class AssistantMessageWidget(QWidget):
 
         self._outputs = OutputChipsBar(self)
         self._outputs.file_clicked.connect(self.file_clicked.emit)
+        self._outputs.file_open_requested.connect(self.file_open_requested.emit)
+        self._outputs.file_reveal_requested.connect(self.file_reveal_requested.emit)
         self._outputs.undo_requested.connect(self.undo_requested.emit)
         layout.addWidget(self._outputs)
 

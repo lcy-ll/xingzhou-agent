@@ -58,6 +58,11 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	if input.Scenario == "" {
 		input.Scenario = "reply"
 	}
+	switch input.ReasoningEffort {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh":
+	default:
+		return SendResult{}, fail("invalid_params", "不支持的推理等级。")
+	}
 	if len(input.Images) == 0 {
 		input.Images = nil
 	}
@@ -160,7 +165,7 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	s.workers.Add(1)
 	go func() {
 		defer s.workers.Done()
-		s.execute(ctx, run, input.Scenario)
+		s.execute(ctx, run, input.Scenario, input.ReasoningEffort)
 	}()
 	return run.sendResult(), nil
 }
@@ -210,7 +215,7 @@ func (r *runState) sendResult() SendResult {
 	return SendResult{Task: r.record, UserMessage: *r.user, AssistantMessage: *r.assistant, LastSeq: r.lastSeq}
 }
 
-func (s *Service) execute(ctx context.Context, run *runState, scenario string) {
+func (s *Service) execute(ctx context.Context, run *runState, scenario, reasoningEffort string) {
 	s.mu.Lock()
 	if run.chat.active != run {
 		s.mu.Unlock()
@@ -222,7 +227,10 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario string) {
 		s.mu.Unlock()
 		return
 	}
-	input := RunInput{ID: run.record.ID, Scenario: scenario, ModelID: run.record.ModelID, Project: s.project(run.record.ProjectID)}
+	input := RunInput{
+		ID: run.record.ID, Scenario: scenario, ModelID: run.record.ModelID,
+		ReasoningEffort: reasoningEffort, Project: s.project(run.record.ProjectID),
+	}
 	var err error
 	if s.db != nil {
 		input.Turns, err = s.contextTurns(run)

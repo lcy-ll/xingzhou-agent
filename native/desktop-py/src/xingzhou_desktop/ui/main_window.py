@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
+from pathlib import Path
+import sys
+
+from PySide6.QtCore import QProcess, Qt, QTimer, QUrl
+from PySide6.QtGui import QCloseEvent, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -19,6 +22,7 @@ from ..controllers.app_controller import AppController
 from ..controllers.store import AppStore
 from ..engine.protocol import MessageRecord, TaskInfo, TaskResult
 from ..theme import TOKENS, build_stylesheet, svg_icon
+from ..ui_prefs import UiPreferences, UiPreferencesStore
 from .chat.composer import ComposerWidget
 from .chat.thread_view import ThreadView
 from .chat.usage_popup import UsageButton
@@ -39,13 +43,21 @@ _STATUS_TEXT = {
 class MainWindow(QMainWindow):
     """行舟原生桌面端主窗口：只做装配与信号连线，业务编排全权交给 Controller。"""
 
-    def __init__(self, store: AppStore, controller: AppController, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        store: AppStore,
+        controller: AppController,
+        ui_prefs_store: UiPreferencesStore | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.store = store
         self.controller = controller
+        self._ui_prefs_store = ui_prefs_store
+        saved_prefs = ui_prefs_store.load() if ui_prefs_store is not None else UiPreferences()
         self._settings_dialog: SettingsDialog | None = None
-        self._ui_font_size = 13
-        self._content_width = 740
+        self._ui_font_size = saved_prefs.ui_font_size
+        self._content_width = saved_prefs.content_width
         self.setWindowTitle("行舟")
         self.resize(1180, 760)
         self.setMinimumSize(860, 560)
@@ -125,6 +137,7 @@ class MainWindow(QMainWindow):
 
         self._bind_signals()
         self._setup_shortcuts()
+        self.apply_appearance(self._ui_font_size, self._content_width, persist=False)
 
     def _build_header(self, parent: QWidget) -> QWidget:
         header = QWidget(parent)
@@ -187,8 +200,8 @@ class MainWindow(QMainWindow):
         if can_provider_settings:
             dialog.request("config.get", {})
 
-    def apply_appearance(self, ui_font_size: int, content_width: int) -> None:
-        """实时更新字号与阅读列宽，不中断当前任务。"""
+    def apply_appearance(self, ui_font_size: int, content_width: int, *, persist: bool = True) -> None:
+        """实时更新字号与阅读列宽，并持久化到本地偏好文件，不中断当前任务。"""
         self._ui_font_size = ui_font_size
         self._content_width = content_width
         self.thread_view.set_content_width(content_width)
@@ -196,6 +209,8 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(build_stylesheet(ui_font_size))
+        if persist and self._ui_prefs_store is not None:
+            self._ui_prefs_store.save(UiPreferences(ui_font_size=ui_font_size, content_width=content_width))
 
     def _close_settings(self, _result: int) -> None:
         self._settings_dialog = None
@@ -204,6 +219,9 @@ class MainWindow(QMainWindow):
         # UI -> Controller
         self.sidebar.new_chat_requested.connect(self.controller.create_new_chat)
         self.sidebar.chat_selected.connect(self.controller.select_chat)
+        self.sidebar.chat_rename_requested.connect(self.controller.rename_chat)
+        self.sidebar.chat_pin_toggled.connect(self.controller.set_chat_pinned)
+        self.sidebar.chat_delete_requested.connect(self.controller.delete_chat)
         self.sidebar.settings_requested.connect(self._open_settings)
 
         self.composer.send_requested.connect(self.controller.send_message)
@@ -211,14 +229,19 @@ class MainWindow(QMainWindow):
         self.composer.project_selected.connect(self.controller.set_active_chat_project)
         self.composer.project_folder_added.connect(self.controller.add_project)
         self.composer.model_selected.connect(self.controller.select_model)
+        self.composer.reasoning_selected.connect(self.controller.set_reasoning_effort)
         self.composer.image_added.connect(self.controller.add_draft_image)
         self.composer.image_removed.connect(self.controller.remove_draft_image)
         self.composer.draft_text_changed.connect(self._on_draft_text_edited)
         self.composer.notice_requested.connect(self._show_notice)
 
         self.thread_view.file_clicked.connect(self._open_review_for_file)
+        self.thread_view.file_open_requested.connect(self.open_project_file)
+        self.thread_view.file_reveal_requested.connect(self.reveal_project_file)
         self.thread_view.undo_requested.connect(self._on_undo_requested)
         self.review_drawer.undo_requested.connect(self._on_undo_requested)
+        self.review_drawer.file_open_requested.connect(self.open_project_file)
+        self.review_drawer.file_reveal_requested.connect(self.reveal_project_file)
         self.review_drawer.close_requested.connect(lambda: self.review_drawer.setVisible(False))
 
         # Store -> UI
@@ -253,6 +276,44 @@ class MainWindow(QMainWindow):
         result = self.store.results_by_task.get(task_id)
         self.review_drawer.set_result(result, focus_path=file_path)
         self.review_drawer.setVisible(True)
+
+    def resolve_project_file(self, task_id: str, rel_path: str) -> Path | None:
+        """把任务产物相对路径安全解析到所属项目目录内，阻止路径越界。"""
+        task = self.store.tasks_by_id.get(task_id)
+        project_id = task.project_id if task and task.project_id else None
+        if project_id is None and self.store.active_chat is not None:
+            project_id = self.store.active_chat.project_id
+        project = self.store.projects.get(project_id) if project_id else None
+        if project is None:
+            return None
+        root = Path(project.path).resolve()
+        candidate = (root / rel_path).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            return None
+        return candidate if candidate.exists() else None
+
+    def open_project_file(self, task_id: str, rel_path: str) -> bool:
+        """用系统默认应用或浏览器打开本地产物（如 HTML / SVG / Word）。"""
+        resolved = self.resolve_project_file(task_id, rel_path)
+        if resolved is None:
+            self._show_notice("warn", f"未在项目目录中找到文件：{rel_path}")
+            return False
+        opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(resolved)))
+        if not opened:
+            self._show_notice("warn", f"无法调用默认应用打开：{resolved.name}")
+        return opened
+
+    def reveal_project_file(self, task_id: str, rel_path: str) -> bool:
+        """在 macOS Finder 中选中该产物文件。"""
+        resolved = self.resolve_project_file(task_id, rel_path)
+        if resolved is None:
+            self._show_notice("warn", f"未在项目目录中找到文件：{rel_path}")
+            return False
+        if sys.platform == "darwin":
+            return QProcess.startDetached("/usr/bin/open", ["-R", str(resolved)])
+        return QDesktopServices.openUrl(QUrl.fromLocalFile(str(resolved.parent)))
 
     def _on_undo_requested(self, task_id: str) -> None:
         if self.store.active_chat_id:

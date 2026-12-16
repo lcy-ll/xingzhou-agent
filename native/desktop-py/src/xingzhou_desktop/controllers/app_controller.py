@@ -293,6 +293,53 @@ class AppController(QObject):
             on_error=self._report_error,
         )
 
+    def set_reasoning_effort(self, effort: str) -> None:
+        """设置输入框底部的推理等级覆盖（空字符串表示沿用模型默认）。"""
+        self.store.reasoning_effort_override = effort.strip()
+
+    def rename_chat(self, chat_id: str, title: str) -> None:
+        cleaned = title.strip()
+        if not cleaned:
+            return
+
+        def on_renamed(raw: Any) -> None:
+            if isinstance(raw, dict):
+                self.store.upsert_chat(ChatRecord.from_dict(raw))
+
+        self.client.request(
+            "chat.rename",
+            {"chatId": chat_id, "title": cleaned},
+            on_success=on_renamed,
+            on_error=self._report_error,
+        )
+
+    def set_chat_pinned(self, chat_id: str, pinned: bool) -> None:
+        def on_pinned(raw: Any) -> None:
+            if isinstance(raw, dict):
+                self.store.upsert_chat(ChatRecord.from_dict(raw))
+
+        self.client.request(
+            "chat.setPinned",
+            {"chatId": chat_id, "pinned": pinned},
+            on_success=on_pinned,
+            on_error=self._report_error,
+        )
+
+    def delete_chat(self, chat_id: str) -> None:
+        was_active = self.store.active_chat_id == chat_id
+
+        def on_deleted(_raw: Any) -> None:
+            self.store.remove_chat(chat_id)
+            if was_active and self.store.active_chat_id:
+                self.select_chat(self.store.active_chat_id)
+
+        self.client.request(
+            "chat.delete",
+            {"chatId": chat_id},
+            on_success=on_deleted,
+            on_error=self._report_error,
+        )
+
     def add_draft_image(self, attachment: ImageAttachment) -> bool:
         """将校验通过的图片加入当前会话（或新建空白态）的待发附件列表。"""
         chat_id = self.store.active_chat_id
@@ -314,7 +361,7 @@ class AppController(QObject):
         remaining = [img for img in self.store.draft_images(chat_id) if img.local_id != local_id]
         self.store.set_draft_images(chat_id, remaining)
 
-    def send_message(self, text: str, scenario: str | None = None) -> None:
+    def send_message(self, text: str, scenario: str | None = None, reasoning_effort: str | None = None) -> None:
         """发送文字或图文消息；空白档案首次发送时自动创建聊天后再发。"""
         if not self.store.capabilities.chat_send:
             self.store.raise_notice("warn", "尚未配置可用模型，请点击左下角「设置」配置提供商与模型。")
@@ -329,6 +376,8 @@ class AppController(QObject):
             self.store.raise_notice("warn", "消息文字超过 64 KiB 上限，请精简后再发送。")
             return
 
+        effort = self.store.reasoning_effort_override if reasoning_effort is None else reasoning_effort.strip()
+
         if not chat_id:
             def on_created(raw: Any) -> None:
                 if not isinstance(raw, dict):
@@ -341,12 +390,12 @@ class AppController(QObject):
                     self.store.set_draft_images(chat.id, images)
                 self.store.clear_draft(None)
                 self.store.set_active_chat(chat.id)
-                self._dispatch_send(chat.id, cleaned, images, scenario)
+                self._dispatch_send(chat.id, cleaned, images, scenario, effort)
 
             self.client.request("chat.create", {"projectId": None}, on_success=on_created, on_error=self._report_error)
             return
 
-        self._dispatch_send(chat_id, cleaned, images, scenario)
+        self._dispatch_send(chat_id, cleaned, images, scenario, effort)
 
     def _dispatch_send(
         self,
@@ -354,6 +403,7 @@ class AppController(QObject):
         cleaned: str,
         images: list[ImageAttachment],
         scenario: str | None,
+        reasoning_effort: str = "",
     ) -> None:
         params: dict[str, Any] = {
             "chatId": chat_id,
@@ -371,6 +421,8 @@ class AppController(QObject):
             ]
         if self.store.active_model_id:
             params["modelId"] = self.store.active_model_id
+        if reasoning_effort:
+            params["reasoningEffort"] = reasoning_effort
         if scenario and self.store.hello and self.store.hello.mode == "mock":
             params["scenario"] = scenario
 

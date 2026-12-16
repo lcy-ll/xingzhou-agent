@@ -38,6 +38,7 @@ class _LiveFixtureHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        self.server.received.append(payload)  # type: ignore[attr-defined]
         messages = payload.get("messages") or []
         user_content = next(m["content"] for m in reversed(messages) if m["role"] == "user")
         user_text = user_content if isinstance(user_content, str) else ""
@@ -93,6 +94,7 @@ class _LiveFixtureHandler(BaseHTTPRequestHandler):
 def _start_live_fixture() -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _LiveFixtureHandler)
     server.unblock = threading.Event()  # type: ignore[attr-defined]
+    server.received = []  # type: ignore[attr-defined]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -132,7 +134,9 @@ def test_live_core_stream_usage_workspace_undo_and_restart(qapp, mock_engine_bin
         assert store.capabilities.chat_send
         assert store.active_chat_id is None
 
-        # 1. 空白档案直接发送：自动建聊 → 流式回复 → 真实 token 用量展示
+        # 1. 空白档案直接发送（先在底部切换推理等级为「极致」xhigh）：自动建聊 → 实发 reasoning_effort → 用量展示
+        window.composer._pick_reasoning("xhigh")
+        assert window.composer.reasoning_btn.text() == "推理：极致"
         controller.send_message("你好")
         wait_until(
             lambda: store.active_chat_id is not None
@@ -140,6 +144,7 @@ def test_live_core_stream_usage_workspace_undo_and_restart(qapp, mock_engine_bin
             and store.active_task_for_chat(store.active_chat_id) is None
             and "真实模型回复成功" in store.messages_for(store.active_chat_id)[1].text
         )
+        assert fixture.received[-1].get("reasoning_effort") == "xhigh"  # type: ignore[attr-defined]
         chat_id = store.active_chat_id
         assert chat_id is not None
         wait_until(lambda: window.usage_button.isVisible())
@@ -162,10 +167,35 @@ def test_live_core_stream_usage_workspace_undo_and_restart(qapp, mock_engine_bin
         write_task_id = write_result.task_id
         assert (profile / "engine.sqlite").is_file()
 
-        # 3. 重启 Go 引擎后保留同一 chat_id 与全部 4 条历史消息
+        # 校验产物路径安全解析：合法文件可定位，越界路径被拦截
+        assert window.resolve_project_file(write_task_id, "demo.txt") == demo_file.resolve()
+        assert window.resolve_project_file(write_task_id, "../outside.txt") is None
+
+        # 重命名与置顶并新建第二个聊天，验证置顶排首位且重启后持久化保留
+        controller.rename_chat(chat_id, "核心联调会话")
+        controller.set_chat_pinned(chat_id, True)
+        wait_until(lambda: store.chats[chat_id].title == "核心联调会话" and store.chats[chat_id].pinned)
+
+        controller.create_new_chat()
+        wait_until(lambda: len(store.chats) == 2 and store.active_chat_id != chat_id)
+        second_chat_id = store.active_chat_id
+        assert second_chat_id is not None
+        assert store.ordered_chats()[0].id == chat_id
+
+        controller.select_chat(chat_id)
+        wait_until(lambda: store.active_chat_id == chat_id)
+
+        # 3. 重启 Go 引擎后保留同一 chat_id、重命名、置顶顺序与全部 4 条历史消息
         controller.restart_engine()
         wait_until(lambda: store.connected and store.active_chat_id == chat_id)
         wait_until(lambda: len(store.messages_for(chat_id)) == 4)
+        assert store.chats[chat_id].title == "核心联调会话"
+        assert store.chats[chat_id].pinned
+        assert store.ordered_chats()[0].id == chat_id
+
+        # 删除第二个聊天，确认列表收敛为 1 条
+        controller.delete_chat(second_chat_id)
+        wait_until(lambda: second_chat_id not in store.chats and len(store.chats) == 1)
 
         # 4. 外部修改后撤销触发 undo_conflict；恢复原写入后再撤销成功还原本文件
         demo_file.write_text("外部修改\n", encoding="utf-8")
@@ -241,7 +271,8 @@ def test_live_core_interrupted_recovery_and_appearance_settings(qapp, mock_engin
         dialog.toggle_key_btn.click()
         assert dialog.key.echoMode() == dialog.key.EchoMode.Password
 
-        dialog.width_combo.setCurrentIndex(1)
+        dialog.font_size_combo.setCurrentIndex(2)  # 14 px
+        dialog.width_combo.setCurrentIndex(1)  # 880 px
         assert window.thread_view._column.maximumWidth() == 880
         dialog.reject()
     finally:
@@ -249,3 +280,17 @@ def test_live_core_interrupted_recovery_and_appearance_settings(qapp, mock_engin
         window.close()
         fixture.shutdown()
         fixture.server_close()
+
+    # 重建主窗口实例，验证字号与阅读列宽已从本地偏好恢复
+    _c2, _s2, _ctrl2, window2 = build_application(
+        engine_bin=mock_engine_bin,
+        mode="core",
+        data_dir=str(profile),
+        extra_env=env,
+    )
+    try:
+        assert window2._ui_font_size == 14
+        assert window2._content_width == 880
+        assert window2.thread_view._column.maximumWidth() == 880
+    finally:
+        window2.close()

@@ -223,6 +223,94 @@ func (s *Service) SetProject(chatID string, projectID *string) (ChatSummary, err
 	return state.summary(), nil
 }
 
+func (s *Service) RenameChat(chatID, rawTitle string) (ChatSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.chats[chatID]
+	if state == nil {
+		return ChatSummary{}, fail("not_found", "未找到指定聊天。")
+	}
+	cleaned := strings.TrimSpace(rawTitle)
+	if cleaned == "" || utf8.RuneCountInString(cleaned) > 120 || strings.ContainsAny(cleaned, "\r\n\x00") {
+		return ChatSummary{}, fail("invalid_params", "聊天标题不能为空且不超过 120 字。")
+	}
+	chat := state.chat
+	chat.Title = cleaned
+	chat.UpdatedAt = time.Now().UTC()
+	if err := s.save(change{"chat", chat.ID, chat}); err != nil {
+		return ChatSummary{}, err
+	}
+	state.chat = chat
+	return state.summary(), nil
+}
+
+func (s *Service) SetChatPinned(chatID string, pinned bool) (ChatSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.chats[chatID]
+	if state == nil {
+		return ChatSummary{}, fail("not_found", "未找到指定聊天。")
+	}
+	chat := state.chat
+	chat.Pinned = pinned
+	if err := s.save(change{"chat", chat.ID, chat}); err != nil {
+		return ChatSummary{}, err
+	}
+	state.chat = chat
+	return state.summary(), nil
+}
+
+func (s *Service) DeleteChat(chatID string) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.chats[chatID]
+	if state == nil {
+		return nil, fail("not_found", "未找到指定聊天。")
+	}
+	if state.active != nil {
+		return nil, fail("busy", "请先停止当前运行中的任务再删除聊天。")
+	}
+	keys := []storage.Key{{Kind: "chat", Key: chatID}}
+	runIDs := make([]string, 0)
+	for id, run := range s.runs {
+		if run.chat == state {
+			runIDs = append(runIDs, id)
+			keys = append(keys, storage.Key{Kind: "run", Key: id}, storage.Key{Kind: "result", Key: id})
+			for _, ev := range run.events {
+				keys = append(keys, storage.Key{Kind: "event", Key: fmt.Sprintf("%s/%03d", id, ev.Seq%MaxEvents)})
+			}
+		}
+	}
+	imageIDs := make([]string, 0)
+	for _, msg := range state.messages {
+		keys = append(keys, storage.Key{Kind: "message", Key: msg.ID})
+		for _, img := range msg.Images {
+			imageIDs = append(imageIDs, img.ID)
+			keys = append(keys, storage.Key{Kind: "image", Key: img.ID})
+		}
+	}
+	if err := s.remove(keys...); err != nil {
+		return nil, err
+	}
+	delete(s.chats, chatID)
+	for i, item := range s.chatOrder {
+		if item == state {
+			s.chatOrder = append(s.chatOrder[:i], s.chatOrder[i+1:]...)
+			break
+		}
+	}
+	for _, id := range runIDs {
+		delete(s.runs, id)
+	}
+	for _, id := range imageIDs {
+		if img, ok := s.images[id]; ok {
+			s.imageBytes = max(0, s.imageBytes-len(img.bytes))
+			delete(s.images, id)
+		}
+	}
+	return map[string]any{"deleted": true, "chatId": chatID}, nil
+}
+
 func (c *chatState) summary() ChatSummary {
 	summary := ChatSummary{Chat: c.chat}
 	if c.active != nil {

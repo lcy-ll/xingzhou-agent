@@ -191,6 +191,16 @@ func (s *Service) save(changes ...change) error {
 	return s.storageFailure
 }
 
+func (s *Service) remove(keys ...storage.Key) error {
+	if s.db == nil || s.storageFailure != nil {
+		return s.storageFailure
+	}
+	if err := s.db.Delete(keys...); err != nil {
+		s.storageFailure = &Error{Code: "storage_error", Message: "SQLite 删除失败，已停止引擎写入。"}
+	}
+	return s.storageFailure
+}
+
 func (s *Service) persistEvent(run *runState, event Event, extra []change) error {
 	if s.db == nil {
 		return nil

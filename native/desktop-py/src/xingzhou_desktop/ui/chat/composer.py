@@ -44,6 +44,16 @@ MOCK_SCENARIOS: tuple[tuple[str, str], ...] = (
     ("failure", "模拟失败"),
 )
 
+REASONING_TIERS: tuple[tuple[str, str], ...] = (
+    ("", "默认"),
+    ("none", "无"),
+    ("minimal", "最少"),
+    ("low", "低"),
+    ("medium", "中"),
+    ("high", "高"),
+    ("xhigh", "极致"),
+)
+
 
 class ComposerTextEdit(QPlainTextEdit):
     """支持剪贴板图片拦截、IME 安全回车与自动增高的输入框。"""
@@ -203,6 +213,7 @@ class ComposerWidget(QWidget):
     project_selected = Signal(object)  # str | None
     project_folder_added = Signal(str)  # absolute path
     model_selected = Signal(str)  # model_id
+    reasoning_selected = Signal(str)  # "" | none | minimal | low | medium | high | xhigh
     image_added = Signal(object)  # ImageAttachment
     image_removed = Signal(str)  # local_id
     draft_text_changed = Signal(str)
@@ -215,6 +226,7 @@ class ComposerWidget(QWidget):
         self._current_project_id: str | None = None
         self._models: list[ModelInfo] = []
         self._active_model_id: str | None = None
+        self._reasoning_override: str = ""
         self._draft_images: list[ImageAttachment] = []
         self._running = False
         self._can_send = True
@@ -296,6 +308,13 @@ class ComposerWidget(QWidget):
         self.model_btn.clicked.connect(self._open_model_menu)
         foot_row.addWidget(self.model_btn)
 
+        self.reasoning_btn = QPushButton("推理：默认", card)
+        self.reasoning_btn.setProperty("variant", "ghost")
+        self.reasoning_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reasoning_btn.setToolTip("切换本次发送的推理等级（含「极致」）")
+        self.reasoning_btn.clicked.connect(self._open_reasoning_menu)
+        foot_row.addWidget(self.reasoning_btn)
+
         self.send_btn = QPushButton("发送", card)
         self.send_btn.setObjectName("SendButton")
         self.send_btn.setIcon(svg_icon("send", "#FFFFFF", 14))
@@ -359,6 +378,24 @@ class ComposerWidget(QWidget):
             self.model_btn.setToolTip(f"当前模型：{active.id}")
         else:
             self.model_btn.setText("选择模型")
+        self._refresh_reasoning_label()
+
+    def set_reasoning_effort(self, effort: str) -> None:
+        self._reasoning_override = effort
+        self._refresh_reasoning_label()
+
+    def _refresh_reasoning_label(self) -> None:
+        labels = dict(REASONING_TIERS)
+        if self._reasoning_override:
+            label = labels.get(self._reasoning_override, self._reasoning_override)
+            self.reasoning_btn.setText(f"推理：{label}")
+            return
+        active = next((m for m in self._models if m.id == self._active_model_id), None)
+        default_effort = active.reasoning_effort if active else ""
+        if default_effort:
+            self.reasoning_btn.setText(f"推理：{labels.get(default_effort, default_effort)}")
+        else:
+            self.reasoning_btn.setText("推理：默认")
 
     def set_draft(self, text: str, images: list[ImageAttachment]) -> None:
         if self.editor.toPlainText() != text:
@@ -440,6 +477,21 @@ class ComposerWidget(QWidget):
             action.setChecked(model.id == self._active_model_id)
             action.triggered.connect(lambda _checked=False, mid=model.id: self.model_selected.emit(mid))
         menu.exec(self.model_btn.mapToGlobal(self.model_btn.rect().topLeft()))
+
+    def _open_reasoning_menu(self) -> None:
+        menu = QMenu(self)
+        for value, label in REASONING_TIERS:
+            display = f"{label}（跟随模型设置）" if value == "" else f"{label}（{value}）"
+            action = menu.addAction(display)
+            action.setCheckable(True)
+            action.setChecked(self._reasoning_override == value)
+            action.triggered.connect(lambda _checked=False, v=value: self._pick_reasoning(v))
+        menu.exec(self.reasoning_btn.mapToGlobal(self.reasoning_btn.rect().topLeft()))
+
+    def _pick_reasoning(self, effort: str) -> None:
+        self._reasoning_override = effort
+        self._refresh_reasoning_label()
+        self.reasoning_selected.emit(effort)
 
     def _choose_image_files(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(

@@ -159,6 +159,7 @@ class ChatRecord:
     created_at: str
     updated_at: str
     active_task_id: str | None
+    pinned: bool = False
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> ChatRecord:
@@ -169,6 +170,7 @@ class ChatRecord:
             created_at=str(raw.get("createdAt") or ""),
             updated_at=str(raw.get("updatedAt") or ""),
             active_task_id=raw.get("activeTaskId"),
+            pinned=bool(raw.get("pinned")),
         )
 
 
@@ -229,6 +231,8 @@ class ModelInfo:
     id: str
     name: str
     supports_image: bool
+    reasoning_effort: str = ""
+    context_window: int = 0
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> ModelInfo:
@@ -236,6 +240,8 @@ class ModelInfo:
             id=str(raw["id"]),
             name=str(raw.get("name") or raw["id"]),
             supports_image=bool(raw.get("supportsImage")),
+            reasoning_effort=str(raw.get("reasoningEffort") or ""),
+            context_window=int(raw.get("contextWindow") or 0),
         )
 
 

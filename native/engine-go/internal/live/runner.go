@@ -102,13 +102,17 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		messages = append(messages, model.Message{Role: turn.Role, Content: content})
 	}
 	tools := r.tools(input, searcher != nil)
+	effort := selected.ReasoningEffort
+	if input.ReasoningEffort != "" {
+		effort = input.ReasoningEffort
+	}
 	usage := usageTracker{value: task.Usage{ContextWindow: selected.ContextWindow}}
 	for round := 0; round < 8; round++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		var reported *model.Usage
-		text, calls, err := client.Stream(ctx, selected.ID, selected.ReasoningEffort, messages, tools, func(delta string) {
+		text, calls, err := client.Stream(ctx, selected.ID, effort, messages, tools, func(delta string) {
 			emit(task.Update{Text: delta})
 		}, func(value model.Usage) {
 			reported = &value

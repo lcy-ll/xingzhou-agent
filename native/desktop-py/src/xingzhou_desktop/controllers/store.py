@@ -67,6 +67,8 @@ class AppStore(QObject):
 
         self.models: list[ModelInfo] = []
         self.active_model_id: str | None = None
+        # 输入框底部单次/会话级推理等级覆盖（空字符串表示沿用模型默认）
+        self.reasoning_effort_override: str = ""
 
         # 每个会话独立保留草稿文本与待发送图片，切会话不丢失。
         self.draft_text_by_chat: dict[str, str] = {}
@@ -106,9 +108,9 @@ class AppStore(QObject):
         return [self.projects[pid] for pid in self.project_order if pid in self.projects]
 
     def ordered_chats(self) -> list[ChatRecord]:
-        """侧栏默认按最近更新时间倒序展示。"""
+        """侧栏置顶优先，同组按最近更新时间倒序展示。"""
         items = [self.chats[cid] for cid in self.chat_order if cid in self.chats]
-        return sorted(items, key=lambda item: (item.updated_at, item.created_at), reverse=True)
+        return sorted(items, key=lambda item: (item.pinned, item.updated_at, item.created_at), reverse=True)
 
     def messages_for(self, chat_id: str) -> list[MessageRecord]:
         return self.messages_by_chat.get(chat_id, [])
@@ -191,6 +193,21 @@ class AppStore(QObject):
             self.chat_updated.emit(item.id)
             self.chats_changed.emit()
 
+    def remove_chat(self, chat_id: str) -> None:
+        if chat_id not in self.chats:
+            return
+        self.chats.pop(chat_id, None)
+        self.chat_order = [cid for cid in self.chat_order if cid != chat_id]
+        self.messages_by_chat.pop(chat_id, None)
+        self.draft_text_by_chat.pop(chat_id, None)
+        self.draft_images_by_chat.pop(chat_id, None)
+        self.tool_status_by_chat.pop(chat_id, None)
+        if self.active_chat_id == chat_id:
+            remaining = self.ordered_chats()
+            next_id = remaining[0].id if remaining else None
+            self.set_active_chat(next_id)
+        self.chats_changed.emit()
+
     def set_active_chat(self, chat_id: str | None) -> None:
         if self.active_chat_id == chat_id:
             return
@@ -265,6 +282,7 @@ class AppStore(QObject):
                     created_at=chat.created_at,
                     updated_at=chat.updated_at,
                     active_task_id=next_active,
+                    pinned=chat.pinned,
                 )
                 self.chat_updated.emit(chat.id)
                 self.chats_changed.emit()

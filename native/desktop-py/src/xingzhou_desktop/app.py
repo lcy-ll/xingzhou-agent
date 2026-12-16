@@ -21,6 +21,7 @@ from .engine.client import EngineClient
 from .engine.image_loader import AsyncImageCache
 from .theme import build_stylesheet
 from .ui.main_window import MainWindow
+from .ui_prefs import UiPreferencesStore
 
 
 def resolve_engine_binary(explicit: str | None = None) -> str:
@@ -63,7 +64,8 @@ def build_application(
     store = AppStore()
     image_cache = AsyncImageCache()
     controller = AppController(client=client, store=store, image_cache=image_cache)
-    window = MainWindow(store=store, controller=controller)
+    ui_prefs_store = None if (mode == "mock" and data_dir is None) else UiPreferencesStore(data_dir=data_dir)
+    window = MainWindow(store=store, controller=controller, ui_prefs_store=ui_prefs_store)
     return client, store, controller, window
 
 

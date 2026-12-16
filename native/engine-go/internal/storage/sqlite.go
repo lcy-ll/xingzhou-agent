@@ -18,6 +18,11 @@ type Entry struct {
 	Value []byte
 }
 
+type Key struct {
+	Kind string
+	Key  string
+}
+
 type DB struct {
 	db   *sql.DB
 	lock *os.File
@@ -140,4 +145,21 @@ func (db *DB) Read(kind, key string) ([]byte, error) {
 	var data []byte
 	err := db.db.QueryRow("SELECT value FROM state WHERE kind=? AND key=?", kind, key).Scan(&data)
 	return data, err
+}
+
+func (db *DB) Delete(keys ...Key) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	tx, err := db.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, item := range keys {
+		if _, err := tx.Exec("DELETE FROM state WHERE kind=? AND key=?", item.Kind, item.Key); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

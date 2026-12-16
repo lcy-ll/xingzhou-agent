@@ -1,0 +1,53 @@
+# 行舟现行桌面架构和验收状态
+
+当前桌面端是 **Go + Wails + React/TypeScript**，macOS 由 Wails 使用系统 WKWebView 展示前端。独立 Go 引擎继续负责模型、搜索、SQLite、钥匙串、任务执行和撤销。PySide6 已在 `0ba5c06` 移除，旧方案保留为历史记录。新版继续使用独立档案，从空档案启用，用户原有项目可重新选择路径。[Wails 桌面端说明](../native/desktop-wails/README.md)
+
+## 架构与入口
+
+```text
+React / TypeScript 组件
+  native/desktop-wails/frontend/src/components/
+    ↓ props、回调与会话状态
+useEngine.ts / frontend/src/bridge.ts
+    ↓ Wails 绑定与事件
+native/desktop-wails/app.go / internal/bridge/
+    ↓ 本机 JSON Lines
+native/engine-go/cmd/engine/
+  模型、联网搜索、任务、项目文件、命令、SQLite 和系统钥匙串
+```
+
+修改界面状态先查 `frontend/src/hooks/useEngine.ts`，修改界面组件查 `frontend/src/components/`，系统能力查 `app.go`，进程生命周期和消息路由查 `internal/bridge/`。请求方法、事件和错误码以[协议 v1](../native/contracts/README.md)为准。组件封装、中文注释和交接规则见[新版开发约定](../native/AGENTS.md)。
+
+## 已实现
+
+| 范围 | 代码与进度 |
+| --- | --- |
+| 当前桌面与本机打包 | Wails、React 界面、Go 进程桥和本机 `.app` 构建脚本由 `d53af3f` 建立，`d1334cc` 继续扩展界面。打包后的内置引擎已有空档案握手和钥匙串能力检查。 |
+| 提供商、用量、命令 | Go 在 `b0d314a` 接入提供商设置、系统钥匙串、上下文统计与命令执行；Wails 已接设置弹窗、上下文浮层、任务过程与命令结果。 |
+| 聊天、项目和持久化 | 已有项目选择、无项目聊天、图片、导航、重启后的历史与撤销、项目管理、会话重命名、置顶、归档、未读、分支、Markdown 导出。 |
+| 产物与界面偏好 | 已有查看差异、任务改动撤销、打开本地产物、外观设置、发送键和推理等级。计划模式向引擎发送 `planOnly`。 |
+
+## 待验证和功能差异
+
+- [ ] 用最终 Wails `.app` 从 Finder 首次打开独立空档案，走通配置模型、剪贴板截图、项目切换、联网搜索、查看产物、撤销和重启。脚本已覆盖内置引擎的空档案启动，完整窗口链路另做验收。
+- [ ] 用准备分发的签名身份验证钥匙串授权、密钥保存、重开读取与版本升级后的访问。当前脚本尝试本地临时签名，签名失败不会令构建退出。对外分发时验收签名、公证与 Gatekeeper。
+- [ ] 若继续要求旧版文件编辑器逐项对齐，补 Wails 中的直接编辑、预览保存、保存后撤销和未保存草稿确认。当前工作区已有 Agent 写入撤销，并支持打开本地产物。
+- [ ] 按目标平台和目标模型服务验收模型探测、图片、推理等级、用量、上下文压力与长会话性能。记录安装包、设备、测试数据和测量结果。
+
+## 验证入口
+
+```sh
+npm --prefix native/desktop-wails/frontend run build
+CGO_ENABLED=1 go -C native/engine-go test -race ./...
+CGO_ENABLED=1 go -C native/desktop-wails test -race ./...
+native/verification/check-protocol.sh
+native/verification/check-live-runtime.sh
+```
+
+打包验证可传入临时输出目录，保留当前安装包。脚本在不打开窗口的情况下运行内置引擎冒烟。可见窗口验收按仓库约定执行。
+
+```sh
+output_dir=$(mktemp -d "${TMPDIR:-/tmp}/xingzhou-wails-package.XXXXXX")
+sh native/desktop-wails/scripts/package_macos.sh "$output_dir"
+codesign --verify --deep --strict "$output_dir/行舟.app"
+```

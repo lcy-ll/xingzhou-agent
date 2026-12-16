@@ -94,4 +94,4 @@ assert cfg["keychainAvailable"] is True, cfg
 PY
 
 size=$(du -sh "$app_bundle" | awk '{print $1}')
-echo "构建完成：$app_bundle（体积 $size，内置引擎 v1 握手与 macOS 钥匙串校验通过）"
+printf '构建完成：%s（体积 %s，内置引擎 v1 握手与 macOS 钥匙串校验通过）\n' "$app_bundle" "$size"

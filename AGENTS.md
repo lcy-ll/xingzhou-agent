@@ -1,6 +1,6 @@
 # 仓库协作约定
 
-Go 与 Python 新版开发先读 [native/AGENTS.md](native/AGENTS.md)，从[架构方案](docs/go-python-migration.md)查看目录、分工和验收项。
+Go 与 Wails 新版开发先读 [native/AGENTS.md](native/AGENTS.md)，从[现行桌面架构和验收状态](docs/native-desktop.md)查看目录、入口和待办。
 
 ## 默认验证
 

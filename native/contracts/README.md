@@ -1,6 +1,6 @@
 # 行舟本机协议 v1
 
-[Python 对接说明](python-handoff.md)提供构建命令和界面联调顺序。 [examples/](examples/) 中的 JSON Lines 样例由[实际子进程验证](../verification/check-protocol.sh)。
+[Wails 桌面端说明](../desktop-wails/README.md)提供当前构建命令和桥接入口。[examples/](examples/) 中的 JSON Lines 样例由[实际子进程验证](../verification/check-protocol.sh)。
 
 ## 传输与生命周期
 

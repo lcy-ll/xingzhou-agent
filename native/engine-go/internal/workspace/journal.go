@@ -114,6 +114,10 @@ func (m *Manager) UndoState(id string) (string, error) {
 func (m *Manager) Write(ctx context.Context, id, rootPath, key, rel, text string) (Change, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.write(ctx, id, rootPath, key, rel, text, "")
+}
+
+func (m *Manager) write(ctx context.Context, id, rootPath, key, rel, text, revision string) (Change, error) {
 	if err := ctx.Err(); err != nil {
 		return Change{}, err
 	}
@@ -133,6 +137,9 @@ func (m *Manager) Write(ctx context.Context, id, rootPath, key, rel, text string
 	before, original, err := current(dir, name)
 	if err != nil {
 		return Change{}, err
+	}
+	if revision != "" && (before.Identity == "" || fileRevision(before) != revision) {
+		return Change{}, ErrEditorConflict
 	}
 	if before.Identity != "" && string(original) == text {
 		return Change{Path: rel, Kind: "unchanged"}, nil
@@ -200,6 +207,10 @@ func (m *Manager) Write(ctx context.Context, id, rootPath, key, rel, text string
 func (m *Manager) Undo(id, rootPath, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.undo(id, rootPath, key)
+}
+
+func (m *Manager) undo(id, rootPath, key string) error {
 	record, err := m.read(id)
 	if err != nil {
 		return err

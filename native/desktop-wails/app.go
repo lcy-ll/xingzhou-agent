@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -37,11 +38,28 @@ type UiPrefs struct {
 
 // App 是 Wails 绑定给前端的薄壳控制器，所有业务持久化交由 Go 引擎处理。
 type App struct {
-	ctx       context.Context
-	engineBin string
-	mode      string
-	dataDir   string
-	client    *bridge.Client
+	ctx         context.Context
+	engineBin   string
+	mode        string
+	dataDir     string
+	client      *bridge.Client
+	editorDirty atomic.Bool
+}
+
+// SetEditorDirty 让系统关窗操作知道编辑器中有未保存的内容。
+func (a *App) SetEditorDirty(dirty bool) { a.editorDirty.Store(dirty) }
+
+func (a *App) beforeClose(ctx context.Context) bool {
+	if !a.editorDirty.Load() {
+		return false
+	}
+	const discard = "放弃并退出"
+	choice, err := runtime.MessageDialog(ctx, runtime.MessageDialogOptions{
+		Type: runtime.QuestionDialog, Title: "文件尚未保存",
+		Message: "退出行舟会丢失当前文件中未保存的改动。",
+		Buttons: []string{"继续编辑", discard}, DefaultButton: "继续编辑", CancelButton: "继续编辑",
+	})
+	return err != nil || choice != discard
 }
 
 // NewApp 创建桌面应用壳实例。

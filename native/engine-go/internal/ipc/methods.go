@@ -53,6 +53,7 @@ func (s *Server) dispatch(req request) (any, error) {
 				"modelSettings": canSend, "search": mock || s.service.SearchEnabled(), "fileResults": true, "undo": true,
 				"persistence": !mock, "realExecution": !mock,
 				"providerSettings": s.config != nil, "tokenUsage": !mock, "commandExecution": !mock,
+				"fileEditor": !mock,
 			},
 			"limits": map[string]int{
 				"maxFrameBytes": MaxFrameBytes, "maxImagesPerMessage": task.MaxImages,
@@ -99,6 +100,12 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.ListProjectFiles(p.ProjectID, p.Dir)
+	case "editor.list", "editor.open", "editor.preview", "editor.save", "editor.undo":
+		p, err := params[task.EditorInput](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.EditFile(req.Method, p)
 	case "chat.create":
 		p, err := params[struct {
 			ProjectID *string `json:"projectId"`

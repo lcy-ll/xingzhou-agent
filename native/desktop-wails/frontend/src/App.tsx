@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Composer } from './components/Composer';
+import { FileEditor } from './components/FileEditor';
 import { Header } from './components/Header';
 import { IconClose, IconRefresh } from './components/Icons';
 import { MessageList } from './components/MessageList';
@@ -10,6 +11,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { SideAskDrawer } from './components/SideAskDrawer';
 import { Sidebar } from './components/Sidebar';
 import { useEngine } from './hooks/useEngine';
+import type { EditorTarget } from './types';
+import './styles/file-review.css';
 
 type RightDrawer = 'none' | 'review' | 'sideAsk';
 
@@ -18,15 +21,15 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [rightDrawer, setRightDrawer] = useState<RightDrawer>('none');
   const [sideFocusSeq, setSideFocusSeq] = useState(0);
-  const [reviewTaskId, setReviewTaskId] = useState<string | null>(null);
-  const [reviewFocusPath, setReviewFocusPath] = useState<string | null>(null);
+  const [reviewSelection, setReviewSelection] = useState<{ chatId: string | null; taskId: string; path: string } | null>(null);
+  const [editor, setEditor] = useState<EditorTarget | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // 全局 macOS 快捷键：⌘N 新聊天、⌘F 搜索、⌘, 设置
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey)) return;
+      if (editor || !(e.metaKey || e.ctrlKey)) return;
       if (e.key.toLowerCase() === 'n') {
         e.preventDefault();
         void engine.createNewChat();
@@ -44,14 +47,16 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [engine]);
+  }, [editor, engine]);
 
-  const activeReviewTaskId = reviewTaskId || engine.activeTask?.id || engine.latestResult?.taskId || null;
+  const reviewFocus = reviewSelection?.chatId === engine.activeChatId ? reviewSelection : null;
+  const activeReviewTaskId = reviewFocus?.taskId || engine.activeTask?.id || engine.latestResult?.taskId || null;
   const activeReviewResult =
     (activeReviewTaskId ? engine.resultsByTask[activeReviewTaskId] : null) || engine.latestResult || null;
 
   const reviewOpen = rightDrawer === 'review';
   const sideAskOpen = rightDrawer === 'sideAsk';
+  const editableChatId = engine.hello?.capabilities.fileEditor ? engine.activeChatId : null;
 
   return (
     <div
@@ -69,7 +74,7 @@ export function App() {
           onNewChat={(pid) => void engine.createNewChat(pid)}
           onToggleReview={() => setRightDrawer((d) => (d === 'review' ? 'none' : 'review'))}
           onSelectChat={(id) => {
-            setReviewTaskId(null);
+          setReviewSelection(null);
             void engine.selectChat(id);
           }}
           onPickAddProject={() => void engine.pickAndAddProject(false)}
@@ -139,8 +144,7 @@ export function App() {
           isRunning={engine.isRunning}
           loadRemoteImage={engine.loadRemoteImage}
           onOpenReviewFile={(taskId, path) => {
-            setReviewTaskId(taskId);
-            setReviewFocusPath(path);
+            setReviewSelection({ chatId: engine.activeChatId, taskId, path });
             setRightDrawer('review');
           }}
           onOpenProjectFile={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
@@ -197,13 +201,17 @@ export function App() {
       {reviewOpen && (
         <ReviewDrawer
           result={activeReviewResult}
-          focusPath={reviewFocusPath}
+          focus={reviewFocus}
           onClose={() => setRightDrawer('none')}
           onUndo={(taskId) => void engine.undoTask(taskId)}
           onOpenLocal={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
           onRevealFinder={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
+          onBrowse={editableChatId ? () => setEditor({ chatId: editableChatId }) : undefined}
+          onEdit={editableChatId ? (taskId, path) => setEditor({ chatId: editableChatId, taskId, path }) : undefined}
         />
       )}
+
+      {editor && <FileEditor target={editor} onClose={() => setEditor(null)} />}
 
       {sideAskOpen && (
         <SideAskDrawer

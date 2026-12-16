@@ -93,6 +93,9 @@ func checkFreshProfile(app *App) error {
 	if hello.ProtocolVersion != bridge.ProtocolVersion || hello.Mode != "core" || !hello.Capabilities["persistence"] {
 		return errors.New("包内引擎未进入可持久化的本地模式")
 	}
+	if !hello.Capabilities["fileEditor"] {
+		return errors.New("包内引擎未启用工作区文件编辑")
+	}
 
 	var config struct {
 		CredentialStorage string `json:"credentialStorage"`
@@ -153,6 +156,20 @@ func checkFreshProfile(app *App) error {
 	}
 	if chat.ID == "" || project.ID == "" || chat.ProjectID != project.ID {
 		return errors.New("新聊天没有绑定测试项目")
+	}
+	const filename = "bundle-edit.txt"
+	if err := os.WriteFile(filepath.Join(projectDir, filename), []byte("测试文件\n"), 0600); err != nil {
+		return err
+	}
+	var doc struct {
+		Text     string `json:"text"`
+		Revision string `json:"revision"`
+	}
+	if err := smokeCall(app, "editor.open", map[string]string{"chatId": chat.ID, "path": filename}, &doc); err != nil {
+		return err
+	}
+	if doc.Text != "测试文件\n" || doc.Revision == "" {
+		return errors.New("包内编辑器未读取测试文件内容与版本")
 	}
 
 	const title = "安装包验证"

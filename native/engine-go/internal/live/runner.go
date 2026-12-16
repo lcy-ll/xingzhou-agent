@@ -43,6 +43,8 @@ func New(db *storage.DB) (*Runner, error) {
 
 func (r *Runner) Settings() *settings.Store { return r.settings }
 
+func (r *Runner) WorkspaceFiles() *workspace.Manager { return r.files }
+
 func (r *Runner) Models() []task.Model { return r.settings.Models() }
 
 func (r *Runner) SearchEnabled() bool {
@@ -231,11 +233,11 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 					continue
 				}
 			}
-			var lastDiff string
+			var lastFile *task.FileResult
 			var lastCmd *workspace.CommandResult
 			wrappedEmit := func(u task.Update) {
 				if u.File != nil {
-					lastDiff = u.File.Diff
+					lastFile = u.File
 				}
 				if u.Command != nil {
 					copied := *u.Command
@@ -252,7 +254,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 				stepOut = err.Error()
 				value = map[string]string{"error": err.Error()}
 			} else {
-				stepOut, added, removed = summarizeStepOutput(name, value, lastDiff, lastCmd)
+				stepOut, added, removed = summarizeStepOutput(name, value, lastFile, lastCmd)
 			}
 			emit(task.Update{
 				ToolName:    name,
@@ -334,7 +336,7 @@ func toolDetail(call model.Function) string {
 	return string(text)
 }
 
-func summarizeStepOutput(name string, value any, fileDiff string, cmd *workspace.CommandResult) (string, int, int) {
+func summarizeStepOutput(name string, value any, file *task.FileResult, cmd *workspace.CommandResult) (string, int, int) {
 	clip := func(s string, maxChars int) string {
 		r := []rune(strings.TrimSpace(s))
 		if len(r) > maxChars {
@@ -344,15 +346,13 @@ func summarizeStepOutput(name string, value any, fileDiff string, cmd *workspace
 	}
 	switch name {
 	case "write_file":
-		added, removed := 0, 0
-		for _, line := range strings.Split(fileDiff, "\n") {
-			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
-				added++
-			} else if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
-				removed++
-			}
+		if file == nil {
+			return "", 0, 0
 		}
-		return clip(fileDiff, 2400), added, removed
+		if file.Added == nil || file.Removed == nil {
+			return clip(file.Diff, 2400), 0, 0
+		}
+		return clip(file.Diff, 2400), *file.Added, *file.Removed
 	case "run_command":
 		if cmd == nil {
 			return "", 0, 0
@@ -691,8 +691,10 @@ func (r *Runner) invoke(ctx context.Context, input task.RunInput, call model.Fun
 
 func reportFileChange(change workspace.Change, absolutePath string, emit func(task.Update)) map[string]string {
 	if change.Kind != "unchanged" {
+		summary := workspace.DescribeDiff(change)
 		emit(task.Update{File: &task.FileResult{
-			Path: change.Path, AbsolutePath: absolutePath, Change: change.Kind, Diff: diff(change),
+			Path: change.Path, AbsolutePath: absolutePath, Change: change.Kind, Diff: summary.Text,
+			Added: &summary.Added, Removed: &summary.Removed,
 		}})
 	}
 	return map[string]string{"path": change.Path, "change": change.Kind}

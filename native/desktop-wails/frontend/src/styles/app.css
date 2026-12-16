@@ -1100,7 +1100,7 @@ h1, h2, h3, p {
 .hljs-addition { color: #7ee787; }
 .hljs-deletion { color: #ffa198; }
 
-/* ---------- 极简产出胶囊 ---------- */
+/* ---------- 聊天产物 ---------- */
 .output-chips {
   display: flex;
   flex-wrap: wrap;
@@ -1109,9 +1109,7 @@ h1, h2, h3, p {
   padding-top: 2px;
 }
 
-.chip-file,
-.chip-source,
-.chip-undo {
+.chip-source {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1121,19 +1119,6 @@ h1, h2, h3, p {
   border: 1px solid var(--line-strong);
   font-size: 12px;
   transition: background 0.12s ease, border-color 0.12s ease;
-}
-
-.chip-file {
-  min-width: 0;
-  font-family: var(--mono);
-  color: #7cc0ff;
-}
-
-.chip-file-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .chip-source {
@@ -1153,13 +1138,7 @@ h1, h2, h3, p {
   justify-content: flex-start;
 }
 
-.chip-undo {
-  color: var(--text);
-}
-
-.chip-file:hover,
-.chip-source:hover,
-.chip-undo:hover {
+.chip-source:hover {
   background: var(--raised);
   border-color: rgba(255, 255, 255, 0.24);
 }
@@ -1360,8 +1339,7 @@ h1, h2, h3, p {
 }
 
 .composer-foot .ico,
-.chip-file .ico,
-.chip-open-local .ico {
+.change-summary .ico {
   flex-shrink: 0;
 }
 
@@ -1617,36 +1595,6 @@ h1, h2, h3, p {
   background: rgba(255, 255, 255, 0.05);
   color: var(--dim);
   font-size: 12px;
-}
-
-.review-file-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.file-tab {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 4px 9px;
-  border-radius: 7px;
-  font: 11.5px var(--mono);
-  color: var(--dimmer);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid transparent;
-}
-
-.file-tab.active {
-  color: var(--text);
-  background: var(--raised);
-  border-color: var(--line-strong);
-}
-
-.review-file-actions {
-  display: flex;
-  gap: 6px;
 }
 
 .diff-viewer {
@@ -2854,33 +2802,6 @@ h1, h2, h3, p {
 
 .retry-btn {
   flex: none;
-}
-
-.chip-file-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.chip-open-local {
-  display: inline-flex;
-  flex: none;
-  white-space: nowrap;
-  align-items: center;
-  gap: 4px;
-  padding: 5px 8px;
-  border-radius: 8px;
-  background: rgba(51, 156, 255, 0.14);
-  border: 1px solid rgba(51, 156, 255, 0.34);
-  color: #9dd0ff;
-  font-size: 11.5px;
-  transition: background 0.12s ease;
-}
-
-.chip-open-local:hover {
-  background: rgba(51, 156, 255, 0.24);
 }
 
 /* 审查抽屉标签 */

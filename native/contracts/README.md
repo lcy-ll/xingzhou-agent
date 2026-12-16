@@ -58,7 +58,7 @@
 | `Image` | `id, mediaType, sizeBytes` |
 | `Model` | `id, name, supportsImage, reasoningEffort?, contextWindow?` |
 | `Task` | `id, chatId, projectId, userMessageId, assistantMessageId, modelId, status, createdAt, error?` |
-| `File` | `path, absolutePath?, change, diff`，`diff` 是统一差异文本。`absolutePath` 为实际写入位置，供客户端打开和定位 |
+| `File` | `path, absolutePath?, change, diff, added?, removed?`，`diff` 是统一差异预览，可能裁剪。`added` 和 `removed` 统计完整差异。`absolutePath` 为实际写入位置 |
 | `Source` | `title, url` |
 
 时间使用 UTC RFC 3339，ID 当作不透明字符串处理。任务状态为 `queued`、`running`、`completed`、`failed`、`cancelled` 或 `interrupted`。SQLite 恢复时会将未结算任务标为 `interrupted`，并保留已保存的消息。结果中 `files`、`sources` 始终为数组，`undo` 为 `unavailable`、`available` 或 `undone`。
@@ -75,7 +75,7 @@
 | `message.delta` | `{messageId, text}`，只把新文本追加到对应助手消息 |
 | `tool.status` | `{name, status, detail?}`，状态为 `running`、`completed` 或 `failed` |
 | `search.source` | `{title, url}` |
-| `file.preview` | `{path, absolutePath?, change, diff}` |
+| `file.preview` | `{path, absolutePath?, change, diff, added?, removed?}` |
 | `task.usage` | `Usage`，本轮模型流结束后的累计快照 |
 | `command.result` | `CommandResult`，一条项目命令的结算结果 |
 | `task.activity` | `{phase, label, tool?, detail?, bytes?}`，实时上报思考、生成工具参数与执行进度 |
@@ -90,6 +90,20 @@
 - 连接仍在时，等待响应超时可按原参数重试发送或读取任务快照。进程退出时清理等待状态；若新进程报告 `persistence:false`，旧 ID 和游标一并废弃。
 
 错误码可用于 UI 提示。请求阶段包括 `invalid_request`、`invalid_params`、`handshake_required`、`version_mismatch`、`unknown_method`、`unsupported`。数据和执行阶段包括 `not_found`、`invalid_cursor`、`event_gap`、`conflict`、`busy`、`capacity_exceeded`、`invalid_image`、`image_too_large`、`model_image_unsupported`、`model_not_configured`、`project_required`、`workspace_error`、`storage_error`、`model_error`、`tool_limit`、`interrupted`、`undo_unavailable`、`undo_conflict`、`internal_error`。
+
+## 手动文件编辑
+
+真实模式报告 `fileEditor:true`。按聊天定位当前项目或本地工作区。通过历史任务打开产物时，同时传入 `taskId` 以定位任务当时的工作区。可编辑普通 UTF-8 文本文件，最大 256 KiB。
+
+| 方法 | 参数 | 成功结果 |
+| --- | --- | --- |
+| `editor.list` | `{chatId, path?}` | `[{name, kind}]`，`path` 为工作区相对目录 |
+| `editor.open` | `{chatId, taskId?, path}` | `{text, revision, undoId?}` |
+| `editor.preview` | `{chatId, taskId?, path, revision, text}` | `{diff, added, removed}`，生成保存前差异 |
+| `editor.save` | `{chatId, taskId?, path, revision, text}` | 更新后的编辑器文档 |
+| `editor.undo` | `{chatId, taskId?, path, undoId}` | 撤销此文件的最近一次手动保存，返回恢复后的文档 |
+
+`path` 在普通浏览时为规范相对路径。通过任务打开时使用任务结果中的 `File.path`。客户端保留 `editor.open` 返回的版本，预览和保存时传回。版本变化时返回 `file_conflict`。手动保存与任务撤销使用同一日志，撤销成功后可以继续撤销更早的手动保存。例：打开后用返回的版本调用 `editor.preview`，预览确认后按相同的参数调用 `editor.save`。
 
 ## 提供商、模型与搜索
 

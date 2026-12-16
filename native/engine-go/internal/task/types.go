@@ -166,6 +166,8 @@ type FileResult struct {
 	AbsolutePath string `json:"absolutePath,omitempty"`
 	Change       string `json:"change"`
 	Diff         string `json:"diff"`
+	Added        *int   `json:"added,omitempty"`
+	Removed      *int   `json:"removed,omitempty"`
 }
 
 type Turn struct {

@@ -248,6 +248,8 @@ class LiveTests(unittest.TestCase):
 
         reopened = self.start()
         self.assertEqual(reopened.call("task.result", {"taskId": task})["files"][0]["absolutePath"], str(artifact))
+        local_editor = {"chatId": chat_id, "taskId": task, "path": "site/index.html"}
+        self.assertEqual(reopened.call("editor.open", local_editor)["text"], "<h1>测试产物</h1>\n")
         command, _, _ = self.send(reopened, chat_id, "查看工作目录")
         self.assertEqual(reopened.until_finished(command)["data"]["status"], "completed")
         commands = reopened.call("task.result", {"taskId": command})["commands"]
@@ -257,6 +259,40 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(reopened.call("task.undo", {"taskId": task})["undo"], "undone")
         self.assertFalse(artifact.exists())
         self.assertTrue(other_path.exists())
+
+    def test_in_app_file_edit_preview_conflict_and_undo(self):
+        filename = self.project / "notes.txt"
+        before = "开头\n" + "".join(f"保留行 {i}\n" for i in range(12)) + "结尾\n"
+        after = before.replace("开头", "新开头").replace("结尾", "新结尾")
+        filename.write_text(before, encoding="utf-8")
+        engine = self.start()
+        project = engine.call("project.add", {"path": str(self.project)})["id"]
+        chat = engine.call("chat.create", {"projectId": project})["id"]
+        self.assertTrue(engine.call("hello", {"protocolVersion": 1})["capabilities"]["fileEditor"])
+        self.assertIn({"name": "notes.txt", "kind": "file"}, engine.call("editor.list", {"chatId": chat}))
+        target = {"chatId": chat, "path": "notes.txt"}
+        doc = engine.call("editor.open", target)
+        self.assertEqual(doc["text"], before)
+        draft = {**target, "revision": doc["revision"], "text": after}
+        preview = engine.call("editor.preview", draft)
+        self.assertEqual((preview["added"], preview["removed"]), (2, 2))
+        self.assertEqual(preview["diff"].count("@@ -"), 2)
+        self.assertEqual(filename.read_text(encoding="utf-8"), before)
+
+        filename.write_text("外部修订\n", encoding="utf-8")
+        self.assert_error(engine, "editor.save", "file_conflict", draft)
+        self.assertEqual(filename.read_text(encoding="utf-8"), "外部修订\n")
+        filename.write_text(before, encoding="utf-8")
+        saved = engine.call("editor.save", draft)
+        self.assertEqual(filename.read_text(encoding="utf-8"), after)
+        self.assert_error(engine, "editor.open", "workspace_error", {**target, "path": "../outside.txt"})
+        engine.close()
+
+        reopened = self.start()
+        self.assertEqual(reopened.call("editor.open", target)["undoId"], saved["undoId"])
+        undone = reopened.call("editor.undo", {**target, "undoId": saved["undoId"]})
+        self.assertEqual(undone["text"], before)
+        self.assertEqual(filename.read_text(encoding="utf-8"), before)
 
     def test_default_search_without_key(self):
         env = dict(self.env)

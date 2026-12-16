@@ -45,12 +45,20 @@ export function formatCompactTokens(tokens: number): string {
 export function countDiffLines(diff: string): { added: number; removed: number } {
   let added = 0;
   let removed = 0;
+  let inHunk = false;
   for (const line of diff.split('\n')) {
-    if (line.startsWith('+++') || line.startsWith('---')) continue;
+    if (line.startsWith('@@')) inHunk = true;
+    if (!inHunk) continue;
     if (line.startsWith('+')) added += 1;
     else if (line.startsWith('-')) removed += 1;
   }
   return { added, removed };
+}
+
+export function fileChangeCounts(file: { diff: string; added?: number; removed?: number }) {
+  return file.added !== undefined && file.removed !== undefined
+    ? { added: file.added, removed: file.removed }
+    : countDiffLines(file.diff);
 }
 
 export function formatOutputPath(path: string): string {

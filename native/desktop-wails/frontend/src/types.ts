@@ -15,6 +15,7 @@ export interface EngineCapabilities {
   providerSettings: boolean;
   tokenUsage: boolean;
   commandExecution: boolean;
+  fileEditor?: boolean;
 }
 
 export interface EngineLimits {
@@ -162,6 +163,14 @@ export interface FileDiff {
   absolutePath?: string;
   change: string;
   diff: string;
+  added?: number;
+  removed?: number;
+}
+
+export interface EditorTarget {
+  chatId: string;
+  taskId?: string;
+  path?: string;
 }
 
 export interface WebSource {

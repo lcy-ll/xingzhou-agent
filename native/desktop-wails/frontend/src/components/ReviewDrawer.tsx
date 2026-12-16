@@ -2,10 +2,13 @@
 
 import { useEffect, useState } from 'react';
 import { handleTitlebarDoubleClick, openExternalUrl } from '../bridge';
-import { formatOutputPath } from '../format';
+import { fileChangeCounts, formatOutputPath } from '../format';
 import type { TaskResult } from '../types';
+import { ChangeCount } from './ChangeSummary';
+import { DiffViewer } from './DiffViewer';
 import {
   IconClose,
+  IconEdit,
   IconExternal,
   IconFile,
   IconFolder,
@@ -18,41 +21,32 @@ type ReviewTab = 'diff' | 'commands';
 
 interface ReviewDrawerProps {
   result: TaskResult | null;
-  focusPath: string | null;
+  focus: { path: string } | null;
   onClose: () => void;
   onUndo: (taskId: string) => void;
   onOpenLocal: (taskId: string, relPath: string) => void;
   onRevealFinder: (taskId: string, relPath: string) => void;
+  onBrowse?: () => void;
+  onEdit?: (taskId: string, relPath: string) => void;
 }
 
 export function ReviewDrawer({
   result,
-  focusPath,
+  focus,
   onClose,
   onUndo,
   onOpenLocal,
   onRevealFinder,
+  onBrowse,
+  onEdit,
 }: ReviewDrawerProps) {
   const [tab, setTab] = useState<ReviewTab>('diff');
-  const [selectedPath, setSelectedPath] = useState<string | null>(focusPath);
+  const [selectedPath, setSelectedPath] = useState<string | null>(focus?.path || null);
 
   useEffect(() => {
-    if (focusPath) {
-      setTab('diff');
-    }
-  }, [focusPath]);
-
-  useEffect(() => {
-    if (!result || result.files.length === 0) {
-      setSelectedPath(null);
-      return;
-    }
-    if (focusPath && result.files.some((f) => f.path === focusPath)) {
-      setSelectedPath(focusPath);
-    } else if (!selectedPath || !result.files.some((f) => f.path === selectedPath)) {
-      setSelectedPath(result.files[0].path);
-    }
-  }, [focusPath, result, selectedPath]);
+    if (focus) setTab('diff');
+    setSelectedPath(focus?.path || null);
+  }, [focus, result?.taskId]);
 
   const files = result?.files || [];
   const commands = result?.commands || [];
@@ -64,6 +58,12 @@ export function ReviewDrawer({
       <div className="review-head wails-drag" onDoubleClick={handleTitlebarDoubleClick}>
         <strong className="wails-no-drag">代码审查</strong>
         <div className="review-head-actions wails-no-drag">
+          {onBrowse && (
+            <button type="button" className="btn-ghost sm" onClick={onBrowse} title="打开工作区文件">
+              <IconFolder className="ico sm" />
+              <span>打开文件</span>
+            </button>
+          )}
           {result?.undo === 'available' && (
             <button type="button" className="btn-outline sm" onClick={() => onUndo(result.taskId)}>
               <IconUndo />
@@ -100,23 +100,34 @@ export function ReviewDrawer({
               <>
                 {files.length > 0 && (
                   <>
-                    <div className="review-file-tabs">
-                      {files.map((f) => (
-                        <button
-                          key={f.path}
-                          type="button"
-                          className={`file-tab ${activeFile?.path === f.path ? 'active' : ''}`}
-                          title={f.absolutePath || f.path}
-                          onClick={() => setSelectedPath(f.path)}
-                        >
-                          {formatOutputPath(f.path)}
-                        </button>
-                      ))}
-                    </div>
+                    <label className="review-file-picker">
+                      <span>{files.length} 个文件</span>
+                      <select
+                        aria-label="选择要查看的变更文件"
+                        value={activeFile?.path}
+                        onChange={(e) => setSelectedPath(e.target.value)}
+                      >
+                        {files.map((f) => <option key={f.path} value={f.path}>{formatOutputPath(f.path)}</option>)}
+                      </select>
+                    </label>
 
                     {activeFile && result && (
                       <>
+                        <div className="review-file-heading">
+                          <span title={activeFile.absolutePath || activeFile.path}>{formatOutputPath(activeFile.path)}</span>
+                          <ChangeCount {...fileChangeCounts(activeFile)} />
+                        </div>
                         <div className="review-file-actions">
+                          {onEdit && (
+                            <button
+                              type="button"
+                              className="btn-outline sm"
+                              onClick={() => onEdit(result.taskId, activeFile.path)}
+                            >
+                              <IconEdit className="ico sm" />
+                              <span>编辑文件</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="btn-outline sm"
@@ -135,20 +146,7 @@ export function ReviewDrawer({
                           </button>
                         </div>
 
-                        <div className="diff-viewer">
-                          {(activeFile.diff || '（无差异内容）').split('\n').map((line, idx) => {
-                            let cls = 'diff-line';
-                            if (line.startsWith('@@')) cls += ' hunk';
-                            else if (line.startsWith('+++') || line.startsWith('---')) cls += ' meta';
-                            else if (line.startsWith('+')) cls += ' add';
-                            else if (line.startsWith('-')) cls += ' del';
-                            return (
-                              <div key={idx} className={cls}>
-                                {line || ' '}
-                              </div>
-                            );
-                          })}
-                        </div>
+                        <DiffViewer diff={activeFile.diff} />
                       </>
                     )}
                   </>

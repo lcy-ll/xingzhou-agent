@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openExternalUrl } from '../bridge';
-import { countDiffLines, formatBytes, formatOutputPath } from '../format';
+import { formatBytes } from '../format';
 import type { ImageMeta, MessageRecord, ProjectRecord, TaskActivity, TaskInfo, TaskResult, ToolStepRecord } from '../types';
 import {
   IconClose,
@@ -17,14 +17,9 @@ import {
   IconUndo,
 } from './Icons';
 import { MarkdownView } from './MarkdownView';
+import { ChangeSummary } from './ChangeSummary';
 import { TurnActivity } from './TurnActivity';
 import { TurnNav, extractTurnMarkers } from './TurnNav';
-
-const DIRECT_OPEN_EXT = /\.(html?|svg|pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|gif)$/i;
-
-function isDirectOpenFile(path: string): boolean {
-  return DIRECT_OPEN_EXT.test(path);
-}
 
 interface RemoteImageThumbProps {
   chatId: string;
@@ -404,75 +399,46 @@ export function MessageList({
                   )}
 
                   {showOutputs && result && (
-                    <div className="output-chips">
-                      {result.files.map((f) => {
-                        const { added, removed } = countDiffLines(f.diff);
-                        const directOpen = isDirectOpenFile(f.path);
-                        return (
-                          <div key={f.path} className="chip-file-group">
-                            <button
-                              type="button"
-                              className="chip-file"
-                              title={f.absolutePath || f.path}
-                              onClick={() => onOpenReviewFile(result.taskId, f.path)}
-                              onContextMenu={(e) => {
-                                e.preventDefault();
-                                setFileMenu({
-                                  x: Math.min(e.clientX, window.innerWidth - 200),
-                                  y: Math.min(e.clientY, window.innerHeight - 130),
-                                  taskId: result.taskId,
-                                  path: f.path,
-                                });
-                              }}
-                            >
-                              <IconFile />
-                              <span className="chip-file-name">{formatOutputPath(f.path)}</span>
-                              {(added > 0 || removed > 0) && (
-                                <span className="diff-stat">
-                                  <em className="add">+{added}</em> <em className="del">−{removed}</em>
-                                </span>
-                              )}
-                            </button>
-                            {directOpen && (
-                              <button
-                                type="button"
-                                className="chip-open-local"
-                                title={`使用系统默认应用本地打开 ${f.absolutePath || f.path}`}
-                                onClick={() => onOpenProjectFile(result.taskId, f.path)}
-                              >
-                                <IconExternal className="ico sm" />
-                                <span>本地打开</span>
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-
-                      {result.sources.map((src) => (
-                        <button
-                          key={src.url}
-                          type="button"
-                          className="chip-source"
-                          title={src.url}
-                          onClick={() => void openExternalUrl(src.url)}
-                        >
-                          <IconLink />
-                          <span>{src.title || src.url}</span>
-                        </button>
-                      ))}
-
-                      {result.undo === 'available' && (
-                        <button
-                          type="button"
-                          className="chip-undo"
-                          onClick={() => onUndoTask(result.taskId)}
-                        >
-                          <IconUndo />
-                          <span>撤销改动</span>
+                    <>
+                      {result.files.length > 0 && (
+                        <ChangeSummary
+                          result={result}
+                          onReview={onOpenReviewFile}
+                          onOpenFile={onOpenProjectFile}
+                          onUndo={onUndoTask}
+                          onFileMenu={(e, taskId, path) => {
+                            e.preventDefault();
+                            setFileMenu({
+                              x: Math.min(e.clientX, window.innerWidth - 200),
+                              y: Math.min(e.clientY, window.innerHeight - 130),
+                              taskId, path,
+                            });
+                          }}
+                        />
+                      )}
+                      {result.files.length === 0 && result.undo === 'available' && (
+                        <button type="button" className="btn-outline sm" onClick={() => onUndoTask(result.taskId)}>
+                          <IconUndo className="ico sm" />撤销本轮
                         </button>
                       )}
-                      {result.undo === 'undone' && <span className="chip-undone">已撤销</span>}
-                    </div>
+                      {result.files.length === 0 && result.undo === 'undone' && <span className="chip-undone">已撤销</span>}
+                      {result.sources.length > 0 && (
+                        <div className="output-chips">
+                          {result.sources.map((src) => (
+                            <button
+                              key={src.url}
+                              type="button"
+                              className="chip-source"
+                              title={src.url}
+                              onClick={() => void openExternalUrl(src.url)}
+                            >
+                              <IconLink />
+                              <span>{src.title || src.url}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               );

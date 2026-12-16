@@ -348,6 +348,8 @@ func (s *Service) applyUpdate(run *runState, update Update) {
 		}
 		run.result.Commands = append(run.result.Commands, *update.Command)
 		s.appendEvent(run, "command.result", *update.Command)
+	case update.Activity != nil:
+		s.appendEvent(run, "task.activity", *update.Activity)
 	}
 }
 

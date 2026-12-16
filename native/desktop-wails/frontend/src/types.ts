@@ -92,6 +92,14 @@ export interface ToolStepRecord {
   detail?: string;
 }
 
+export interface TaskActivity {
+  phase: 'waiting' | 'thinking' | 'generating_tool' | 'responding' | 'tool' | string;
+  label: string;
+  tool?: string;
+  detail?: string;
+  bytes?: number;
+}
+
 export interface ImageMeta {
   id: string;
   mediaType: string;

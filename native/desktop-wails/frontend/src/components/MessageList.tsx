@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openExternalUrl } from '../bridge';
 import { countDiffLines, formatBytes, formatOutputPath } from '../format';
-import type { ImageMeta, MessageRecord, ProjectRecord, TaskInfo, TaskResult, ToolStepRecord } from '../types';
+import type { ImageMeta, MessageRecord, ProjectRecord, TaskActivity, TaskInfo, TaskResult, ToolStepRecord } from '../types';
 import {
   IconClose,
   IconCopy,
@@ -61,6 +61,82 @@ function RemoteImageThumb({ chatId, meta, loadRemoteImage, onPreview }: RemoteIm
   );
 }
 
+const TOOL_ACTION_NAMES: Record<string, string> = {
+  list_dir: '列出目录',
+  read_file: '读取文件',
+  write_file: '写入文件',
+  web_search: '搜索网页',
+  run_command: '运行命令',
+};
+
+function formatLiveDuration(startedIso?: string, nowMs = Date.now()): string {
+  if (!startedIso) return '0s';
+  const start = Date.parse(startedIso);
+  if (Number.isNaN(start)) return '0s';
+  const sec = Math.max(0, Math.floor((nowMs - start) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m ${s}s`;
+}
+
+function LiveActivityBar({
+  startedAt,
+  activity,
+  toolStatus,
+}: {
+  startedAt?: string;
+  activity: TaskActivity | null;
+  toolStatus: { name: string; status: string } | null;
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, []);
+
+  let headline = '正在思考中…';
+  let sub = '';
+
+  if (activity) {
+    const toolLabel = activity.tool ? TOOL_ACTION_NAMES[activity.tool] || activity.tool : '';
+    if (activity.phase === 'thinking') {
+      headline = '正在深度思考';
+      if (activity.bytes && activity.bytes > 0) {
+        sub =
+          activity.bytes >= 1000
+            ? `已思考 ${(activity.bytes / 1000).toFixed(1)}k 字`
+            : `已思考 ${activity.bytes} 字`;
+      }
+    } else if (activity.phase === 'generating_tool') {
+      headline = toolLabel ? `正在生成「${toolLabel}」内容` : '正在生成工具内容';
+      if (activity.bytes && activity.bytes > 0) {
+        sub = `已生成 ${formatBytes(activity.bytes)}`;
+      }
+    } else if (activity.phase === 'tool') {
+      headline = toolLabel ? `正在${toolLabel}` : activity.label || '正在执行工具';
+      if (activity.detail) sub = activity.detail;
+    } else if (activity.phase === 'responding') {
+      headline = '正在输出回复';
+    } else {
+      headline = activity.label || '正在思考中…';
+    }
+  } else if (toolStatus && toolStatus.status === 'running') {
+    const toolLabel = TOOL_ACTION_NAMES[toolStatus.name] || toolStatus.name;
+    headline = `正在${toolLabel}`;
+  }
+
+  return (
+    <div className="live-activity-bar" role="status" aria-live="polite">
+      <span className="live-spinner" aria-hidden="true" />
+      <span className="live-activity-text">{headline}</span>
+      {sub && <span className="live-activity-sub">{sub}</span>}
+      <span className="live-activity-timer">{formatLiveDuration(startedAt, nowMs)}</span>
+    </div>
+  );
+}
+
 interface MessageListProps {
   chatId: string | null;
   project: ProjectRecord | null;
@@ -70,6 +146,7 @@ interface MessageListProps {
   toolStepsByTask: Record<string, ToolStepRecord[]>;
   loadTaskResult: (taskId: string) => Promise<TaskResult | undefined>;
   toolStatus: { name: string; status: string } | null;
+  activity: TaskActivity | null;
   expandToolSteps: boolean;
   isRunning: boolean;
   loadRemoteImage: (chatId: string, imageId: string) => Promise<string | null>;
@@ -92,6 +169,7 @@ export function MessageList({
   toolStepsByTask,
   loadTaskResult,
   toolStatus,
+  activity,
   expandToolSteps,
   isRunning,
   loadRemoteImage,
@@ -299,15 +377,11 @@ export function MessageList({
                     />
                   )}
 
-                  {msg.text ? (
-                    <MarkdownView text={msg.text} />
-                  ) : running ? (
-                    <div className="thinking-dots" aria-label="正在生成回复">
-                      <span />
-                      <span />
-                      <span />
-                    </div>
-                  ) : null}
+                  {msg.text ? <MarkdownView text={msg.text} /> : null}
+
+                  {running && (
+                    <LiveActivityBar startedAt={task?.createdAt} activity={activity} toolStatus={toolStatus} />
+                  )}
 
                   {errorText && (
                     <div className="msg-error-row">
@@ -399,13 +473,6 @@ export function MessageList({
                 </div>
               );
             })
-          )}
-
-          {toolStatus && toolStatus.status === 'running' && (
-            <div className="tool-status-pill">
-              <i className="running-dot" />
-              <span>正在执行工具：{toolStatus.name}…</span>
-            </div>
           )}
         </div>
       </div>

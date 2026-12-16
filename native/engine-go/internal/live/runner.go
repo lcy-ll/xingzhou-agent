@@ -141,16 +141,30 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 	repeatCount := 0
 
 	// 不设固定工具往返轮次上限，直到模型完成任务或用户手动点击停止。
-	for {
+	for round := 0; ; round++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		compactStaleToolResults(messages, keepRecentToolMessages)
+		waitLabel := "正在连接模型思考…"
+		if round > 0 {
+			waitLabel = "正在整理结果并继续思考…"
+		}
+		emit(task.Update{Activity: &task.Activity{Phase: "waiting", Label: waitLabel}})
 		var reported *model.Usage
-		text, calls, err := client.Stream(ctx, selected.ID, effort, messages, tools, func(delta string) {
+		text, calls, err := client.StreamWithProgress(ctx, selected.ID, effort, messages, tools, func(delta string) {
 			emit(task.Update{Text: delta})
 		}, func(value model.Usage) {
 			reported = &value
+		}, func(p model.StreamProgress) {
+			switch p.Phase {
+			case "thinking":
+				emit(task.Update{Activity: &task.Activity{Phase: "thinking", Label: "正在深度思考", Bytes: p.Bytes}})
+			case "generating_tool":
+				emit(task.Update{Activity: &task.Activity{Phase: "generating_tool", Label: "正在生成工具内容", Tool: p.ToolName, Bytes: p.Bytes}})
+			case "responding":
+				emit(task.Update{Activity: &task.Activity{Phase: "responding", Label: "正在输出回复"}})
+			}
 		})
 		if err != nil {
 			return &task.Error{Code: "model_error", Message: err.Error()}
@@ -181,7 +195,9 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 				repeatCount = 1
 			}
 
-			emit(task.Update{ToolName: name, ToolStatus: "running", ToolDetail: toolDetail(call.Function)})
+			detail := toolDetail(call.Function)
+			emit(task.Update{ToolName: name, ToolStatus: "running", ToolDetail: detail})
+			emit(task.Update{Activity: &task.Activity{Phase: "tool", Label: "正在执行工具", Tool: name, Detail: detail}})
 			if req, need := needsApproval(input, call.Function); need {
 				allowed, approveErr := input.Approve(ctx, *req)
 				if approveErr != nil {

@@ -123,6 +123,7 @@ export function App() {
           toolStepsByTask={engine.toolStepsByTask}
           loadTaskResult={engine.fetchTaskResult}
           toolStatus={engine.toolStatus}
+          activity={engine.activeActivity}
           expandToolSteps={engine.uiPrefs.expandToolSteps}
           isRunning={engine.isRunning}
           loadRemoteImage={engine.loadRemoteImage}

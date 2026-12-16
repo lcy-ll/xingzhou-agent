@@ -78,6 +78,7 @@
 | `file.preview` | `{path, absolutePath?, change, diff}` |
 | `task.usage` | `Usage`，本轮模型流结束后的累计快照 |
 | `command.result` | `CommandResult`，一条项目命令的结算结果 |
+| `task.activity` | `{phase, label, tool?, detail?, bytes?}`，实时上报思考、生成工具参数与执行进度 |
 | `approval.required` | `{id, tool, action, target, detail?, category}`，安全审批模式下等待用户确认 |
 | `approval.resolved` | `{approvalId, decision}`，审批已处理或取消 |
 | `task.finished` | `{status, error?, durationMs?, toolStepCount?}`，该次任务结束 |

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -64,6 +65,10 @@ type Client struct {
 
 const DefaultBase = "https://api.openai.com/v1"
 
+const streamIdleTimeout = time.Hour
+
+var errStreamIdle = errors.New("连续 60 分钟未收到模型数据，连接已结束")
+
 func NormalizeBase(base string) (string, error) {
 	base = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(base), "/"), "/chat/completions")
 	parsed, err := url.Parse(base)
@@ -80,7 +85,6 @@ func New(base, key string) (*Client, error) {
 		return nil, err
 	}
 	return &Client{endpoint: base + "/chat/completions", base: base, key: key, http: &http.Client{
-		Timeout:       120 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }
@@ -135,13 +139,21 @@ type chunk struct {
 	Choices []struct {
 		Finish string `json:"finish_reason"`
 		Delta  struct {
-			Content string `json:"content"`
-			Calls   []struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
+			Calls            []struct {
 				Call
 				Index int `json:"index"`
 			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
+}
+
+type StreamProgress struct {
+	Phase    string
+	ToolName string
+	Bytes    int
 }
 
 type Usage struct {
@@ -151,6 +163,10 @@ type Usage struct {
 }
 
 func (c *Client) Stream(ctx context.Context, id, effort string, messages []Message, tools []Tool, emit func(string), usage func(Usage)) (string, []Call, error) {
+	return c.StreamWithProgress(ctx, id, effort, messages, tools, emit, usage, nil)
+}
+
+func (c *Client) StreamWithProgress(ctx context.Context, id, effort string, messages []Message, tools []Tool, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, error) {
 	body := map[string]any{"model": id, "messages": messages, "stream": true}
 	if len(tools) > 0 {
 		body["tools"] = tools
@@ -161,27 +177,52 @@ func (c *Client) Stream(ctx context.Context, id, effort string, messages []Messa
 	if !c.omitUsage {
 		body["stream_options"] = map[string]bool{"include_usage": true}
 	}
-	response, err := c.send(ctx, body)
+
+	// 流式请求只在长时间没有响应时超时。响应头、正文和心跳都会刷新等待时间。
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	idle := time.AfterFunc(streamIdleTimeout, func() { cancel(errStreamIdle) })
+	defer idle.Stop()
+	received := func() { idle.Reset(streamIdleTimeout) }
+	send := func() (*http.Response, error) {
+		response, err := c.send(ctx, body)
+		if err == nil {
+			received()
+		}
+		return response, err
+	}
+
+	response, err := send()
 	if err != nil {
 		return "", nil, err
 	}
+	reader := streamActivityReader{Reader: response.Body, received: received}
 	if !c.omitUsage && (response.StatusCode == 400 || response.StatusCode == 422) {
-		diagnostic, _ := io.ReadAll(io.LimitReader(response.Body, 16*1024))
+		diagnostic, _ := io.ReadAll(io.LimitReader(reader, 16*1024))
+		if cause := context.Cause(ctx); cause != nil {
+			response.Body.Close()
+			return "", nil, cause
+		}
 		if strings.Contains(strings.ToLower(string(diagnostic)), "stream_options") {
 			response.Body.Close()
 			c.omitUsage = true
 			delete(body, "stream_options")
-			response, err = c.send(ctx, body)
+			response, err = send()
 			if err != nil {
 				return "", nil, err
 			}
+			reader.Reader = response.Body
 		}
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return "", nil, errors.New("模型服务返回 HTTP " + http.StatusText(response.StatusCode))
 	}
-	return readStream(response.Body, emit, usage)
+	text, calls, err := readStream(reader, emit, usage, progress)
+	if cause := context.Cause(ctx); cause != nil {
+		return "", nil, cause
+	}
+	return text, calls, err
 }
 
 func (c *Client) send(ctx context.Context, body map[string]any) (*http.Response, error) {
@@ -198,12 +239,32 @@ func (c *Client) send(ctx context.Context, body map[string]any) (*http.Response,
 	c.auth(req)
 	response, err := c.http.Do(req)
 	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
+		}
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return nil, errors.New("连接模型服务超时")
+		}
 		return nil, errors.New("无法连接模型服务")
 	}
 	return response, nil
 }
 
-func readStream(reader io.Reader, emit func(string), usage func(Usage)) (string, []Call, error) {
+type streamActivityReader struct {
+	io.Reader
+	received func()
+}
+
+func (r streamActivityReader) Read(buffer []byte) (int, error) {
+	n, err := r.Reader.Read(buffer)
+	if n > 0 {
+		r.received()
+	}
+	return n, err
+}
+
+func readStream(reader io.Reader, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, error) {
 	scan := bufio.NewScanner(reader)
 	scan.Buffer(make([]byte, 4096), 1024*1024)
 	gate := textGate{}
@@ -212,8 +273,23 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage)) (string,
 	var raw strings.Builder
 	var pending strings.Builder
 	var lastFlush time.Time
+	var lastProgress time.Time
+	var lastPhase string
+	reasoningRunes := 0
+	toolArgBytes := 0
 	finished := false
 	done := false
+	notifyProgress := func(phase, toolName string, count int) {
+		if progress == nil {
+			return
+		}
+		now := time.Now()
+		if phase != lastPhase || now.Sub(lastProgress) >= 850*time.Millisecond {
+			lastPhase = phase
+			lastProgress = now
+			progress(StreamProgress{Phase: phase, ToolName: toolName, Bytes: count})
+		}
+	}
 	flush := func() {
 		if pending.Len() > 0 {
 			emit(pending.String())
@@ -252,8 +328,15 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage)) (string,
 		if choice.Finish != "" {
 			finished = true
 		}
+		if reasoningDelta := choice.Delta.ReasoningContent + choice.Delta.Reasoning; reasoningDelta != "" {
+			reasoningRunes += len([]rune(reasoningDelta))
+			notifyProgress("thinking", "", reasoningRunes)
+		}
 		if text.Len()+len(choice.Delta.Content) > 256*1024 {
 			return errors.New("模型文本输出超过单轮上限")
+		}
+		if choice.Delta.Content != "" {
+			notifyProgress("responding", "", text.Len()+len(choice.Delta.Content))
 		}
 		appendText(gate.push(choice.Delta.Content))
 		for _, fragment := range choice.Delta.Calls {
@@ -267,6 +350,8 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage)) (string,
 			call.ID += fragment.ID
 			call.Function.Name += fragment.Function.Name
 			call.Function.Arguments += fragment.Function.Arguments
+			toolArgBytes += len(fragment.Function.Arguments)
+			notifyProgress("generating_tool", call.Function.Name, toolArgBytes)
 			if len(call.Function.Arguments) > 512*1024 || len(call.ID) > 512 || len(call.Function.Name) > 128 {
 				return errors.New("模型工具参数超过上限")
 			}

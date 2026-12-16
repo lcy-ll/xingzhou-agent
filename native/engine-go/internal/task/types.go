@@ -225,6 +225,14 @@ type Usage struct {
 	Rounds        int    `json:"rounds"`
 }
 
+type Activity struct {
+	Phase  string `json:"phase"`
+	Label  string `json:"label"`
+	Tool   string `json:"tool,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Bytes  int    `json:"bytes,omitempty"`
+}
+
 type Update struct {
 	Text       string
 	ToolName   string
@@ -234,6 +242,7 @@ type Update struct {
 	File       *FileResult
 	Usage      *Usage
 	Command    *workspace.CommandResult
+	Activity   *Activity
 }
 
 type Runner interface {

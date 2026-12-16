@@ -33,6 +33,7 @@ import type {
   ProjectRecord,
   ReasoningTier,
   SideQuoteContext,
+  TaskActivity,
   TaskEvent,
   TaskInfo,
   TaskResult,
@@ -105,6 +106,7 @@ export function useEngine() {
   const [resultsByTask, setResultsByTask] = useState<Record<string, TaskResult>>({});
   const [toolStatusByChat, setToolStatusByChat] = useState<Record<string, { name: string; status: string } | null>>({});
   const [toolStepsByTask, setToolStepsByTask] = useState<Record<string, ToolStepRecord[]>>({});
+  const [activityByTask, setActivityByTask] = useState<Record<string, TaskActivity | null>>({});
   const [pendingApprovalByTask, setPendingApprovalByTask] = useState<Record<string, ApprovalRequest | null>>({});
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
@@ -544,6 +546,13 @@ export function useEngine() {
             });
             break;
           }
+          case 'task.activity': {
+            const act = event.data as unknown as TaskActivity;
+            if (act?.phase) {
+              setActivityByTask((prev) => ({ ...prev, [event.taskId]: act }));
+            }
+            break;
+          }
           case 'approval.required': {
             const req = event.data as unknown as ApprovalRequest;
             if (req?.id) {
@@ -558,6 +567,7 @@ export function useEngine() {
           case 'task.finished': {
             flushDeltas();
             setToolStatusByChat((prev) => ({ ...prev, [chatId]: null }));
+            setActivityByTask((prev) => ({ ...prev, [event.taskId]: null }));
             setPendingApprovalByTask((prev) => ({ ...prev, [event.taskId]: null }));
             const status = String(event.data.status || 'completed') as TaskInfo['status'];
             const errObj = event.data.error as { code?: string; message?: string } | undefined;
@@ -1420,6 +1430,7 @@ export function useEngine() {
       activeChat?.activeTaskId ? pendingApprovalByTask[activeChat.activeTaskId] || null : null,
     isRunning: Boolean(activeChat?.activeTaskId && isTaskActive(tasksById[activeChat.activeTaskId]?.status)),
     toolStatus: activeChatId ? toolStatusByChat[activeChatId] || null : null,
+    activeActivity: activeChat?.activeTaskId ? activityByTask[activeChat.activeTaskId] || null : null,
     toolStepsByTask,
     fetchTaskResult,
     tasksById,

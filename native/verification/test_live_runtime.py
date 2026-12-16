@@ -234,19 +234,25 @@ class LiveTests(unittest.TestCase):
         engine = self.start()
         config = engine.call("config.get")
         self.assertEqual(config["providers"], [])
+        self.assertEqual(config["credentialStorage"], "file")
         base = self.env["XINGZHOU_MODEL_BASE_URL"]
         probe = {"baseUrl": base, "apiKey": "fixture-model-token"}
-        self.assertEqual(engine.call("provider.test", probe), {"ok": True, "modelCount": 2})
+        self.assertEqual(engine.call("provider.test", probe), {
+            "ok": True, "modelCount": 2, "modelIds": ["fixture-model", "second-model"],
+        })
         self.assertEqual(engine.call("provider.models", probe)["modelIds"], ["fixture-model", "second-model"])
         self.assert_error(engine, "provider.test", "provider_error", {"baseUrl": base})
-        config = engine.call("provider.save", {"id": "local", "name": "联调", "baseUrl": base, "models": [
+        provider = {"id": "local", "name": "联调", "baseUrl": base, "models": [
             {"id": "fixture-model", "supportsImage": True, "reasoningEffort": "high", "contextWindow": 32000},
-        ]})
-        self.assertFalse(config["providers"][0]["hasApiKey"])
-        self.assertNotIn("apiKey", config["providers"][0])
+        ]}
+        config = engine.call("provider.save", {**provider, "apiKey": "fixture-model-token"})
+        self.assertTrue(config["providers"][0]["hasApiKey"])
+        self.assertNotIn("fixture-model-token", json.dumps(config))
+        self.assertTrue(engine.call("provider.save", provider)["providers"][0]["hasApiKey"])
+        self.assertEqual((Path(self.profile) / "credentials.json").stat().st_mode & 0o777, 0o600)
         self.assertFalse(engine.call("search.settings.set", {"enabled": False, "provider": "bing"})["search"]["enabled"])
         self.assertFalse(engine.call("hello", {"protocolVersion": 1})["capabilities"]["search"])
-        engine.call("model.settings.set", {"modelId": "fixture-model"})
+        engine.call("model.settings.set", {"modelId": "local:fixture-model"})
         project = engine.call("project.add", {"path": str(self.project)})["id"]
         chat = engine.call("chat.create", {"projectId": project})["id"]
         task, _, _ = self.send(engine, chat, "运行命令")
@@ -260,12 +266,17 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(engine.until_finished(next_task)["data"]["status"], "completed")
         self.assertEqual(engine.call("task.result", {"taskId": next_task})["usage"]["source"], "estimated")
         engine.close()
-        reopened = self.start()
+        env = {k: v for k, v in self.env.items() if k not in ("XINGZHOU_MODEL_NAME", "XINGZHOU_MODEL_API_KEY")}
+        reopened = self.engine("core", data_dir=self.profile, env=env)
         saved = reopened.call("config.get")
         self.assertFalse(saved["search"]["enabled"])
+        self.assertTrue(saved["providers"][0]["hasApiKey"])
+        self.assertFalse(saved["environmentModel"])
         self.assertTrue(saved["providers"][0]["models"][0]["supportsImage"])
         self.assertEqual(saved["providers"][0]["models"][0]["contextWindow"], 32000)
         self.assertEqual(reopened.call("task.result", {"taskId": task})["usage"]["rounds"], 2)
+        resumed, _, _ = self.send(reopened, chat, "使用本地密钥")
+        self.assertEqual(reopened.until_finished(resumed)["data"]["status"], "completed")
 
     def test_interrupted_task_is_not_replayed(self):
         engine = self.start()

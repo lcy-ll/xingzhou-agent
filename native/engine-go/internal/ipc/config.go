@@ -68,7 +68,7 @@ func (s *Server) requestConfig(ctx context.Context, req request) (any, error) {
 			return nil, err
 		}
 		if req.Method == "provider.test" {
-			return map[string]any{"ok": true, "modelCount": len(models)}, nil
+			return map[string]any{"ok": true, "modelCount": len(models), "modelIds": models}, nil
 		}
 		return map[string]any{"modelIds": models}, nil
 	default:

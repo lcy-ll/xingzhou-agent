@@ -303,7 +303,7 @@ export function SettingsModal({
   const [busy, setBusy] = useState(false);
   const [statusLevel, setStatusLevel] = useState<'info' | 'ok' | 'err'>('info');
   const [statusText, setStatusText] = useState(
-    providerSettingsEnabled ? '' : '模拟模式下仅可调整「常规」外观；本地核心模式支持管理提供商与系统钥匙串。',
+    providerSettingsEnabled ? '' : '模拟模式下可以调整「常规」外观。请使用本地核心模式配置提供商。',
   );
 
   // 提供商编辑表单状态
@@ -401,7 +401,6 @@ export function SettingsModal({
   }, [editingModel, onClose]);
 
   const activeProvider = config?.providers.find((p) => p.id === selectedId) || null;
-  const keychainAvailable = Boolean(config?.keychainAvailable);
   const configuredIds = useMemo(() => new Set(models.map((m) => m.id)), [models]);
 
   const filteredRemoteModels = useMemo(() => {
@@ -420,7 +419,7 @@ export function SettingsModal({
     setModels([]);
     setRemoteModels([]);
     setRemoteOpen(false);
-    setStatus('info', `已套用「${preset.label}」模板，填入 API Key 后点击「拉取模型」勾选要启用的模型。`);
+    setStatus('info', `已套用「${preset.label}」模板。模型可以手动添加，也可以从远端列表勾选。`);
   };
 
   const probe = async (method: 'provider.test' | 'provider.models') => {
@@ -433,15 +432,12 @@ export function SettingsModal({
       };
       if (apiKey.trim()) payload.apiKey = apiKey.trim();
       const res = await engineCall<{ modelCount?: number; modelIds?: string[] }>(method, payload);
-      if (method === 'provider.test') {
-        setStatus('ok', `连接成功，服务商共返回 ${res.modelCount ?? 0} 个模型。`);
-      } else {
-        const ids = Array.isArray(res.modelIds) ? res.modelIds : [];
-        setRemoteModels(ids);
-        setRemoteOpen(true);
-        setRemoteSearch('');
-        setStatus('ok', `已拉取 ${ids.length} 个模型，点击下方列表即可勾选启用。`);
-      }
+      const ids = res.modelIds ?? [];
+      setRemoteModels(ids);
+      setRemoteOpen(true);
+      setRemoteSearch('');
+      const prefix = method === 'provider.test' ? '连接成功，返回' : '已拉取';
+      setStatus('ok', `${prefix} ${ids.length} 个模型。`);
     } catch (err) {
       setStatus('err', err instanceof ProtocolError ? err.message : '连接失败，请检查 Base URL 与 API Key。');
     } finally {
@@ -664,14 +660,14 @@ export function SettingsModal({
                         <input
                           type={showKey ? 'text' : 'password'}
                           value={apiKey}
-                          disabled={busy || !keychainAvailable || clearKey}
+                          disabled={busy || clearKey}
                           onChange={(e) => setApiKey(e.target.value)}
                           placeholder={
-                            !keychainAvailable
-                              ? '此构建未启用 macOS 钥匙串'
+                            activeProvider?.needsApiKey
+                              ? '请重新输入一次并保存'
                               : activeProvider?.hasApiKey
-                                ? '钥匙串已保存，留空保留原密钥'
-                                : '输入后安全写入 macOS 钥匙串'
+                                ? '本地已保存，留空保留原密钥'
+                                : '输入后保存到本地文件'
                           }
                         />
                         <button
@@ -693,7 +689,7 @@ export function SettingsModal({
                       </button>
                     </div>
 
-                    {activeProvider?.hasApiKey && (
+                    {(activeProvider?.hasApiKey || activeProvider?.needsApiKey) && (
                       <>
                         <span />
                         <label className="checkbox-inline">
@@ -703,7 +699,7 @@ export function SettingsModal({
                             disabled={busy}
                             onChange={(e) => setClearKey(e.target.checked)}
                           />
-                          <span>清除钥匙串中已保存的密钥</span>
+                          <span>{activeProvider.needsApiKey ? '此提供商无需密钥' : '清除已保存的密钥'}</span>
                         </label>
                       </>
                     )}

@@ -26,6 +26,7 @@ type Key struct {
 type DB struct {
 	db   *sql.DB
 	lock *os.File
+	dir  string
 }
 
 func Open(dir string) (*DB, error) {
@@ -58,13 +59,15 @@ func Open(dir string) (*DB, error) {
 		return nil, err
 	}
 	handle.SetMaxOpenConns(1)
-	store := &DB{db: handle, lock: lock}
+	store := &DB{db: handle, lock: lock, dir: dir}
 	if err := store.initialize(); err != nil {
 		store.Close()
 		return nil, err
 	}
 	return store, nil
 }
+
+func (db *DB) ProfileDir() string { return db.dir }
 
 func (db *DB) initialize() error {
 	var version int

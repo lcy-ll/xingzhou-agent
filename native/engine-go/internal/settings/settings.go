@@ -18,13 +18,6 @@ import (
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
-type Secrets interface {
-	Available() bool
-	Get(string) (string, error)
-	Put(string, string) error
-	Delete(string) error
-}
-
 type Model struct {
 	ID                string   `json:"id"`
 	Name              string   `json:"name"`
@@ -45,7 +38,8 @@ type Provider struct {
 
 type ProviderView struct {
 	Provider
-	HasAPIKey bool `json:"hasApiKey"`
+	HasAPIKey   bool `json:"hasApiKey"`
+	NeedsAPIKey bool `json:"needsApiKey,omitempty"`
 }
 
 type ProviderInput struct {
@@ -68,7 +62,7 @@ type Search struct {
 type View struct {
 	Providers         []ProviderView `json:"providers"`
 	Search            Search         `json:"search"`
-	KeychainAvailable bool           `json:"keychainAvailable"`
+	CredentialStorage string         `json:"credentialStorage"`
 	EnvironmentModel  bool           `json:"environmentModel"`
 }
 
@@ -85,7 +79,7 @@ type saved struct {
 type Store struct {
 	mu            sync.RWMutex
 	db            *storage.DB
-	secrets       Secrets
+	secrets       *credentialFile
 	data          saved
 	env           Model
 	envBase       string
@@ -95,7 +89,11 @@ type Store struct {
 	searchDefault Search
 }
 
-func New(db *storage.DB, secrets Secrets) (*Store, error) {
+func New(db *storage.DB) (*Store, error) {
+	secrets, err := openCredentials(db.ProfileDir())
+	if err != nil {
+		return nil, err
+	}
 	s := &Store{db: db, secrets: secrets}
 	key := os.Getenv("XINGZHOU_SEARCH_API_KEY")
 	s.searchDefault = Search{Enabled: true, Provider: "bing"}
@@ -130,6 +128,9 @@ func New(db *storage.DB, secrets Secrets) (*Store, error) {
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
+	if err := s.secrets.retain(s.data.Providers); err != nil {
+		return nil, errors.New("无法整理本地密钥文件")
+	}
 	return s, nil
 }
 
@@ -148,9 +149,11 @@ func (s *Store) Get() View {
 
 func (s *Store) view() View {
 	val := View{Providers: make([]ProviderView, 0, len(s.data.Providers)), Search: s.searchSettings(),
-		KeychainAvailable: s.secrets.Available(), EnvironmentModel: s.env.ID != ""}
+		CredentialStorage: "file", EnvironmentModel: s.env.ID != ""}
 	for _, provider := range s.data.Providers {
-		val.Providers = append(val.Providers, ProviderView{Provider: provider.Provider, HasAPIKey: provider.SecretRef != ""})
+		hasKey := s.secrets.keys[provider.SecretRef] != ""
+		val.Providers = append(val.Providers, ProviderView{Provider: provider.Provider,
+			HasAPIKey: hasKey, NeedsAPIKey: provider.SecretRef != "" && !hasKey})
 	}
 	return val
 }
@@ -177,9 +180,9 @@ func (s *Store) SaveProvider(input ProviderInput) (View, error) {
 		if _, err := rand.Read(unique[:]); err != nil {
 			return View{}, problem("internal_error", "无法生成密钥存储标识。")
 		}
-		current.SecretRef = hex.EncodeToString(unique[:])
-		if err := s.secrets.Put(current.SecretRef, input.APIKey); err != nil {
-			return View{}, problem("keychain_error", "无法把密钥写入系统钥匙串。")
+		current.SecretRef = "local-" + hex.EncodeToString(unique[:])
+		if err := s.secrets.put(current.SecretRef, input.APIKey); err != nil {
+			return View{}, problem("credential_error", "无法保存本地密钥文件。")
 		}
 	case input.ClearKey:
 		current.SecretRef = ""
@@ -195,12 +198,12 @@ func (s *Store) SaveProvider(input ProviderInput) (View, error) {
 	}
 	if err := s.save(next); err != nil {
 		if current.SecretRef != "" && current.SecretRef != previous.SecretRef {
-			_ = s.secrets.Delete(current.SecretRef)
+			_ = s.secrets.remove(current.SecretRef)
 		}
 		return View{}, err
 	}
 	if previous.SecretRef != "" && previous.SecretRef != current.SecretRef {
-		_ = s.secrets.Delete(previous.SecretRef)
+		_ = s.secrets.remove(previous.SecretRef)
 	}
 	return s.view(), nil
 }
@@ -218,7 +221,7 @@ func (s *Store) RemoveProvider(id string) (View, error) {
 		return View{}, err
 	}
 	if item.SecretRef != "" {
-		_ = s.secrets.Delete(item.SecretRef)
+		_ = s.secrets.remove(item.SecretRef)
 	}
 	return s.view(), nil
 }
@@ -354,9 +357,9 @@ func (s *Store) secret(ref string) (string, error) {
 	if ref == "" {
 		return "", nil
 	}
-	key, err := s.secrets.Get(ref)
-	if err != nil || key == "" {
-		return "", problem("keychain_error", "无法读取系统钥匙串中的密钥。")
+	key := s.secrets.keys[ref]
+	if key == "" {
+		return "", problem("key_required", "此提供商还没有可用的本地密钥，请在设置中输入并保存 API Key。")
 	}
 	return key, nil
 }

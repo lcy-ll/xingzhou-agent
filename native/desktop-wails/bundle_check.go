@@ -34,7 +34,7 @@ func verifyPackagedApp(app *App, assets fs.FS) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	defer app.shutdown(ctx)
-	// 安装包验证使用空设置，不继承开发者的模型与搜索凭据。
+	// 安装包验证使用独立档案和测试密钥。
 	cleanEnv := map[string]string{
 		"XINGZHOU_MODEL_NAME":      "",
 		"XINGZHOU_MODEL_API_KEY":   "",
@@ -95,18 +95,40 @@ func checkFreshProfile(app *App) error {
 	}
 
 	var config struct {
-		KeychainAvailable bool              `json:"keychainAvailable"`
-		EnvironmentModel  bool              `json:"environmentModel"`
-		Providers         []json.RawMessage `json:"providers"`
+		CredentialStorage string `json:"credentialStorage"`
+		EnvironmentModel  bool   `json:"environmentModel"`
+		Providers         []struct {
+			ID        string `json:"id"`
+			HasAPIKey bool   `json:"hasApiKey"`
+		} `json:"providers"`
 	}
 	if err := decodeSmokeResponse("config.get", app.EngineCall("config.get", ""), &config); err != nil {
 		return err
 	}
-	if !config.KeychainAvailable {
-		return errors.New("包内引擎未启用 macOS 钥匙串")
+	if config.CredentialStorage != "file" {
+		return errors.New("包内引擎未使用本地密钥文件")
 	}
 	if config.EnvironmentModel || len(config.Providers) != 0 {
 		return errors.New("安装包验证应从空模型设置启动")
+	}
+	const providerID, fakeKey = "bundle-check", "fixture-bundle-api-key"
+	provider, err := json.Marshal(map[string]any{
+		"id": providerID, "name": "安装包验证", "baseUrl": "http://127.0.0.1:9/v1", "apiKey": fakeKey,
+		"models": []map[string]string{{"id": "fixture-model"}},
+	})
+	if err != nil {
+		return err
+	}
+	savedProvider := app.EngineCall("provider.save", string(provider))
+	if err := decodeSmokeResponse("provider.save", savedProvider, &config); err != nil {
+		return err
+	}
+	if len(config.Providers) != 1 || !config.Providers[0].HasAPIKey || strings.Contains(savedProvider.Result, fakeKey) {
+		return errors.New("保存设置后密钥状态或脱敏结果错误")
+	}
+	info, err := os.Stat(filepath.Join(app.dataDir, "credentials.json"))
+	if err != nil || info.Mode().Perm() != 0600 {
+		return errors.New("本地密钥文件应只允许当前用户读写")
 	}
 
 	var empty struct{ Items []smokeChat }
@@ -145,6 +167,13 @@ func checkFreshProfile(app *App) error {
 	if err := decodeSmokeResponse("再次握手", app.RestartEngine(), &hello); err != nil {
 		return err
 	}
+	config.Providers = nil
+	if err := decodeSmokeResponse("重启后读取 config.get", app.EngineCall("config.get", ""), &config); err != nil {
+		return err
+	}
+	if len(config.Providers) != 1 || config.Providers[0].ID != providerID || !config.Providers[0].HasAPIKey {
+		return errors.New("重启后未恢复已保存的本地密钥")
+	}
 	var restored smokeChat
 	if err := smokeCall(app, "chat.get", map[string]string{"chatId": chat.ID}, &restored); err != nil {
 		return err
@@ -152,7 +181,7 @@ func checkFreshProfile(app *App) error {
 	if restored.ID != chat.ID || restored.Title != title || restored.ProjectID != project.ID || app.LoadUiPrefs() != prefs {
 		return errors.New("重启后聊天、项目或外观偏好与保存值不一致")
 	}
-	fmt.Println("内嵌前端资源、包内引擎握手、钥匙串能力及空档案重启恢复通过。")
+	fmt.Println("内嵌前端资源、包内引擎握手、本地密钥及空档案重启恢复通过。")
 	return nil
 }
 

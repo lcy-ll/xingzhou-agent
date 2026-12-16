@@ -1,6 +1,6 @@
 # 行舟现行桌面架构和验收状态
 
-当前桌面端是 **Go + Wails + React/TypeScript**，macOS 由 Wails 使用系统 WKWebView 展示前端。独立 Go 引擎继续负责模型、搜索、SQLite、钥匙串、任务执行和撤销。PySide6 已在 `0ba5c06` 移除，旧方案保留为历史记录。新版继续使用独立档案，从空档案启用，用户原有项目可重新选择路径。[Wails 桌面端说明](../native/desktop-wails/README.md)
+当前桌面端是 **Go + Wails + React/TypeScript**，macOS 由 Wails 使用系统 WKWebView 展示前端。独立 Go 引擎负责模型、搜索、SQLite、本地 API Key 文件、任务执行和撤销。PySide6 已在 `0ba5c06` 移除，旧方案保留为历史记录。新版继续使用独立档案，从空档案启用，用户原有项目可重新选择路径。[Wails 桌面端说明](../native/desktop-wails/README.md)
 
 ## 架构与入口
 
@@ -13,7 +13,7 @@ useEngine.ts / frontend/src/bridge.ts
 native/desktop-wails/app.go / internal/bridge/
     ↓ 本机 JSON Lines
 native/engine-go/cmd/engine/
-  模型、联网搜索、任务、项目文件、命令、SQLite 和系统钥匙串
+  模型、联网搜索、任务、项目文件、命令、SQLite 和本地密钥文件
 ```
 
 修改界面状态先查 `frontend/src/hooks/useEngine.ts`，修改界面组件查 `frontend/src/components/`，系统能力查 `app.go`，进程生命周期和消息路由查 `internal/bridge/`。请求方法、事件和错误码以[协议 v1](../native/contracts/README.md)为准。组件封装、中文注释和交接规则见[新版开发约定](../native/AGENTS.md)。
@@ -22,15 +22,15 @@ native/engine-go/cmd/engine/
 
 | 范围 | 代码与进度 |
 | --- | --- |
-| 当前桌面与本机打包 | Wails、React 界面、Go 进程桥和本机 `.app` 构建脚本由 `d53af3f` 建立，`d1334cc` 继续扩展界面。打包现在从包内桌面可执行文件检查内嵌前端资源、引擎握手、钥匙串能力和空档案的聊天、项目、外观重启恢复。签名或冒烟失败时保留上次安装包。 |
-| 提供商、用量、命令 | Go 在 `b0d314a` 接入提供商设置、系统钥匙串、上下文统计与命令执行。Wails 已接设置弹窗、上下文浮层和命令结果，可从每轮回复的用时入口展开工具步骤。 |
+| 当前桌面与本机打包 | Wails、React 界面、Go 进程桥和本机 `.app` 构建脚本由 `d53af3f` 建立，`d1334cc` 继续扩展界面。打包从包内桌面可执行文件检查内嵌前端资源、引擎握手、本地密钥文件权限，以及聊天、项目、外观和密钥的重启恢复。签名或冒烟失败时保留上次安装包。 |
+| 提供商、用量、命令 | Go 提供服务商设置、上下文统计与命令执行。Wails 已接设置弹窗、上下文浮层和命令结果，可从每轮回复的用时入口展开工具步骤。API Key 由引擎读写档案目录的 `credentials.json`，旧版钥匙串中的密钥需补填一次。 |
 | 聊天、项目和持久化 | 已有项目选择、无项目聊天、图片、导航、重启后的历史与撤销、项目管理、会话重命名、置顶、归档、未读、分支、Markdown 导出。 |
 | 产物与界面偏好 | 已有查看差异、任务改动撤销、打开本地产物、外观设置、发送键和推理等级。计划模式向引擎发送 `planOnly`。 |
 
 ## 待验证和功能差异
 
 - [ ] 用最终 Wails `.app` 从 Finder 首次打开独立空档案，走通配置模型、剪贴板截图、项目切换、联网搜索、查看产物、撤销和重启。打包脚本已验证包内资源及资料持久化，Finder 和可见窗口链路仍待验收。
-- [ ] 用准备分发的签名身份验证钥匙串授权、密钥保存、重开读取与升级访问。脚本支持本地临时签名和 Developer ID 签名，提供[分发签名与公证步骤](../native/desktop-wails/README.md#对外分发签名)。
+- [ ] 用准备分发的签名身份验证首次启动和升级后继续使用本地密钥。脚本支持本地临时签名和 Developer ID 签名。[分发签名与公证步骤](../native/desktop-wails/README.md#对外分发签名)
 - [ ] 若继续要求旧版文件编辑器逐项对齐，补 Wails 中的直接编辑、预览保存、保存后撤销和未保存草稿确认。当前工作区已有 Agent 写入撤销，并支持打开本地产物。
 - [ ] 按目标平台和目标模型服务验收模型探测、图片、推理等级、用量、上下文压力与长会话性能。记录安装包、设备、测试数据和测量结果。
 

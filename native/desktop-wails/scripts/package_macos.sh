@@ -1,5 +1,5 @@
 #!/bin/sh
-# 构建原生轻量化 macOS 行舟 .app（Go Wails WKWebView + CGO 钥匙串 Go 引擎）
+# 构建原生轻量化 macOS 行舟 .app（Go Wails WKWebView + Go 引擎）
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -42,11 +42,11 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$PATH"
 echo "1/5 构建 React + TypeScript 前端..."
 npm --prefix "$wails_dir/frontend" run build
 
-echo "2/5 编译 Go 引擎（CGO_ENABLED=1，启用 macOS 系统钥匙串）..."
+echo "2/5 编译 Go 引擎..."
 mkdir -p "$macos_dir" "$res_dir"
 (
   cd "$engine_dir"
-  CGO_ENABLED=1 go build -trimpath -o "$macos_dir/xingzhou-engine" ./cmd/engine
+  CGO_ENABLED=0 go build -trimpath -o "$macos_dir/xingzhou-engine" ./cmd/engine
 )
 
 echo "3/5 编译 Wails 原生 macOS 桌面外壳..."

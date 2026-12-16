@@ -96,14 +96,16 @@
 
 | 方法 | 参数 | 成功结果 |
 | --- | --- | --- |
-| `config.get` | 空 | `{providers, search, keychainAvailable, environmentModel}` |
+| `config.get` | 空 | `{providers, search, credentialStorage:"file", environmentModel}` |
 | `provider.save` | `{id, name, baseUrl, models, apiKey?, clearApiKey?}` | 最新设置，保存或更新一个提供商 |
-| `provider.remove` | `{id}` | 最新设置，移除提供商与对应钥匙串项目 |
-| `provider.test` | `{id?, baseUrl?, apiKey?}` | `{ok:true, modelCount}`，以 `GET /models` 检查地址与认证 |
+| `provider.remove` | `{id}` | 最新设置，移除提供商及已保存的本地密钥 |
+| `provider.test` | `{id?, baseUrl?, apiKey?}` | `{ok:true, modelCount, modelIds}`，以 `GET /models` 检查地址与认证，返回的 ID 可直接用于模型选择 |
 | `provider.models` | `{id?, baseUrl?, apiKey?}` | `{modelIds}` 拿到建议项，由用户选择后保存自定义能力 |
 | `search.settings.set` | `{enabled, provider}` | 最新设置，`provider` 为 `bing` 或 `brave` |
 
-设置列表里的提供商为 `{id, name, baseUrl, models, hasApiKey}`。只返回 `hasApiKey`，钥匙串中的原文不出现在响应中。保存时空密钥保留旧值，`clearApiKey:true` 清除密钥。修改服务地址时重新输入或清除密钥。探测未保存的地址可以临时提供密钥，该请求不会保存它。已保存的密钥仅用于相同地址。真实远程地址使用 HTTPS，本机回环可用 HTTP。相关错误是 `keychain_error`、`key_required`、`provider_error` 和 `search_config_error`。
+设置列表里的提供商为 `{id, name, baseUrl, models, hasApiKey, needsApiKey?}`。有本地密钥时返回 `hasApiKey:true`。旧档案有密钥引用、但本地文件无对应条目时返回 `needsApiKey:true`，提示重新输入并保存。密钥原文只保存在档案目录的 `credentials.json`，设置读取仅返回状态。保存时空密钥保留旧值，`clearApiKey:true` 清除密钥。修改服务地址时重新输入或清除密钥。探测未保存的地址可以临时提供密钥，该请求不会保存它。已保存的密钥仅用于相同地址。真实远程地址使用 HTTPS，本机回环可用 HTTP。相关错误是 `credential_error`、`key_required`、`provider_error` 和 `search_config_error`。
+
+启动和保存设置使用本地已选模型，发起 `provider.test` 或 `provider.models` 才查询远端模型列表。一次测试连接的响应例如 `{"ok":true,"modelCount":1,"modelIds":["model-a"]}`。
 
 自定义模型填 `{id, name?, supportsImage, reasoningEffort?, contextWindow?}`。上下文窗口用 token 数填写，0 表示未知。推理等级可选空字符串（服务默认）、`none`、`minimal`、`low`、`medium`、`high`、`xhigh`，以提供商支持范围为准。模型选择时使用 `model.list` 返回的 ID。搜索设置跨重启保留，Brave 凭据仍由启动环境注入。
 

@@ -1,6 +1,6 @@
 # 行舟轻量化桌面端（Go + Wails + React/CSS）
 
-使用 **Wails（macOS 系统原生 WKWebView）+ React/TypeScript/CSS** 构建现代极简桌面界面，底层直接复用 [native/engine-go](../engine-go/README.md) 独立 Go 引擎（SQLite、macOS 系统钥匙串、OpenAI 流式模型、Bing/Brave 搜索、项目文件与命令执行、撤销），不打包 Chromium，`.app` 体积约 **20–25 MB**。
+使用 **Wails（macOS 系统原生 WKWebView）+ React/TypeScript/CSS** 构建桌面界面，底层直接复用 [native/engine-go](../engine-go/README.md) 独立 Go 引擎，支持 SQLite、本地 API Key 文件、OpenAI 流式模型、Bing/Brave 搜索、项目文件与命令执行、撤销。
 
 ## 目录分层
 
@@ -34,14 +34,14 @@ npm --prefix native/desktop-wails/frontend run build
 XINGZHOU_ENGINE_BIN="$PWD/native/engine-go/dist/xingzhou-engine" CGO_ENABLED=1 go -C native/desktop-wails test -race ./...
 ```
 
-一键打包原生 macOS `行舟.app`（含 CGO 钥匙串与干净档案冒烟校验）：
+以下命令打包原生 macOS `行舟.app` 并验证空档案启动。
 
 ```sh
 sh native/desktop-wails/scripts/package_macos.sh
 open native/desktop-wails/dist/行舟.app
 ```
 
-脚本先构建至同盘临时目录，签名内嵌引擎后签名外层应用，再用 `codesign --verify --deep --strict` 校验。打包后的桌面可执行文件以 `--verify-bundle` 启动，检查内嵌 JS/CSS、真实引擎握手、钥匙串能力和临时档案重启恢复。全部通过后才替换上一次的安装包。冒烟只使用临时档案和空模型设置，走无窗口路径。[Apple macOS 签名说明](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)
+脚本先构建至同盘临时目录，签名内嵌引擎后签名外层应用，再用 `codesign --verify --deep --strict` 校验。打包后的桌面可执行文件以 `--verify-bundle` 启动，检查内嵌 JS/CSS、真实引擎握手、本地 API Key 保存与权限，以及临时档案重启恢复。全部通过后才替换上一次的安装包。冒烟使用临时档案和测试密钥，走无窗口路径。[Apple macOS 签名说明](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)
 
 ### 对外分发签名
 
@@ -52,7 +52,7 @@ XINGZHOU_MACOS_SIGN_IDENTITY='Developer ID Application: 你的组织 (TEAMID)' \
   sh native/desktop-wails/scripts/package_macos.sh
 ```
 
-如需对外发包，确认使用正确证书后，再通过已配置的 notarytool 钥匙串配置上传。Apple 返回 `Accepted` 后附加并校验票据，随后验收 Gatekeeper 和签名版钥匙串访问。[Apple 命令行公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+如需对外发包，确认使用正确证书后，再通过已配置的 notarytool 钥匙串配置上传。Apple 返回 `Accepted` 后附加并校验票据，随后验收 Gatekeeper 和签名版首次启动。[Apple 命令行公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
 ```sh
 app='native/desktop-wails/dist/行舟.app'

@@ -208,6 +208,7 @@ export interface ProviderConfig {
   name: string;
   baseUrl: string;
   hasApiKey: boolean;
+  needsApiKey?: boolean;
   models: ProviderModelConfig[];
 }
 
@@ -217,7 +218,7 @@ export interface EngineConfig {
     enabled: boolean;
     provider: 'bing' | 'brave' | string;
   };
-  keychainAvailable: boolean;
+  credentialStorage: 'file';
   environmentModel: boolean;
 }
 

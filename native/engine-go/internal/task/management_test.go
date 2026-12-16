@@ -194,3 +194,105 @@ func TestProjectAndChatManagementWithPersistence(t *testing.T) {
 		t.Fatalf("restored forked image blob failed: %v", err)
 	}
 }
+
+type approvalRunner struct {
+	mu      sync.Mutex
+	results []bool
+}
+
+func (r *approvalRunner) Models() []Model {
+	return []Model{{ID: "m1", Name: "M1", SupportsImage: true}}
+}
+
+func (r *approvalRunner) Validate(string, *string) error { return nil }
+
+func (r *approvalRunner) Run(ctx context.Context, input RunInput, emit func(Update)) error {
+	reqs := []ApprovalRequest{
+		{Tool: "write_file", Action: "写入本地文件", Target: "a.txt", Category: "write_file"},
+		{Tool: "run_command", Action: "执行本地命令", Target: "echo 1", Category: "run_command"},
+		{Tool: "run_command", Action: "执行本地命令", Target: "echo 2", Category: "run_command"},
+	}
+	for _, req := range reqs {
+		ok, err := input.Approve(ctx, req)
+		if err != nil {
+			return err
+		}
+		r.mu.Lock()
+		r.results = append(r.results, ok)
+		r.mu.Unlock()
+	}
+	emit(Update{Text: "审批流程完成"})
+	return nil
+}
+
+func TestApprovalPauseResumeAndCategoryReuse(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	runner := &approvalRunner{}
+	svc := New(ctx, runner)
+	chat, err := svc.CreateChat(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := svc.Send(SendInput{
+		ChatID:          chat.ID,
+		ClientMessageID: "appr-1",
+		Text:            "测审批",
+		RequireApproval: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waitApproval := func(wantTool string) ApprovalRequest {
+		t.Helper()
+		for {
+			snap, err := svc.Snapshot(sent.Task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.PendingApproval != nil && snap.PendingApproval.Tool == wantTool {
+				return *snap.PendingApproval
+			}
+			select {
+			case <-svc.Changed():
+			case <-ctx.Done():
+				t.Fatalf("等待审批 %s 超时", wantTool)
+			}
+		}
+	}
+
+	// 第 1 次（write_file）拒绝
+	first := waitApproval("write_file")
+	if _, err := svc.Approve(sent.Task.ID, first.ID, "deny"); err != nil {
+		t.Fatalf("拒绝审批失败: %v", err)
+	}
+	// 第 2 次（run_command）本会话允许同类 -> 第 3 次（同样是 run_command）应自动放行无需再次等待
+	second := waitApproval("run_command")
+	if _, err := svc.Approve(sent.Task.ID, second.ID, "allow_category"); err != nil {
+		t.Fatalf("放行审批失败: %v", err)
+	}
+
+	for {
+		snap, err := svc.Snapshot(sent.Task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.Task.Status == "completed" {
+			break
+		}
+		select {
+		case <-svc.Changed():
+		case <-ctx.Done():
+			t.Fatal("任务未在审批后结束")
+		}
+	}
+
+	runner.mu.Lock()
+	got := append([]bool(nil), runner.results...)
+	runner.mu.Unlock()
+	if len(got) != 3 || got[0] || !got[1] || !got[2] {
+		t.Fatalf("审批结果不符合预期: %+v", got)
+	}
+}

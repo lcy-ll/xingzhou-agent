@@ -141,11 +141,15 @@ export function App() {
           draftImages={engine.draftImages}
           composerContext={engine.composerContext}
           pendingInstructions={engine.pendingInstructions}
+          pendingApproval={engine.pendingApproval}
+          activeTaskId={engine.activeChat?.activeTaskId || null}
           onDraftTextChange={engine.setDraftText}
           onAddImages={engine.addDraftImages}
           onRemoveImage={engine.removeDraftImage}
           onComposerContextChange={engine.setComposerContext}
           onUpdatePending={engine.updatePendingInstruction}
+          onResolveApproval={(tid, aid, dec) => void engine.resolveApproval(tid, aid, dec)}
+          onSetFullAccess={engine.setFullAccess}
           onListProjectFiles={engine.listProjectFiles}
           onSelectProject={(pid) => void engine.setActiveChatProject(pid)}
           onPickNewProject={() => void engine.pickAndAddProject(true)}

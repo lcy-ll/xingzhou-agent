@@ -11,7 +11,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"xingzhou-agent/native/engine-go/internal/keychain"
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/search"
 	"xingzhou-agent/native/engine-go/internal/settings"
@@ -34,7 +33,7 @@ type Runner struct {
 }
 
 func New(db *storage.DB) (*Runner, error) {
-	config, err := settings.New(db, keychain.System{})
+	config, err := settings.New(db)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +170,21 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 			}
 
 			emit(task.Update{ToolName: name, ToolStatus: "running", ToolDetail: toolDetail(call.Function)})
+			if req, need := needsApproval(input, call.Function); need {
+				allowed, approveErr := input.Approve(ctx, *req)
+				if approveErr != nil {
+					return approveErr
+				}
+				if !allowed {
+					emit(task.Update{ToolName: name, ToolStatus: "failed"})
+					messages = append(messages, model.Message{
+						Role:    "tool",
+						CallID:  call.ID,
+						Content: `{"error":"用户拒绝了本次权限申请，请勿重试相同操作，可告知用户或采用其他方式。"}`,
+					})
+					continue
+				}
+			}
 			value, err := r.invoke(ctx, input, call.Function, searcher, emit)
 			state := "completed"
 			if err != nil {
@@ -249,6 +263,87 @@ func toolDetail(call model.Function) string {
 		return string(text[:160]) + "…"
 	}
 	return string(text)
+}
+
+func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequest, bool) {
+	if !input.RequireApproval || input.Approve == nil {
+		return nil, false
+	}
+	switch call.Name {
+	case "web_search":
+		return nil, false
+	case "write_file":
+		var args struct {
+			Path string `json:"path"`
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		target, err := resolveLocalPath(input.Project, args.Path)
+		if err != nil {
+			target = args.Path
+		}
+		return &task.ApprovalRequest{
+			Tool:     call.Name,
+			Action:   "写入本地文件",
+			Target:   target,
+			Detail:   fmt.Sprintf("目标路径：%s（%d 字节）", args.Path, len(args.Text)),
+			Category: "write_file",
+		}, true
+	case "run_command":
+		var args workspace.CommandInput
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		cmdLine := strings.TrimSpace(args.Command)
+		if len(args.Args) > 0 {
+			cmdLine += " " + strings.Join(args.Args, " ")
+		}
+		detail := strings.TrimSpace(args.Purpose)
+		if args.Cwd != "" {
+			if detail != "" {
+				detail += " · "
+			}
+			detail += "目录：" + args.Cwd
+		}
+		return &task.ApprovalRequest{
+			Tool:     call.Name,
+			Action:   "执行本地命令",
+			Target:   cmdLine,
+			Detail:   detail,
+			Category: "run_command",
+		}, true
+	case "list_dir", "read_file":
+		var args struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		target, err := resolveLocalPath(input.Project, args.Path)
+		if err != nil {
+			return nil, false
+		}
+		if input.Project != nil && isInsideDir(input.Project.Path, target) {
+			return nil, false
+		}
+		action := "读取项目外文件"
+		if call.Name == "list_dir" {
+			action = "浏览项目外目录"
+		}
+		return &task.ApprovalRequest{
+			Tool:     call.Name,
+			Action:   action,
+			Target:   target,
+			Detail:   "该路径位于当前项目目录之外",
+			Category: "local_read",
+		}, true
+	default:
+		return nil, false
+	}
+}
+
+func isInsideDir(base, target string) bool {
+	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(target))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 func exposed(name string, tools []model.Tool) bool {

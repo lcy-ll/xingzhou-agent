@@ -31,6 +31,7 @@ type UiPrefs struct {
 	ReadingWidth    int    `json:"readingWidth"`
 	SendKey         string `json:"sendKey"`
 	ExpandToolSteps bool   `json:"expandToolSteps"`
+	FullAccess      bool   `json:"fullAccess"`
 }
 
 // App 是 Wails 绑定给前端的薄壳控制器，所有业务持久化交由 Go 引擎处理。
@@ -268,6 +269,7 @@ func (a *App) LoadUiPrefs() UiPrefs {
 		ReadingWidth:    780,
 		SendKey:         "enter",
 		ExpandToolSteps: false,
+		FullAccess:      false,
 	}
 	raw, err := os.ReadFile(a.prefsPath())
 	if err != nil {
@@ -279,6 +281,7 @@ func (a *App) LoadUiPrefs() UiPrefs {
 		ReadingWidth    int    `json:"readingWidth"`
 		SendKey         string `json:"sendKey"`
 		ExpandToolSteps bool   `json:"expandToolSteps"`
+		FullAccess      bool   `json:"fullAccess"`
 		UiFontSize      int    `json:"ui_font_size"`
 		ContentWidth    int    `json:"content_width"`
 	}
@@ -306,6 +309,7 @@ func (a *App) LoadUiPrefs() UiPrefs {
 		defaults.SendKey = parsed.SendKey
 	}
 	defaults.ExpandToolSteps = parsed.ExpandToolSteps
+	defaults.FullAccess = parsed.FullAccess
 	return defaults
 }
 

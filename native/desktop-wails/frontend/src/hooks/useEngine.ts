@@ -16,6 +16,8 @@ import {
   subscribeEngineEvents,
 } from '../bridge';
 import type {
+  ApprovalDecision,
+  ApprovalRequest,
   ChatRecord,
   CommandOutput,
   ComposerContext,
@@ -52,6 +54,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   readingWidth: 780,
   sendKey: 'enter',
   expandToolSteps: false,
+  fullAccess: false,
 };
 
 function isTaskActive(status?: string): boolean {
@@ -92,6 +95,7 @@ export function useEngine() {
   const [resultsByTask, setResultsByTask] = useState<Record<string, TaskResult>>({});
   const [toolStatusByChat, setToolStatusByChat] = useState<Record<string, { name: string; status: string } | null>>({});
   const [toolStepsByTask, setToolStepsByTask] = useState<Record<string, ToolStepRecord[]>>({});
+  const [pendingApprovalByTask, setPendingApprovalByTask] = useState<Record<string, ApprovalRequest | null>>({});
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
   const [reasoningOverride, setReasoningOverride] = useState<ReasoningTier>('');
@@ -109,6 +113,8 @@ export function useEngine() {
   const tasksRef = useRef<Record<string, TaskInfo>>({});
   const helloRef = useRef<HelloResult | null>(null);
   const pendingRef = useRef<Record<string, PendingInstructionItem[]>>({});
+  const uiPrefsRef = useRef<UiPrefs>(DEFAULT_UI_PREFS);
+  const pendingApprovalRef = useRef<Record<string, ApprovalRequest | null>>({});
   const pendingDeltasRef = useRef<Map<string, { chatId: string; messageId: string; delta: string }>>(new Map());
   const flushTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -121,6 +127,8 @@ export function useEngine() {
   tasksRef.current = tasksById;
   helloRef.current = hello;
   pendingRef.current = pendingByChat;
+  uiPrefsRef.current = uiPrefs;
+  pendingApprovalRef.current = pendingApprovalByTask;
 
   const raiseNotice = useCallback((level: Notice['level'], message: string, persistent = false) => {
     setNotice({ level, message, persistent });
@@ -250,10 +258,12 @@ export function useEngine() {
           task: TaskInfo;
           assistantMessage: MessageRecord;
           lastSeq: number;
+          pendingApproval?: ApprovalRequest | null;
         }>('task.get', { taskId });
         if (!snap?.task) return;
 
         setTasksById((prev) => ({ ...prev, [snap.task.id]: snap.task }));
+        setPendingApprovalByTask((prev) => ({ ...prev, [snap.task.id]: snap.pendingApproval || null }));
         lastSeqRef.current[taskId] = Math.max(lastSeqRef.current[taskId] || 0, snap.lastSeq || 0);
 
         if (snap.assistantMessage) {
@@ -517,9 +527,21 @@ export function useEngine() {
             });
             break;
           }
+          case 'approval.required': {
+            const req = event.data as unknown as ApprovalRequest;
+            if (req?.id) {
+              setPendingApprovalByTask((prev) => ({ ...prev, [event.taskId]: req }));
+            }
+            break;
+          }
+          case 'approval.resolved': {
+            setPendingApprovalByTask((prev) => ({ ...prev, [event.taskId]: null }));
+            break;
+          }
           case 'task.finished': {
             flushDeltas();
             setToolStatusByChat((prev) => ({ ...prev, [chatId]: null }));
+            setPendingApprovalByTask((prev) => ({ ...prev, [event.taskId]: null }));
             const status = String(event.data.status || 'completed') as TaskInfo['status'];
             const errObj = event.data.error as { code?: string; message?: string } | undefined;
             const err = errObj ? { code: errObj.code || 'internal_error', message: errObj.message || '执行失败' } : undefined;
@@ -944,6 +966,7 @@ export function useEngine() {
       if (activeModelId) params.modelId = activeModelId;
       if (reasoningOverride) params.reasoningEffort = reasoningOverride;
       if (ctx.planOnly) params.planOnly = true;
+      if (!uiPrefsRef.current.fullAccess) params.requireApproval = true;
       if (scenario && helloRef.current?.mode === 'mock') params.scenario = scenario;
 
       try {
@@ -1113,6 +1136,35 @@ export function useEngine() {
     void saveUiPrefs(next);
   }, []);
 
+  const resolveApproval = useCallback(
+    async (taskId: string, approvalId: string, decision: ApprovalDecision) => {
+      try {
+        await engineCall('task.approve', { taskId, approvalId, decision });
+        setPendingApprovalByTask((prev) => ({ ...prev, [taskId]: null }));
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [reportError],
+  );
+
+  const setFullAccess = useCallback(
+    (enabled: boolean) => {
+      const next = { ...uiPrefsRef.current, fullAccess: enabled };
+      updateUiPrefs(next);
+      // 若正在等待审批且用户打开了「允许完全访问」，自动放行当前挂起的请求。
+      if (enabled) {
+        const chat = chats.find((c) => c.id === activeChatRef.current);
+        const tid = chat?.activeTaskId;
+        const pending = tid ? pendingApprovalRef.current[tid] : null;
+        if (tid && pending) {
+          void resolveApproval(tid, pending.id, 'allow_all');
+        }
+      }
+    },
+    [chats, resolveApproval, updateUiPrefs],
+  );
+
   const resolveProjectPathForTask = useCallback(
     (taskId: string): string | null => {
       const task = tasksById[taskId];
@@ -1203,6 +1255,8 @@ export function useEngine() {
     activeProject,
     activeMessages,
     activeTask,
+    pendingApproval:
+      activeChat?.activeTaskId ? pendingApprovalByTask[activeChat.activeTaskId] || null : null,
     isRunning: Boolean(activeChat?.activeTaskId && isTaskActive(tasksById[activeChat.activeTaskId]?.status)),
     toolStatus: activeChatId ? toolStatusByChat[activeChatId] || null : null,
     toolStepsByTask,
@@ -1228,6 +1282,8 @@ export function useEngine() {
     raiseNotice,
     uiPrefs,
     updateUiPrefs,
+    setFullAccess,
+    resolveApproval,
     selectChat,
     createNewChat,
     setActiveChatProject,

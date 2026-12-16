@@ -238,6 +238,16 @@ func (s *Server) dispatch(req request) (any, error) {
 		s.subscriptions[p.TaskID] = p.AfterSeq
 		return map[string]any{"taskId": p.TaskID, "afterSeq": p.AfterSeq,
 			"firstAvailableSeq": page.FirstAvailableSeq, "lastSeq": page.LastSeq}, nil
+	case "task.approve":
+		p, err := params[struct {
+			TaskID     string `json:"taskId"`
+			ApprovalID string `json:"approvalId"`
+			Decision   string `json:"decision"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Approve(p.TaskID, p.ApprovalID, p.Decision)
 	case "task.unsubscribe", "task.get", "task.cancel", "task.result", "task.undo":
 		p, err := params[taskParams](req)
 		if err != nil {

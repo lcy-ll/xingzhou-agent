@@ -265,3 +265,18 @@ export const IconLightbulb = (p: IconProps) => (
     <path d="M7.6 14.2h4.8M8.3 16.4h3.4M6.4 11.4A4.6 4.6 0 1 1 13.6 11.4c-.7.8-1.2 1.6-1.3 2.8H7.7c-.1-1.2-.6-2-1.3-2.8z" />
   </BaseIcon>
 );
+
+export const IconShield = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M10 3.2l5.8 2.2v4.3c0 3.7-2.4 6.2-5.8 7.3-3.4-1.1-5.8-3.6-5.8-7.3V5.4L10 3.2z" />
+    <path d="M7.6 10.2l1.7 1.7 3.3-3.5" />
+  </BaseIcon>
+);
+
+export const IconShieldAlert = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M10 3.2l5.8 2.2v4.3c0 3.7-2.4 6.2-5.8 7.3-3.4-1.1-5.8-3.6-5.8-7.3V5.4L10 3.2z" />
+    <path d="M10 7.2v3.4" />
+    <circle cx="10" cy="13.2" r="0.7" fill="currentColor" stroke="none" />
+  </BaseIcon>
+);

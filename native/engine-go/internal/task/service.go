@@ -17,10 +17,11 @@ import (
 )
 
 type chatState struct {
-	chat     Chat
-	messages []*Message
-	active   *runState
-	sent     map[string]*runState
+	chat               Chat
+	messages           []*Message
+	active             *runState
+	sent               map[string]*runState
+	approvedCategories map[string]bool
 }
 
 type storedImage struct {

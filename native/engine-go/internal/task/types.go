@@ -144,6 +144,7 @@ type SendInput struct {
 	ModelID         string       `json:"modelId"`
 	ReasoningEffort string       `json:"reasoningEffort,omitempty"`
 	PlanOnly        bool         `json:"planOnly,omitempty"`
+	RequireApproval bool         `json:"requireApproval,omitempty"`
 	Scenario        string       `json:"scenario"`
 }
 
@@ -171,14 +172,25 @@ type Turn struct {
 	Images []ImageData
 }
 
+type ApprovalRequest struct {
+	ID       string `json:"id"`
+	Tool     string `json:"tool"`
+	Action   string `json:"action"`
+	Target   string `json:"target"`
+	Detail   string `json:"detail,omitempty"`
+	Category string `json:"category"`
+}
+
 type RunInput struct {
 	ID              string
 	Scenario        string
 	ModelID         string
 	ReasoningEffort string
 	PlanOnly        bool
+	RequireApproval bool
 	Project         *Project
 	Turns           []Turn
+	Approve         func(ctx context.Context, req ApprovalRequest) (bool, error)
 }
 
 type Result struct {

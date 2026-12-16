@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { arrayBufferToBase64, formatBytes, formatCompactTokens } from '../format';
 import { REASONING_TIERS } from '../types';
 import type {
+  ApprovalDecision,
+  ApprovalRequest,
   ComposerContext,
   ContextUsage,
   DraftImage,
@@ -31,6 +33,8 @@ import {
   IconSearch,
   IconSend,
   IconSettings,
+  IconShield,
+  IconShieldAlert,
   IconStop,
   IconTarget,
 } from './Icons';
@@ -84,11 +88,15 @@ interface ComposerProps {
   draftImages: DraftImage[];
   composerContext: ComposerContext;
   pendingInstructions: PendingInstructionItem[];
+  pendingApproval: ApprovalRequest | null;
+  activeTaskId: string | null;
   onDraftTextChange: (text: string) => void;
   onAddImages: (images: DraftImage[]) => void;
   onRemoveImage: (localId: string) => void;
   onComposerContextChange: (next: ComposerContext) => void;
   onUpdatePending: (id: string, nextText?: string) => void;
+  onResolveApproval: (taskId: string, approvalId: string, decision: ApprovalDecision) => void;
+  onSetFullAccess: (enabled: boolean) => void;
   onListProjectFiles: (projectId: string, dir: string) => Promise<ProjectDirEntry[]>;
   onSelectProject: (projectId: string | null) => void;
   onPickNewProject: () => void;
@@ -116,11 +124,15 @@ export function Composer({
   draftImages,
   composerContext,
   pendingInstructions,
+  pendingApproval,
+  activeTaskId,
   onDraftTextChange,
   onAddImages,
   onRemoveImage,
   onComposerContextChange,
   onUpdatePending,
+  onResolveApproval,
+  onSetFullAccess,
   onListProjectFiles,
   onSelectProject,
   onPickNewProject,
@@ -135,7 +147,7 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuWrapRef = useRef<HTMLDivElement>(null);
 
-  const [openMenu, setOpenMenu] = useState<'project' | 'tools' | 'model' | 'reasoning' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'project' | 'tools' | 'permission' | 'model' | 'reasoning' | null>(null);
   const [modelSearch, setModelSearch] = useState('');
   const [scenario, setScenario] = useState('reply');
 
@@ -284,6 +296,44 @@ export function Composer({
 
   return (
     <div className="composer-dock" ref={menuWrapRef}>
+      {/* 安全审批模式下的交互式权限申请卡片 */}
+      {pendingApproval && activeTaskId && (
+        <div className="approval-card" role="alertdialog" aria-label="权限申请">
+          <div className="approval-card-head">
+            <span className="approval-title">
+              <IconShieldAlert className="ico" />
+              <strong>请求{pendingApproval.action}</strong>
+            </span>
+            <span className="approval-tool-tag">{pendingApproval.tool}</span>
+          </div>
+          <div className="approval-target">{pendingApproval.target}</div>
+          {pendingApproval.detail && <div className="approval-detail">{pendingApproval.detail}</div>}
+          <div className="approval-actions">
+            <button
+              type="button"
+              className="btn-ghost sm"
+              onClick={() => onResolveApproval(activeTaskId, pendingApproval.id, 'deny')}
+            >
+              拒绝
+            </button>
+            <button
+              type="button"
+              className="btn-outline sm"
+              onClick={() => onResolveApproval(activeTaskId, pendingApproval.id, 'allow_once')}
+            >
+              允许本次
+            </button>
+            <button
+              type="button"
+              className="btn-primary sm"
+              onClick={() => onResolveApproval(activeTaskId, pendingApproval.id, 'allow_category')}
+            >
+              本会话允许同类
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 待处理补充指令排队栏 */}
       {pendingInstructions.length > 0 && (
         <div className="pending-queue">
@@ -585,6 +635,47 @@ export function Composer({
                       <small>{composerContext.planOnly ? '已开启：仅分析不修改文件' : '先出方案，禁止写入和跑命令'}</small>
                     </div>
                   </button>
+                </div>
+              )}
+            </div>
+
+            {/* 权限模式胶囊：安全审批 / 允许完全访问 */}
+            <div className="dropdown-anchor">
+              <button
+                type="button"
+                className={`permission-pill ${uiPrefs.fullAccess ? 'full-access' : ''}`}
+                onClick={() => setOpenMenu((m) => (m === 'permission' ? null : 'permission'))}
+                title={
+                  uiPrefs.fullAccess
+                    ? '当前为允许完全访问模式（无审批直接执行）'
+                    : '当前为安全审批模式（写文件/跑命令/项目外访问需确认）'
+                }
+              >
+                {uiPrefs.fullAccess ? <IconShieldAlert className="ico sm" /> : <IconShield className="ico sm" />}
+                <span>{uiPrefs.fullAccess ? '允许完全访问' : '安全审批'}</span>
+                <IconChevronDown className="ico chevron" />
+              </button>
+
+              {openMenu === 'permission' && (
+                <div className="popover-card permission-popover up-left">
+                  <p className="permission-desc">
+                    {uiPrefs.fullAccess
+                      ? '当前权限为允许完全访问，请注意数据安全，建议执行可信任的任务。'
+                      : '当前为安全审批模式，写文件、执行命令及访问项目外路径前会先请求你的同意。'}
+                  </p>
+                  <div className="menu-divider" />
+                  <label className="permission-switch-row">
+                    <span>允许完全访问</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={uiPrefs.fullAccess}
+                      className={`mac-switch ${uiPrefs.fullAccess ? 'on' : ''}`}
+                      onClick={() => onSetFullAccess(!uiPrefs.fullAccess)}
+                    >
+                      <span />
+                    </button>
+                  </label>
                 </div>
               )}
             </div>

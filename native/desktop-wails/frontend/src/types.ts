@@ -221,12 +221,24 @@ export interface EngineConfig {
   environmentModel: boolean;
 }
 
+export interface ApprovalRequest {
+  id: string;
+  tool: string;
+  action: string;
+  target: string;
+  detail?: string;
+  category: string;
+}
+
+export type ApprovalDecision = 'allow_once' | 'allow_category' | 'allow_all' | 'deny';
+
 export interface UiPrefs {
   fontSize: number;
   codeFontSize: number;
   readingWidth: number;
   sendKey: 'enter' | 'mod-enter';
   expandToolSteps: boolean;
+  fullAccess: boolean;
 }
 
 export interface Notice {

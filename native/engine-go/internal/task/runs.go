@@ -11,6 +11,16 @@ import (
 	"time"
 )
 
+type pendingApproval struct {
+	req ApprovalRequest
+	ch  chan string
+}
+
+type approvalResolvedData struct {
+	ApprovalID string `json:"approvalId"`
+	Decision   string `json:"decision"`
+}
+
 type runState struct {
 	record          Record
 	chat            *chatState
@@ -22,6 +32,7 @@ type runState struct {
 	events          []Event
 	lastSeq         int
 	clientMessageID string
+	pendingApproval *pendingApproval
 }
 
 type statusData struct {
@@ -43,10 +54,11 @@ type toolData struct {
 }
 
 type TaskSnapshot struct {
-	Task              Record  `json:"task"`
-	AssistantMessage  Message `json:"assistantMessage"`
-	FirstAvailableSeq int     `json:"firstAvailableSeq"`
-	LastSeq           int     `json:"lastSeq"`
+	Task              Record           `json:"task"`
+	AssistantMessage  Message          `json:"assistantMessage"`
+	FirstAvailableSeq int              `json:"firstAvailableSeq"`
+	LastSeq           int              `json:"lastSeq"`
+	PendingApproval   *ApprovalRequest `json:"pendingApproval,omitempty"`
 }
 
 func (s *Service) Send(input SendInput) (SendResult, error) {
@@ -168,7 +180,7 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	s.workers.Add(1)
 	go func() {
 		defer s.workers.Done()
-		s.execute(ctx, run, input.Scenario, input.ReasoningEffort, input.PlanOnly)
+		s.execute(ctx, run, input.Scenario, input.ReasoningEffort, input.PlanOnly, input.RequireApproval)
 	}()
 	return run.sendResult(), nil
 }
@@ -218,7 +230,7 @@ func (r *runState) sendResult() SendResult {
 	return SendResult{Task: r.record, UserMessage: *r.user, AssistantMessage: *r.assistant, LastSeq: r.lastSeq}
 }
 
-func (s *Service) execute(ctx context.Context, run *runState, scenario, reasoningEffort string, planOnly bool) {
+func (s *Service) execute(ctx context.Context, run *runState, scenario, reasoningEffort string, planOnly, requireApproval bool) {
 	s.mu.Lock()
 	if run.chat.active != run {
 		s.mu.Unlock()
@@ -232,7 +244,11 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 	}
 	input := RunInput{
 		ID: run.record.ID, Scenario: scenario, ModelID: run.record.ModelID,
-		ReasoningEffort: reasoningEffort, PlanOnly: planOnly, Project: s.project(run.record.ProjectID),
+		ReasoningEffort: reasoningEffort, PlanOnly: planOnly, RequireApproval: requireApproval,
+		Project: s.project(run.record.ProjectID),
+		Approve: func(reqCtx context.Context, req ApprovalRequest) (bool, error) {
+			return s.requestApproval(reqCtx, run, req)
+		},
 	}
 	var err error
 	if s.db != nil {
@@ -392,6 +408,76 @@ func (s *Service) Cancel(id string) (Record, error) {
 	return run.record, nil
 }
 
+func (s *Service) requestApproval(ctx context.Context, run *runState, req ApprovalRequest) (bool, error) {
+	s.mu.Lock()
+	if run.chat.approvedCategories["*"] || (req.Category != "" && run.chat.approvedCategories[req.Category]) {
+		s.mu.Unlock()
+		return true, nil
+	}
+	req.ID = s.id("appr")
+	pa := &pendingApproval{req: req, ch: make(chan string, 1)}
+	run.pendingApproval = pa
+	_ = s.appendEvent(run, "approval.required", req)
+	s.mu.Unlock()
+
+	var decision string
+	var retErr error
+	select {
+	case decision = <-pa.ch:
+	case <-ctx.Done():
+		decision = "cancelled"
+		retErr = ctx.Err()
+	}
+
+	s.mu.Lock()
+	if run.pendingApproval == pa {
+		run.pendingApproval = nil
+	}
+	_ = s.appendEvent(run, "approval.resolved", approvalResolvedData{ApprovalID: req.ID, Decision: decision})
+	s.mu.Unlock()
+
+	if retErr != nil {
+		return false, retErr
+	}
+	return decision == "allow_once" || decision == "allow_category" || decision == "allow_all", nil
+}
+
+func (s *Service) Approve(taskID, approvalID, decision string) (map[string]any, error) {
+	switch decision {
+	case "allow_once", "allow_category", "allow_all", "deny":
+	default:
+		return nil, fail("invalid_params", "审批决定必须是 allow_once、allow_category、allow_all 或 deny。")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.runs[taskID]
+	if run == nil {
+		return nil, fail("not_found", "未找到指定任务。")
+	}
+	pa := run.pendingApproval
+	if pa == nil || (approvalID != "" && pa.req.ID != approvalID) {
+		return nil, fail("not_found", "当前没有匹配的待审批请求。")
+	}
+	if decision == "allow_category" && pa.req.Category != "" {
+		if run.chat.approvedCategories == nil {
+			run.chat.approvedCategories = make(map[string]bool)
+		}
+		run.chat.approvedCategories[pa.req.Category] = true
+	} else if decision == "allow_all" {
+		if run.chat.approvedCategories == nil {
+			run.chat.approvedCategories = make(map[string]bool)
+		}
+		run.chat.approvedCategories["*"] = true
+	}
+	reqID := pa.req.ID
+	run.pendingApproval = nil
+	select {
+	case pa.ch <- decision:
+	default:
+	}
+	return map[string]any{"approvalId": reqID, "decision": decision, "approved": decision != "deny"}, nil
+}
+
 func (s *Service) Snapshot(id string) (TaskSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -399,8 +485,13 @@ func (s *Service) Snapshot(id string) (TaskSnapshot, error) {
 	if run == nil {
 		return TaskSnapshot{}, fail("not_found", "未找到指定任务。")
 	}
+	var pending *ApprovalRequest
+	if run.pendingApproval != nil {
+		copyReq := run.pendingApproval.req
+		pending = &copyReq
+	}
 	return TaskSnapshot{Task: run.record, AssistantMessage: *run.assistant,
-		LastSeq: run.lastSeq, FirstAvailableSeq: run.firstSeq()}, nil
+		LastSeq: run.lastSeq, FirstAvailableSeq: run.firstSeq(), PendingApproval: pending}, nil
 }
 
 func (r *runState) firstSeq() int { return r.lastSeq - len(r.events) + 1 }

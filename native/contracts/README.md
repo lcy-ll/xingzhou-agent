@@ -34,7 +34,7 @@
 | `chat.fork` | `{chatId}` | 复制消息与图片附件后的新分支 `Chat` |
 | `chat.delete` | `{chatId}` | `{deleted: true, chatId}`。运行中返回 `busy` |
 | `chat.messages` | `{chatId, cursor?, limit?}` | `Message` 分页 |
-| `chat.send` | `{chatId, clientMessageId, text?, images?, modelId?, reasoningEffort?, planOnly?, scenario?}` | `{task, userMessage, assistantMessage, lastSeq}`。`planOnly:true` 仅允许只读分析工具 |
+| `chat.send` | `{chatId, clientMessageId, text?, images?, modelId?, reasoningEffort?, planOnly?, requireApproval?, scenario?}` | `{task, userMessage, assistantMessage, lastSeq}`。`planOnly:true` 仅允许只读分析工具；`requireApproval:true` 启用安全审批模式 |
 | `image.get` | `{chatId, imageId}` | 图片元数据和 `dataBase64` |
 | `model.list` | 空 | `Model[]` |
 | `model.settings.get` | 空 | `{modelId}`，无模型时值为 `null` |
@@ -44,6 +44,7 @@
 | `task.subscribe` | `{taskId, afterSeq?}` | `{taskId, afterSeq, firstAvailableSeq, lastSeq}`，之后推送事件 |
 | `task.unsubscribe` | `{taskId}` | `{unsubscribed}` |
 | `task.cancel` | `{taskId}` | `Task`。等待 `task.finished` 确认取消；对已结束任务返回当前状态 |
+| `task.approve` | `{taskId, approvalId, decision}` | `{approvalId, decision, approved}`。`decision` 为 `allow_once`、`allow_category`、`allow_all` 或 `deny` |
 | `task.result` | `{taskId}` | `{taskId, files, sources, undo, usage?, commands?, toolSteps?}` |
 | `task.undo` | `{taskId}` | 更新后的任务结果。重复撤销返回同一状态 |
 
@@ -77,6 +78,8 @@
 | `file.preview` | `{path, change, diff}` |
 | `task.usage` | `Usage`，本轮模型流结束后的累计快照 |
 | `command.result` | `CommandResult`，一条项目命令的结算结果 |
+| `approval.required` | `{id, tool, action, target, detail?, category}`，安全审批模式下等待用户确认 |
+| `approval.resolved` | `{approvalId, decision}`，审批已处理或取消 |
 | `task.finished` | `{status, error?, durationMs?, toolStepCount?}`，该次任务结束 |
 | `task.undo` | `{status:"undone"}` |
 

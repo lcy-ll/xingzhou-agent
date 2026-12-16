@@ -105,9 +105,17 @@ export async function loadUiPrefs(): Promise<UiPrefs> {
       readingWidth: res.readingWidth || 780,
       sendKey: res.sendKey === 'mod-enter' ? 'mod-enter' : 'enter',
       expandToolSteps: Boolean(res.expandToolSteps),
+      fullAccess: Boolean(res.fullAccess),
     };
   } catch {
-    return { fontSize: 13, codeFontSize: 12, readingWidth: 780, sendKey: 'enter', expandToolSteps: false };
+    return {
+      fontSize: 13,
+      codeFontSize: 12,
+      readingWidth: 780,
+      sendKey: 'enter',
+      expandToolSteps: false,
+      fullAccess: false,
+    };
   }
 }
 

@@ -253,9 +253,13 @@ class CodeBlockWidget(QFrame):
             self._code = code
             self._editor.setPlainText(code)
             line_count = max(1, code.count("\n") + 1)
-            line_height = int(QFontMetricsF(self._editor.font()).lineSpacing()) + 1
-            # 最高 360px，超长代码内部可滚动，避免单个代码块拉爆整条对话流。
-            desired = min(360, max(36, line_count * line_height + 22))
+            line_height = int(QFontMetricsF(self._editor.font()).lineSpacing()) + 2
+            # 最高 360px，短代码块隐藏纵向滚动条，超长代码内部可滚动。
+            raw_height = line_count * line_height + 28
+            desired = min(360, max(44, raw_height))
+            self._editor.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAsNeeded if raw_height > 360 else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            )
             self._editor.setFixedHeight(desired)
 
     def _copy_code(self) -> None:

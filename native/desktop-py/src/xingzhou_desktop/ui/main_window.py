@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -142,31 +143,34 @@ class MainWindow(QMainWindow):
     def _build_header(self, parent: QWidget) -> QWidget:
         header = QWidget(parent)
         header.setObjectName("ChatHeader")
-        header.setFixedHeight(48)
+        header.setFixedHeight(50)
         layout = QHBoxLayout(header)
         layout.setContentsMargins(20, 0, 16, 0)
         layout.setSpacing(10)
 
         self._header_project = QLabel("未选项目", header)
         self._header_project.setObjectName("HeaderProjectPill")
-        layout.addWidget(self._header_project)
+        self._header_project.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        layout.addWidget(self._header_project, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._header_title = QLabel("新聊天", header)
         self._header_title.setObjectName("ChatTitleLabel")
-        layout.addWidget(self._header_title, 1)
+        layout.addWidget(self._header_title, 1, Qt.AlignmentFlag.AlignVCenter)
 
         self._status_pill = QLabel(header)
         self._status_pill.setObjectName("StatusPill")
+        self._status_pill.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self._status_pill.setVisible(False)
-        layout.addWidget(self._status_pill)
+        layout.addWidget(self._status_pill, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.usage_button = UsageButton(header)
-        layout.addWidget(self.usage_button)
+        layout.addWidget(self.usage_button, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.settings_button = QPushButton("设置", header)
         self.settings_button.setProperty("variant", "ghost")
         self.settings_button.setVisible(False)
         self.settings_button.clicked.connect(self._open_settings)
-        layout.addWidget(self.settings_button)
+        layout.addWidget(self.settings_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.review_toggle_btn = QPushButton(header)
         self.review_toggle_btn.setProperty("variant", "ghost")
@@ -174,7 +178,7 @@ class MainWindow(QMainWindow):
         self.review_toggle_btn.setToolTip("切换代码审查面板")
         self.review_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.review_toggle_btn.clicked.connect(self.toggle_review_drawer)
-        layout.addWidget(self.review_toggle_btn)
+        layout.addWidget(self.review_toggle_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         return header
 
@@ -320,7 +324,8 @@ class MainWindow(QMainWindow):
             self.controller.undo_task(self.store.active_chat_id, task_id)
 
     def _on_connection_changed(self, connected: bool, reason: str) -> None:
-        self.settings_button.setVisible(connected and self.store.capabilities.provider_settings)
+        # 设置入口已固定在侧栏左下角，顶栏不再重复露出“设置”按钮以免显得杂乱。
+        self.settings_button.setVisible(False)
         if connected and self.store.hello:
             mode_text = "模拟" if self.store.hello.mode == "mock" else "本地"
             self.sidebar.set_mode_label(mode_text)
@@ -397,7 +402,8 @@ class MainWindow(QMainWindow):
             self._set_status_pill(None)
 
     def _set_status_pill(self, status: str | None) -> None:
-        if not status:
+        # 正常完成后顶栏保持安静，只在运行中、中断、停止或失败时显示轻提示。
+        if not status or status == "completed":
             self._status_pill.setVisible(False)
             return
         self._status_pill.setText(_STATUS_TEXT.get(status, status))

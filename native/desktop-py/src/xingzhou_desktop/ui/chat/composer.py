@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -240,18 +241,19 @@ class ComposerWidget(QWidget):
         self._card.setObjectName("ComposerCard")
         self._card.setMaximumWidth(760)
         self._card.setMinimumWidth(360)
+        self._card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         card = self._card
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(12, 9, 12, 9)
-        card_layout.setSpacing(6)
+        card_layout.setContentsMargins(14, 11, 14, 10)
+        card_layout.setSpacing(8)
 
-        # 顶行：项目选择器 + 待发图片计数提示
+        # 顶行：项目选择器 + mock 场景选择（仅模拟模式可见）
         top_row = QHBoxLayout()
         top_row.setContentsMargins(0, 0, 0, 0)
         top_row.setSpacing(8)
 
-        self.project_btn = QPushButton("未选项目", card)
-        self.project_btn.setProperty("variant", "outline")
+        self.project_btn = QPushButton("选择项目", card)
+        self.project_btn.setObjectName("ComposerPillBtn")
         self.project_btn.setIcon(svg_icon("chat", TOKENS.text_secondary, 14))
         self.project_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.project_btn.clicked.connect(self._open_project_menu)
@@ -261,9 +263,10 @@ class ComposerWidget(QWidget):
         for key, label in MOCK_SCENARIOS:
             self._scenario_box.addItem(f"模拟：{label}", key)
         self._scenario_box.setVisible(False)
+        self._scenario_box.setMinimumWidth(148)
         self._scenario_box.setStyleSheet(
-            f"QComboBox {{ background-color: {TOKENS.canvas_bg}; color: {TOKENS.text_secondary}; "
-            f"border: 1px solid {TOKENS.border}; border-radius: 6px; padding: 3px 8px; font-size: 11.5px; }}"
+            f"QComboBox {{ background-color: #2B2B31; color: {TOKENS.text_secondary}; "
+            f"border: 1px solid #383842; border-radius: 8px; padding: 4px 10px; font-size: 12px; }}"
         )
         top_row.addWidget(self._scenario_box)
         top_row.addStretch(1)
@@ -292,15 +295,12 @@ class ComposerWidget(QWidget):
 
         self.attach_btn = QPushButton("图片", card)
         self.attach_btn.setProperty("variant", "ghost")
-        self.attach_btn.setIcon(svg_icon("image", TOKENS.text_secondary, 14))
+        self.attach_btn.setIcon(svg_icon("image", TOKENS.text_secondary, 15))
         self.attach_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.attach_btn.setToolTip("选择本地图片（也可直接 Cmd+V 粘贴截图）")
+        self.attach_btn.setToolTip("选择本地图片（也可直接 Cmd+V 粘贴截图；Enter 发送，Shift+Enter 换行）")
         self.attach_btn.clicked.connect(self._choose_image_files)
         foot_row.addWidget(self.attach_btn)
-
-        self._hint_label = QLabel("Enter 发送 · Shift+Enter 换行", card)
-        self._hint_label.setStyleSheet(f"color: {TOKENS.text_tertiary}; font-size: 11.5px;")
-        foot_row.addWidget(self._hint_label, 1)
+        foot_row.addStretch(1)
 
         self.model_btn = QPushButton("选择模型", card)
         self.model_btn.setProperty("variant", "ghost")
@@ -331,7 +331,7 @@ class ComposerWidget(QWidget):
         foot_row.addWidget(self.stop_btn)
 
         card_layout.addLayout(foot_row)
-        outer.addWidget(card, 1)
+        outer.addWidget(card, 1000)
         outer.addStretch(1)
         self._sync_send_enabled()
 

@@ -1,4 +1,4 @@
-"""原生 macOS 风格设置弹窗：模型提供商（钥匙串）、联网搜索与常规显示。
+"""原生 macOS 双栏极简设置弹窗：左侧导航（模型提供商 / 联网搜索 / 常规），右侧分组卡片。
 
 密钥只暂存在密码输入框与当次协议请求中，持久化由 Go 引擎写入 macOS 系统钥匙串。
 """
@@ -13,14 +13,15 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QSpinBox,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -39,8 +40,21 @@ CONTENT_WIDTH_CHOICES: tuple[tuple[str, int], ...] = (
 )
 
 
+def _centered_checkbox(checked: bool, parent: QWidget) -> tuple[QWidget, QCheckBox]:
+    """把复选框居中包裹在单元格容器中，避免紧贴左侧。"""
+    host = QWidget(parent)
+    host.setStyleSheet("background: transparent;")
+    layout = QHBoxLayout(host)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    box = QCheckBox(host)
+    box.setChecked(checked)
+    layout.addWidget(box)
+    return host, box
+
+
 class SettingsDialog(QDialog):
-    """设置弹窗：统一承载提供商模型、联网搜索与常规显示设置。"""
+    """原生 macOS 双栏设置弹窗。"""
 
     requested = Signal(str, object)
     appearance_changed = Signal(int, int)  # ui_font_size, content_width
@@ -55,68 +69,134 @@ class SettingsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("设置")
-        self.resize(740, 540)
+        self.resize(840, 580)
+        self.setMinimumSize(720, 500)
         self._providers: dict[str, dict] = {}
         self._current_id = ""
         self._keychain = False
         self._provider_settings_enabled = provider_settings_enabled
         self._key_visible = False
+        self._vision_boxes: list[QCheckBox] = []
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(12)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        self.tabs = QTabWidget(self)
+        # 左侧双栏导航
+        sidebar = QWidget(self)
+        sidebar.setObjectName("SettingsSidebar")
+        sidebar.setFixedWidth(180)
+        side_layout = QVBoxLayout(sidebar)
+        side_layout.setContentsMargins(12, 18, 12, 14)
+        side_layout.setSpacing(4)
+
+        title = QLabel("设置", sidebar)
+        title.setObjectName("SettingsTitle")
+        side_layout.addWidget(title)
+
+        self._nav_buttons: list[QPushButton] = []
+        nav_specs = (
+            ("模型提供商", "cpu", 0),
+            ("联网搜索", "globe", 1),
+            ("常规", "sliders", 2),
+        )
+        for label, icon_name, idx in nav_specs:
+            btn = QPushButton(f"  {label}", sidebar)
+            btn.setProperty("settingsNav", True)
+            btn.setIcon(svg_icon(icon_name, TOKENS.text_secondary, 15))
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _checked=False, page_idx=idx: self._switch_page(page_idx))
+            side_layout.addWidget(btn)
+            self._nav_buttons.append(btn)
+
+        side_layout.addStretch(1)
+        root.addWidget(sidebar)
+
+        # 右侧内容主区 + 底部状态栏
+        right = QWidget(self)
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(24, 20, 24, 16)
+        right_layout.setSpacing(14)
+
+        # 保留 self.tabs 命名以便测试和外部统一检查设置区可用状态。
+        self.tabs = QStackedWidget(right)
         self._provider_page = self._provider_tab()
         self._search_page = self._search_tab()
         self._general_page = self._general_tab(ui_font_size, content_width)
-        self.tabs.addTab(self._provider_page, "模型提供商")
-        self.tabs.addTab(self._search_page, "联网搜索")
-        self.tabs.addTab(self._general_page, "常规")
-        layout.addWidget(self.tabs, 1)
+        self.tabs.addWidget(self._provider_page)
+        self.tabs.addWidget(self._search_page)
+        self.tabs.addWidget(self._general_page)
+        right_layout.addWidget(self.tabs, 1)
 
         footer = QHBoxLayout()
         footer.setSpacing(10)
-        self.status = QLabel(self)
+        self.status = QLabel(right)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
-        self.status.setStyleSheet(f"color: {TOKENS.text_secondary}; font-size: 12px;")
+        self.status.setObjectName("SettingsHint")
         footer.addWidget(self.status, 1)
 
-        close = QPushButton("关闭", self)
+        close = QPushButton("完成", right)
         close.setProperty("variant", "outline")
         close.setCursor(Qt.CursorShape.PointingHandCursor)
         close.clicked.connect(self.reject)
         footer.addWidget(close)
-        layout.addLayout(footer)
+        right_layout.addLayout(footer)
+
+        root.addWidget(right, 1)
 
         if not provider_settings_enabled:
             self._provider_page.setEnabled(False)
             self._search_page.setEnabled(False)
-            self.tabs.setCurrentWidget(self._general_page)
-            self.status.setText("当前为模拟引擎模式，仅可调整常规显示；切换到本地核心模式后可管理提供商与钥匙串。")
+            self._switch_page(2)
+            self.status.setText("模拟模式下仅可调整「常规」外观；本地核心模式支持管理提供商与系统钥匙串。")
+        else:
+            self._switch_page(0)
+
+    def _switch_page(self, index: int) -> None:
+        self.tabs.setCurrentIndex(index)
+        for i, btn in enumerate(self._nav_buttons):
+            active = i == index
+            btn.setProperty("active", active)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
 
     def _provider_tab(self) -> QWidget:
         page = QWidget(self)
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+
+        head = QLabel("模型提供商", page)
+        head.setObjectName("SettingsSectionTitle")
+        layout.addWidget(head)
+
+        sub = QLabel("支持任意 OpenAI 兼容接口（如 OpenAI、DeepSeek、Ollama、本机中转），密钥写入 macOS 系统钥匙串。", page)
+        sub.setObjectName("SettingsHint")
+        sub.setWordWrap(True)
+        layout.addWidget(sub)
+
+        # 上半卡片：提供商连接信息
+        card = QFrame(page)
+        card.setObjectName("SettingsCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(16, 14, 16, 14)
+        card_layout.setSpacing(10)
 
         form = QFormLayout()
-        form.setSpacing(8)
+        form.setSpacing(10)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-        self.providers = QComboBox(page)
+        self.providers = QComboBox(card)
         self.providers.currentIndexChanged.connect(self._fill_provider)
-        form.addRow("提供商", self.providers)
+        form.addRow("当前提供商", self.providers)
 
-        self.name = QLineEdit(page)
+        self.name = QLineEdit(card)
         self.name.setPlaceholderText("例如 OpenAI、DeepSeek、本机中转")
-        self.base = QLineEdit(page)
+        self.base = QLineEdit(card)
         self.base.setPlaceholderText("https://api.openai.com/v1")
 
-        # API Key 输入行：密码掩码 + 显隐眼睛按钮
-        key_row_host = QWidget(page)
+        key_row_host = QWidget(card)
         key_row = QHBoxLayout(key_row_host)
         key_row.setContentsMargins(0, 0, 0, 0)
         key_row.setSpacing(6)
@@ -131,44 +211,53 @@ class SettingsDialog(QDialog):
         self.toggle_key_btn.setIcon(svg_icon("eye_off", TOKENS.text_secondary, 15))
         self.toggle_key_btn.setToolTip("显示或隐藏 API Key")
         self.toggle_key_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.toggle_key_btn.setFixedWidth(32)
+        self.toggle_key_btn.setFixedWidth(34)
         self.toggle_key_btn.clicked.connect(self._toggle_key_visibility)
         key_row.addWidget(self.toggle_key_btn)
 
-        self.clear_key = QCheckBox("清除钥匙串中的密钥", page)
+        self.clear_key = QCheckBox("清除钥匙串中已保存的密钥", card)
         self.clear_key.toggled.connect(lambda checked: self.key.setEnabled(self._keychain and not checked))
 
-        form.addRow("名称", self.name)
+        form.addRow("显示名称", self.name)
         form.addRow("接口地址", self.base)
         form.addRow("API Key", key_row_host)
         form.addRow("", self.clear_key)
-        layout.addLayout(form)
+        card_layout.addLayout(form)
+        layout.addWidget(card)
 
-        # 远端模型拉取与模型表格工具行
+        # 下半卡片：模型列表与远端拉取
+        model_card = QFrame(page)
+        model_card.setObjectName("SettingsCard")
+        model_layout = QVBoxLayout(model_card)
+        model_layout.setContentsMargins(16, 12, 16, 12)
+        model_layout.setSpacing(10)
+
         form_box = QHBoxLayout()
         form_box.setSpacing(6)
-        self.remote = QComboBox(page)
-        self.remote.setMinimumWidth(150)
+        self.remote = QComboBox(model_card)
+        self.remote.setMinimumWidth(160)
         self.remote.setPlaceholderText("拉取后选择远端模型…")
         self.remote.setMaxVisibleItems(12)
         form_box.addWidget(self.remote, 1)
-        self._button(form_box, "拉取列表", lambda: self._probe("provider.models"), page, variant="outline")
-        self._button(form_box, "添加远端模型", self._add_remote, page, variant="outline")
-        self._button(form_box, "添加自定义", lambda: self._add_model({}), page, variant="outline")
-        self._button(form_box, "移除选中", self._remove_row, page, variant="ghost")
-        layout.addLayout(form_box)
+        self._button(form_box, "拉取列表", lambda: self._probe("provider.models"), model_card, variant="outline")
+        self._button(form_box, "添加所选", self._add_remote, model_card, variant="outline")
+        self._button(form_box, "+ 自定义", lambda: self._add_model({}), model_card, variant="outline")
+        self._button(form_box, "移除行", self._remove_row, model_card, variant="ghost")
+        model_layout.addLayout(form_box)
 
-        self.models = QTableWidget(0, 5, page)
+        self.models = QTableWidget(0, 5, model_card)
         self.models.setHorizontalHeaderLabels(["模型 ID", "显示名称", "视觉", "推理等级", "上下文窗口"])
         self.models.verticalHeader().setVisible(False)
-        self.models.verticalHeader().setDefaultSectionSize(32)
+        self.models.verticalHeader().setDefaultSectionSize(38)
         self.models.setAlternatingRowColors(True)
+        self.models.setShowGrid(False)
         self.models.horizontalHeader().setStretchLastSection(True)
-        self.models.setColumnWidth(0, 170)
-        self.models.setColumnWidth(1, 130)
-        self.models.setColumnWidth(2, 46)
+        self.models.setColumnWidth(0, 165)
+        self.models.setColumnWidth(1, 118)
+        self.models.setColumnWidth(2, 48)
         self.models.setColumnWidth(3, 108)
-        layout.addWidget(self.models, 1)
+        model_layout.addWidget(self.models, 1)
+        layout.addWidget(model_card, 1)
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
@@ -182,27 +271,40 @@ class SettingsDialog(QDialog):
     def _search_tab(self) -> QWidget:
         page = QWidget(self)
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
-        self.search_enabled = QCheckBox("启用联网搜索", page)
-        self.search_provider = QComboBox(page)
-        self.search_provider.addItem("Bing RSS（免密钥）", "bing")
+        head = QLabel("联网搜索", page)
+        head.setObjectName("SettingsSectionTitle")
+        layout.addWidget(head)
+
+        sub = QLabel("在有项目与无项目对话中均可启用网页搜索，结果来源会显示在回复下方。", page)
+        sub.setObjectName("SettingsHint")
+        sub.setWordWrap(True)
+        layout.addWidget(sub)
+
+        card = QFrame(page)
+        card.setObjectName("SettingsCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(12)
+
+        self.search_enabled = QCheckBox("启用联网搜索", card)
+        self.search_provider = QComboBox(card)
+        self.search_provider.addItem("Bing RSS（默认，免密钥）", "bing")
         self.search_provider.addItem("Brave Search", "brave")
 
         form = QFormLayout()
-        form.setSpacing(10)
+        form.setSpacing(12)
         form.addRow("", self.search_enabled)
         form.addRow("搜索服务", self.search_provider)
-        layout.addLayout(form)
+        card_layout.addLayout(form)
 
-        hint = QLabel(
-            "说明：Bing RSS 默认无需 API Key 即可在有项目与无项目对话中搜索；切换到 Brave 时使用启动环境中的 XINGZHOU_SEARCH_API_KEY。",
-            page,
-        )
+        hint = QLabel("提示：切换到 Brave Search 时，需在启动环境提供 XINGZHOU_SEARCH_API_KEY。", card)
+        hint.setObjectName("SettingsHint")
         hint.setWordWrap(True)
-        hint.setStyleSheet(f"color: {TOKENS.text_secondary}; font-size: 12px;")
-        layout.addWidget(hint)
+        card_layout.addWidget(hint)
+        layout.addWidget(card)
 
         layout.addStretch(1)
         row = QHBoxLayout()
@@ -214,34 +316,42 @@ class SettingsDialog(QDialog):
     def _general_tab(self, ui_font_size: int, content_width: int) -> QWidget:
         page = QWidget(self)
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
-        form = QFormLayout()
-        form.setSpacing(10)
+        head = QLabel("常规与外观", page)
+        head.setObjectName("SettingsSectionTitle")
+        layout.addWidget(head)
 
-        self.font_size_combo = QComboBox(page)
+        sub = QLabel("调整界面字号与阅读宽度，修改会立即生效并自动保存。", page)
+        sub.setObjectName("SettingsHint")
+        layout.addWidget(sub)
+
+        card = QFrame(page)
+        card.setObjectName("SettingsCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(12)
+
+        form = QFormLayout()
+        form.setSpacing(12)
+
+        self.font_size_combo = QComboBox(card)
         for label, value in FONT_SIZE_CHOICES:
             self.font_size_combo.addItem(label, value)
-        font_idx = max(0, self.font_size_combo.findData(ui_font_size))
-        self.font_size_combo.setCurrentIndex(font_idx)
+        self.font_size_combo.setCurrentIndex(max(0, self.font_size_combo.findData(ui_font_size)))
         self.font_size_combo.currentIndexChanged.connect(self._emit_appearance)
         form.addRow("界面字号", self.font_size_combo)
 
-        self.width_combo = QComboBox(page)
+        self.width_combo = QComboBox(card)
         for label, value in CONTENT_WIDTH_CHOICES:
             self.width_combo.addItem(label, value)
-        width_idx = max(0, self.width_combo.findData(content_width))
-        self.width_combo.setCurrentIndex(width_idx)
+        self.width_combo.setCurrentIndex(max(0, self.width_combo.findData(content_width)))
         self.width_combo.currentIndexChanged.connect(self._emit_appearance)
         form.addRow("对话列宽", self.width_combo)
 
-        layout.addLayout(form)
-
-        tip = QLabel("外观修改会立即生效，不会中断当前正在运行的对话任务。", page)
-        tip.setWordWrap(True)
-        tip.setStyleSheet(f"color: {TOKENS.text_secondary}; font-size: 12px;")
-        layout.addWidget(tip)
+        card_layout.addLayout(form)
+        layout.addWidget(card)
         layout.addStretch(1)
         return page
 
@@ -323,6 +433,7 @@ class SettingsDialog(QDialog):
         else:
             self.key.setPlaceholderText("钥匙串中已保存，留空保留" if provider.get("hasApiKey") else "输入后保存至钥匙串")
         self.models.setRowCount(0)
+        self._vision_boxes.clear()
         for model in provider.get("models") or []:
             self._add_model(model)
         self.remote.clear()
@@ -333,9 +444,9 @@ class SettingsDialog(QDialog):
         self.models.insertRow(row)
         for col, name in enumerate(("id", "name")):
             self.models.setItem(row, col, QTableWidgetItem(model.get(name, "")))
-        vision = QCheckBox(self.models)
-        vision.setChecked(bool(model.get("supportsImage")))
-        self.models.setCellWidget(row, 2, vision)
+        vision_host, vision_box = _centered_checkbox(bool(model.get("supportsImage")), self.models)
+        self._vision_boxes.append(vision_box)
+        self.models.setCellWidget(row, 2, vision_host)
         reasoning = QComboBox(self.models)
         for label, value in (
             ("服务默认", ""),
@@ -361,8 +472,11 @@ class SettingsDialog(QDialog):
             self._add_model({"id": selected})
 
     def _remove_row(self) -> None:
-        if self.models.currentRow() >= 0:
-            self.models.removeRow(self.models.currentRow())
+        row = self.models.currentRow()
+        if row >= 0:
+            self.models.removeRow(row)
+            if row < len(self._vision_boxes):
+                self._vision_boxes.pop(row)
 
     def _probe(self, method: str) -> None:
         payload = {"id": "" if self.clear_key.isChecked() else self._current_id, "baseUrl": self.base.text().strip()}
@@ -378,7 +492,7 @@ class SettingsDialog(QDialog):
                 {
                     "id": self.models.item(row, 0).text().strip(),
                     "name": self.models.item(row, 1).text().strip(),
-                    "supportsImage": self.models.cellWidget(row, 2).isChecked(),
+                    "supportsImage": self._vision_boxes[row].isChecked(),
                     "reasoningEffort": self.models.cellWidget(row, 3).currentData(),
                     "contextWindow": self.models.cellWidget(row, 4).value(),
                 }

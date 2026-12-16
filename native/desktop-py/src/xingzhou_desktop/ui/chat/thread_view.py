@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from ...engine.protocol import MessageRecord, TaskResult
 from ...theme import TOKENS, svg_icon
@@ -47,7 +47,7 @@ class ThreadView(QWidget):
         self.scroll.verticalScrollBar().valueChanged.connect(self._on_scrolled)
 
         viewport_host = QWidget(self.scroll)
-        viewport_host.setStyleSheet(f"background-color: {TOKENS.canvas_bg};")
+        viewport_host.setObjectName("ThreadViewport")
         host_layout = QHBoxLayout(viewport_host)
         host_layout.setContentsMargins(24, 20, 28, 16)
         host_layout.addStretch(1)
@@ -55,9 +55,10 @@ class ThreadView(QWidget):
         self._column = QWidget(viewport_host)
         self._column.setMaximumWidth(760)
         self._column.setMinimumWidth(360)
+        self._column.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._col_layout = QVBoxLayout(self._column)
         self._col_layout.setContentsMargins(0, 0, 0, 0)
-        self._col_layout.setSpacing(14)
+        self._col_layout.setSpacing(16)
 
         # 空会话欢迎视图
         self._empty_state = self._build_empty_state()
@@ -75,7 +76,7 @@ class ThreadView(QWidget):
         self._col_layout.addWidget(self._tool_pill, 0, Qt.AlignmentFlag.AlignLeft)
 
         self._col_layout.addStretch(1)
-        host_layout.addWidget(self._column, 1)
+        host_layout.addWidget(self._column, 1000)
         host_layout.addStretch(1)
 
         self.scroll.setWidget(viewport_host)

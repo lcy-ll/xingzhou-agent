@@ -186,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
         str(spec_dir),
         "--paths",
         str(desktop_root / "src"),
+        "--add-data",
+        f"{desktop_root / 'src' / 'xingzhou_desktop' / 'assets'}:xingzhou_desktop/assets",
     ]
     for module in EXCLUDED_QT_MODULES:
         cmd.extend(["--exclude-module", module])

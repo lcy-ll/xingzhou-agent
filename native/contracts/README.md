@@ -4,7 +4,7 @@
 
 ## 传输与生命周期
 
-- Python 启动 Go 进程，通过 stdin/stdout 双向传输 UTF-8 JSON Lines。每行一个 JSON 对象，发送方用 LF 结束。stderr 是独立日志流。一次读到的字节可能是半行、几行或半个 UTF-8 字符。
+- Wails 外壳启动 Go 引擎，通过 stdin/stdout 双向传输 UTF-8 JSON Lines。每行一个 JSON 对象，发送方用 LF 结束。stderr 是独立日志流。一次读到的字节可能是半行、几行或半个 UTF-8 字符。
 - 请求为 `{"id":"r1","method":"hello","params":{"protocolVersion":1}}`。当前连接内由客户端为每个在途请求分配不同的非空字符串 ID，最长 128 字节。`params` 可以省略，有参数时传对象。服务器校验字段和类型。
 - 首条请求发 `hello`。成功回复包含 `protocolVersion`、`engineVersion`、`mode`、`capabilities` 和 `limits`。默认模式是 `core`，模拟端为 `mock`。能力为 `false` 时，界面应禁用相应入口。支持的协议目前为整数 `1`。
 - 成功响应为 `{"type":"response","id":"r1","result":{...}}`，失败响应把 `result` 换成 `"error":{"code":"…","message":"…","details":{...}}`。`details` 可省略。无法识别请求 ID 的错误使用 `id:null`。事件可在其他请求等待响应时到达。
@@ -139,3 +139,28 @@
 助手消息的 `durationMs` 记录从任务创建到结束的用时，异常退出而无法确认结束时间时省略。打开历史轮次时可通过 `task.result.toolSteps` 读取步骤，参数为 `{id, name, status, at, detail?}`。步骤独立于滚动事件窗口保存。旧档案从仍在事件窗口中的记录恢复，已裁剪的历史步骤无法找回。
 
 `CommandResult` 为 `{command, cwd, purpose?, exitCode, stdout, stderr, durationMs, timedOut, cancelled, truncated}`。模型工具 `run_command` 的参数为 `{command, args?, cwd?, timeoutMs?, purpose?}`。已绑定项目时默认使用项目根目录，无项目时默认使用此聊天在档案目录下的工作区。进程退出、超时或取消时清理该命令进程组。文件工具的撤销覆盖由该工具记录的改动。
+
+## 智能体与桌面工作流扩展
+
+以下示例省略 v1 外层信封。新增的方法沿用现有的错误帧，真实引擎开启设置类方法。存储、文件列表与 Git 操作走异步请求通道。
+
+| 方法 | 参数示例 | 结果和语义 |
+| --- | --- | --- |
+| `project.paths` | `{"projectId":"p"}` | 相对文件名数组。排除常见构建与依赖目录，单次索引约 4 MiB。 |
+| `task.steer` | `{"taskId":"t","text":"保留现有 API"}` | 返回更新后的用户消息，产生 `task.steered`。执行中的模型请求和工具继续，下一次请求追加要求。如果当前回复已是最终回复则再发起一轮。结束后返回 `task_inactive`。 |
+| `task.answer` | `{"taskId":"t","questionId":"q","answers":["蓝"]}` | `{"ok":true}`。`ask_user` 依次产生 `approval.required`、`approval.resolved`，之后继续工具循环。请求带 `id/tool/target/options/multiple`，空数组表示跳过。旧问题返回 `not_found`，非法选项返回 `invalid_params`。权限审批仍用 `task.approve`。 |
+| `task.undoFile` | `{"taskId":"t","path":"a.go"}` | 返回更新后的 `Result`。`task.undo` 附 `path/status`，对应 `files[].undone=true`。外部修改返回 `undo_conflict`。 |
+| `chat.fork` | `{"chatId":"c","taskId":"t","rollback":true}` | 返回新聊天，复制历史至指定轮结束。仅显式勾选时逆序撤销后续轮次可撤销的文件。冲突即停，先前已撤销的轮次保持原状。省略 `taskId` 时沿用整段复制。 |
+| `agent.get` 和 `agent.set` | `{"helper":"","fallback":"","servers":[{"name":"demo","command":"/path/to/server","args":[],"enabled":false}],"autoClean":false}` | 获取或整体保存上述配置。模型 ID 使用 `model.list` 的带提供商前缀的 ID。外部服务名唯一。工具从下一任务开始生效，`autoClean` 从下次引擎启动生效。 |
+| `git.workspace` | `{"projectId":"p","action":"status"}` | 返回 `branch/branches/changes/diff`。`stage/unstage` 传 `path`，`suggest` 返回 `suggestion`，`commit` 传 `message`，`switch/merge/worktree` 传 `branch`。`worktree` 返回新项目，`merge` 只快进。Git 失败返回 `git_error`。 |
+| `storage.info` 和 `storage.clean` | `{}` | 返回 `os/arch/go/bytes/workspaces/logs/cache/expired/removed`，单位为字节。仅清理当前档案内 30 天前的命令日志、缓存和空工作区目录。 |
+| `schedule.save` | `{"jobs":[{"id":"j","projectId":"","time":"09:00","prompt":"检查今日改动","enabled":true}]}` | 全量保存，返回任务数组。空项目 ID 使用本地工作区。`schedule.list` 读取，`schedule.due` 在匹配本地时分时领取并记录日期 `last`，一天一次。 |
+
+`task.result.decisions` 记录交互提问的答复。辅助模型生成标题后发送 `chat.title`。`contextSteps[].cachedTokens` 与 `context.insights.steps[].cachedTokens` 只在提供商报告时出现，零命中和未报告分开处理。
+
+### 典型请求与响应
+
+```json
+{"id":"req-1","method":"task.answer","params":{"taskId":"task_1","questionId":"appr_1","answers":["蓝"]}}
+{"type":"response","id":"req-1","result":{"ok":true}}
+```

@@ -63,3 +63,7 @@ xcrun stapler staple "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose "$app"
 ```
+
+## 智能体工作流
+
+`desktop.go` 处理任务通知和每日任务唤醒，`desktop_darwin.m` 负责全局快捷键和原生窗口。`frontend/src/hooks/` 分担任务增量、项目、文件、会话和设置。`frontend/src/components/` 下按功能维护联想、提问、Git、存储与快问。操作入口和无窗口测试见[桌面验收记录](../../docs/native-desktop.md#智能体工作流)。

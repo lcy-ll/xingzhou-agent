@@ -276,3 +276,9 @@
   width: 100%;
   border-radius: 6px;
 }
+
+.checkpoint {font-size:12px;color:var(--text-muted);margin-top:6px}
+.checkpoint summary,.diff-line[title]{cursor:pointer}
+.diff-line[title]:hover {outline:1px solid #529ced80;outline-offset:-1px}
+.diff-note {display:flex;gap:6px;padding:5px;grid-column:1/-1;position:sticky;left:0}
+.diff-note input {flex:1;min-width:120px;color:inherit;background:transparent;border:1px solid #8886;border-radius:6px;padding:6px}

@@ -39,6 +39,7 @@ type Group struct {
 
 // Step 是一次模型请求的上下文快照。
 type Step struct {
+	CachedTokens  *int      `json:"cachedTokens,omitempty"`
 	TaskID        string    `json:"taskId,omitempty"`
 	Round         int       `json:"round"`
 	At            time.Time `json:"at"`

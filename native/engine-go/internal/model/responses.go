@@ -183,9 +183,10 @@ type responsesEvent struct {
 			Message string `json:"message"`
 		} `json:"error"`
 		Usage *struct {
-			InputTokens  int `json:"input_tokens"`
-			OutputTokens int `json:"output_tokens"`
-			TotalTokens  int `json:"total_tokens"`
+			Details      *CacheDetails `json:"input_tokens_details"`
+			InputTokens  int           `json:"input_tokens"`
+			OutputTokens int           `json:"output_tokens"`
+			TotalTokens  int           `json:"total_tokens"`
 		} `json:"usage"`
 		Output []struct {
 			ID        string `json:"id"`
@@ -419,6 +420,7 @@ func readResponsesStream(reader io.Reader, emit func(string), usage func(Usage),
 			if ev.Response != nil {
 				if u := ev.Response.Usage; u != nil && u.InputTokens >= 0 && u.OutputTokens >= 0 && u.TotalTokens >= 0 {
 					usage(Usage{
+						Details:    u.Details,
 						Prompt:     u.InputTokens,
 						Completion: u.OutputTokens,
 						Total:      u.TotalTokens,

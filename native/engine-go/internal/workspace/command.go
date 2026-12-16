@@ -412,3 +412,19 @@ func (out *headTailOutput) String() string {
 	b.Write(out.tail)
 	return b.String()
 }
+
+// 桌面启动的语言服务与外部工具共用命令环境。
+func LocalTool(ctx context.Context, bin string, args ...string) *exec.Cmd {
+	env, dirs := commandEnvironment()
+	if !strings.ContainsRune(bin, filepath.Separator) {
+		for _, dir := range dirs {
+			if path, err := exec.LookPath(filepath.Join(dir, bin)); err == nil {
+				bin = path
+				break
+			}
+		}
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = env
+	return cmd
+}

@@ -87,6 +87,9 @@ func (a *App) startup(ctx context.Context) {
 			runtime.EventsEmit(ctx, "engine:disconnected", reason)
 		},
 		OnEvent: func(event json.RawMessage) {
+			if msg := notification(event, time.Now()); msg != "" {
+				notify(msg)
+			}
 			runtime.EventsEmit(ctx, "engine:event", string(event))
 		},
 		OnSubscriptionError: func(taskID string, errPayload json.RawMessage) {

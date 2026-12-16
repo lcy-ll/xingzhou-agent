@@ -418,12 +418,18 @@ func (s *Service) SetChatUnread(chatID string, unread bool) (ChatSummary, error)
 	return state.summary(), nil
 }
 
-func (s *Service) ForkChat(chatID string) (ChatSummary, error) {
+func (s *Service) ForkChat(chatID string) (ChatSummary, error) { return s.ForkAt(chatID, "", false) }
+
+func (s *Service) ForkAt(chatID, at string, rollback bool) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	src := s.chats[chatID]
 	if src == nil {
 		return ChatSummary{}, fail("not_found", "未找到指定聊天。")
+	}
+	limit, err := s.checkpoint(src, at, rollback)
+	if err != nil {
+		return ChatSummary{}, err
 	}
 	now := time.Now().UTC()
 	newTitle := strings.TrimSpace(src.chat.Title)
@@ -452,7 +458,7 @@ func (s *Service) ForkChat(chatID string) (ChatSummary, error) {
 	newImages := make([]storedImage, 0)
 
 	// 按 user/assistant 成对复制历史消息并建立完整已结算 run，确保 SQLite 重启恢复一致。
-	for i := 0; i < len(src.messages); i += 2 {
+	for i := 0; i < limit; i += 2 {
 		uSrc := src.messages[i]
 		var aSrc *Message
 		if i+1 < len(src.messages) {
@@ -499,6 +505,7 @@ func (s *Service) ForkChat(chatID string) (ChatSummary, error) {
 		if aSrc != nil {
 			if original := s.runs[aSrc.TaskID]; original != nil && original != src.active {
 				assistantMsg.DurationMS = aSrc.DurationMS
+				run.result.Decisions = append([]string(nil), original.result.Decisions...)
 				run.result.ToolSteps = append([]ToolStep(nil), original.result.ToolSteps...)
 				run.result.ContextSteps = append([]ContextStep(nil), original.result.ContextSteps...)
 				assistantMsg.ToolStepCount = len(run.result.ToolSteps)

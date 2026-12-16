@@ -171,11 +171,14 @@ func (s *Server) dispatch(req request) (any, error) {
 		}
 		return s.service.SetChatUnread(p.ChatID, p.Unread)
 	case "chat.fork":
-		p, err := params[chatParams](req)
+		p, err := params[struct {
+			ChatID, TaskID string
+			Rollback       bool
+		}](req)
 		if err != nil {
 			return nil, err
 		}
-		return s.service.ForkChat(p.ChatID)
+		return s.service.ForkAt(p.ChatID, p.TaskID, p.Rollback)
 	case "chat.delete":
 		p, err := params[chatParams](req)
 		if err != nil {
@@ -263,6 +266,27 @@ func (s *Server) dispatch(req request) (any, error) {
 		s.subscriptions[p.TaskID] = p.AfterSeq
 		return map[string]any{"taskId": p.TaskID, "afterSeq": p.AfterSeq,
 			"firstAvailableSeq": page.FirstAvailableSeq, "lastSeq": page.LastSeq}, nil
+	case "task.undoFile":
+		p, err := params[struct{ TaskID, Path string }](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.UndoFile(p.TaskID, p.Path)
+	case "task.steer":
+		p, err := params[struct{ TaskID, Text string }](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Steer(p.TaskID, p.Text)
+	case "task.answer":
+		p, err := params[struct {
+			TaskID, QuestionID string
+			Answers            []string
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Answer(p.TaskID, p.QuestionID, p.Answers)
 	case "task.approve":
 		p, err := params[struct {
 			TaskID     string `json:"taskId"`

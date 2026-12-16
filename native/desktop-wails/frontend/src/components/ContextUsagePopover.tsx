@@ -1,10 +1,12 @@
 /** 上下文用量环形按钮与明细浮层（置于输入区右下角，支持真实用量与实时估算双源回退）。 */
 
+import { createContext, useContext } from "react";
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { OpenInsightsLink } from '../features/context-insights';
 import { formatCompactTokens } from '../format';
 import type { ContextUsage, DraftImage, MessageRecord } from '../types';
 
+export const MessageContext = createContext<MessageRecord[]>([]);
 const SOURCE_LABELS: Record<string, string> = {
   reported: '服务商实报',
   estimated: '本地估算',
@@ -30,22 +32,24 @@ function estimateTextTokens(text: string): number {
 interface ContextUsagePopoverProps {
   usage?: ContextUsage;
   contextWindow?: number;
-  messages: MessageRecord[];
   draftText: string;
   draftImages: DraftImage[];
   placement?: 'up-right' | 'down-right';
   onOpenInsights?: () => void;
 }
 
+// 历史消息按对象复用估算，流式增量只重算变化的那一条。
+const messageCost = new WeakMap<MessageRecord, number>();
+
 export function ContextUsagePopover({
   usage,
   contextWindow,
-  messages,
   draftText,
   draftImages,
   placement = 'up-right',
   onOpenInsights,
 }: ContextUsagePopoverProps) {
+  const messages = useContext(MessageContext);
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -72,7 +76,12 @@ export function ContextUsagePopover({
     let historyTokens = 0;
     let imageCount = draftImages.length;
     for (const msg of messages) {
-      historyTokens += estimateTextTokens(msg.text) + 12;
+      let cost = messageCost.get(msg);
+      if (cost === undefined) {
+        cost = estimateTextTokens(msg.text) + 12;
+        messageCost.set(msg, cost);
+      }
+      historyTokens += cost;
       imageCount += msg.images.length;
     }
     const draftTokens = estimateTextTokens(draftText);

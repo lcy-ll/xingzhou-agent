@@ -1,0 +1,56 @@
+.settings-modal.git-panel {
+  display: flex;
+  flex-direction: column;
+  padding: 18px;
+  gap: 12px;
+  overflow: auto;
+}
+.git-controls {
+  border: none;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+.git-controls > div:not(.git-files),
+.git-files > div {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 30px;
+}
+.git-controls input,
+.git-files span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.git-controls input {
+  color: inherit;
+  background: transparent;
+  padding: 8px;
+  border: 1px solid #8886;
+  border-radius: 7px;
+}
+.git-files {
+  max-height: 22vh;
+  overflow: auto;
+}
+.git-files code {
+  white-space: pre;
+  color: var(--accent);
+}
+.git-panel pre {
+  margin: 0;
+  flex: 1;
+  overflow: auto;
+  min-height: 100px;
+  font: 12px/1.6 monospace;
+}
+.git-error {
+  color: #e67168;
+  overflow-wrap: anywhere;
+}

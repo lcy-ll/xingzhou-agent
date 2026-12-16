@@ -1,7 +1,9 @@
 /** 底部悬浮输入区：待发指令队列、＋工具菜单（文件引用/任务目标/计划模式）、项目切换、可搜索模型/推理等级切换、上下文圆环与发送键配置；截图走 ⌘V 粘贴。 */
 
+import { memo } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { arrayBufferToBase64, formatBytes, formatCompactTokens } from '../format';
+import { filesToDraftImages } from '../draftImages';
+import { formatBytes, formatCompactTokens } from '../format';
 import { REASONING_TIERS, supportsReasoningTier } from '../types';
 import type {
   ApprovalDecision,
@@ -10,7 +12,6 @@ import type {
   ContextUsage,
   DraftImage,
   FileReference,
-  MessageRecord,
   ModelInfo,
   PendingInstructionItem,
   ProjectDirEntry,
@@ -40,8 +41,6 @@ import {
   IconTarget,
 } from './Icons';
 
-const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-
 const MOCK_SCENARIOS = [
   { key: 'reply', label: '默认回复' },
   { key: 'search', label: '联网搜索' },
@@ -50,30 +49,10 @@ const MOCK_SCENARIOS = [
   { key: 'failure', label: '模拟失败' },
 ];
 
-async function filesToDraftImages(files: File[]): Promise<{ valid: DraftImage[]; error?: string }> {
-  const valid: DraftImage[] = [];
-  let error: string | undefined;
-  for (const file of files) {
-    const mediaType = file.type || '';
-    if (!ALLOWED_IMAGE_TYPES.has(mediaType)) {
-      error = `不支持的图片格式（${mediaType || file.name}），仅支持 PNG、JPEG、WebP 和 GIF。`;
-      continue;
-    }
-    const buf = await file.arrayBuffer();
-    const dataBase64 = arrayBufferToBase64(buf);
-    valid.push({
-      localId: `att-${crypto.randomUUID().slice(0, 8)}`,
-      mediaType,
-      dataBase64,
-      sizeBytes: buf.byteLength,
-      filename: file.name || '粘贴截图.png',
-      previewUrl: `data:${mediaType};base64,${dataBase64}`,
-    });
-  }
-  return { valid, error };
-}
+import { useCompletions } from './useCompletions';
+import { PendingActions } from './PendingActions';
 
-interface ComposerProps {
+export interface ComposerProps {
   mode: string;
   canSend: boolean;
   isRunning: boolean;
@@ -83,7 +62,6 @@ interface ComposerProps {
   activeModelId: string | null;
   reasoningOverride: ReasoningTier;
   usage?: ContextUsage;
-  messages: MessageRecord[];
   uiPrefs: UiPrefs;
   draftText: string;
   draftImages: DraftImage[];
@@ -107,13 +85,14 @@ interface ComposerProps {
   onSelectReasoning: (tier: ReasoningTier) => void;
   onOpenSettings: () => void;
   onOpenInsights: () => void;
+  onSteer: () => Promise<void>;
   onSend: (scenario?: string) => void;
   onCancel: () => void;
   onWarn: (message: string) => void;
   onCancelRetry?: () => void;
 }
 
-export function Composer({
+function ComposerView({
   mode,
   canSend,
   isRunning,
@@ -123,7 +102,6 @@ export function Composer({
   activeModelId,
   reasoningOverride,
   usage,
-  messages,
   uiPrefs,
   draftText,
   draftImages,
@@ -147,12 +125,16 @@ export function Composer({
   onSelectReasoning,
   onOpenSettings,
   onOpenInsights,
+  onSteer,
   onSend,
   onCancel,
   onWarn,
   onCancelRetry,
 }: ComposerProps) {
+  const [inserting, setInserting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const suggestions = useCompletions(textareaRef, draftText, onDraftTextChange, composerContext, onComposerContextChange, activeProject);
+
   const menuWrapRef = useRef<HTMLDivElement>(null);
 
   const [openMenu, setOpenMenu] = useState<'project' | 'tools' | 'permission' | 'model' | 'reasoning' | null>(null);
@@ -167,10 +149,6 @@ export function Composer({
   const [refEntries, setRefEntries] = useState<ProjectDirEntry[]>([]);
   const [refLoading, setRefLoading] = useState(false);
   const [refError, setRefError] = useState('');
-
-  // 待发指令队列行内编辑状态
-  const [editingPendingId, setEditingPendingId] = useState<string | null>(null);
-  const [editingPendingText, setEditingPendingText] = useState('');
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -297,113 +275,7 @@ export function Composer({
 
   return (
     <div className="composer-dock" ref={menuWrapRef}>
-      {/* 安全审批模式下的交互式权限申请卡片 */}
-      {pendingApproval && activeTaskId && (
-        <div className="approval-card" role="alertdialog" aria-label="权限申请">
-          <div className="approval-card-head">
-            <span className="approval-title">
-              <IconShieldAlert className="ico" />
-              <strong>请求{pendingApproval.action}</strong>
-            </span>
-            <span className="approval-tool-tag">{pendingApproval.tool}</span>
-          </div>
-          <div className="approval-target">{pendingApproval.target}</div>
-          {pendingApproval.detail && <div className="approval-detail">{pendingApproval.detail}</div>}
-          <div className="approval-actions">
-            <button
-              type="button"
-              className="btn-ghost sm"
-              onClick={() => onResolveApproval(activeTaskId, pendingApproval.id, 'deny')}
-            >
-              拒绝
-            </button>
-            <button
-              type="button"
-              className="btn-outline sm"
-              onClick={() => onResolveApproval(activeTaskId, pendingApproval.id, 'allow_once')}
-            >
-              允许本次
-            </button>
-            <button
-              type="button"
-              className="btn-primary sm"
-              onClick={() => onResolveApproval(activeTaskId, pendingApproval.id, 'allow_category')}
-            >
-              本会话允许同类
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 待处理补充指令排队栏 */}
-      {pendingInstructions.length > 0 && (
-        <div className="pending-queue">
-          <div className="pending-queue-head">
-            <span>待处理指令（{pendingInstructions.length}）</span>
-            <small>当前任务完成后自动按序发送</small>
-          </div>
-          {pendingInstructions.map((item, idx) => {
-            const editing = editingPendingId === item.id;
-            return (
-              <div key={item.id} className="pending-item">
-                <span className="pending-idx">{idx + 1}</span>
-                {editing ? (
-                  <form
-                    className="pending-edit-form"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const next = editingPendingText.trim();
-                      if (next) onUpdatePending(item.id, next);
-                      setEditingPendingId(null);
-                    }}
-                  >
-                    <input
-                      type="text"
-                      autoFocus
-                      value={editingPendingText}
-                      onChange={(e) => setEditingPendingText(e.target.value)}
-                    />
-                    <button type="submit" className="btn-primary sm">
-                      保存
-                    </button>
-                    <button type="button" className="btn-ghost sm" onClick={() => setEditingPendingId(null)}>
-                      取消
-                    </button>
-                  </form>
-                ) : (
-                  <>
-                    <span className="pending-text">
-                      {item.text || `（${item.images.length} 张图片）`}
-                    </span>
-                    <div className="pending-actions">
-                      <button
-                        type="button"
-                        className="icon-btn sm"
-                        title="编辑该补充指令"
-                        onClick={() => {
-                          setEditingPendingId(item.id);
-                          setEditingPendingText(item.text);
-                        }}
-                      >
-                        <IconEdit className="ico sm" />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn sm"
-                        title="移出队列"
-                        onClick={() => onUpdatePending(item.id)}
-                      >
-                        <IconClose className="ico sm" />
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
+      <PendingActions pendingApproval={pendingApproval} activeTaskId={activeTaskId} onWarn={onWarn} onResolveApproval={onResolveApproval} pendingInstructions={pendingInstructions} onUpdatePending={onUpdatePending}/>
       <div className="composer-card">
         {/* 顶行：项目切换胶囊 + mock 场景选择 */}
         <div className="composer-top">
@@ -586,6 +458,7 @@ export function Composer({
         )}
 
         {/* 主输入文本框（IME 安全，支持 Enter / ⌘+Enter 发送配置） */}
+        {suggestions.menu}
         <textarea
           ref={textareaRef}
           className="composer-textarea"
@@ -596,9 +469,12 @@ export function Composer({
               ? `任务执行中，输入补充指令将自动排队…（${sendHint}）`
               : `输入消息，可直接 ⌘V 粘贴截图…（${sendHint}）`
           }
-          onChange={(e) => onDraftTextChange(e.target.value)}
+          onChange={(e) => { onDraftTextChange(e.target.value); suggestions.update(e.currentTarget); }}
+          onSelect={(e) => suggestions.update(e.currentTarget)}
+          onBlur={suggestions.close}
           onPaste={(e) => void handlePaste(e)}
           onKeyDown={(e) => {
+            if (suggestions.handleKey(e)) return;
             if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
             const wantsSend =
               uiPrefs.sendKey === 'mod-enter' ? e.metaKey || e.ctrlKey : !e.shiftKey && !e.metaKey && !e.ctrlKey;
@@ -831,13 +707,19 @@ export function Composer({
             <ContextUsagePopover
               usage={usage}
               contextWindow={activeModel?.contextWindow}
-              messages={messages}
               draftText={draftText}
               draftImages={draftImages}
               placement="up-right"
               onOpenInsights={onOpenInsights}
             />
 
+            {isRunning && hasContent && mode !== 'mock' && !draftImages.length && (
+              <button type="button" className="queue-btn" disabled={inserting || !canSend}
+                title="当前步骤完成后，在下一次模型请求前插入"
+                onClick={async () => {setInserting(true); try {await onSteer();} finally {setInserting(false);} }}>
+                插话
+              </button>
+            )}
             {isRunning && hasContent && (
               <button
                 type="button"
@@ -988,3 +870,5 @@ export function Composer({
     </div>
   );
 }
+
+export const Composer = memo(ComposerView);

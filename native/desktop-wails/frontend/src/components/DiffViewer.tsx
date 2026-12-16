@@ -1,6 +1,8 @@
-import { useMemo } from 'react';
+import { useState, useMemo } from 'react';
 
-export function DiffViewer({ diff }: { diff: string }) {
+export function DiffViewer({ diff, onComment }: { diff: string; onComment?: (line:string, note:string)=>void }) {
+  const [selected, select] = useState<number>();
+  const [note, setNote] = useState('');
   const lines = useMemo(() => {
     let oldLine = 0;
     let newLine = 0;
@@ -31,7 +33,8 @@ export function DiffViewer({ diff }: { diff: string }) {
   return (
     <div className="diff-viewer numbered-diff" aria-label="文件差异" tabIndex={0}>
       {lines.map((line, index) => (
-        <div key={index} className={`diff-line ${line.kind}`}>
+        <div key={index} onClick={() => {if (onComment && line.prefix) select(index);}}
+          title={onComment && line.prefix ? '点击评论此行' : undefined} className={`diff-line ${line.kind}`}>
           {line.prefix ? (
             <>
               <span className="diff-number" aria-hidden="true">{line.before}</span>
@@ -40,6 +43,15 @@ export function DiffViewer({ diff }: { diff: string }) {
               <code>{line.code || ' '}</code>
             </>
           ) : <code>{line.code}</code>}
+          {selected===index && onComment && <form className="diff-note" onSubmit={e=>{
+            e.preventDefault();
+            onComment((line.after ? '新文件第 '+line.after : '原文件第 '+line.before)+' 行 '+line.code, note);
+            setNote('');
+            select(undefined);
+          }}>
+            <input autoFocus value={note} placeholder="希望怎么改？" onChange={e=>setNote(e.target.value)} />
+            <button className="btn-primary sm" disabled={!note.trim()}>加入输入框</button>
+          </form>}
         </div>
       ))}
     </div>

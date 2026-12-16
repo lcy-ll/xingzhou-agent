@@ -157,6 +157,11 @@ func compactConversation(messages []model.Message, tools []model.Tool, contextWi
 		return messages, turnStart
 	}
 	compacted = append(compacted, messages[turnStart])
+	for _, msg := range messages[turnStart+1 : tailStart] {
+		if _, ok := msg.Content.(string); ok && msg.Role == "user" {
+			compacted = append(compacted, msg)
+		}
+	}
 	if tailStart > turnStart+1 {
 		compacted = append(compacted, model.Message{Role: "assistant", Content: mem.summaryText()})
 	}

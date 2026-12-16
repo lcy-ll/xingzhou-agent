@@ -278,11 +278,11 @@ func closestAnchorHint(content, oldText string) string {
 }
 
 type preparedPatchOp struct {
-	op          patchOperation
-	target      string
-	newContent  string
-	hunks       int
-	fuzzy       bool
+	op         patchOperation
+	target     string
+	newContent string
+	hunks      int
+	fuzzy      bool
 }
 
 func (r *Runner) runApplyPatch(
@@ -402,6 +402,7 @@ func (r *Runner) runApplyPatch(
 		results = append(results, item)
 	}
 
+	diagnosePatch(ctx, input.Project, results)
 	return map[string]any{
 		"applied":      len(results),
 		"totalAdded":   totalAdded,

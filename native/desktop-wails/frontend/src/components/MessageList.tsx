@@ -1,5 +1,6 @@
 /** 居中对话流视图：智能吸底滚动、左侧轮次导航、折叠工具过程、失败重试、HTML/文档一键本地打开与异步图片预览。 */
 
+import { VirtualRow } from "./VirtualRow";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openExternalUrl } from '../bridge';
 import { formatBytes } from '../format';
@@ -158,6 +159,7 @@ interface MessageListProps {
   onOpenProjectFile: (taskId: string, filePath: string) => void;
   onRevealProjectFile: (taskId: string, filePath: string) => void;
   onUndoTask: (taskId: string) => void;
+  onForkAt?: (taskId: string, rollback: boolean) => void;
   onRetryMessage: (taskId: string) => void;
   onQuoteSelection: (selectedText: string) => void;
   onSideAskSelection: (selectedText: string, sourceText?: string) => void;
@@ -181,6 +183,7 @@ export const MessageList = memo(function MessageList({
   onOpenProjectFile,
   onRevealProjectFile,
   onUndoTask,
+  onForkAt,
   onRetryMessage,
   onQuoteSelection,
   onSideAskSelection,
@@ -320,10 +323,11 @@ export const MessageList = memo(function MessageList({
               </p>
             </div>
           ) : (
-            messages.map((msg) => {
+            messages.map((msg,index) => {
+              const pinned = index >= messages.length - 16;
               if (msg.role === 'user') {
                 return (
-                  <div key={msg.id} data-message-id={msg.id} className="msg-row user">
+                  <VirtualRow key={msg.id} role="user" id={msg.id} pinned={pinned}>
                     <div className="user-bubble">
                       {msg.images.length > 0 && chatId && (
                         <div className="msg-image-row">
@@ -340,7 +344,7 @@ export const MessageList = memo(function MessageList({
                       )}
                       {msg.text && <div className="user-text">{msg.text}</div>}
                     </div>
-                  </div>
+                  </VirtualRow>
                 );
               }
 
@@ -360,7 +364,7 @@ export const MessageList = memo(function MessageList({
                 result && (result.files.length > 0 || result.sources.length > 0 || result.undo !== 'unavailable');
 
               return (
-                <div key={msg.id} data-message-id={msg.id} className="msg-row assistant">
+                <VirtualRow key={msg.id} role="assistant" id={msg.id} pinned={pinned}>
                   {msg.taskId && (running || hasSteps || msg.durationMs !== undefined) && (
                     <TurnActivity
                       taskId={msg.taskId}
@@ -377,6 +381,15 @@ export const MessageList = memo(function MessageList({
                   )}
 
                   {msg.text ? <MarkdownView text={msg.text} /> : null}
+                  {!isRunning && msg.taskId && onForkAt && (
+                    <details className="checkpoint">
+                      <summary>从此轮分叉</summary>
+                      <button className="btn-ghost sm" onClick={() => onForkAt(msg.taskId!,false)}>仅复制对话</button>
+                      <button className="btn-outline sm" onClick={() => {
+                        if (window.confirm('同时撤销此轮之后可撤销的文件改动？命令产生的改动需另行处理。')) onForkAt(msg.taskId!,true);
+                      }}>分叉并回滚文件</button>
+                    </details>
+                  )}
 
                   {running && (
                     <LiveActivityBar startedAt={task?.createdAt} activity={activity} toolStatus={toolStatus} />
@@ -441,7 +454,7 @@ export const MessageList = memo(function MessageList({
                       )}
                     </>
                   )}
-                </div>
+                </VirtualRow>
               );
             })
           )}

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -61,7 +62,7 @@ type Client struct {
 	base      string
 	key       string
 	http      *http.Client
-	omitUsage bool
+	omitUsage atomic.Bool
 }
 
 const DefaultBase = "https://api.openai.com/v1"
@@ -169,10 +170,15 @@ type StreamOptions struct {
 	MaxOutputTokens int
 }
 
+type CacheDetails struct {
+	Cached *int `json:"cached_tokens"`
+}
 type Usage struct {
-	Prompt     int `json:"prompt_tokens"`
-	Completion int `json:"completion_tokens"`
-	Total      int `json:"total_tokens"`
+	Details    *CacheDetails `json:"prompt_tokens_details,omitempty"`
+	CacheHit   *int          `json:"prompt_cache_hit_tokens,omitempty"`
+	Prompt     int           `json:"prompt_tokens"`
+	Completion int           `json:"completion_tokens"`
+	Total      int           `json:"total_tokens"`
 }
 
 func (c *Client) Stream(ctx context.Context, id, effort string, messages []Message, tools []Tool, emit func(string), usage func(Usage)) (string, []Call, error) {
@@ -195,7 +201,7 @@ func (c *Client) StreamWithProgress(ctx context.Context, id string, options Stre
 		}
 		body[field] = options.MaxOutputTokens
 	}
-	if !c.omitUsage {
+	if !c.omitUsage.Load() {
 		body["stream_options"] = map[string]bool{"include_usage": true}
 	}
 
@@ -216,7 +222,7 @@ func (c *Client) StreamWithProgress(ctx context.Context, id string, options Stre
 	}
 	reader := streamActivityReader{Reader: response.Body, received: received}
 	var diagnostic []byte
-	if !c.omitUsage && (response.StatusCode == 400 || response.StatusCode == 422) {
+	if !c.omitUsage.Load() && (response.StatusCode == 400 || response.StatusCode == 422) {
 		diagnostic, _ = io.ReadAll(io.LimitReader(reader, 16*1024))
 		if cause := context.Cause(ctx); cause != nil {
 			response.Body.Close()
@@ -224,7 +230,7 @@ func (c *Client) StreamWithProgress(ctx context.Context, id string, options Stre
 		}
 		if strings.Contains(strings.ToLower(string(diagnostic)), "stream_options") {
 			response.Body.Close()
-			c.omitUsage = true
+			c.omitUsage.Store(true)
 			delete(body, "stream_options")
 			diagnostic = nil
 			response, err = send()
@@ -367,6 +373,13 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
+type ServiceError struct{ error }
+
+func CanFallback(err error) bool {
+	var unavailable *ServiceError
+	return errors.As(err, &unavailable)
+}
+
 func formatHTTPError(statusCode int, body []byte) error {
 	detail := extractProviderError(body)
 	var prefix string
@@ -387,7 +400,10 @@ func formatHTTPError(statusCode int, body []byte) error {
 		}
 	}
 	if detail != "" {
-		return errors.New(prefix + "：" + detail)
+		prefix += "：" + detail
+	}
+	if statusCode == 429 || statusCode >= 500 {
+		return &ServiceError{errors.New(prefix)}
 	}
 	return errors.New(prefix)
 }

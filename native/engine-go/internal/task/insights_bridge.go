@@ -35,7 +35,7 @@ func (s *Service) ContextInsights(chatID string) (insights.Report, error) {
 		for _, step := range run.result.ContextSteps {
 			mapped := insights.Step{
 				TaskID: step.TaskID, Round: step.Round, At: step.At,
-				InputTokens: step.InputTokens, OutputTokens: step.OutputTokens,
+				CachedTokens: step.CachedTokens, InputTokens: step.InputTokens, OutputTokens: step.OutputTokens,
 				ContextTokens: step.ContextTokens, ContextWindow: step.ContextWindow, Source: step.Source,
 				Breakdown: insights.Breakdown{
 					System: step.Breakdown.System, Skills: step.Breakdown.Skills, Injected: step.Breakdown.Injected,

@@ -3,7 +3,9 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import os
 import sqlite3
+import sys
 import tempfile
 import threading
 import unittest
@@ -54,15 +56,46 @@ class FixtureHandler(BaseHTTPRequestHandler):
         assert self.path == "/v1/chat/completions"
         assert self.headers["Authorization"] == "Bearer fixture-model-token"
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        assert data["model"] == "fixture-model" and data["stream"]
+        assert data["model"] in ("fixture-model", "second-model") and data["stream"]
         self.server.received.append(data)
         messages = data["messages"]
         user = next(message["content"] for message in reversed(messages) if message["role"] == "user")
         text = user if isinstance(user, str) else next(part["text"] for part in user if part["type"] == "text")
+        if text == "接续测试" and messages[-1]["role"] == "tool" and data["model"] == "fixture-model":
+            self.send_error(429)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         try:
+            if text == "诊断修复":
+                steps = [m for m in messages if m["role"] == "tool"]
+                if not steps:
+                    self.calls([("apply_patch", {"operations": [
+                        {"action": "create", "path": "types.ts", "text": "export const n: number = '错';"},
+                        {"action": "create", "path": "types.go", "text": 'package demo\nvar N int = "错"\n'},
+                    ]})])
+                elif len(steps) == 1:
+                    self.calls([("edit_file", {"path": "types.ts", "oldText": "'错'", "newText": "1"}),
+                                ("edit_file", {"path": "types.go", "oldText": '"错"', "newText": "1"})])
+                else:
+                    self.delta({"content": "已更正"}, "stop")
+                    self.usage()
+                return
+            if text == "中途提问":
+                self.calls([("ask_user", {"question": "使用哪种颜色？", "options": ["蓝", "红"]})])
+                return
+            if text in ("只改两处", "接续测试", "外部工具"):
+                if messages[-1]["role"] == "tool":
+                    self.delta({"content": "已完成"}, "stop")
+                    self.usage()
+                elif text == "只改两处":
+                    self.calls([("write_file", {"path": name, "text": "蓝"}) for name in ("a.txt", "b.txt")])
+                elif text == "接续测试":
+                    self.calls([("write_file", {"path": "later.txt", "text": "后续"})])
+                else:
+                    self.calls([("mcp_demo_echo", {"text": "已调用"})])
+                return
             if text == "工程任务":
                 self.coding_turn(data)
                 return
@@ -199,7 +232,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def usage(self):
-        self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}}\n\ndata: [DONE]\n\n')
+        self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":73},"completion_tokens":20,"total_tokens":120}}\n\ndata: [DONE]\n\n')
         self.wfile.flush()
 
 
@@ -572,6 +605,81 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(reopened.call("task.result", {"taskId": task})["usage"]["rounds"], 2)
         resumed, _, _ = self.send(reopened, chat, "使用本地密钥")
         self.assertEqual(reopened.until_finished(resumed)["data"]["status"], "completed")
+
+    def wait_question(self, engine, task):
+        while True:
+            for frame in engine.events:
+                event = frame["event"]
+                if event["taskId"] == task:
+                    self.assertNotEqual(event["type"], "task.finished", event)
+                    if event["type"] == "approval.required":
+                        return event["data"]
+            engine.events.append(engine.receive())
+
+    def test_question_steer_fallback_checkpoint(self):
+        engine = self.start()
+        project = engine.call("project.add", {"path": str(self.project)})["id"]
+        chat = engine.call("chat.create", {"projectId": project})["id"]
+        task, _, _ = self.send(engine, chat, "中途提问")
+        question = self.wait_question(engine, task)
+        self.assertEqual(question["tool"], "ask_user")
+        engine.call("task.steer", {"taskId": task, "text": "只改两处"})
+        engine.call("task.answer", {"taskId": task, "questionId": question["id"], "answers": ["蓝"]})
+        self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
+        msgs = self.fixture.received[1]["messages"]
+        self.assertIn("蓝", msgs[-2]["content"])
+        self.assertEqual(msgs[-1]["content"], "只改两处")
+        steps = engine.call("context.insights", {"chatId": chat})["steps"]
+        self.assertEqual(steps[0]["cachedTokens"], 73)
+        result = engine.call("task.undoFile", {"taskId": task, "path": "a.txt"})
+        self.assertFalse((self.project / "a.txt").exists())
+        self.assertEqual((self.project / "b.txt").read_text(), "蓝")
+        self.assertEqual(sum(bool(f.get("undone")) for f in result["files"]), 1)
+
+        engine.call("provider.save", {"id": "local", "name": "备用", "baseUrl": self.env["XINGZHOU_MODEL_BASE_URL"],
+                    "apiKey": "fixture-model-token", "models": [{"id": "second-model"}]})
+        engine.call("agent.set", {"fallback": "local:second-model"})
+        second, _, _ = self.send(engine, chat, "接续测试")
+        self.assertEqual(engine.until_finished(second)["data"]["status"], "completed")
+        latest = self.fixture.received[-1]
+        self.assertEqual(latest["model"], "second-model")
+        self.assertEqual(latest["messages"][-1]["role"], "tool")
+        history = str(latest["messages"])
+        self.assertIn("a.txt(已撤销)", history)
+        self.assertIn("用户选择：使用哪种颜色？", history)
+        self.assertTrue((self.project / "later.txt").exists())
+        fork = engine.call("chat.fork", {"chatId": chat, "taskId": task, "rollback": True})
+        self.assertNotEqual(fork["id"], chat)
+        self.assertFalse((self.project / "later.txt").exists())
+        self.assertTrue((self.project / "b.txt").exists())
+
+    @unittest.skipUnless(os.getenv("XZ_LANGUAGE_TEST"), "需要 gopls 和 TypeScript")
+    def test_edit_diagnostics_roundtrip(self):
+        engine = self.start()
+        (self.project / "go.mod").write_text("module demo\ngo 1.25\n")
+        project = engine.call("project.add", {"path": str(self.project)})["id"]
+        chat = engine.call("chat.create", {"projectId": project})["id"]
+        task, _, _ = self.send(engine, chat, "诊断修复")
+        self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
+        batch = json.loads(self.fixture.received[1]["messages"][-1]["content"])
+        issues = {f["path"]: f["diagnostics"] for f in batch["files"]}
+        self.assertIn("TS2322", issues["types.ts"])
+        self.assertIn("types.go", issues["types.go"])
+        for msg in self.fixture.received[2]["messages"][-2:]:
+            self.assertEqual(json.loads(msg["content"])["diagnostics"], "当前文件未发现错误")
+
+    def test_mcp_approval(self):
+        engine = self.start()
+        chat = engine.call("chat.create")["id"]
+        script = Path(__file__).with_name("fixture_mcp.py")
+        engine.call("agent.set", {"servers": [{"name": "demo", "enabled": True, "command": sys.executable,
+                                               "args": [str(script)]}]})
+        task, _, _ = self.send(engine, chat, "外部工具", requireApproval=True)
+        req = self.wait_question(engine, task)
+        self.assertEqual(req["tool"], "mcp_demo_echo")
+        engine.call("task.approve", {"taskId": task, "approvalId": req["id"], "decision": "allow_once"})
+        self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
+        self.assertIn("已调用", self.fixture.received[-1]["messages"][-1]["content"])
 
     def test_interrupted_task_is_not_replayed(self):
         engine = self.start()

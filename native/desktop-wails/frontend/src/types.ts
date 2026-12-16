@@ -172,6 +172,7 @@ export interface TaskInfo {
 }
 
 export interface FileDiff {
+  undone?: boolean;
   path: string;
   absolutePath?: string;
   change: string;
@@ -218,6 +219,7 @@ export interface ContextGroup {
 }
 
 export interface ContextStep {
+  cachedTokens?: number;
   taskId?: string;
   round: number;
   at: string;
@@ -314,6 +316,8 @@ export interface EngineConfig {
 }
 
 export interface ApprovalRequest {
+  multiple?: boolean;
+  options?: string[];
   id: string;
   tool: string;
   action: string;

@@ -2,14 +2,16 @@ package ipc
 
 import (
 	"context"
+	"time"
 
 	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/task"
+	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
 func configMethod(name string) bool {
 	switch name {
-	case "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set", "workspace.root.set":
+	case "schedule.list", "schedule.save", "schedule.due", "git.workspace", "storage.info", "storage.clean", "project.paths", "agent.get", "agent.set", "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set", "workspace.root.set":
 		return true
 	default:
 		return false
@@ -33,6 +35,57 @@ func (s *Server) respondConfig(ctx context.Context, req request, reply response)
 
 func (s *Server) requestConfig(ctx context.Context, req request) (any, error) {
 	switch req.Method {
+	case "schedule.list", "schedule.save", "schedule.due":
+		input, err := params[struct{ Jobs []settings.Schedule }](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.config.Schedules(req.Method, input.Jobs, time.Now())
+	case "storage.info", "storage.clean":
+		return s.config.Storage(ctx, req.Method == "storage.clean")
+	case "git.workspace":
+		input, err := params[workspace.GitInput](req)
+		if err != nil {
+			return nil, err
+		}
+		for _, project := range s.service.Projects() {
+			if project.ID == input.ProjectID {
+				result, err := workspace.Repository(ctx, project.Path, s.config.ProfileDir(), input)
+				if err != nil {
+					return nil, &task.Error{Code: "git_error", Message: err.Error()}
+				}
+				if input.Action == "suggest" {
+					if result.Diff == "" {
+						return nil, &task.Error{Code: "invalid_params", Message: "请先暂存要提交的修改。"}
+					}
+					m := s.service.Settings().ModelID
+					if m == nil {
+						return nil, &task.Error{Code: "model_error", Message: "请先选择模型。"}
+					}
+					result.Suggestion, err = s.config.CommitMessage(ctx, *m, result.Diff)
+					return result, err
+				}
+				if input.Action == "worktree" {
+					return s.service.AddProject(result.Path, project.Name+" · "+input.Branch)
+				}
+				return result, nil
+			}
+		}
+		return nil, &task.Error{Code: "not_found", Message: "未找到项目。"}
+	case "project.paths":
+		p, err := params[struct{ ProjectID string }](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.ProjectPaths(ctx, p.ProjectID)
+	case "agent.get":
+		return s.config.Agent()
+	case "agent.set":
+		cfg, err := params[settings.Agent](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.config.SaveAgent(cfg)
 	case "config.get":
 		if _, err := params[struct{}](req); err != nil {
 			return nil, err

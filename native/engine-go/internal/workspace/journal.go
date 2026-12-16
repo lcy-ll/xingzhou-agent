@@ -211,6 +211,14 @@ func (m *Manager) Undo(id, rootPath, key string) error {
 }
 
 func (m *Manager) undo(id, rootPath, key string) error {
+	return m.undoPath(id, rootPath, key, "")
+}
+func (m *Manager) UndoFile(id, rootPath, key, path string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.undoPath(id, rootPath, key, path)
+}
+func (m *Manager) undoPath(id, rootPath, key, path string) error {
 	record, err := m.read(id)
 	if err != nil {
 		return err
@@ -224,14 +232,22 @@ func (m *Manager) undo(id, rootPath, key string) error {
 	}
 	defer root.Close()
 	// 先核对所有目标，避免遇到明显冲突时已经恢复其他文件。
+	matched := false
 	for i := range record.Entries {
+		if path != "" && record.Entries[i].Path != path {
+			continue
+		}
+		matched = true
 		if err := checkUndo(root, &record.Entries[i]); err != nil {
 			return err
 		}
 	}
+	if !matched {
+		return errors.New("缺少文件撤销记录")
+	}
 	for i := len(record.Entries) - 1; i >= 0; i-- {
 		item := &record.Entries[i]
-		if item.State == "undone" {
+		if item.State == "undone" || (path != "" && item.Path != path) {
 			continue
 		}
 		if err := m.undoOne(root, id, record, item); err != nil {

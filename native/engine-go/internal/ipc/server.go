@@ -73,6 +73,15 @@ func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) e
 		cancel()
 		s.pending.Wait()
 	}()
+	if s.config != nil {
+		s.pending.Add(1)
+		go func() {
+			defer s.pending.Done()
+			if cfg, err := s.config.Agent(); err == nil && cfg.AutoClean {
+				_, _ = s.config.Storage(ctx, true)
+			}
+		}()
+	}
 	incoming := make(chan frame)
 	go scanFrames(ctx, input, incoming)
 

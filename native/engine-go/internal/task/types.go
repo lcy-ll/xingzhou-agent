@@ -175,6 +175,7 @@ type Source struct {
 }
 
 type FileResult struct {
+	Undone       bool   `json:"undone,omitempty"`
 	Path         string `json:"path"`
 	AbsolutePath string `json:"absolutePath,omitempty"`
 	Change       string `json:"change"`
@@ -190,6 +191,9 @@ type Turn struct {
 }
 
 type ApprovalRequest struct {
+	Options  []string `json:"options,omitempty"`
+	Multiple bool     `json:"multiple,omitempty"`
+
 	ID       string `json:"id"`
 	Tool     string `json:"tool"`
 	Action   string `json:"action"`
@@ -199,6 +203,7 @@ type ApprovalRequest struct {
 }
 
 type RunInput struct {
+	Title           func(string)
 	ID              string
 	Scenario        string
 	ModelID         string
@@ -209,10 +214,13 @@ type RunInput struct {
 	WorkspacePath   string
 	Turns           []Turn
 	Recovery        []RecoveryRun
+	Steering        func(final bool) []string
+	Ask             func(context.Context, ApprovalRequest) (string, error)
 	Approve         func(ctx context.Context, req ApprovalRequest) (bool, error)
 }
 
 type Result struct {
+	Decisions    []string                  `json:"decisions,omitempty"`
 	TaskID       string                    `json:"taskId"`
 	Files        []FileResult              `json:"files"`
 	Sources      []Source                  `json:"sources"`
@@ -282,6 +290,7 @@ type ContextGroup struct {
 
 // ContextStep 保存一次模型请求的上下文快照，用于逐轮时间线与构成洞察。
 type ContextStep struct {
+	CachedTokens  *int             `json:"cachedTokens,omitempty"`
 	TaskID        string           `json:"taskId,omitempty"`
 	Round         int              `json:"round"`
 	At            time.Time        `json:"at"`

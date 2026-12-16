@@ -1,6 +1,9 @@
 /** 行舟主应用壳：装配三栏原生 macOS 布局（侧栏 / 主对话 / 右侧代码审查、侧边提问或上下文洞察抽屉）、快捷键与通知条。 */
 
 import { useEffect, useRef, useState } from 'react';
+import { useShellActions } from "./hooks/useShellActions";
+import { MessageContext } from './components/ContextUsagePopover';
+import { DesktopActions } from './components/DesktopActions';
 import { Composer } from './components/Composer';
 import { ContextInsightsDrawer } from './features/context-insights';
 import { FileEditor } from './components/FileEditor';
@@ -50,6 +53,9 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [editor, engine]);
 
+  const actions = useShellActions(engine, () => setSettingsOpen(true), () => setRightDrawer('insights'),
+    () => setRightDrawer(d => d === 'review' ? 'none' : 'review'), () => setSidebarCollapsed(true),
+    () => setReviewSelection(null));
   const reviewFocus = reviewSelection?.chatId === engine.activeChatId ? reviewSelection : null;
   const activeReviewTaskId = reviewFocus?.taskId || engine.activeTask?.id || engine.latestResult?.taskId || null;
   const activeReviewResult =
@@ -64,6 +70,7 @@ export function App() {
     <div
       className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${rightDrawer !== 'none' ? 'with-review' : ''}`}
     >
+      <DesktopActions startFresh={engine.startFresh} raiseNotice={engine.raiseNotice} ready={Boolean(engine.connected && engine.hello?.capabilities.providerSettings)}/>
       {!sidebarCollapsed && (
         <Sidebar
           mode={engine.hello?.mode || 'core'}
@@ -73,32 +80,30 @@ export function App() {
           activeChatId={engine.activeChatId}
           reviewOpen={reviewOpen}
           searchInputRef={searchInputRef}
-          onNewChat={(pid) => void engine.createNewChat(pid)}
-          onToggleReview={() => setRightDrawer((d) => (d === 'review' ? 'none' : 'review'))}
-          onSelectChat={(id) => {
-          setReviewSelection(null);
-            void engine.selectChat(id);
-          }}
-          onPickAddProject={() => void engine.pickAndAddProject(false)}
-          onRenameProject={(pid, name) => void engine.renameProject(pid, name)}
-          onRemoveProject={(pid) => void engine.removeProject(pid)}
-          onRevealProject={(path) => void engine.revealProject(path)}
-          onArchiveProjectChats={(pid) => void engine.archiveProjectChats(pid)}
-          onRenameChat={(id, title) => void engine.renameChat(id, title)}
-          onTogglePin={(id, pinned) => void engine.togglePinChat(id, pinned)}
-          onToggleUnread={(id, unread) => void engine.toggleUnreadChat(id, unread)}
-          onToggleArchive={(id, archived) => void engine.toggleArchiveChat(id, archived)}
-          onForkChat={(id) => void engine.forkChat(id)}
-          onCopyChatPart={(chat, part) => void engine.copyChatPart(chat, part)}
-          onExportChat={(chat) => void engine.exportChatMarkdown(chat)}
-          onDeleteChat={(id) => void engine.deleteChat(id)}
-          onToggleCollapse={() => setSidebarCollapsed(true)}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onNewChat={engine.createNewChat}
+          onToggleReview={actions.review}
+          onSelectChat={actions.selectChat}
+          onPickAddProject={actions.addProject}
+          onRenameProject={engine.renameProject}
+          onRemoveProject={engine.removeProject}
+          onRevealProject={engine.revealProject}
+          onArchiveProjectChats={engine.archiveProjectChats}
+          onRenameChat={engine.renameChat}
+          onTogglePin={engine.togglePinChat}
+          onToggleUnread={engine.toggleUnreadChat}
+          onToggleArchive={engine.toggleArchiveChat}
+          onForkChat={engine.forkChat}
+          onCopyChatPart={actions.copy}
+          onExportChat={actions.exportChat}
+          onDeleteChat={engine.deleteChat}
+          onToggleCollapse={actions.collapse}
+          onOpenSettings={actions.openSettings}
         />
       )}
 
       <main className="center-pane">
         <Header
+          onWorktree={actions.worktree}
           chat={engine.activeChat}
           project={engine.activeProject}
           task={engine.activeTask}
@@ -154,6 +159,7 @@ export function App() {
           onOpenProjectFile={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
           onRevealProjectFile={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
           onUndoTask={(taskId) => void engine.undoTask(taskId)}
+          onForkAt={(id,rollback) => void engine.forkChat(engine.activeChatId!, id,rollback)}
           onRetryMessage={(taskId) => void engine.retryMessage(taskId)}
           onQuoteSelection={(text) => engine.quoteToComposer(text)}
           onSideAskSelection={(text, sourceText) => {
@@ -164,6 +170,7 @@ export function App() {
           onCopiedSelection={() => engine.raiseNotice('info', '已复制选中文本。')}
         />
 
+        <MessageContext.Provider value={engine.activeMessages}>
         <Composer
           mode={engine.hello?.mode || 'core'}
           canSend={Boolean(engine.connected && engine.hello?.capabilities.chatSend)}
@@ -174,7 +181,6 @@ export function App() {
           activeModelId={engine.activeModelId}
           reasoningOverride={engine.reasoningOverride}
           usage={engine.latestResult?.usage}
-          messages={engine.activeMessages}
           uiPrefs={engine.uiPrefs}
           draftText={engine.draftText}
           draftImages={engine.draftImages}
@@ -189,20 +195,22 @@ export function App() {
           onRemoveImage={engine.removeDraftImage}
           onComposerContextChange={engine.setComposerContext}
           onUpdatePending={engine.updatePendingInstruction}
-          onResolveApproval={(tid, aid, dec) => void engine.resolveApproval(tid, aid, dec)}
+          onResolveApproval={engine.resolveApproval}
           onSetFullAccess={engine.setFullAccess}
           onListProjectFiles={engine.listProjectFiles}
-          onSelectProject={(pid) => void engine.setActiveChatProject(pid)}
-          onPickNewProject={() => void engine.pickAndAddProject(true)}
-          onSelectModel={(mid) => void engine.selectModel(mid)}
+          onSelectProject={engine.setActiveChatProject}
+          onPickNewProject={actions.pickProject}
+          onSelectModel={engine.selectModel}
           onSelectReasoning={engine.setReasoningOverride}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onOpenInsights={() => setRightDrawer('insights')}
-          onSend={(scenario) => void engine.sendMessage(scenario)}
-          onCancel={() => void engine.cancelActiveTask()}
-          onWarn={(msg) => engine.raiseNotice('warn', msg)}
+          onOpenSettings={actions.openSettings}
+          onOpenInsights={actions.insights}
+          onSteer={engine.steer}
+          onSend={engine.sendMessage}
+          onCancel={engine.cancelActiveTask}
+          onWarn={actions.warn}
           onCancelRetry={engine.cancelRetry}
         />
+        </MessageContext.Provider>
       </main>
 
       {insightsOpen && (
@@ -219,7 +227,11 @@ export function App() {
           result={activeReviewResult}
           focus={reviewFocus}
           onClose={() => setRightDrawer('none')}
-          onUndo={(taskId) => void engine.undoTask(taskId)}
+          onUndo={engine.undoTask}
+          onComment={text => {
+            engine.setDraftText([engine.draftText,text].filter(Boolean).join('\n'));
+            engine.raiseNotice('info','返工要求已放入输入框。');
+          }}
           onOpenLocal={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
           onRevealFinder={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
           onBrowse={editableChatId ? () => setEditor({ chatId: editableChatId }) : undefined}

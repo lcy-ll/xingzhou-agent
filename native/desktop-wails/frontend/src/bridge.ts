@@ -9,6 +9,7 @@ interface CallResponse {
 }
 
 interface WailsAppBinding {
+  CloseQuick():Promise<void>;
   EngineHello(): Promise<CallResponse>;
   RestartEngine(): Promise<CallResponse>;
   EngineCall(method: string, paramsJSON: string): Promise<CallResponse>;
@@ -61,6 +62,8 @@ function parseResponse<T>(resp: CallResponse): T {
   }
   return JSON.parse(resp.result) as T;
 }
+
+export function closeQuick() { return getApp().CloseQuick(); }
 
 export async function engineHello(): Promise<HelloResult> {
   return parseResponse<HelloResult>(await getApp().EngineHello());

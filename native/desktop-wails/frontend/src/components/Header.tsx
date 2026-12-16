@@ -1,5 +1,6 @@
 /** 极简 macOS 顶栏：支持双击空白处缩放铺满、折叠侧栏开关、项目位置、会话标题、状态轻提示、侧边提问与代码审查抽屉开关。 */
 
+import { GitPanel } from './GitPanel';
 import { handleTitlebarDoubleClick } from '../bridge';
 import type { ChatRecord, ProjectRecord, TaskInfo } from '../types';
 import { InsightsHeaderButton } from '../features/context-insights';
@@ -15,6 +16,7 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 interface HeaderProps {
+  onWorktree: (project: ProjectRecord) => void;
   chat: ChatRecord | null;
   project: ProjectRecord | null;
   task: TaskInfo | null;
@@ -29,6 +31,7 @@ interface HeaderProps {
 }
 
 export function Header({
+  onWorktree,
   chat,
   project,
   task,
@@ -75,6 +78,7 @@ export function Header({
             {STATUS_LABELS[task.status] || task.status}
           </span>
         )}
+        {project && <GitPanel key={project.id} project={project} onWorktree={onWorktree}/>}
         <InsightsHeaderButton open={insightsOpen} onToggle={onToggleInsights} />
         <TerminalHeaderButton />
         <button

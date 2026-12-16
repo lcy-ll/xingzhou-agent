@@ -1,3 +1,6 @@
+import { useChatExport } from './useChatExport';
+import { useOutputFiles } from './useOutputFiles';
+import { useProjects } from './useProjects';
 /** 集中状态管理 Hook：协议 v1 状态同步、35ms 流式合批、待发指令队列、工具步骤与项目管理。 */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -6,12 +9,7 @@ import {
   engineCall,
   engineHello,
   loadUiPrefs,
-  openProjectFile,
-  pickDirectory,
   restartEngine,
-  revealDirectory,
-  revealProjectFile,
-  saveTextFile,
   saveUiPrefs,
   subscribeEngineEvents,
 } from '../bridge';
@@ -30,7 +28,6 @@ import type {
   ModelInfo,
   Notice,
   PendingInstructionItem,
-  ProjectDirEntry,
   ProjectRecord,
   ReasoningTier,
   RetryDraft,
@@ -43,8 +40,13 @@ import type {
   UiPrefs,
   WebSource,
 } from '../types';
+import { useSettings } from './useSettings';
+import { useTasks } from './useTasks';
+import { useChats } from './useChats';
 import { restoreRetryContent } from '../retryDraft';
 
+const EMPTY_IMAGES: DraftImage[] = [];
+const EMPTY_PENDING: PendingInstructionItem[] = [];
 const NEW_CHAT_KEY = '__new__';
 
 interface RetrySession {
@@ -112,11 +114,11 @@ export function useEngine() {
   const [chats, setChats] = useState<ChatRecord[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [messagesByChat, setMessagesByChat] = useState<Record<string, MessageRecord[]>>({});
+  const { activityByTask, setActivityByTask, flushDeltas, scheduleDelta } = useTasks(setMessagesByChat);
   const [tasksById, setTasksById] = useState<Record<string, TaskInfo>>({});
   const [resultsByTask, setResultsByTask] = useState<Record<string, TaskResult>>({});
   const [toolStatusByChat, setToolStatusByChat] = useState<Record<string, { name: string; status: string } | null>>({});
   const [toolStepsByTask, setToolStepsByTask] = useState<Record<string, ToolStepRecord[]>>({});
-  const [activityByTask, setActivityByTask] = useState<Record<string, TaskActivity | null>>({});
   const [pendingApprovalByTask, setPendingApprovalByTask] = useState<Record<string, ApprovalRequest | null>>({});
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
@@ -147,8 +149,6 @@ export function useEngine() {
   const pendingRef = useRef<Record<string, PendingInstructionItem[]>>({});
   const uiPrefsRef = useRef<UiPrefs>(DEFAULT_UI_PREFS);
   const pendingApprovalRef = useRef<Record<string, ApprovalRequest | null>>({});
-  const pendingDeltasRef = useRef<Map<string, { chatId: string; messageId: string; delta: string }>>(new Map());
-  const flushTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const imageCacheRef = useRef<Map<string, string>>(new Map());
   const retryRequestRef = useRef(0);
@@ -205,46 +205,6 @@ export function useEngine() {
       }
     },
     [raiseNotice],
-  );
-
-  const flushDeltas = useCallback(() => {
-    if (flushTimerRef.current !== null) {
-      window.clearTimeout(flushTimerRef.current);
-      flushTimerRef.current = null;
-    }
-    if (pendingDeltasRef.current.size === 0) return;
-    const batch = Array.from(pendingDeltasRef.current.values());
-    pendingDeltasRef.current.clear();
-
-    setMessagesByChat((prev) => {
-      let next = prev;
-      for (const item of batch) {
-        const list = next[item.chatId] || [];
-        const idx = list.findIndex((m) => m.id === item.messageId);
-        if (idx >= 0) {
-          const updated = list.slice();
-          updated[idx] = { ...updated[idx], text: updated[idx].text + item.delta };
-          next = { ...next, [item.chatId]: updated };
-        }
-      }
-      return next;
-    });
-  }, []);
-
-  const scheduleDelta = useCallback(
-    (chatId: string, messageId: string, delta: string) => {
-      const key = `${chatId}:${messageId}`;
-      const existing = pendingDeltasRef.current.get(key);
-      if (existing) {
-        existing.delta += delta;
-      } else {
-        pendingDeltasRef.current.set(key, { chatId, messageId, delta });
-      }
-      if (flushTimerRef.current === null) {
-        flushTimerRef.current = window.setTimeout(flushDeltas, 35);
-      }
-    },
-    [flushDeltas],
   );
 
   const fetchTaskResult = useCallback(async (taskId: string) => {
@@ -488,6 +448,9 @@ export function useEngine() {
         if (!chatId) return;
 
         switch (event.type) {
+          case 'chat.title':
+            setChats(prev => prev.map(c => c.id === chatId ? {...c,title: String(event.data.title)} : c));
+            break;
           case 'task.status': {
             const status = String(event.data.status || '') as TaskInfo['status'];
             if (task && status) {
@@ -662,7 +625,7 @@ export function useEngine() {
             setResultsByTask((prev) => {
               const cur = prev[event.taskId];
               if (!cur) return prev;
-              return { ...prev, [event.taskId]: { ...cur, undo: 'undone' } };
+              return { ...prev, [event.taskId]: { ...cur, undo: event.data.status as TaskResult['undo'], files: cur.files.map(f => f.path === event.data.path ? {...f, undone:true} : f) } };
             });
             break;
           }
@@ -689,7 +652,6 @@ export function useEngine() {
 
     return () => {
       unsub();
-      if (flushTimerRef.current !== null) window.clearTimeout(flushTimerRef.current);
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     };
   }, [bootstrapFromHello, fetchTaskResult, flushDeltas, raiseNotice, recoverTaskSnapshot, refreshChat, scheduleDelta]);
@@ -742,136 +704,12 @@ export function useEngine() {
     [createNewChat, reportError],
   );
 
-  const pickAndAddProject = useCallback(
-    async (bindToActive = true) => {
-      try {
-        const dir = await pickDirectory();
-        if (!dir) return;
-        const proj = await engineCall<ProjectRecord>('project.add', { path: dir });
-        setProjects((prev) => (prev.some((p) => p.id === proj.id) ? prev : [...prev, proj]));
-        if (bindToActive) {
-          await setActiveChatProject(proj.id);
-        }
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [reportError, setActiveChatProject],
-  );
-
-  const renameProject = useCallback(
-    async (projectId: string, name: string) => {
-      try {
-        const updated = await engineCall<ProjectRecord>('project.rename', { projectId, name });
-        setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [reportError],
-  );
-
-  const removeProject = useCallback(
-    async (projectId: string) => {
-      try {
-        await engineCall('project.remove', { projectId });
-        setProjects((prev) => prev.filter((p) => p.id !== projectId));
-        setChats((prev) => prev.map((c) => (c.projectId === projectId ? { ...c, projectId: null } : c)));
-        raiseNotice('info', '已从侧栏移除该项目（本地文件未删除）。');
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [raiseNotice, reportError],
-  );
-
-  const revealProject = useCallback(
-    async (projectPath: string) => {
-      try {
-        await revealDirectory(projectPath);
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [reportError],
-  );
-
-  const archiveProjectChats = useCallback(
-    async (projectId: string) => {
-      const targets = chats.filter((c) => c.projectId === projectId && !c.archived);
-      if (targets.length === 0) return;
-      try {
-        const updated = await Promise.all(
-          targets.map((c) => engineCall<ChatRecord>('chat.setArchived', { chatId: c.id, archived: true })),
-        );
-        const byId = new Map(updated.map((c) => [c.id, c]));
-        setChats((prev) => prev.map((c) => byId.get(c.id) || c));
-        raiseNotice('info', `已归档该项目下的 ${updated.length} 条聊天。`);
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [chats, raiseNotice, reportError],
-  );
-
-  const listProjectFiles = useCallback(async (projectId: string, dir: string): Promise<ProjectDirEntry[]> => {
-    const entries = await engineCall<ProjectDirEntry[]>('project.listFiles', { projectId, dir });
-    return Array.isArray(entries) ? entries : [];
-  }, []);
-
-  const renameChat = useCallback(
-    async (chatId: string, title: string) => {
-      try {
-        const updated = await engineCall<ChatRecord>('chat.rename', { chatId, title });
-        setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [reportError],
-  );
-
-  const togglePinChat = useCallback(
-    async (chatId: string, pinned: boolean) => {
-      try {
-        const updated = await engineCall<ChatRecord>('chat.setPinned', { chatId, pinned });
-        setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [reportError],
-  );
-
-  const toggleArchiveChat = useCallback(
-    async (chatId: string, archived: boolean) => {
-      try {
-        const updated = await engineCall<ChatRecord>('chat.setArchived', { chatId, archived });
-        setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-        raiseNotice('info', archived ? '已归档聊天。' : '已取消归档。');
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [raiseNotice, reportError],
-  );
-
-  const toggleUnreadChat = useCallback(
-    async (chatId: string, unread: boolean) => {
-      try {
-        const updated = await engineCall<ChatRecord>('chat.setUnread', { chatId, unread });
-        setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [reportError],
-  );
-
+  const {pickAndAddProject, renameProject, removeProject, revealProject, archiveProjectChats, listProjectFiles} = useProjects({chats, setChats, setProjects, setActiveChatProject, raiseNotice, reportError});
+  const {renameChat, togglePinChat, toggleArchiveChat, toggleUnreadChat} = useChats(setChats, raiseNotice, reportError);
   const forkChat = useCallback(
-    async (chatId: string) => {
+    async (chatId: string, taskId?: string, rollback = false) => {
       try {
-        const created = await engineCall<ChatRecord>('chat.fork', { chatId });
+        const created = await engineCall<ChatRecord>('chat.fork', { chatId, taskId, rollback });
         setChats((prev) => [created, ...prev]);
         await selectChat(created.id);
         raiseNotice('info', '已创建聊天分支。');
@@ -882,54 +720,7 @@ export function useEngine() {
     [raiseNotice, reportError, selectChat],
   );
 
-  const formatChatMarkdown = useCallback(
-    async (chat: ChatRecord): Promise<string> => {
-      let list = messagesByChat[chat.id];
-      if (!list) {
-        const page = await engineCall<{ items: MessageRecord[] }>('chat.messages', { chatId: chat.id, limit: 50 });
-        list = page.items || [];
-      }
-      const lines = [`# ${chat.title || '新聊天'}`, ''];
-      for (const msg of list) {
-        lines.push(msg.role === 'user' ? '## 你' : '## 行舟', '');
-        if (msg.images.length > 0) {
-          lines.push(`*[附 ${msg.images.length} 张图片]*`, '');
-        }
-        if (msg.text) lines.push(msg.text, '');
-      }
-      return lines.join('\n');
-    },
-    [messagesByChat],
-  );
-
-  const copyChatPart = useCallback(
-    async (chat: ChatRecord, part: 'name' | 'transcript' | 'id') => {
-      try {
-        const content =
-          part === 'name' ? chat.title || '新聊天' : part === 'id' ? chat.id : await formatChatMarkdown(chat);
-        await navigator.clipboard.writeText(content);
-        raiseNotice('info', '已复制到剪贴板。');
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [formatChatMarkdown, raiseNotice, reportError],
-  );
-
-  const exportChatMarkdown = useCallback(
-    async (chat: ChatRecord) => {
-      try {
-        const md = await formatChatMarkdown(chat);
-        const safeName = `${(chat.title || 'chat').replace(/[\\/:*?"<>|]/g, '_')}.md`;
-        const saved = await saveTextFile(safeName, md);
-        if (saved) raiseNotice('info', '聊天记录已导出。');
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [formatChatMarkdown, raiseNotice, reportError],
-  );
-
+  const {copyChatPart, exportChatMarkdown} = useChatExport({messagesByChat, raiseNotice, reportError});
   const deleteChat = useCallback(
     async (chatId: string) => {
       try {
@@ -975,10 +766,10 @@ export function useEngine() {
 
   const draftKey = activeChatId || NEW_CHAT_KEY;
   const draftText = draftTextByChat[draftKey] || '';
-  const draftImages = draftImagesByChat[draftKey] || [];
+  const draftImages = draftImagesByChat[draftKey] || EMPTY_IMAGES;
   const composerContext = contextByChat[draftKey] || EMPTY_COMPOSER_CONTEXT;
   const retryReady = Boolean(retryByChat[draftKey]);
-  const pendingInstructions = activeChatId ? pendingByChat[activeChatId] || [] : [];
+  const pendingInstructions = activeChatId ? pendingByChat[activeChatId] || EMPTY_PENDING : EMPTY_PENDING;
 
   const setDraftText = useCallback(
     (text: string) => setDraftTextByChat((prev) => ({ ...prev, [draftKey]: text })),
@@ -1100,6 +891,7 @@ export function useEngine() {
           }
           return { ...prev, [targetSideChatId!]: merged };
         });
+        tasksRef.current = { ...tasksRef.current, [res.task.id]: res.task };
         setTasksById((prev) => ({ ...prev, [res.task.id]: res.task }));
         lastSeqRef.current[res.task.id] = Math.max(lastSeqRef.current[res.task.id] || 0, res.lastSeq || 0);
         setSideActiveTaskId(isTaskActive(res.task.status) ? res.task.id : null);
@@ -1162,7 +954,7 @@ export function useEngine() {
   );
 
   const dispatchDirect = useCallback(
-    async (chatId: string, rawText: string, images: DraftImage[], ctx: ComposerContext, scenario?: string, retryTaskId?: string) => {
+    async (chatId: string, rawText: string, images: DraftImage[], ctx: ComposerContext, scenario?: string, retryTaskId?: string, scheduled = false) => {
       const finalText = buildPromptWithContext(rawText, ctx);
       if (!finalText && images.length === 0) return false;
 
@@ -1179,7 +971,7 @@ export function useEngine() {
       if (activeModelId) params.modelId = activeModelId;
       if (reasoningOverride) params.reasoningEffort = reasoningOverride;
       if (ctx.planOnly) params.planOnly = true;
-      if (!uiPrefsRef.current.fullAccess) params.requireApproval = true;
+      if (scheduled || !uiPrefsRef.current.fullAccess) params.requireApproval = true;
       if (scenario && helloRef.current?.mode === 'mock') params.scenario = scenario;
 
       try {
@@ -1200,6 +992,7 @@ export function useEngine() {
           }
           return { ...prev, [chatId]: merged };
         });
+        tasksRef.current = { ...tasksRef.current, [res.task.id]: res.task };
         setTasksById((prev) => ({ ...prev, [res.task.id]: res.task }));
         lastSeqRef.current[res.task.id] = Math.max(lastSeqRef.current[res.task.id] || 0, res.lastSeq || 0);
         setChats((prev) =>
@@ -1219,6 +1012,17 @@ export function useEngine() {
   );
 
   dispatchDirectRef.current = dispatchDirect;
+  const startFresh = useCallback(async (text: string, images: DraftImage[], scheduledProject?: string) => {
+    const scheduled = scheduledProject !== undefined;
+    const chat = await engineCall<ChatRecord>('chat.create',{projectId: scheduledProject || null});
+    setChats(prev=>[chat,...prev]);
+    if (!scheduled) {
+      preferredChatRef.current = chat.id;
+      setActiveChatId(chat.id);
+    }
+    return dispatchDirect(chat.id,text,images,{references:[],goal:'',quote:'',planOnly:false},undefined,undefined,scheduled);
+  },[dispatchDirect]);
+
 
   const restorePreviousDraft = useCallback((chatId: string, retry: RetrySession) => {
     setDraftTextByChat((prev) => ({ ...prev, [chatId]: retry.previous.text }));
@@ -1233,6 +1037,23 @@ export function useEngine() {
     const retry = composerStateRef.current.retryByChat[chatId];
     if (retry) restorePreviousDraft(chatId, retry);
   }, [restorePreviousDraft]);
+
+  const steer = useCallback(async () => {
+    const key = activeChatRef.current;
+    const taskId = chats.find((chat) => chat.id === key)?.activeTaskId;
+    if (!key || !taskId) return;
+    const state = composerStateRef.current;
+    const raw = state.draftTextByChat[key] || '';
+    const ctx = state.contextByChat[key];
+    try {
+      const text = buildPromptWithContext(raw, ctx || EMPTY_COMPOSER_CONTEXT);
+      const message = await engineCall<MessageRecord>('task.steer', { taskId, text });
+      setMessagesByChat(prev => ({ ...prev, [key]: (prev[key] || []).map(m => m.id === message.id ? message : m) }));
+      setDraftTextByChat(prev => prev[key] === raw ? { ...prev, [key]: '' } : prev);
+      setContextByChat(prev => prev[key] === ctx ? { ...prev, [key]: EMPTY_COMPOSER_CONTEXT } : prev);
+      raiseNotice('info', '已插入当前任务，下一轮生效。');
+    } catch (err) { reportError(err); }
+  }, [chats, raiseNotice, reportError]);
 
   const sendMessage = useCallback(
     async (scenario?: string) => {
@@ -1391,11 +1212,11 @@ export function useEngine() {
   }, [chats, reportError]);
 
   const undoTask = useCallback(
-    async (taskId: string) => {
+    async (taskId: string, path?: string) => {
       try {
-        const res = await engineCall<TaskResult>('task.undo', { taskId });
+        const res = await engineCall<TaskResult>(path ? 'task.undoFile' : 'task.undo', { taskId, path });
         setResultsByTask((prev) => ({ ...prev, [res.taskId]: res }));
-        raiseNotice('info', '已撤销该任务的文件改动。');
+        raiseNotice('info', path ? '已撤销该文件。' : '已撤销该任务的文件改动。');
       } catch (err) {
         reportError(err);
       }
@@ -1422,22 +1243,7 @@ export function useEngine() {
     }
   }, []);
 
-  const updateUiPrefs = useCallback((next: UiPrefs) => {
-    setUiPrefs(next);
-    applyPrefsToDocument(next);
-    void saveUiPrefs(next);
-  }, []);
-
-  const selectReasoningOverride = useCallback(
-    (tier: ReasoningTier) => {
-      setReasoningOverride(tier);
-      const next: UiPrefs = { ...uiPrefsRef.current, reasoningEffort: tier };
-      setUiPrefs(next);
-      void saveUiPrefs(next);
-    },
-    [],
-  );
-
+  const {updateUiPrefs,selectReasoningOverride} = useSettings(uiPrefsRef,setUiPrefs,setReasoningOverride,applyPrefsToDocument);
   const resolveApproval = useCallback(
     async (taskId: string, approvalId: string, decision: ApprovalDecision) => {
       try {
@@ -1459,7 +1265,7 @@ export function useEngine() {
         const chat = chats.find((c) => c.id === activeChatRef.current);
         const tid = chat?.activeTaskId;
         const pending = tid ? pendingApprovalRef.current[tid] : null;
-        if (tid && pending) {
+        if (tid && pending && pending.tool !== 'ask_user') {
           void resolveApproval(tid, pending.id, 'allow_all');
         }
       }
@@ -1467,54 +1273,7 @@ export function useEngine() {
     [chats, resolveApproval, updateUiPrefs],
   );
 
-  const resolveOutputFile = useCallback(
-    (taskId: string, path: string) => {
-      const file = resultsByTask[taskId]?.files.find((item) => item.path === path);
-      const absolute = file?.absolutePath || (path.startsWith('/') ? path : '');
-      if (absolute) {
-        const separator = absolute.lastIndexOf('/');
-        return { directory: absolute.slice(0, separator) || '/', name: absolute.slice(separator + 1) };
-      }
-      const task = tasksById[taskId];
-      const projectId = task ? task.projectId : chats.find((c) => c.id === activeChatId)?.projectId;
-      const directory = projects.find((p) => p.id === projectId)?.path;
-      return directory ? { directory, name: path } : null;
-    },
-    [activeChatId, chats, projects, resultsByTask, tasksById],
-  );
-
-  const handleOpenProjectFile = useCallback(
-    async (taskId: string, relPath: string) => {
-      const file = resolveOutputFile(taskId, relPath);
-      if (!file) {
-        raiseNotice('warn', '找不到此产物的本地目录。');
-        return;
-      }
-      try {
-        await openProjectFile(file.directory, file.name);
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [raiseNotice, reportError, resolveOutputFile],
-  );
-
-  const handleRevealProjectFile = useCallback(
-    async (taskId: string, relPath: string) => {
-      const file = resolveOutputFile(taskId, relPath);
-      if (!file) {
-        raiseNotice('warn', '找不到此产物的本地目录。');
-        return;
-      }
-      try {
-        await revealProjectFile(file.directory, file.name);
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [raiseNotice, reportError, resolveOutputFile],
-  );
-
+  const {handleOpenProjectFile, handleRevealProjectFile} = useOutputFiles({activeChatId, chats, projects, tasksById, resultsByTask, raiseNotice, reportError});
   const orderedChats = useMemo(
     () =>
       [...chats].sort((a, b) => {
@@ -1606,6 +1365,11 @@ export function useEngine() {
     selectChat,
     createNewChat,
     setActiveChatProject,
+    startFresh,
+    openWorktree: (project: ProjectRecord) => {
+      setProjects(prev => [...prev,project]);
+      void createNewChat(project.id);
+    },
     pickAndAddProject,
     renameProject,
     removeProject,
@@ -1621,6 +1385,7 @@ export function useEngine() {
     exportChatMarkdown,
     deleteChat,
     selectModel,
+    steer,
     sendMessage,
     retryMessage,
     retryReady,

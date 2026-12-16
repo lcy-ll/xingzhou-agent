@@ -23,7 +23,8 @@ interface ReviewDrawerProps {
   result: TaskResult | null;
   focus: { path: string } | null;
   onClose: () => void;
-  onUndo: (taskId: string) => void;
+  onUndo: (taskId: string, path?: string) => void;
+  onComment: (text: string) => void;
   onOpenLocal: (taskId: string, relPath: string) => void;
   onRevealFinder: (taskId: string, relPath: string) => void;
   onBrowse?: () => void;
@@ -34,6 +35,7 @@ export function ReviewDrawer({
   result,
   focus,
   onClose,
+  onComment,
   onUndo,
   onOpenLocal,
   onRevealFinder,
@@ -118,6 +120,8 @@ export function ReviewDrawer({
                           <ChangeCount {...fileChangeCounts(activeFile)} />
                         </div>
                         <div className="review-file-actions">
+                          {activeFile.undone ? <span>已撤销</span> : result?.undo === 'available' &&
+                            <button className="btn-outline sm" onClick={() => onUndo(result.taskId,activeFile.path)}>撤销此文件</button>}
                           {onEdit && (
                             <button
                               type="button"
@@ -146,7 +150,8 @@ export function ReviewDrawer({
                           </button>
                         </div>
 
-                        <DiffViewer diff={activeFile.diff} />
+                        <DiffViewer key={activeFile.path} diff={activeFile.diff} onComment={(line, note) =>
+                          onComment('仅修改 ' + activeFile.path + ' 中以下位置，保留其他改动。\n' + line + '\n' + note)} />
                       </>
                     )}
                   </>

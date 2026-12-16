@@ -228,6 +228,13 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
   const windowSize = selectedStep?.contextWindow || totals?.contextWindow || 0;
   const breakdown = selectedStep?.breakdown;
   const rawSum = breakdownSum(breakdown);
+  const cache = steps.reduce((acc, step) => {
+    if (step.cachedTokens != null) {
+      acc.known += step.inputTokens;
+      acc.hit += step.cachedTokens;
+    }
+    return acc;
+  }, {known: 0, hit: 0});
   const scaledTokens = breakdown && rawSum > 0 ? selectedStep?.inputTokens || rawSum : 0;
   const totalContext = selectedStep?.inputTokens || totals?.latestContextTokens || 0;
   const occupancy = windowSize > 0 ? Math.min(100, (totalContext / windowSize) * 100) : null;
@@ -442,6 +449,7 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
                 <div className="insights-card-head">
                   <div>
                     <strong>Token 统计</strong>
+                    {cache.known > 0 && <span>缓存命中 {(100 * cache.hit / cache.known).toFixed(1)}% · 复用 {formatNumber(cache.hit)} token</span>}
                     <span>累计输入 {formatCompactTokens(cumulativeTokens.total)} token</span>
                   </div>
                   <span className="usage-source-tag">共 {steps.length} 次请求</span>

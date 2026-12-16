@@ -264,6 +264,9 @@ export const TurnActivity = memo(function TurnActivity({
                     ? IconImage
                     : IconFolder;
             const verb =
+              step.name === 'ask_user' ? '询问用户' :
+              step.name.startsWith('mcp_') ? '外部工具 · ' + step.name.slice(4) :
+              step.name === 'code_intelligence' ? '代码分析' :
               step.name === 'run_command'
                 ? ''
                 : step.name === 'explore_codebase'

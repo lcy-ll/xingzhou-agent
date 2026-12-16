@@ -1,5 +1,6 @@
 /** 原生 macOS 风格左侧栏：主导航（新聊天/代码审查）、项目树、最近与已归档会话、完整右键菜单及左下角独立设置按钮。 */
 
+import { memo } from "react";
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { handleTitlebarDoubleClick } from '../bridge';
 import { formatRelativeTime } from '../format';
@@ -62,7 +63,7 @@ type RenameTarget =
   | { kind: 'project'; id: string; value: string }
   | null;
 
-export function Sidebar({
+function SidebarView({
   mode,
   connected,
   chats,
@@ -561,3 +562,5 @@ export function Sidebar({
     </aside>
   );
 }
+
+export const Sidebar = memo(SidebarView);

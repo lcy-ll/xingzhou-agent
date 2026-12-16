@@ -1,0 +1,46 @@
+.quick-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: #13151a;
+  color: #eee;
+  display: grid;
+  place-items: center;
+  padding: 32px 18px 14px;
+}
+.quick-card {
+  width: min(100%, 640px);
+  height: min(100%, 250px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.quick-card header,
+.quick-card footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.quick-card header button,
+.quick-card .btn-primary {
+  margin-left: auto;
+}
+.quick-card textarea {
+  flex: 1;
+  padding: 12px;
+  resize: none;
+  color: inherit;
+  background: #ffffff0a;
+  border: 1px solid #fff2;
+  border-radius: 10px;
+  font: inherit;
+}
+.quick-card img {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.quick-card small {
+  color: #ee9388;
+}

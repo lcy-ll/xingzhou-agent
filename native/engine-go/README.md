@@ -99,3 +99,7 @@ native/verification/check-live-runtime.sh
 ```
 
 协议脚本用于确认模拟端和核心端的约定。真实引擎脚本在回环地址启动模型与搜索夹具，使用临时 SQLite 和项目目录验证真实写入、撤销、续聊和强制退出恢复。两者均使用 Python 3 标准库。
+
+## 智能体模块
+
+`live/runner.go` 编排模型循环，`batch.go` 调度工具，`invoke.go` 负责执行，`routing.go` 管理辅助和备用模型。`language.go` 调用 gopls 或 Node 加载项目 TypeScript。`mcp/` 按任务管理 stdio 进程。`task/history.go` 管理跨轮记忆，`interaction.go` 处理插话和用户回答，`checkpoint.go` 处理回滚。存储清理和定时配置位于 `settings/`，Git 面板后端位于 `workspace/repository.go`。以上均相对于 `internal/`。协议见 [contracts](../contracts/README.md#智能体与桌面工作流扩展)。

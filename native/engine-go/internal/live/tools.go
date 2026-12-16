@@ -473,82 +473,10 @@ func runGrepSearchWithContext(ctx context.Context, root string, pattern, glob st
 	}
 
 	ignoreRules := loadGitignoreRules(root)
-	var matches []string
-	matchCount := 0
-	truncated := false
-	clipLine := func(s string) string {
-		trimmed := strings.TrimRight(s, "\r\n")
-		runes := []rune(trimmed)
-		if len(runes) > 220 {
-			return string(runes[:220]) + "…"
-		}
-		return trimmed
-	}
-
-	scanFile := func(filePath, displayPath string) error {
-		st, err := os.Stat(filePath)
-		if err != nil || st.Size() > 2*1024*1024 {
-			return nil
-		}
-		data, err := os.ReadFile(filePath)
-		if err != nil || bytes.IndexByte(data[:min(len(data), 4096)], 0) >= 0 {
-			return nil // 跳过二进制文件
-		}
-		lines := strings.Split(string(data), "\n")
-		var hitIdx []int
-		for i, line := range lines {
-			if re.MatchString(line) {
-				hitIdx = append(hitIdx, i)
-				if matchCount+len(hitIdx) >= maxGrepMatches {
-					break
-				}
-			}
-		}
-		if len(hitIdx) == 0 {
-			return nil
-		}
-		if contextLines == 0 {
-			for _, idx := range hitIdx {
-				matches = append(matches, fmt.Sprintf("%s:%d: %s", displayPath, idx+1, clipLine(strings.TrimSpace(lines[idx]))))
-				matchCount++
-				if matchCount >= maxGrepMatches {
-					truncated = true
-					return fs.SkipAll
-				}
-			}
-			return nil
-		}
-		// 带前后上下文行时合并重叠区段，命中行用 ':'，上下文行用 '-'，与 rg 输出风格一致。
-		hitSet := make(map[int]bool, len(hitIdx))
-		for _, idx := range hitIdx {
-			hitSet[idx] = true
-		}
-		emitted := make(map[int]bool)
-		for _, idx := range hitIdx {
-			start := max(0, idx-contextLines)
-			end := min(len(lines)-1, idx+contextLines)
-			for j := start; j <= end; j++ {
-				if emitted[j] {
-					continue
-				}
-				emitted[j] = true
-				sep := "-"
-				if hitSet[j] {
-					sep = ":"
-				}
-				matches = append(matches, fmt.Sprintf("%s:%d%s %s", displayPath, j+1, sep, clipLine(lines[j])))
-			}
-			matchCount++
-			if matchCount >= maxGrepMatches {
-				truncated = true
-				return fs.SkipAll
-			}
-		}
-		return nil
-	}
-
+	var hits grepHits
+	batch := make([]grepFile, 0, grepParallelism)
 	if !info.IsDir() {
-		_ = scanFile(root, filepath.Base(root))
+		hits = scanMatches(root, filepath.Base(root), re, contextLines)
 	} else {
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 			if ctx.Err() != nil {
@@ -577,14 +505,22 @@ func runGrepSearchWithContext(ctx context.Context, root string, pattern, glob st
 					return nil
 				}
 			}
-			return scanFile(p, relSlash)
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			batch = append(batch, grepFile{p, relSlash})
+			if len(batch) < cap(batch) {
+				return nil
+			}
+			err := scanBatch(ctx, batch, re, contextLines, &hits)
+			batch = batch[:0]
+			return err
 		})
 	}
-	return map[string]any{
-		"matches":   matches,
-		"count":     matchCount,
-		"truncated": truncated,
-	}, nil
+	if len(batch) > 0 {
+		_ = scanBatch(ctx, batch, re, contextLines, &hits)
+	}
+	return map[string]any{"matches": hits.lines, "count": hits.count, "truncated": hits.count >= maxGrepMatches}, ctx.Err()
 }
 
 func tryRipgrepSearch(ctx context.Context, root, pattern, glob string, caseSensitive bool, contextLines int) (map[string]any, bool) {
@@ -606,7 +542,7 @@ func tryRipgrepSearch(ctx context.Context, root, pattern, glob string, caseSensi
 		rgCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		args := []string{
-			"--line-number",
+			"--no-require-git", "--line-number",
 			"--with-filename",
 			"--no-heading",
 			"--color=never",
@@ -840,15 +776,15 @@ func readLocalImage(target, displayPath string) (map[string]any, *injectedImage,
 	}
 	dataURL := "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data)
 	return map[string]any{
-			"path":      displayPath,
-			"mediaType": mediaType,
-			"sizeBytes": len(data),
-			"note":      "图片已加载并附在随后的视觉消息中，请直接观察画面内容。",
-		}, &injectedImage{
-			Path:      displayPath,
-			MediaType: mediaType,
-			DataURL:   dataURL,
-		}, nil
+		"path":      displayPath,
+		"mediaType": mediaType,
+		"sizeBytes": len(data),
+		"note":      "图片已加载并附在随后的视觉消息中，请直接观察画面内容。",
+	}, &injectedImage{
+		Path:      displayPath,
+		MediaType: mediaType,
+		DataURL:   dataURL,
+	}, nil
 }
 
 func runGitStatus(ctx context.Context, dir string) (map[string]any, error) {

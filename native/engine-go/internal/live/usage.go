@@ -73,6 +73,12 @@ func (u *usageTracker) record(messages []model.Message, tools []model.Tool, text
 		DurationMS: meta.DurationMS, WaitMS: meta.WaitMS, ThinkMS: meta.ThinkMS, ReplyMS: meta.ReplyMS,
 		Compactions: meta.Compactions, Prunes: meta.Prunes,
 	}
+	if reported != nil {
+		step.CachedTokens = reported.CacheHit
+		if reported.Details != nil && reported.Details.Cached != nil {
+			step.CachedTokens = reported.Details.Cached
+		}
+	}
 	emit(task.Update{Usage: &snapshot, ContextStep: step})
 }
 

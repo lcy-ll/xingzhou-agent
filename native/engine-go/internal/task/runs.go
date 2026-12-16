@@ -33,6 +33,8 @@ type runState struct {
 	events          []Event
 	lastSeq         int
 	clientMessageID string
+	steering        []string
+	closing         bool
 	pendingApproval *pendingApproval
 	draft           *ComposerDraft
 	retryTaskID     string
@@ -269,9 +271,30 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 		ID: run.record.ID, Scenario: scenario, ModelID: run.record.ModelID,
 		ReasoningEffort: reasoningEffort, PlanOnly: planOnly, RequireApproval: requireApproval,
 		Project: s.project(run.record.ProjectID),
+		Steering: func(final bool) []string {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			incoming := run.steering
+			run.steering = nil
+			run.closing = final && len(incoming) == 0
+			return incoming
+		},
+		Ask: func(ctx context.Context, req ApprovalRequest) (string, error) { return s.awaitChoice(ctx, run, req) },
+		Title: func(name string) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if run.chat.active == run && run.chat.chat.Title == title(run.user.Text) {
+				run.chat.chat.Title = name
+				s.appendEvent(run, "chat.title", map[string]string{"title": name}, change{"chat", run.chat.chat.ID, run.chat.chat})
+			}
+		},
 		Approve: func(reqCtx context.Context, req ApprovalRequest) (bool, error) {
 			return s.requestApproval(reqCtx, run, req)
 		},
+	}
+	// 侧边提问没有交互卡片，不能挂起等待选择。
+	if run.chat.chat.Hidden {
+		input.Ask = nil
 	}
 	input.Recovery = s.retryHistory(run)
 	if run.record.ProjectID == nil && s.db != nil {
@@ -308,108 +331,6 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 	default:
 		s.finish(run, "completed", nil)
 	}
-}
-
-func (s *Service) contextTurns(run *runState) ([]Turn, error) {
-	messages := run.chat.messages[:len(run.chat.messages)-1]
-	const recentWindow = 20
-	turns := make([]Turn, 0, min(recentWindow+1, len(messages)))
-	imagesLeft, textLeft := 8, 256*1024
-	earliestIncluded := len(messages)
-	for i := len(messages) - 1; i >= 0 && len(turns) < recentWindow; i-- {
-		message := messages[i]
-		if len(message.Text) > textLeft {
-			break
-		}
-		textLeft -= len(message.Text)
-		turnText := message.Text
-		// 为历史助手轮次附带该轮实际改动过的文件清单，避免跨轮追问时模型失忆重复找文件。
-		if message.Role == "assistant" && message.TaskID != "" {
-			if prevRun := s.runs[message.TaskID]; prevRun != nil && len(prevRun.result.Files) > 0 {
-				items := make([]string, 0, len(prevRun.result.Files))
-				for _, f := range prevRun.result.Files {
-					items = append(items, f.Path+"("+f.Change+")")
-				}
-				note := "\n\n[本轮产物文件：" + strings.Join(items, ", ") + "]"
-				if turnText == "" {
-					turnText = strings.TrimSpace(note)
-				} else {
-					turnText += note
-				}
-			}
-		}
-		turn := Turn{Role: message.Role, Text: turnText}
-		for _, image := range message.Images[:min(len(message.Images), imagesLeft)] {
-			data, err := s.imageData(s.images[image.ID])
-			if err != nil {
-				return nil, err
-			}
-			turn.Images = append(turn.Images, data)
-			imagesLeft--
-		}
-		if turn.Text != "" || len(turn.Images) > 0 {
-			turns = append(turns, turn)
-			earliestIncluded = i
-		}
-	}
-	for left, right := 0, len(turns)-1; left < right; left, right = left+1, right-1 {
-		turns[left], turns[right] = turns[right], turns[left]
-	}
-	// 当会话超过最近保留窗口时，将更早的历史轮次折叠为一条结构化工作记忆摘要，防止长对话断层失忆。
-	if earliestIncluded > 0 {
-		if summary := s.summarizeOlderMessages(messages[:earliestIncluded]); summary != "" {
-			turns = append([]Turn{{Role: "assistant", Text: summary}}, turns...)
-		}
-	}
-	return turns, nil
-}
-
-func (s *Service) summarizeOlderMessages(older []*Message) string {
-	var userGoals []string
-	var touchedFiles []string
-	seenFiles := make(map[string]bool)
-	for _, msg := range older {
-		if msg.Role == "user" {
-			line := strings.TrimSpace(strings.ReplaceAll(msg.Text, "\n", " "))
-			if line != "" {
-				runes := []rune(line)
-				if len(runes) > 120 {
-					line = string(runes[:120]) + "…"
-				}
-				userGoals = append(userGoals, line)
-			}
-		} else if msg.Role == "assistant" && msg.TaskID != "" {
-			if prevRun := s.runs[msg.TaskID]; prevRun != nil {
-				for _, f := range prevRun.result.Files {
-					if !seenFiles[f.Path] {
-						seenFiles[f.Path] = true
-						touchedFiles = append(touchedFiles, f.Path+"("+f.Change+")")
-					}
-				}
-			}
-		}
-	}
-	if len(userGoals) == 0 && len(touchedFiles) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("[早期对话工作记忆摘要：以下为更早轮次的背景概要，供连续理解使用]\n")
-	if len(userGoals) > 0 {
-		start := max(0, len(userGoals)-10)
-		b.WriteString("- 早期用户诉求：\n")
-		for _, g := range userGoals[start:] {
-			b.WriteString("  - ")
-			b.WriteString(g)
-			b.WriteByte('\n')
-		}
-	}
-	if len(touchedFiles) > 0 {
-		limit := min(len(touchedFiles), 24)
-		b.WriteString("- 早期改动过的文件：")
-		b.WriteString(strings.Join(touchedFiles[:limit], ", "))
-		b.WriteByte('\n')
-	}
-	return strings.TrimSpace(b.String())
 }
 
 func (s *Service) applyUpdate(run *runState, update Update) {
@@ -528,6 +449,12 @@ func (s *Service) requestApproval(ctx context.Context, run *runState, req Approv
 		s.mu.Unlock()
 		return true, nil
 	}
+	s.mu.Unlock()
+	decision, err := s.awaitChoice(ctx, run, req)
+	return decision == "allow_once" || decision == "allow_category" || decision == "allow_all", err
+}
+func (s *Service) awaitChoice(ctx context.Context, run *runState, req ApprovalRequest) (string, error) {
+	s.mu.Lock()
 	req.ID = s.id("appr")
 	pa := &pendingApproval{req: req, ch: make(chan string, 1)}
 	run.pendingApproval = pa
@@ -547,13 +474,13 @@ func (s *Service) requestApproval(ctx context.Context, run *runState, req Approv
 	if run.pendingApproval == pa {
 		run.pendingApproval = nil
 	}
+	if req.Tool == "ask_user" && retErr == nil {
+		run.result.Decisions = append(run.result.Decisions, req.Target+" — "+decision)
+	}
 	_ = s.appendEvent(run, "approval.resolved", approvalResolvedData{ApprovalID: req.ID, Decision: decision})
 	s.mu.Unlock()
 
-	if retErr != nil {
-		return false, retErr
-	}
-	return decision == "allow_once" || decision == "allow_category" || decision == "allow_all", nil
+	return decision, retErr
 }
 
 func (s *Service) Approve(taskID, approvalID, decision string) (map[string]any, error) {
@@ -569,7 +496,7 @@ func (s *Service) Approve(taskID, approvalID, decision string) (map[string]any, 
 		return nil, fail("not_found", "未找到指定任务。")
 	}
 	pa := run.pendingApproval
-	if pa == nil || (approvalID != "" && pa.req.ID != approvalID) {
+	if pa == nil || pa.req.Tool == "ask_user" || (approvalID != "" && pa.req.ID != approvalID) {
 		return nil, fail("not_found", "当前没有匹配的待审批请求。")
 	}
 	if decision == "allow_category" && pa.req.Category != "" {
@@ -664,6 +591,9 @@ func (s *Service) Result(id string) (Result, error) {
 func (s *Service) Undo(id string) (Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.undoLocked(id)
+}
+func (s *Service) undoLocked(id string) (Result, error) {
 	run := s.runs[id]
 	if run == nil {
 		return Result{}, fail("not_found", "未找到指定任务。")

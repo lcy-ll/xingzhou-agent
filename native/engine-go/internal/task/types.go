@@ -78,12 +78,14 @@ type ImageData struct {
 }
 
 type Message struct {
-	ID        string    `json:"id"`
-	Role      string    `json:"role"`
-	Text      string    `json:"text"`
-	Images    []Image   `json:"images"`
-	TaskID    string    `json:"taskId"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID            string    `json:"id"`
+	Role          string    `json:"role"`
+	Text          string    `json:"text"`
+	Images        []Image   `json:"images"`
+	TaskID        string    `json:"taskId"`
+	CreatedAt     time.Time `json:"createdAt"`
+	DurationMS    *int64    `json:"durationMs,omitempty"`
+	ToolStepCount int       `json:"toolStepCount,omitempty"`
 }
 
 type Model struct {
@@ -180,12 +182,21 @@ type RunInput struct {
 }
 
 type Result struct {
-	TaskID   string                    `json:"taskId"`
-	Files    []FileResult              `json:"files"`
-	Sources  []Source                  `json:"sources"`
-	Undo     string                    `json:"undo"`
-	Usage    *Usage                    `json:"usage,omitempty"`
-	Commands []workspace.CommandResult `json:"commands,omitempty"`
+	TaskID    string                    `json:"taskId"`
+	Files     []FileResult              `json:"files"`
+	Sources   []Source                  `json:"sources"`
+	Undo      string                    `json:"undo"`
+	Usage     *Usage                    `json:"usage,omitempty"`
+	Commands  []workspace.CommandResult `json:"commands,omitempty"`
+	ToolSteps []ToolStep                `json:"toolSteps,omitempty"`
+}
+
+type ToolStep struct {
+	ID     string    `json:"id"`
+	Name   string    `json:"name"`
+	Status string    `json:"status"`
+	At     time.Time `json:"at"`
+	Detail string    `json:"detail,omitempty"`
 }
 
 type Usage struct {
@@ -203,6 +214,7 @@ type Update struct {
 	Text       string
 	ToolName   string
 	ToolStatus string
+	ToolDetail string
 	Source     *Source
 	File       *FileResult
 	Usage      *Usage

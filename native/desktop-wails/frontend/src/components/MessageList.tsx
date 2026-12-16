@@ -14,6 +14,7 @@ import {
   IconUndo,
 } from './Icons';
 import { MarkdownView } from './MarkdownView';
+import { TurnActivity } from './TurnActivity';
 import { TurnNav, extractTurnMarkers } from './TurnNav';
 
 const DIRECT_OPEN_EXT = /\.(html?|svg|pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|gif)$/i;
@@ -64,6 +65,7 @@ interface MessageListProps {
   tasksById: Record<string, TaskInfo>;
   resultsByTask: Record<string, TaskResult>;
   toolStepsByTask: Record<string, ToolStepRecord[]>;
+  loadTaskResult: (taskId: string) => Promise<TaskResult | undefined>;
   toolStatus: { name: string; status: string } | null;
   expandToolSteps: boolean;
   isRunning: boolean;
@@ -82,6 +84,7 @@ export function MessageList({
   tasksById,
   resultsByTask,
   toolStepsByTask,
+  loadTaskResult,
   toolStatus,
   expandToolSteps,
   isRunning,
@@ -190,7 +193,10 @@ export function MessageList({
 
               const task = msg.taskId ? tasksById[msg.taskId] : undefined;
               const result = msg.taskId ? resultsByTask[msg.taskId] : undefined;
-              const steps = msg.taskId ? toolStepsByTask[msg.taskId] || [] : [];
+              const liveSteps = msg.taskId ? toolStepsByTask[msg.taskId] : undefined;
+              const running = task?.status === 'queued' || task?.status === 'running';
+              const steps = running ? liveSteps || result?.toolSteps : result?.toolSteps || liveSteps;
+              const hasSteps = Boolean(steps?.length || msg.toolStepCount);
               const errorText =
                 task?.error?.message ||
                 (task?.status === 'interrupted' ? '上次任务因进程退出而中断，已保留已生成的部分回复。' : null);
@@ -211,28 +217,20 @@ export function MessageList({
 
               return (
                 <div key={msg.id} data-message-id={msg.id} className="msg-row assistant">
-                  {steps.length > 0 && (
-                    <details className="tool-steps-box" open={expandToolSteps}>
-                      <summary>
-                        <span>工具过程 · {steps.length} 步</span>
-                      </summary>
-                      <div className="tool-steps-list">
-                        {steps.map((step) => (
-                          <div key={step.id} className={`tool-step-row st-${step.status}`}>
-                            <i className="step-dot" />
-                            <span className="step-name">{step.name}</span>
-                            <span className="step-state">
-                              {step.status === 'running' ? '执行中' : step.status === 'failed' ? '失败' : '完成'}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </details>
+                  {msg.taskId && (hasSteps || msg.durationMs !== undefined) && (
+                    <TurnActivity
+                      taskId={msg.taskId}
+                      durationMs={msg.durationMs}
+                      hasSteps={hasSteps}
+                      steps={steps}
+                      expandByDefault={expandToolSteps}
+                      loadTaskResult={loadTaskResult}
+                    />
                   )}
 
                   {msg.text ? (
                     <MarkdownView text={msg.text} />
-                  ) : task && (task.status === 'queued' || task.status === 'running') ? (
+                  ) : running ? (
                     <div className="thinking-dots" aria-label="正在生成回复">
                       <span />
                       <span />

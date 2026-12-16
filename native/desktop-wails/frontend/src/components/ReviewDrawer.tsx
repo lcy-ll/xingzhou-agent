@@ -1,24 +1,22 @@
-/** 右侧代码审查抽屉：改动（差异/本地打开/Finder/撤销/来源）、命令（执行输出）、日志（实时事件流）三标签页。 */
+/** 右侧代码审查抽屉，展示文件改动、来源、撤销和命令输出。 */
 
 import { useEffect, useState } from 'react';
 import { openExternalUrl } from '../bridge';
-import type { TaskLogEntry, TaskResult } from '../types';
+import type { TaskResult } from '../types';
 import {
   IconClose,
   IconExternal,
   IconFile,
   IconFolder,
   IconLink,
-  IconLog,
   IconTerminal,
   IconUndo,
 } from './Icons';
 
-type ReviewTab = 'diff' | 'commands' | 'logs';
+type ReviewTab = 'diff' | 'commands';
 
 interface ReviewDrawerProps {
   result: TaskResult | null;
-  logs: TaskLogEntry[];
   focusPath: string | null;
   onClose: () => void;
   onUndo: (taskId: string) => void;
@@ -26,15 +24,8 @@ interface ReviewDrawerProps {
   onRevealFinder: (taskId: string, relPath: string) => void;
 }
 
-function formatLogTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString('zh-CN', { hour12: false });
-}
-
 export function ReviewDrawer({
   result,
-  logs,
   focusPath,
   onClose,
   onUndo,
@@ -84,7 +75,6 @@ export function ReviewDrawer({
         </div>
       </div>
 
-      {/* 三标签切换栏 */}
       <div className="review-tabs">
         <button type="button" className={tab === 'diff' ? 'active' : ''} onClick={() => setTab('diff')}>
           <IconFile className="ico sm" />
@@ -95,11 +85,6 @@ export function ReviewDrawer({
           <IconTerminal className="ico sm" />
           <span>命令</span>
           {commands.length > 0 && <em className="tab-badge">{commands.length}</em>}
-        </button>
-        <button type="button" className={tab === 'logs' ? 'active' : ''} onClick={() => setTab('logs')}>
-          <IconLog className="ico sm" />
-          <span>日志</span>
-          {logs.length > 0 && <em className="tab-badge">{logs.length}</em>}
         </button>
       </div>
 
@@ -218,23 +203,6 @@ export function ReviewDrawer({
           </>
         )}
 
-        {tab === 'logs' && (
-          <>
-            {logs.length === 0 ? (
-              <div className="review-empty">暂无任务事件日志，发起一轮任务后将实时记录每步执行事件。</div>
-            ) : (
-              <div className="log-list">
-                {logs.map((entry) => (
-                  <div key={entry.seq} className="log-row">
-                    <span className="log-seq">#{entry.seq}</span>
-                    <span className="log-time">{formatLogTime(entry.at)}</span>
-                    <span className="log-summary">{entry.summary}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </>
-        )}
       </div>
     </aside>
   );

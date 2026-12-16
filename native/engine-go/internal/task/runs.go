@@ -25,8 +25,10 @@ type runState struct {
 }
 
 type statusData struct {
-	Status string `json:"status"`
-	Error  *Error `json:"error,omitempty"`
+	Status        string `json:"status"`
+	Error         *Error `json:"error,omitempty"`
+	DurationMS    *int64 `json:"durationMs,omitempty"`
+	ToolStepCount int    `json:"toolStepCount,omitempty"`
 }
 
 type deltaData struct {
@@ -37,6 +39,7 @@ type deltaData struct {
 type toolData struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
 }
 
 type TaskSnapshot struct {
@@ -299,7 +302,7 @@ func (s *Service) applyUpdate(run *runState, update Update) {
 		run.assistant.Text += update.Text
 		s.appendEvent(run, "message.delta", deltaData{MessageID: run.assistant.ID, Text: update.Text})
 	case update.ToolName != "":
-		s.appendEvent(run, "tool.status", toolData{Name: update.ToolName, Status: update.ToolStatus})
+		s.appendEvent(run, "tool.status", toolData{Name: update.ToolName, Status: update.ToolStatus, Detail: update.ToolDetail})
 	case update.Source != nil:
 		run.result.Sources = append(run.result.Sources, *update.Source)
 		s.appendEvent(run, "search.source", *update.Source)
@@ -337,6 +340,9 @@ func (s *Service) appendEvent(run *runState, kind string, data any, extra ...cha
 		TaskID: run.record.ID, Seq: run.lastSeq, At: time.Now().UTC(), Type: kind, Data: data,
 	}
 	run.events = append(run.events, event)
+	if kind == "tool.status" {
+		run.trackToolStep(event)
+	}
 	err := s.persistEvent(run, event, extra)
 	// 唤醒可合并，事件以各任务的序号回放，不依赖通知次数。
 	select {
@@ -352,7 +358,10 @@ func (s *Service) finish(run *runState, status string, problem *Error) {
 	s.active--
 	run.record.Status = status
 	run.record.Error = problem
-	run.chat.chat.UpdatedAt = time.Now().UTC()
+	now := time.Now().UTC()
+	run.chat.chat.UpdatedAt = now
+	duration := max(0, now.Sub(run.record.CreatedAt).Milliseconds())
+	run.assistant.DurationMS = &duration
 	if status == "completed" && len(run.result.Files) > 0 {
 		run.result.Undo = "available"
 	}
@@ -361,7 +370,9 @@ func (s *Service) finish(run *runState, status string, problem *Error) {
 			run.result.Undo = state
 		}
 	}
-	s.appendEvent(run, "task.finished", statusData{Status: status, Error: problem})
+	run.settleToolSteps(status)
+	s.appendEvent(run, "task.finished", statusData{Status: status, Error: problem,
+		DurationMS: run.assistant.DurationMS, ToolStepCount: run.assistant.ToolStepCount})
 }
 
 func (s *Service) Cancel(id string) (Record, error) {
@@ -440,6 +451,7 @@ func (s *Service) Result(id string) (Result, error) {
 	result.Files = append([]FileResult{}, result.Files...)
 	result.Sources = append([]Source{}, result.Sources...)
 	result.Commands = slices.Clone(result.Commands)
+	result.ToolSteps = slices.Clone(result.ToolSteps)
 	return result, nil
 }
 
@@ -481,5 +493,6 @@ func (s *Service) Undo(id string) (Result, error) {
 	result.Files = append([]FileResult{}, result.Files...)
 	result.Sources = append([]Source{}, result.Sources...)
 	result.Commands = slices.Clone(result.Commands)
+	result.ToolSteps = slices.Clone(result.ToolSteps)
 	return result, nil
 }

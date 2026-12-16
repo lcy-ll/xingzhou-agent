@@ -80,15 +80,9 @@ export interface PendingInstructionItem {
 export interface ToolStepRecord {
   id: string;
   name: string;
-  status: 'running' | 'completed' | 'failed';
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
   at: string;
-}
-
-export interface TaskLogEntry {
-  seq: number;
-  at: string;
-  type: string;
-  summary: string;
+  detail?: string;
 }
 
 export interface ImageMeta {
@@ -113,6 +107,8 @@ export interface MessageRecord {
   images: ImageMeta[];
   taskId?: string | null;
   createdAt: string;
+  durationMs?: number;
+  toolStepCount?: number;
 }
 
 export interface ModelInfo {
@@ -184,6 +180,7 @@ export interface TaskResult {
   sources: WebSource[];
   undo: 'unavailable' | 'available' | 'undone';
   usage?: ContextUsage;
+  toolSteps?: ToolStepRecord[];
   commands?: CommandOutput[];
 }
 

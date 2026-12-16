@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"xingzhou-agent/native/engine-go/internal/keychain"
 	"xingzhou-agent/native/engine-go/internal/model"
@@ -142,7 +143,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 				messages = append(messages, model.Message{Role: "tool", CallID: call.ID, Content: `{"error":"当前任务没有该工具"}`})
 				continue
 			}
-			emit(task.Update{ToolName: name, ToolStatus: "running"})
+			emit(task.Update{ToolName: name, ToolStatus: "running", ToolDetail: toolDetail(call.Function)})
 			value, err := r.invoke(ctx, input, call.Function, searcher, emit)
 			state := "completed"
 			if err != nil {
@@ -158,6 +159,36 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		}
 	}
 	return &task.Error{Code: "tool_limit", Message: "工具往返轮次达到上限。"}
+}
+
+func toolDetail(call model.Function) string {
+	// 只保留用户定位步骤所需的摘要，文件内容与命令参数仍由对应功能展示。
+	var args struct {
+		Path    string
+		Query   string
+		Command string
+		Purpose string
+	}
+	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
+		return ""
+	}
+	var detail string
+	switch call.Name {
+	case "list_dir", "read_file", "write_file":
+		detail = args.Path
+	case "web_search":
+		detail = args.Query
+	case "run_command":
+		detail = args.Command
+		if args.Purpose != "" {
+			detail += " · " + args.Purpose
+		}
+	}
+	text := []rune(strings.Join(strings.Fields(detail), " "))
+	if len(text) > 160 {
+		return string(text[:160]) + "…"
+	}
+	return string(text)
 }
 
 func exposed(name string, tools []model.Tool) bool {

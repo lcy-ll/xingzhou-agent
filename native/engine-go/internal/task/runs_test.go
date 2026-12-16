@@ -14,12 +14,14 @@ func (burstRunner) Models() []Model { return []Model{{ID: "burst"}} }
 func (burstRunner) Validate(string, *string) error { return nil }
 
 func (burstRunner) Run(ctx context.Context, _ RunInput, emit func(Update)) error {
+	emit(Update{ToolName: "read_file", ToolStatus: "running", ToolDetail: "README.md"})
 	for i := 0; i < MaxEvents+3; i++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		emit(Update{Text: "点"})
 	}
+	emit(Update{ToolName: "read_file", ToolStatus: "completed"})
 	return nil
 }
 
@@ -53,6 +55,16 @@ func TestRecoverFromEventGap(t *testing.T) {
 	}
 	if snapshot.FirstAvailableSeq <= 1 || len([]rune(snapshot.AssistantMessage.Text)) != MaxEvents+3 {
 		t.Fatalf("快照不完整: %+v", snapshot)
+	}
+	result, err := service.Result(reply.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.ToolSteps) != 1 || result.ToolSteps[0].Detail != "README.md" || result.ToolSteps[0].Status != "completed" {
+		t.Fatalf("滚动事件裁剪后仍应保留步骤详情: %+v", result.ToolSteps)
+	}
+	if snapshot.AssistantMessage.DurationMS == nil || snapshot.AssistantMessage.ToolStepCount != 1 {
+		t.Fatalf("已完成轮次缺少用时或步骤数: %+v", snapshot.AssistantMessage)
 	}
 
 	_, err = service.Events(reply.Task.ID, 0, 1)

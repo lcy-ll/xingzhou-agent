@@ -41,7 +41,6 @@ export function App() {
   const activeReviewTaskId = reviewTaskId || engine.activeTask?.id || engine.latestResult?.taskId || null;
   const activeReviewResult =
     (activeReviewTaskId ? engine.resultsByTask[activeReviewTaskId] : null) || engine.latestResult || null;
-  const activeReviewLogs = activeReviewTaskId ? engine.logsByTask[activeReviewTaskId] || [] : [];
 
   return (
     <div className={`app-shell ${reviewOpen ? 'with-review' : ''}`}>
@@ -110,6 +109,7 @@ export function App() {
           tasksById={engine.tasksById}
           resultsByTask={engine.resultsByTask}
           toolStepsByTask={engine.toolStepsByTask}
+          loadTaskResult={engine.fetchTaskResult}
           toolStatus={engine.toolStatus}
           expandToolSteps={engine.uiPrefs.expandToolSteps}
           isRunning={engine.isRunning}
@@ -161,7 +161,6 @@ export function App() {
       {reviewOpen && (
         <ReviewDrawer
           result={activeReviewResult}
-          logs={activeReviewLogs}
           focusPath={reviewFocusPath}
           onClose={() => setReviewOpen(false)}
           onUndo={(taskId) => void engine.undoTask(taskId)}

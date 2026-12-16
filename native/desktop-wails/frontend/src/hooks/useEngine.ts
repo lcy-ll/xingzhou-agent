@@ -1,4 +1,4 @@
-/** 集中状态管理 Hook：协议 v1 状态同步、35ms 流式合批、待发指令队列、工具步骤/日志与项目管理。 */
+/** 集中状态管理 Hook：协议 v1 状态同步、35ms 流式合批、待发指令队列、工具步骤与项目管理。 */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -32,7 +32,6 @@ import type {
   ReasoningTier,
   TaskEvent,
   TaskInfo,
-  TaskLogEntry,
   TaskResult,
   ToolStepRecord,
   UiPrefs,
@@ -75,18 +74,6 @@ export function buildPromptWithContext(rawText: string, ctx: ComposerContext): s
   return parts.join('\n\n');
 }
 
-function summarizeEvent(event: TaskEvent): string {
-  if (event.type === 'task.status') return `状态 → ${String(event.data.status || '')}`;
-  if (event.type === 'tool.status') return `工具 ${String(event.data.name || '')}：${String(event.data.status || '')}`;
-  if (event.type === 'search.source') return `来源：${String(event.data.title || event.data.url || '')}`;
-  if (event.type === 'file.preview') return `文件 ${String(event.data.change || '')}：${String(event.data.path || '')}`;
-  if (event.type === 'command.result') return `命令 ${String(event.data.command || '')}（退出码 ${String(event.data.exitCode ?? '')}）`;
-  if (event.type === 'task.usage') return `用量累计 ${String(event.data.totalTokens ?? 0)} token`;
-  if (event.type === 'task.finished') return `结束：${String(event.data.status || '')}`;
-  if (event.type === 'task.undo') return '已撤销改动';
-  return event.type;
-}
-
 function applyPrefsToDocument(prefs: UiPrefs): void {
   const root = document.documentElement;
   root.style.setProperty('--ui-font-size', `${prefs.fontSize}px`);
@@ -105,7 +92,6 @@ export function useEngine() {
   const [resultsByTask, setResultsByTask] = useState<Record<string, TaskResult>>({});
   const [toolStatusByChat, setToolStatusByChat] = useState<Record<string, { name: string; status: string } | null>>({});
   const [toolStepsByTask, setToolStepsByTask] = useState<Record<string, ToolStepRecord[]>>({});
-  const [logsByTask, setLogsByTask] = useState<Record<string, TaskLogEntry[]>>({});
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
   const [reasoningOverride, setReasoningOverride] = useState<ReasoningTier>('');
@@ -222,6 +208,7 @@ export function useEngine() {
       const res = await engineCall<TaskResult>('task.result', { taskId });
       if (res && res.taskId) {
         setResultsByTask((prev) => ({ ...prev, [res.taskId]: res }));
+        return res;
       }
     } catch {
       // ignore
@@ -275,7 +262,7 @@ export function useEngine() {
             const idx = list.findIndex((m) => m.id === snap.assistantMessage.id);
             if (idx < 0) return prev;
             const next = list.slice();
-            next[idx] = { ...next[idx], text: snap.assistantMessage.text };
+            next[idx] = { ...next[idx], ...snap.assistantMessage };
             return { ...prev, [chatId]: next };
           });
         }
@@ -376,7 +363,6 @@ export function useEngine() {
         setResultsByTask({});
         setToolStatusByChat({});
         setToolStepsByTask({});
-        setLogsByTask({});
       } else {
         setTasksById({});
         setToolStatusByChat({});
@@ -449,19 +435,6 @@ export function useEngine() {
         if (event.seq <= prevSeq) return;
         lastSeqRef.current[event.taskId] = event.seq;
 
-        if (event.type !== 'message.delta') {
-          setLogsByTask((prev) => {
-            const list = prev[event.taskId] || [];
-            const entry: TaskLogEntry = {
-              seq: event.seq,
-              at: event.at,
-              type: event.type,
-              summary: summarizeEvent(event),
-            };
-            return { ...prev, [event.taskId]: [...list.slice(-119), entry] };
-          });
-        }
-
         const task = tasksRef.current[event.taskId];
         const chatId = task?.chatId || activeChatRef.current;
         if (!chatId) return;
@@ -482,6 +455,7 @@ export function useEngine() {
           }
           case 'tool.status': {
             const name = String(event.data.name || '');
+            const detail = typeof event.data.detail === 'string' ? event.data.detail : undefined;
             const status = String(event.data.status || '') as ToolStepRecord['status'];
             setToolStatusByChat((prev) => ({
               ...prev,
@@ -490,7 +464,7 @@ export function useEngine() {
             setToolStepsByTask((prev) => {
               const list = [...(prev[event.taskId] || [])];
               if (status === 'running') {
-                list.push({ id: `${event.seq}`, name, status: 'running', at: event.at });
+                list.push({ id: `${event.seq}`, name, detail, status: 'running', at: event.at });
               } else {
                 const runningIdx = [...list].reverse().findIndex((s) => s.name === name && s.status === 'running');
                 if (runningIdx >= 0) {
@@ -551,6 +525,21 @@ export function useEngine() {
             const err = errObj ? { code: errObj.code || 'internal_error', message: errObj.message || '执行失败' } : undefined;
             if (task) {
               setTasksById((prev) => ({ ...prev, [task.id]: { ...task, status, error: err } }));
+            }
+            const { durationMs, toolStepCount } = event.data;
+            if (typeof durationMs === 'number' || typeof toolStepCount === 'number') {
+              setMessagesByChat((prev) => ({
+                ...prev,
+                [chatId]: (prev[chatId] || []).map((msg) =>
+                  msg.role === 'assistant' && msg.taskId === event.taskId
+                    ? {
+                        ...msg,
+                        durationMs: typeof durationMs === 'number' ? durationMs : msg.durationMs,
+                        toolStepCount: typeof toolStepCount === 'number' ? toolStepCount : msg.toolStepCount,
+                      }
+                    : msg,
+                ),
+              }));
             }
             setChats((prev) =>
               prev.map((c) => (c.id === chatId && c.activeTaskId === event.taskId ? { ...c, activeTaskId: null } : c)),
@@ -1217,7 +1206,7 @@ export function useEngine() {
     isRunning: Boolean(activeChat?.activeTaskId && isTaskActive(tasksById[activeChat.activeTaskId]?.status)),
     toolStatus: activeChatId ? toolStatusByChat[activeChatId] || null : null,
     toolStepsByTask,
-    logsByTask,
+    fetchTaskResult,
     tasksById,
     resultsByTask,
     latestResult,

@@ -248,12 +248,6 @@ export const IconTerminal = (p: IconProps) => (
   </BaseIcon>
 );
 
-export const IconLog = (p: IconProps) => (
-  <BaseIcon {...p}>
-    <path d="M5 5.5h10M5 10h10M5 14.5h6.5" />
-  </BaseIcon>
-);
-
 export const IconEdit = (p: IconProps) => (
   <BaseIcon {...p}>
     <path d="M12.8 4.4l2.8 2.8-8.2 8.2-3.2.6.6-3.2 8-8.4z" />

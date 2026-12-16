@@ -42,12 +42,12 @@ func (MockRunner) Run(ctx context.Context, input RunInput, emit func(Update)) er
 	chunks := []string{"这是", "一条模拟回复。"}
 	switch scenario {
 	case "search":
-		emit(Update{ToolName: "web_search", ToolStatus: "running"})
+		emit(Update{ToolName: "web_search", ToolStatus: "running", ToolDetail: "示例查询"})
 		emit(Update{Source: &Source{Title: "模拟搜索结果", URL: "https://example.com/xingzhou-demo"}})
 		emit(Update{ToolName: "web_search", ToolStatus: "completed"})
 		chunks = []string{"已找到", "一条模拟来源。"}
 	case "artifact":
-		emit(Update{ToolName: "write_file", ToolStatus: "running"})
+		emit(Update{ToolName: "write_file", ToolStatus: "running", ToolDetail: "demo.txt"})
 		emit(Update{File: &FileResult{
 			Path: "demo.txt", Change: "created",
 			Diff: "--- /dev/null\n+++ b/demo.txt\n@@ -0,0 +1 @@\n+行舟模拟产物\n",

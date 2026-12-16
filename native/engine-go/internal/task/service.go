@@ -483,6 +483,13 @@ func (s *Service) ForkChat(chatID string) (ChatSummary, error) {
 			result: emptyResult(taskID), events: []Event{event}, lastSeq: 1,
 			clientMessageID: fmt.Sprintf("fork-%s", taskID),
 		}
+		if aSrc != nil {
+			if original := s.runs[aSrc.TaskID]; original != nil && original != src.active {
+				assistantMsg.DurationMS = aSrc.DurationMS
+				run.result.ToolSteps = append([]ToolStep(nil), original.result.ToolSteps...)
+				assistantMsg.ToolStepCount = len(run.result.ToolSteps)
+			}
+		}
 		forked.messages = append(forked.messages, userMsg, assistantMsg)
 		forked.sent[run.clientMessageID] = run
 		newRuns = append(newRuns, run)
@@ -707,6 +714,7 @@ func (s *Service) SeedMock() {
 		{TaskID: record.ID, Seq: 3, At: now, Type: "task.finished", Data: statusData{Status: "completed"}},
 	}
 	run.lastSeq = len(run.events)
+	run.restoreActivity()
 	chat.messages = []*Message{user, assistant}
 	s.chats[chat.chat.ID] = chat
 	s.chatOrder = append(s.chatOrder, chat)

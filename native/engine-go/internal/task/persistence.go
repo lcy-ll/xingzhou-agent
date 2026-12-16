@@ -141,10 +141,13 @@ func (s *Service) restore() error {
 				return errors.New("任务事件序号不连续")
 			}
 		}
+		run.restoreActivity()
 		if run.record.Status == "running" || run.record.Status == "queued" {
 			run.record.Status = "interrupted"
 			run.record.Error = &Error{Code: "interrupted", Message: "上次运行中断，任务未重新执行。"}
-			s.appendEvent(run, "task.finished", statusData{Status: run.record.Status, Error: run.record.Error})
+			run.settleToolSteps(run.record.Status)
+			s.appendEvent(run, "task.finished", statusData{Status: run.record.Status, Error: run.record.Error,
+				ToolStepCount: run.assistant.ToolStepCount})
 		}
 	}
 	return s.storageFailure
@@ -215,7 +218,7 @@ func (s *Service) persistEvent(run *runState, event Event, extra []change) error
 	case "task.finished":
 		changes = append(changes, change{"message", run.assistant.ID, *run.assistant},
 			change{"chat", run.chat.chat.ID, run.chat.chat}, change{"result", run.record.ID, run.result})
-	case "file.preview", "search.source", "task.undo", "task.usage", "command.result":
+	case "file.preview", "search.source", "task.undo", "task.usage", "command.result", "tool.status":
 		changes = append(changes, change{"result", run.record.ID, run.result})
 	}
 	return s.save(changes...)

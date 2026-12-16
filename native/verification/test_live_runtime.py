@@ -161,15 +161,21 @@ class LiveTests(unittest.TestCase):
         chat = engine.call("chat.create")["id"]
         picture = test_protocol.png()
         first, result, payload = self.send(engine, chat, "看看", images=[picture])
-        self.assertEqual(engine.until_finished(first)["data"]["status"], "completed")
+        completed = engine.until_finished(first)["data"]
+        self.assertEqual(completed["status"], "completed")
+        self.assertGreaterEqual(completed["durationMs"], 0)
         self.assertEqual(engine.call("task.get", {"taskId": first})["assistantMessage"]["text"], "模型回复")
         self.assertEqual(self.fixture.received[-1]["messages"][-1]["content"][1]["image_url"]["url"],
                          "data:image/png;base64," + picture["dataBase64"])
+        search_tasks = []
         for chosen in (None, project):
             if chosen is not None:
                 engine.call("chat.setProject", {"chatId": chat, "projectId": project})
             task, _, _ = self.send(engine, chat, "搜索", clientMessageId=f"search-{chosen}")
-            self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
+            finished = engine.until_finished(task)["data"]
+            self.assertEqual(finished["status"], "completed")
+            self.assertEqual(finished["toolStepCount"], 1)
+            search_tasks.append((task, finished["durationMs"]))
             self.assertEqual(engine.call("task.result", {"taskId": task})["sources"][0]["title"], "行舟资料")
         self.assertTrue((Path(self.profile) / "engine.sqlite").exists())
         engine.close()
@@ -177,6 +183,13 @@ class LiveTests(unittest.TestCase):
         saved = reopened.call("chat.messages", {"chatId": chat})["items"]
         self.assertEqual(len(saved), 6)
         self.assertEqual(saved[1]["text"], "模型回复")
+        self.assertEqual(saved[1]["durationMs"], completed["durationMs"])
+        for task_id, duration in search_tasks:
+            message = next(msg for msg in saved if msg["role"] == "assistant" and msg["taskId"] == task_id)
+            self.assertEqual(message["durationMs"], duration)
+            self.assertEqual(message["toolStepCount"], 1)
+            step, = reopened.call("task.result", {"taskId": task_id})["toolSteps"]
+            self.assertEqual((step["name"], step["detail"], step["status"]), ("web_search", "行舟", "completed"))
         received = reopened.call("image.get", {"chatId": chat, "imageId": result["userMessage"]["images"][0]["id"]})
         self.assertEqual(received["dataBase64"], picture["dataBase64"])
         retry = reopened.call("chat.send", payload)

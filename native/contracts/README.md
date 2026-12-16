@@ -44,7 +44,7 @@
 | `task.subscribe` | `{taskId, afterSeq?}` | `{taskId, afterSeq, firstAvailableSeq, lastSeq}`，之后推送事件 |
 | `task.unsubscribe` | `{taskId}` | `{unsubscribed}` |
 | `task.cancel` | `{taskId}` | `Task`。等待 `task.finished` 确认取消；对已结束任务返回当前状态 |
-| `task.result` | `{taskId}` | `{taskId, files, sources, undo, usage?, commands?}` |
+| `task.result` | `{taskId}` | `{taskId, files, sources, undo, usage?, commands?, toolSteps?}` |
 | `task.undo` | `{taskId}` | 更新后的任务结果。重复撤销返回同一状态 |
 
 ### 数据对象
@@ -53,7 +53,7 @@
 | --- | --- |
 | `Project` | `id, name, path, directoryKey?`。目录身份由引擎管理 |
 | `Chat` | `id, title, projectId, pinned?, archived?, unread?, createdAt, updatedAt, activeTaskId`，项目和进行中任务可为 `null` |
-| `Message` | `id, role, text, images, taskId, createdAt`，角色为 `user` 或 `assistant` |
+| `Message` | `id, role, text, images, taskId, createdAt, durationMs?, toolStepCount?`，用时和步骤数由助手消息携带 |
 | `Image` | `id, mediaType, sizeBytes` |
 | `Model` | `id, name, supportsImage, reasoningEffort?, contextWindow?` |
 | `Task` | `id, chatId, projectId, userMessageId, assistantMessageId, modelId, status, createdAt, error?` |
@@ -72,12 +72,12 @@
 | --- | --- |
 | `task.status` | `{status}` |
 | `message.delta` | `{messageId, text}`，只把新文本追加到对应助手消息 |
-| `tool.status` | `{name, status}`，状态为 `running`、`completed` 或 `failed` |
+| `tool.status` | `{name, status, detail?}`，状态为 `running`、`completed` 或 `failed` |
 | `search.source` | `{title, url}` |
 | `file.preview` | `{path, change, diff}` |
 | `task.usage` | `Usage`，本轮模型流结束后的累计快照 |
 | `command.result` | `CommandResult`，一条项目命令的结算结果 |
-| `task.finished` | `{status, error?}`，该次任务结束 |
+| `task.finished` | `{status, error?, durationMs?, toolStepCount?}`，该次任务结束 |
 | `task.undo` | `{status:"undone"}` |
 
 - 新一轮发送成功后，用返回的消息 ID 创建或更新聊天轮次，订阅时将返回的 `lastSeq` 传给 `afterSeq`。这样重试拿到已部分生成的助手消息时，可以从快照末尾继续。想查看完整事件历史可以单独从 0 分页读取。同一任务至多一个订阅。订阅响应先返回，随后按序号回放到实时事件。同一任务重新订阅可要求重新回放，客户端按 `(taskId, seq)` 去重。
@@ -107,5 +107,7 @@
 ## 上下文与命令结果
 
 `Usage` 为 `{inputTokens, outputTokens, totalTokens, contextTokens, contextWindow?, source, contextSource, rounds}`。前三项累计每次模型请求的用量，重复发送到模型的上下文也计入。 `contextTokens` 是最近一次模型请求的输入量，`contextWindow` 来自该模型自定义设置。 `source` 为 `reported`、`estimated` 或 `mixed`，`contextSource` 说明最近一次上下文数的来源。任务回看直接读取 `task.result.usage`。
+
+助手消息的 `durationMs` 记录从任务创建到结束的用时，异常退出而无法确认结束时间时省略。打开历史轮次时可通过 `task.result.toolSteps` 读取步骤，参数为 `{id, name, status, at, detail?}`。步骤独立于滚动事件窗口保存。旧档案从仍在事件窗口中的记录恢复，已裁剪的历史步骤无法找回。
 
 `CommandResult` 为 `{command, cwd, purpose?, exitCode, stdout, stderr, durationMs, timedOut, cancelled, truncated}`。真实工作区任务通过模型工具 `run_command` 执行命令。参数为 `{command, args?, cwd?, timeoutMs?, purpose?}`，默认工作目录为项目根，默认 30 秒，最长 120 秒。工具启动可执行文件并原样传递参数数组。进程退出、超时或取消时清理该命令进程组。最近 16 条结果保存在任务中，stdout 和 stderr 各保留前 16 KiB。命令对磁盘造成的改动由该命令管理，文件工具的撤销只覆盖文件工具记录的改动。

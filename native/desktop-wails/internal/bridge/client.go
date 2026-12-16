@@ -1,0 +1,411 @@
+package bridge
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	ProtocolVersion = 1
+	MaxFrameBytes   = 18 * 1024 * 1024
+)
+
+// CallError 封装 Go 引擎返回的协议错误码与中文提示。
+type CallError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *CallError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return fmt.Sprintf("引擎返回错误（%s）", e.Code)
+}
+
+// Callbacks 用于将引擎推送事件、连接状态和 stderr 日志转发给上层外壳。
+type Callbacks struct {
+	OnConnected         func(hello json.RawMessage)
+	OnDisconnected      func(reason string)
+	OnEvent             func(event json.RawMessage)
+	OnSubscriptionError func(taskID string, errPayload json.RawMessage)
+	OnStderr            func(line string)
+}
+
+type pendingCall struct {
+	ch chan callOutcome
+}
+
+type callOutcome struct {
+	result json.RawMessage
+	err    error
+}
+
+// Client 管理单个常驻 xingzhou-engine 子进程及其 JSON Lines 双向管道。
+type Client struct {
+	binaryPath string
+	mode       string
+	dataDir    string
+	extraEnv   map[string]string
+	callbacks  Callbacks
+
+	mu        sync.Mutex
+	cmd       *exec.Cmd
+	done      chan struct{}
+	stdin     io.WriteCloser
+	helloRaw  json.RawMessage
+	stopping  bool
+	pending   map[string]*pendingCall
+	reqSeq    atomic.Uint64
+	writeMu   sync.Mutex
+	stderrBuf []string
+}
+
+// NewClient 创建引擎进程桥接客户端。
+func NewClient(binaryPath, mode, dataDir string, extraEnv map[string]string, cb Callbacks) *Client {
+	if mode == "live" || mode == "" {
+		mode = "core"
+	}
+	return &Client{
+		binaryPath: binaryPath,
+		mode:       mode,
+		dataDir:    dataDir,
+		extraEnv:   extraEnv,
+		callbacks:  cb,
+		pending:    make(map[string]*pendingCall),
+	}
+}
+
+// ResolveEngineBinary 按打包态优先、开发态兜底定位 xingzhou-engine 二进制。
+func ResolveEngineBinary(explicit string) (string, error) {
+	if explicit != "" {
+		abs, err := filepath.Abs(explicit)
+		if err == nil && fileExists(abs) {
+			return abs, nil
+		}
+		return "", fmt.Errorf("未找到指定的引擎二进制：%s", explicit)
+	}
+	if envBin := os.Getenv("XINGZHOU_ENGINE_BIN"); envBin != "" {
+		abs, err := filepath.Abs(envBin)
+		if err == nil && fileExists(abs) {
+			return abs, nil
+		}
+	}
+	// 打包态：位于 .app/Contents/MacOS/xingzhou-engine
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		for _, candidate := range []string{
+			filepath.Join(exeDir, "xingzhou-engine"),
+			filepath.Join(exeDir, "..", "Resources", "bin", "xingzhou-engine"),
+		} {
+			if fileExists(candidate) {
+				return filepath.Clean(candidate), nil
+			}
+		}
+	}
+	// 开发态：向上查找 native/engine-go/dist/xingzhou-engine
+	cwd, _ := os.Getwd()
+	for _, rel := range []string{
+		filepath.Join(cwd, "..", "engine-go", "dist", "xingzhou-engine"),
+		filepath.Join(cwd, "native", "engine-go", "dist", "xingzhou-engine"),
+	} {
+		if abs, err := filepath.Abs(rel); err == nil && fileExists(abs) {
+			return abs, nil
+		}
+	}
+	return "", errors.New("未找到 xingzhou-engine，请先编译 native/engine-go")
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+// Start 启动子进程并完成协议 v1 握手。
+func (c *Client) Start(ctx context.Context) (json.RawMessage, error) {
+	c.mu.Lock()
+	if c.cmd != nil {
+		raw := c.helloRaw
+		c.mu.Unlock()
+		return raw, nil
+	}
+	c.stopping = false
+	c.helloRaw = nil
+
+	args := []string{"--mode", c.mode}
+	if c.dataDir != "" {
+		args = append(args, "--data-dir", c.dataDir)
+	}
+	cmd := exec.Command(c.binaryPath, args...)
+	if len(c.extraEnv) > 0 {
+		env := os.Environ()
+		for k, v := range c.extraEnv {
+			env = append(env, fmt.Sprintf("%s=%s", k, v))
+		}
+		cmd.Env = env
+	}
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		stdin.Close()
+		c.mu.Unlock()
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		stdin.Close()
+		c.mu.Unlock()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("无法启动引擎进程：%w", err)
+	}
+
+	done := make(chan struct{})
+	c.cmd = cmd
+	c.done = done
+	c.stdin = stdin
+	c.mu.Unlock()
+
+	go c.readStdout(cmd, stdout)
+	go c.readStderr(stderr)
+	go c.waitExit(cmd, done)
+
+	helloCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	helloRaw, err := c.callRaw(helloCtx, "hello", json.RawMessage(`{"protocolVersion":1}`), true)
+	if err != nil {
+		c.Stop()
+		return nil, err
+	}
+	c.mu.Lock()
+	c.helloRaw = helloRaw
+	c.mu.Unlock()
+
+	if c.callbacks.OnConnected != nil {
+		c.callbacks.OnConnected(helloRaw)
+	}
+	return helloRaw, nil
+}
+
+// HelloResult 返回当前连接的握手响应快照（未连接时为 nil）。
+func (c *Client) HelloResult() json.RawMessage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.helloRaw
+}
+
+// Restart 优雅停机后重新拉起引擎进程。
+func (c *Client) Restart(ctx context.Context) (json.RawMessage, error) {
+	c.Stop()
+	return c.Start(ctx)
+}
+
+// Stop 关闭写端触发 Go 引擎优雅退出，超时后强制结束。
+func (c *Client) Stop() {
+	c.mu.Lock()
+	c.stopping = true
+	cmd := c.cmd
+	done := c.done
+	stdin := c.stdin
+	c.cmd = nil
+	c.done = nil
+	c.stdin = nil
+	c.helloRaw = nil
+	c.failAllPendingLocked(&CallError{Code: "disconnected", Message: "引擎连接已关闭。"})
+	c.mu.Unlock()
+
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if cmd != nil && done != nil {
+		select {
+		case <-done:
+		case <-time.After(1500 * time.Millisecond):
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			<-done
+		}
+	}
+}
+
+// Call 发送协议请求并等待 JSON 响应。
+func (c *Client) Call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+	return c.callRaw(ctx, method, params, false)
+}
+
+func (c *Client) callRaw(ctx context.Context, method string, params json.RawMessage, isHello bool) (json.RawMessage, error) {
+	c.mu.Lock()
+	if c.cmd == nil || c.stdin == nil {
+		c.mu.Unlock()
+		return nil, &CallError{Code: "disconnected", Message: "引擎未运行，请点击重新连接。"}
+	}
+	if !isHello && len(c.helloRaw) == 0 {
+		c.mu.Unlock()
+		return nil, &CallError{Code: "handshake_required", Message: "引擎尚未完成握手。"}
+	}
+	reqID := fmt.Sprintf("w-%d", c.reqSeq.Add(1))
+	pending := &pendingCall{ch: make(chan callOutcome, 1)}
+	c.pending[reqID] = pending
+	stdin := c.stdin
+	c.mu.Unlock()
+
+	envelope := struct {
+		ID     string          `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params,omitempty"`
+	}{
+		ID:     reqID,
+		Method: method,
+	}
+	if len(params) > 0 && string(params) != "null" {
+		envelope.Params = params
+	}
+	line, err := json.Marshal(envelope)
+	if err != nil {
+		c.removePending(reqID)
+		return nil, err
+	}
+	line = append(line, '\n')
+	if len(line) > MaxFrameBytes {
+		c.removePending(reqID)
+		return nil, &CallError{Code: "capacity_exceeded", Message: "请求体积超过 18 MiB 单帧上限。"}
+	}
+
+	c.writeMu.Lock()
+	_, writeErr := stdin.Write(line)
+	c.writeMu.Unlock()
+	if writeErr != nil {
+		c.removePending(reqID)
+		return nil, &CallError{Code: "disconnected", Message: "写入引擎管道失败。"}
+	}
+
+	select {
+	case outcome := <-pending.ch:
+		return outcome.result, outcome.err
+	case <-ctx.Done():
+		c.removePending(reqID)
+		return nil, &CallError{Code: "timeout", Message: fmt.Sprintf("请求 %s 超时。", method)}
+	}
+}
+
+func (c *Client) readStdout(cmd *exec.Cmd, stdout io.Reader) {
+	reader := bufio.NewReaderSize(stdout, 256*1024)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			c.handleFrame(line)
+		}
+		if err != nil {
+			break
+		}
+	}
+}
+
+func (c *Client) readStderr(stderr io.Reader) {
+	scanner := bufio.NewScanner(stderr)
+	scanner.Buffer(make([]byte, 16*1024), 256*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		c.mu.Lock()
+		if len(c.stderrBuf) >= 200 {
+			c.stderrBuf = c.stderrBuf[1:]
+		}
+		c.stderrBuf = append(c.stderrBuf, line)
+		c.mu.Unlock()
+		if c.callbacks.OnStderr != nil {
+			c.callbacks.OnStderr(line)
+		}
+	}
+}
+
+func (c *Client) waitExit(cmd *exec.Cmd, done chan struct{}) {
+	err := cmd.Wait()
+	close(done)
+	c.mu.Lock()
+	if c.stopping || c.cmd != cmd {
+		c.mu.Unlock()
+		return
+	}
+	c.cmd = nil
+	c.stdin = nil
+	c.helloRaw = nil
+	reason := "Go 引擎进程已退出，可点击重新连接恢复。"
+	if err != nil {
+		reason = fmt.Sprintf("Go 引擎异常退出（%v），可点击重新连接恢复。", err)
+	}
+	c.failAllPendingLocked(&CallError{Code: "disconnected", Message: reason})
+	c.mu.Unlock()
+
+	if c.callbacks.OnDisconnected != nil {
+		c.callbacks.OnDisconnected(reason)
+	}
+}
+
+func (c *Client) handleFrame(line []byte) {
+	var frame struct {
+		Type   string          `json:"type"`
+		ID     string          `json:"id"`
+		TaskID string          `json:"taskId"`
+		Result json.RawMessage `json:"result"`
+		Event  json.RawMessage `json:"event"`
+		Error  *CallError      `json:"error"`
+		RawErr json.RawMessage `json:"-"`
+	}
+	if err := json.Unmarshal(line, &frame); err != nil {
+		return
+	}
+	switch frame.Type {
+	case "response":
+		p := c.removePending(frame.ID)
+		if p == nil {
+			return
+		}
+		if frame.Error != nil {
+			p.ch <- callOutcome{err: frame.Error}
+		} else {
+			p.ch <- callOutcome{result: frame.Result}
+		}
+	case "event":
+		if c.callbacks.OnEvent != nil && len(frame.Event) > 0 {
+			c.callbacks.OnEvent(frame.Event)
+		}
+	case "subscription_error":
+		if c.callbacks.OnSubscriptionError != nil {
+			errBytes, _ := json.Marshal(frame.Error)
+			c.callbacks.OnSubscriptionError(frame.TaskID, errBytes)
+		}
+	}
+}
+
+func (c *Client) removePending(id string) *pendingCall {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.pending[id]
+	delete(c.pending, id)
+	return p
+}
+
+func (c *Client) failAllPendingLocked(err error) {
+	for id, p := range c.pending {
+		delete(c.pending, id)
+		p.ch <- callOutcome{err: err}
+	}
+}

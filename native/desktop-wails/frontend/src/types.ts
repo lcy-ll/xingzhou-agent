@@ -1,0 +1,201 @@
+/** 行舟本机协议 v1 数据类型定义（与 native/contracts/README.md 对齐）。 */
+
+export interface EngineCapabilities {
+  projects: boolean;
+  chats: boolean;
+  taskEvents: boolean;
+  chatSend: boolean;
+  images: boolean;
+  modelSettings: boolean;
+  search: boolean;
+  fileResults: boolean;
+  undo: boolean;
+  persistence: boolean;
+  realExecution: boolean;
+  providerSettings: boolean;
+  tokenUsage: boolean;
+  commandExecution: boolean;
+}
+
+export interface EngineLimits {
+  maxFrameBytes: number;
+  maxImagesPerMessage: number;
+  maxImageBytes: number;
+  maxTextBytes: number;
+  maxPageSize: number;
+}
+
+export interface HelloResult {
+  protocolVersion: number;
+  engineVersion: string;
+  mode: 'core' | 'mock' | string;
+  capabilities: EngineCapabilities;
+  limits: EngineLimits;
+}
+
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  path: string;
+  directoryKey?: string;
+}
+
+export interface ChatRecord {
+  id: string;
+  title: string;
+  projectId: string | null;
+  pinned?: boolean;
+  createdAt: string;
+  updatedAt: string;
+  activeTaskId: string | null;
+}
+
+export interface ImageMeta {
+  id: string;
+  mediaType: string;
+  sizeBytes: number;
+}
+
+export interface DraftImage {
+  localId: string;
+  mediaType: string;
+  dataBase64: string;
+  sizeBytes: number;
+  filename: string;
+  previewUrl: string;
+}
+
+export interface MessageRecord {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  images: ImageMeta[];
+  taskId?: string | null;
+  createdAt: string;
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  supportsImage: boolean;
+  reasoningEffort?: string;
+  contextWindow?: number;
+}
+
+export interface EngineError {
+  code: string;
+  message: string;
+}
+
+export interface TaskInfo {
+  id: string;
+  chatId: string;
+  projectId: string | null;
+  userMessageId: string;
+  assistantMessageId: string;
+  modelId: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
+  createdAt: string;
+  error?: EngineError;
+}
+
+export interface FileDiff {
+  path: string;
+  change: string;
+  diff: string;
+}
+
+export interface WebSource {
+  title: string;
+  url: string;
+}
+
+export interface ContextUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  contextTokens: number;
+  contextWindow?: number;
+  source: string;
+  contextSource: string;
+  rounds: number;
+}
+
+export interface CommandOutput {
+  command: string;
+  cwd: string;
+  purpose?: string;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs?: number;
+  timedOut: boolean;
+  cancelled: boolean;
+  truncated: boolean;
+}
+
+export interface TaskResult {
+  taskId: string;
+  files: FileDiff[];
+  sources: WebSource[];
+  undo: 'unavailable' | 'available' | 'undone';
+  usage?: ContextUsage;
+  commands?: CommandOutput[];
+}
+
+export interface TaskEvent {
+  taskId: string;
+  seq: number;
+  at: string;
+  type: string;
+  data: Record<string, unknown>;
+}
+
+export interface ProviderModelConfig {
+  id: string;
+  name: string;
+  supportsImage: boolean;
+  reasoningEffort: string;
+  contextWindow: number;
+}
+
+export interface ProviderConfig {
+  id: string;
+  name: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  models: ProviderModelConfig[];
+}
+
+export interface EngineConfig {
+  providers: ProviderConfig[];
+  search: {
+    enabled: boolean;
+    provider: 'bing' | 'brave' | string;
+  };
+  keychainAvailable: boolean;
+  environmentModel: boolean;
+}
+
+export interface UiPrefs {
+  fontSize: number;
+  readingWidth: number;
+}
+
+export interface Notice {
+  level: 'info' | 'warn' | 'error';
+  message: string;
+  persistent?: boolean;
+}
+
+export type ReasoningTier = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+
+export const REASONING_TIERS: { value: ReasoningTier; label: string; desc: string }[] = [
+  { value: '', label: '默认', desc: '跟随模型配置' },
+  { value: 'none', label: '无', desc: 'reasoning_effort: none' },
+  { value: 'minimal', label: '最少', desc: 'reasoning_effort: minimal' },
+  { value: 'low', label: '低', desc: 'reasoning_effort: low' },
+  { value: 'medium', label: '中', desc: 'reasoning_effort: medium' },
+  { value: 'high', label: '高', desc: 'reasoning_effort: high' },
+  { value: 'xhigh', label: '极致', desc: 'reasoning_effort: xhigh' },
+];

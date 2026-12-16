@@ -1,0 +1,269 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"xingzhou-agent/native/desktop-wails/internal/bridge"
+)
+
+// CallResponse 透传协议结果与结构化错误码，方便前端按 code 精准提示。
+type CallResponse struct {
+	Result string            `json:"result,omitempty"`
+	Error  *bridge.CallError `json:"error,omitempty"`
+}
+
+// UiPrefs 界面外观偏好（仅保存非敏感字号与阅读宽度）。
+type UiPrefs struct {
+	FontSize     int `json:"fontSize"`
+	ReadingWidth int `json:"readingWidth"`
+}
+
+// App 是 Wails 绑定给前端的薄壳控制器，所有业务持久化交由 Go 引擎处理。
+type App struct {
+	ctx       context.Context
+	engineBin string
+	mode      string
+	dataDir   string
+	client    *bridge.Client
+}
+
+// NewApp 创建桌面应用壳实例。
+func NewApp(engineBin, mode, dataDir string) *App {
+	if mode == "" || mode == "live" {
+		mode = "core"
+	}
+	return &App{
+		engineBin: engineBin,
+		mode:      mode,
+		dataDir:   dataDir,
+	}
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	bin, err := bridge.ResolveEngineBinary(a.engineBin)
+	if err != nil {
+		runtime.EventsEmit(ctx, "engine:disconnected", err.Error())
+		return
+	}
+	a.client = bridge.NewClient(bin, a.mode, a.dataDir, nil, bridge.Callbacks{
+		OnConnected: func(hello json.RawMessage) {
+			runtime.EventsEmit(ctx, "engine:connected", string(hello))
+		},
+		OnDisconnected: func(reason string) {
+			runtime.EventsEmit(ctx, "engine:disconnected", reason)
+		},
+		OnEvent: func(event json.RawMessage) {
+			runtime.EventsEmit(ctx, "engine:event", string(event))
+		},
+		OnSubscriptionError: func(taskID string, errPayload json.RawMessage) {
+			runtime.EventsEmit(ctx, "engine:subscription_error", map[string]string{
+				"taskId": taskID,
+				"error":  string(errPayload),
+			})
+		},
+	})
+	if _, err := a.client.Start(ctx); err != nil {
+		runtime.EventsEmit(ctx, "engine:disconnected", err.Error())
+	}
+}
+
+func (a *App) shutdown(_ context.Context) {
+	if a.client != nil {
+		a.client.Stop()
+	}
+}
+
+// EngineHello 返回当前已握手的 hello JSON；若尚未启动则自动拉起。
+func (a *App) EngineHello() CallResponse {
+	if a.client == nil {
+		return CallResponse{Error: &bridge.CallError{Code: "disconnected", Message: "未找到可用的 xingzhou-engine 引擎二进制。"}}
+	}
+	if raw := a.client.HelloResult(); len(raw) > 0 {
+		return CallResponse{Result: string(raw)}
+	}
+	raw, err := a.client.Start(a.ctx)
+	return toCallResponse(raw, err)
+}
+
+// RestartEngine 重启底层 Go 引擎并重新完成 v1 握手。
+func (a *App) RestartEngine() CallResponse {
+	if a.client == nil {
+		return CallResponse{Error: &bridge.CallError{Code: "disconnected", Message: "未找到可用的 xingzhou-engine 引擎二进制。"}}
+	}
+	raw, err := a.client.Restart(a.ctx)
+	return toCallResponse(raw, err)
+}
+
+// EngineCall 转发任意 v1 协议方法到 xingzhou-engine。
+func (a *App) EngineCall(method string, paramsJSON string) CallResponse {
+	if a.client == nil {
+		return CallResponse{Error: &bridge.CallError{Code: "disconnected", Message: "引擎未连接。"}}
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+	defer cancel()
+	var params json.RawMessage
+	if strings.TrimSpace(paramsJSON) != "" {
+		params = json.RawMessage(paramsJSON)
+	}
+	raw, err := a.client.Call(ctx, method, params)
+	return toCallResponse(raw, err)
+}
+
+func toCallResponse(raw json.RawMessage, err error) CallResponse {
+	if err != nil {
+		var callErr *bridge.CallError
+		if errors.As(err, &callErr) {
+			return CallResponse{Error: callErr}
+		}
+		return CallResponse{Error: &bridge.CallError{Code: "internal_error", Message: err.Error()}}
+	}
+	return CallResponse{Result: string(raw)}
+}
+
+// PickDirectory 调起 macOS 原生目录选择框，返回所选项目绝对路径。
+func (a *App) PickDirectory() (string, error) {
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:                "选择项目文件夹",
+		CanCreateDirectories: true,
+	})
+}
+
+// OpenExternalURL 仅允许打开 http/https 外部网页来源。
+func (a *App) OpenExternalURL(rawURL string) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return errors.New("仅允许打开 http/https 链接")
+	}
+	runtime.BrowserOpenURL(a.ctx, parsed.String())
+	return nil
+}
+
+// OpenProjectFile 用系统默认应用或浏览器打开项目内产物（如 HTML/SVG/Word）。
+func (a *App) OpenProjectFile(projectPath, relPath string) error {
+	target, err := resolveSafeProjectFile(projectPath, relPath)
+	if err != nil {
+		return err
+	}
+	if goruntime.GOOS == "darwin" {
+		return exec.Command("/usr/bin/open", target).Start()
+	}
+	runtime.BrowserOpenURL(a.ctx, "file://"+target)
+	return nil
+}
+
+// RevealProjectFile 在 macOS Finder 中选中该产物文件。
+func (a *App) RevealProjectFile(projectPath, relPath string) error {
+	target, err := resolveSafeProjectFile(projectPath, relPath)
+	if err != nil {
+		return err
+	}
+	if goruntime.GOOS == "darwin" {
+		return exec.Command("/usr/bin/open", "-R", target).Start()
+	}
+	return exec.Command("xdg-open", filepath.Dir(target)).Start()
+}
+
+func resolveSafeProjectFile(projectPath, relPath string) (string, error) {
+	if strings.TrimSpace(projectPath) == "" || strings.TrimSpace(relPath) == "" {
+		return "", errors.New("缺少项目路径或文件名")
+	}
+	root, err := filepath.Abs(projectPath)
+	if err != nil {
+		return "", err
+	}
+	rootReal, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		rootReal = root
+	}
+	candidate := filepath.Clean(filepath.Join(rootReal, relPath))
+	rel, err := filepath.Rel(rootReal, candidate)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", errors.New("文件路径超出当前项目目录")
+	}
+	if _, err := os.Stat(candidate); err != nil {
+		return "", fmt.Errorf("未在项目目录中找到文件：%s", relPath)
+	}
+	return candidate, nil
+}
+
+func (a *App) prefsPath() string {
+	dir := a.dataDir
+	if dir == "" {
+		dir = os.Getenv("XINGZHOU_DATA_DIR")
+	}
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		if goruntime.GOOS == "darwin" {
+			dir = filepath.Join(home, "Library", "Application Support", "行舟 Native")
+		} else {
+			dir = filepath.Join(home, ".xingzhou-native")
+		}
+	}
+	return filepath.Join(dir, "desktop-ui-prefs.json")
+}
+
+// LoadUiPrefs 读取本地界面字号与阅读列宽偏好。
+func (a *App) LoadUiPrefs() UiPrefs {
+	defaults := UiPrefs{FontSize: 13, ReadingWidth: 780}
+	raw, err := os.ReadFile(a.prefsPath())
+	if err != nil {
+		return defaults
+	}
+	var parsed struct {
+		FontSize     int `json:"fontSize"`
+		ReadingWidth int `json:"readingWidth"`
+		// 兼容旧 Python 端写入的字段名
+		UiFontSize   int `json:"ui_font_size"`
+		ContentWidth int `json:"content_width"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return defaults
+	}
+	fs := parsed.FontSize
+	if fs == 0 {
+		fs = parsed.UiFontSize
+	}
+	rw := parsed.ReadingWidth
+	if rw == 0 {
+		rw = parsed.ContentWidth
+	}
+	if fs >= 11 && fs <= 16 {
+		defaults.FontSize = fs
+	}
+	if rw >= 640 && rw <= 1080 {
+		defaults.ReadingWidth = rw
+	}
+	return defaults
+}
+
+// SaveUiPrefs 保存界面字号与阅读列宽偏好到本地资料目录。
+func (a *App) SaveUiPrefs(prefs UiPrefs) error {
+	if prefs.FontSize < 11 || prefs.FontSize > 16 {
+		prefs.FontSize = 13
+	}
+	if prefs.ReadingWidth < 640 || prefs.ReadingWidth > 1080 {
+		prefs.ReadingWidth = 780
+	}
+	p := a.prefsPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+		return err
+	}
+	encoded, err := json.MarshalIndent(prefs, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p, encoded, 0600)
+}

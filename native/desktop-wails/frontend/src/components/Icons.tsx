@@ -1,0 +1,193 @@
+/** 统一 1.6px 细线 SVG 图标集，与 macOS SF Symbols 视觉密度对齐。 */
+
+import type { SVGProps } from 'react';
+
+type IconProps = SVGProps<SVGSVGElement>;
+
+function BaseIcon({ children, className = 'ico', ...rest }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+      {...rest}
+    >
+      {children}
+    </svg>
+  );
+}
+
+export const IconNewChat = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <rect x="3.5" y="3.5" width="13" height="13" rx="3.4" />
+    <path d="M10 7v6M7 10h6" />
+  </BaseIcon>
+);
+
+export const IconFolder = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M2.8 6.2a1.8 1.8 0 0 1 1.8-1.8h3.4l1.5 1.8h5.9a1.8 1.8 0 0 1 1.8 1.8v6.2a1.8 1.8 0 0 1-1.8 1.8H4.6a1.8 1.8 0 0 1-1.8-1.8V6.2z" />
+  </BaseIcon>
+);
+
+export const IconChat = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M4.5 4.8h11a2 2 0 0 1 2 2v5.4a2 2 0 0 1-2 2H9l-3.2 2.4v-2.4H4.5a2 2 0 0 1-2-2V6.8a2 2 0 0 1 2-2z" />
+  </BaseIcon>
+);
+
+export const IconImage = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <rect x="3" y="4" width="14" height="12" rx="2.4" />
+    <circle cx="7.4" cy="8.2" r="1.2" />
+    <path d="M4.2 14l3.8-3.6 2.7 2.5 2-1.8 3.1 2.9" />
+  </BaseIcon>
+);
+
+export const IconSend = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M10 15.2V5M5.8 9.1L10 4.8l4.2 4.3" />
+  </BaseIcon>
+);
+
+export const IconStop = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <rect x="6" y="6" width="8" height="8" rx="1.6" fill="currentColor" stroke="none" />
+  </BaseIcon>
+);
+
+export const IconReview = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <rect x="3" y="4" width="14" height="12" rx="2.4" />
+    <path d="M11.8 4v12" />
+  </BaseIcon>
+);
+
+export const IconSettings = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <circle cx="10" cy="10" r="2.6" />
+    <path d="M10 3.2v1.9M10 14.9v1.9M3.2 10h1.9M14.9 10h1.9M5.2 5.2l1.3 1.3M13.5 13.5l1.3 1.3M14.8 5.2l-1.3 1.3M6.5 13.5l-1.3 1.3" />
+  </BaseIcon>
+);
+
+export const IconSearch = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <circle cx="9.2" cy="9.2" r="4.8" />
+    <path d="M13 13l3.6 3.6" />
+  </BaseIcon>
+);
+
+export const IconClose = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M5.8 5.8l8.4 8.4M14.2 5.8l-8.4 8.4" />
+  </BaseIcon>
+);
+
+export const IconUndo = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M5.2 8.2H12a3.8 3.8 0 1 1 0 7.6H8.6" />
+    <path d="M7.6 5.5L4.8 8.2l2.8 2.7" />
+  </BaseIcon>
+);
+
+export const IconFile = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M6 3.5h5.4l3.6 3.6v9.4a1.2 1.2 0 0 1-1.2 1.2H6a1.2 1.2 0 0 1-1.2-1.2V4.7A1.2 1.2 0 0 1 6 3.5z" />
+    <path d="M11.2 3.6v3.7h3.7" />
+  </BaseIcon>
+);
+
+export const IconLink = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M8.6 11.4l2.8-2.8" />
+    <path d="M7.2 8.8L5.6 10.4a2.8 2.8 0 0 0 4 4l1.6-1.6" />
+    <path d="M12.8 11.2l1.6-1.6a2.8 2.8 0 0 0-4-4L8.8 7.2" />
+  </BaseIcon>
+);
+
+export const IconChevronDown = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M5.8 8l4.2 4.2L14.2 8" />
+  </BaseIcon>
+);
+
+export const IconEye = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M2.6 10s2.8-4.6 7.4-4.6 7.4 4.6 7.4 4.6-2.8 4.6-7.4 4.6S2.6 10 2.6 10z" />
+    <circle cx="10" cy="10" r="2.1" />
+  </BaseIcon>
+);
+
+export const IconEyeOff = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M3.4 3.4l13.2 13.2" />
+    <path d="M8.2 5.7A7.6 7.6 0 0 1 10 5.4c4.6 0 7.4 4.6 7.4 4.6a12.8 12.8 0 0 1-2.5 2.9" />
+    <path d="M11.7 14.3A7.4 7.4 0 0 1 10 14.6C5.4 14.6 2.6 10 2.6 10a13 13 0 0 1 2.9-3.2" />
+  </BaseIcon>
+);
+
+export const IconSparkle = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M10 3.2l1.4 4.2 4.2 1.4-4.2 1.4-1.4 4.2-1.4-4.2-4.2-1.4 4.2-1.4z" />
+  </BaseIcon>
+);
+
+export const IconCpu = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <rect x="5.5" y="5.5" width="9" height="9" rx="2" />
+    <path d="M8 3.2v2.3M12 3.2v2.3M8 14.5v2.3M12 14.5v2.3M3.2 8h2.3M3.2 12h2.3M14.5 8h2.3M14.5 12h2.3" />
+  </BaseIcon>
+);
+
+export const IconGlobe = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <circle cx="10" cy="10" r="6.8" />
+    <path d="M3.4 10h13.2M10 3.2a10 10 0 0 1 0 13.6M10 3.2a10 10 0 0 0 0 13.6" />
+  </BaseIcon>
+);
+
+export const IconSliders = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M4 6h12M4 10h12M4 14h12" />
+    <circle cx="7.5" cy="6" r="1.5" fill="var(--panel)" />
+    <circle cx="12.5" cy="10" r="1.5" fill="var(--panel)" />
+    <circle cx="8.5" cy="14" r="1.5" fill="var(--panel)" />
+  </BaseIcon>
+);
+
+export const IconRefresh = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M15.8 10a5.8 5.8 0 1 1-1.5-3.9" />
+    <path d="M15.8 4.4v3h-3" />
+  </BaseIcon>
+);
+
+export const IconCopy = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <rect x="7" y="7" width="9" height="9" rx="1.8" />
+    <path d="M5 13H4.6A1.6 1.6 0 0 1 3 11.4V4.6A1.6 1.6 0 0 1 4.6 3h6.8A1.6 1.6 0 0 1 13 4.6V5" />
+  </BaseIcon>
+);
+
+export const IconPin = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M7.2 4.2h5.6l-1 4.2 2.4 2.4v1.2H5.8v-1.2l2.4-2.4-1-4.2zM10 12v4.6" />
+  </BaseIcon>
+);
+
+export const IconTrash = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M4.5 6h11M8 6V4.4h4V6M6 6l.7 9.6a1.4 1.4 0 0 0 1.4 1.3h3.8a1.4 1.4 0 0 0 1.4-1.3L14 6" />
+  </BaseIcon>
+);
+
+export const IconBoat = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M10 3.5v9.5M10 4.5l5 5.5h-5M10 6.5l-3.8 3.5H10M3.5 13.5h13l-1.5 2.5H5l-1.5-2.5z" />
+  </BaseIcon>
+);

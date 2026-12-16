@@ -1,0 +1,75 @@
+package main
+
+import (
+	"embed"
+	"flag"
+	"log"
+	"os"
+
+	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/menu"
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/mac"
+)
+
+//go:embed all:frontend/dist
+var assets embed.FS
+
+func main() {
+	engineBin := flag.String("engine-bin", "", "Go 引擎二进制路径")
+	mode := flag.String("mode", envOr("XINGZHOU_ENGINE_MODE", "core"), "引擎模式：core 或 mock")
+	dataDir := flag.String("data-dir", os.Getenv("XINGZHOU_DATA_DIR"), "独立 SQLite 资料目录")
+	flag.Parse()
+
+	app := NewApp(*engineBin, *mode, *dataDir)
+
+	// macOS WKWebView 必须挂载标准 EditMenu，⌘C / ⌘V / ⌘X / ⌘A / ⌘Z 剪贴板快捷键才会生效。
+	appMenu := menu.NewMenu()
+	appMenu.Append(menu.AppMenu())
+	appMenu.Append(menu.EditMenu())
+
+	err := wails.Run(&options.App{
+		Title:            "行舟",
+		Width:            1220,
+		Height:           780,
+		MinWidth:         880,
+		MinHeight:        580,
+		Menu:             appMenu,
+		BackgroundColour: &options.RGBA{R: 24, G: 24, B: 24, A: 255},
+		AssetServer: &assetserver.Options{
+			Assets: assets,
+		},
+		OnStartup:  app.startup,
+		OnShutdown: app.shutdown,
+		Bind: []interface{}{
+			app,
+		},
+		Mac: &mac.Options{
+			TitleBar: &mac.TitleBar{
+				TitlebarAppearsTransparent: true,
+				HideTitle:                  true,
+				HideTitleBar:               false,
+				FullSizeContent:            true,
+				UseToolbar:                 false,
+			},
+			Appearance:           mac.NSAppearanceNameDarkAqua,
+			WebviewIsTransparent: false,
+			WindowIsTranslucent:  false,
+			About: &mac.AboutInfo{
+				Title:   "行舟",
+				Message: "原生轻量化桌面 AI 助手（Go + Wails）",
+			},
+		},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}

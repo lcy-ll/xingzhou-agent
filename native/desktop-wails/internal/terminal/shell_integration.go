@@ -9,6 +9,9 @@ import (
 //go:embed assets/zsh-autosuggestions.zsh
 var zshAutosuggestionsScript string
 
+//go:embed assets/xz-autosuggest.zsh
+var xzAutosuggestScript string
+
 // zsh 集成脚本：在不覆盖用户配置的前提下，通过 ZDOTDIR 包装注入 OSC 133/633/7 标记，
 // 让前端可以获知命令开始/结束、退出码与当前工作目录，用于历史记忆、自动补全和标签标题。
 const zshEnvFile = `# Xingzhou terminal shell integration (auto-generated)
@@ -55,12 +58,31 @@ else
   preexec_functions+=(__xz_osc_preexec)
 fi
 
-# Inline gray history suggestions (vendored zsh-autosuggestions, MIT)
+# Tab completion: case-insensitive matching and menu selection (unless user configured)
+if (( ! $+functions[compdef] )); then
+  autoload -Uz compinit && compinit -C 2>/dev/null
+fi
+() {
+  local -a xz_matchers
+  zstyle -a ':completion:*' matcher-list xz_matchers 2>/dev/null
+  if (( ${#xz_matchers} == 0 )); then
+    zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}' 'm:{a-z}={A-Z}'
+  elif [[ "${(j:|:)xz_matchers}" != *"A-Za-z"* ]]; then
+    zstyle ':completion:*' matcher-list $xz_matchers 'm:{a-zA-Z}={A-Za-z}'
+  fi
+}
+if [[ -z "$(zstyle -L ':completion:*' menu 2>/dev/null)" ]]; then
+  zstyle ':completion:*' menu select
+fi
+
+# Inline gray suggestions (vendored zsh-autosuggestions, MIT) + smart path suggestions
 if [[ -r "$XZ_WRAPPER_ZDOTDIR/zsh-autosuggestions.zsh" ]] && (( ! $+functions[_zsh_autosuggest_start] )); then
   ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE='fg=8'
-  ZSH_AUTOSUGGEST_STRATEGY=(history)
+  ZSH_AUTOSUGGEST_STRATEGY=(xz history)
+  ZSH_AUTOSUGGEST_HISTORY_IGNORE='(cd *|pushd *)'
   ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=80
   source "$XZ_WRAPPER_ZDOTDIR/zsh-autosuggestions.zsh"
+  [[ -r "$XZ_WRAPPER_ZDOTDIR/xz-autosuggest.zsh" ]] && source "$XZ_WRAPPER_ZDOTDIR/xz-autosuggest.zsh"
 fi
 `
 
@@ -79,6 +101,9 @@ func writeZshIntegration(dir string) error {
 		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "zsh-autosuggestions.zsh"), []byte(zshAutosuggestionsScript), 0600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "xz-autosuggest.zsh"), []byte(xzAutosuggestScript), 0600); err != nil {
 		return err
 	}
 	return nil

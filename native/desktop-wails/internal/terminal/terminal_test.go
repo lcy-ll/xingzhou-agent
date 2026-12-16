@@ -3,6 +3,7 @@ package terminal
 import (
 	"encoding/base64"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -94,6 +95,12 @@ func TestZshIntegrationFilesWritten(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".zshenv")); err != nil {
 		t.Fatalf("缺少 .zshenv: %v", err)
+	}
+	if !strings.Contains(string(rc), "matcher-list") || !strings.Contains(string(rc), "ZSH_AUTOSUGGEST_STRATEGY=(xz history)") {
+		t.Fatalf(".zshrc 应启用大小写不敏感补全与路径策略: %s", rc)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "xz-autosuggest.zsh")); err != nil {
+		t.Fatalf("缺少 xz-autosuggest.zsh: %v", err)
 	}
 }
 
@@ -292,5 +299,252 @@ func TestManagerZshInlineSuggestionFromHistory(t *testing.T) {
 	mu.Unlock()
 	if strings.Count(final, "xz-inline-ok") < 2 {
 		t.Fatalf("接受补全后应执行完整命令并输出结果: %q", final)
+	}
+}
+
+func TestXzAutosuggestStrategyDirect(t *testing.T) {
+	if _, err := os.Stat("/bin/zsh"); err != nil {
+		t.Skip("/bin/zsh 不存在")
+	}
+	scriptDir := t.TempDir()
+	if err := writeZshIntegration(scriptDir); err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	for _, dir := range []string{"Users", "Library", "Documents"} {
+		if err := os.Mkdir(filepath.Join(project, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(project, "alpha.txt"), []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := `source "` + filepath.Join(scriptDir, "xz-autosuggest.zsh") + `"
+cd "` + project + `"
+for line in "cd us" "cd lib" "ls al" "cat al" "cd .." "cd " "cd users/" "cd ../" "cd us/" "echo al" "cd /tmp/xz-no-such"; do
+  suggestion=""
+  _zsh_autosuggest_strategy_xz "$line"
+  print -r -- "$line=>$suggestion"
+done`
+	cmd := exec.Command("/bin/zsh", "-f", "-c", script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("运行 zsh 策略脚本失败: %v\n%s", err, out)
+	}
+	got := strings.TrimSpace(string(out))
+	for _, want := range []string{
+		"cd us=>cd Users/",
+		"cd lib=>cd Library/",
+		"ls al=>ls alpha.txt",
+		"cat al=>cat alpha.txt",
+		"cd ..=>cd ../",
+		"cd =>",
+		"cd users/=>cd Users/",
+		"cd ../=>",
+		"cd us/=>",
+		"echo al=>",
+		"cd /tmp/xz-no-such=>",
+	} {
+		if !strings.Contains(got, want+"\n") && got != want && !strings.HasSuffix(got, "\n"+want) {
+			t.Fatalf("策略输出缺少 %q:\n%s", want, got)
+		}
+	}
+}
+
+func waitRawContains(t *testing.T, mu *sync.Mutex, raw *strings.Builder, needle string, timeout time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		text := raw.String()
+		mu.Unlock()
+		if strings.Contains(text, needle) {
+			return text
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("等待输出包含 %q 超时，当前输出: %q", needle, raw.String())
+	return ""
+}
+
+func newZshTestManager(t *testing.T) (*Manager, *sync.Mutex, *strings.Builder, chan struct{}) {
+	t.Helper()
+	var mu sync.Mutex
+	var raw strings.Builder
+	exited := make(chan struct{}, 1)
+	manager := NewManager(t.TempDir(), func(event string, payload any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if data, ok := payload.(dataEvent); ok {
+			decoded, _ := base64.StdEncoding.DecodeString(data.Data)
+			raw.Write(decoded)
+		}
+		if _, ok := payload.(exitEvent); ok {
+			select {
+			case exited <- struct{}{}:
+			default:
+			}
+		}
+	})
+	return manager, &mu, &raw, exited
+}
+
+func TestManagerZshInlinePathSuggestionCorrectsCase(t *testing.T) {
+	if _, err := os.Stat("/bin/zsh"); err != nil {
+		t.Skip("/bin/zsh 不存在")
+	}
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("setopt EXTENDED_HISTORY\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	cwd := t.TempDir()
+	if err := os.Mkdir(filepath.Join(cwd, "Users"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	manager, mu, raw, exited := newZshTestManager(t)
+	defer manager.CloseAll()
+	info, err := manager.Create(CreateOptions{Shell: "/bin/zsh", Cwd: cwd, Cols: 120, Rows: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRawContains(t, mu, raw, "133;A", 8*time.Second)
+	if err := manager.Write(info.ID, "cd us"); err != nil {
+		t.Fatal(err)
+	}
+	waitRawContains(t, mu, raw, "\x1b[90mers/", 6*time.Second)
+	mu.Lock()
+	beforeAccept := stripANSI(raw.String())
+	mu.Unlock()
+	if !strings.Contains(beforeAccept, "Users/") {
+		t.Fatalf("输入小写路径时应显示真实大小写 Users/ 的建议: %q", beforeAccept)
+	}
+	// 右方向键接受补全并回车，应进入真实的 Users 目录
+	if err := manager.Write(info.ID, "\x1b[C\r"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if err := manager.Write(info.ID, "pwd\r"); err != nil {
+		t.Fatal(err)
+	}
+	waitRawContains(t, mu, raw, filepath.Join(cwd, "Users"), 6*time.Second)
+	if err := manager.Write(info.ID, "exit\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(6 * time.Second):
+		t.Fatal("等待 zsh 退出超时")
+	}
+}
+
+func TestManagerZshTabCompletionCaseInsensitive(t *testing.T) {
+	if _, err := os.Stat("/bin/zsh"); err != nil {
+		t.Skip("/bin/zsh 不存在")
+	}
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	if err := os.Mkdir(filepath.Join(cwd, "Users"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	manager, mu, raw, exited := newZshTestManager(t)
+	defer manager.CloseAll()
+	info, err := manager.Create(CreateOptions{Shell: "/bin/zsh", Cwd: cwd, Cols: 120, Rows: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRawContains(t, mu, raw, "133;A", 8*time.Second)
+	if err := manager.Write(info.ID, "cd us\t"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if err := manager.Write(info.ID, "\r"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if err := manager.Write(info.ID, "pwd\r"); err != nil {
+		t.Fatal(err)
+	}
+	waitRawContains(t, mu, raw, filepath.Join(cwd, "Users"), 6*time.Second)
+	if err := manager.Write(info.ID, "exit\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(6 * time.Second):
+		t.Fatal("等待 zsh 退出超时")
+	}
+}
+
+func TestManagerZshBareCdDoesNotSuggestStaleHistory(t *testing.T) {
+	if _, err := os.Stat("/bin/zsh"); err != nil {
+		t.Skip("/bin/zsh 不存在")
+	}
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".zsh_history"), []byte(": 1700000000:0;cd ../\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("HISTFILE=$HOME/.zsh_history\nHISTSIZE=1000\nSAVEHIST=1000\nsetopt EXTENDED_HISTORY\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	manager, mu, raw, _ := newZshTestManager(t)
+	defer manager.CloseAll()
+	info, err := manager.Create(CreateOptions{Shell: "/bin/zsh", Cwd: t.TempDir(), Cols: 120, Rows: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRawContains(t, mu, raw, "133;A", 8*time.Second)
+	if err := manager.Write(info.ID, "cd "); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	mu.Lock()
+	text := raw.String()
+	mu.Unlock()
+	if strings.Contains(text, "../") {
+		t.Fatalf("只输入 cd 加空格时不应再显示历史里的 ../ 建议: %q", text)
+	}
+	_ = manager.Write(info.ID, "\x03exit\n")
+}
+
+func TestManagerZshEnterWorksAfterCaseCorrection(t *testing.T) {
+	if _, err := os.Stat("/bin/zsh"); err != nil {
+		t.Skip("/bin/zsh 不存在")
+	}
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	if err := os.Mkdir(filepath.Join(cwd, "Users"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	manager, mu, raw, exited := newZshTestManager(t)
+	defer manager.CloseAll()
+	info, err := manager.Create(CreateOptions{Shell: "/bin/zsh", Cwd: cwd, Cols: 120, Rows: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRawContains(t, mu, raw, "133;A", 8*time.Second)
+	if err := manager.Write(info.ID, "cd users"); err != nil {
+		t.Fatal(err)
+	}
+	waitRawContains(t, mu, raw, "\x1b[90m/", 6*time.Second)
+	// 直接回车应执行已纠正的真实路径 cd Users
+	if err := manager.Write(info.ID, "\r"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if err := manager.Write(info.ID, "pwd\r"); err != nil {
+		t.Fatal(err)
+	}
+	waitRawContains(t, mu, raw, filepath.Join(cwd, "Users"), 6*time.Second)
+	if err := manager.Write(info.ID, "exit\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(6 * time.Second):
+		t.Fatal("等待 zsh 退出超时")
 	}
 }

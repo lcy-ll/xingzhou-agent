@@ -57,9 +57,13 @@ button:disabled {
   opacity: 0.42;
 }
 
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
-  outline: 1.5px solid var(--accent);
+button:focus-visible, select:focus-visible {
+  outline: 1.5px solid rgba(255, 255, 255, 0.28);
   outline-offset: 1px;
+}
+
+input:focus, input:focus-visible, textarea:focus, textarea:focus-visible {
+  outline: none;
 }
 
 h1, h2, h3, p {
@@ -215,7 +219,7 @@ h1, h2, h3, p {
 }
 
 .sidebar-search:focus-within {
-  border-color: var(--accent);
+  border-color: rgba(255, 255, 255, 0.24);
 }
 
 .sidebar-search input {
@@ -1127,8 +1131,8 @@ h1, h2, h3, p {
 }
 
 .composer-card:focus-within {
-  border-color: rgba(51, 156, 255, 0.55);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(51, 156, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.42);
 }
 
 .composer-top {

@@ -68,10 +68,16 @@ const DefaultBase = "https://api.openai.com/v1"
 
 const streamIdleTimeout = time.Hour
 
+const maxTransientRetries = 3
+
+var retryBaseDelay = time.Second
+
 var errStreamIdle = errors.New("连续 60 分钟未收到模型数据，连接已结束")
 
 func NormalizeBase(base string) (string, error) {
-	base = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(base), "/"), "/chat/completions")
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	base = strings.TrimSuffix(base, "/chat/completions")
+	base = strings.TrimSuffix(base, "/responses")
 	parsed, err := url.Parse(base)
 	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" ||
 		(parsed.Scheme != "https" && (parsed.Scheme != "http" || !loopback(parsed.Hostname()))) {
@@ -188,10 +194,7 @@ func (c *Client) StreamWithProgress(ctx context.Context, id, effort string, mess
 	defer idle.Stop()
 	received := func() { idle.Reset(streamIdleTimeout) }
 	send := func() (*http.Response, error) {
-		response, err := c.send(ctx, body)
-		if err == nil {
-			received()
-		}
+		response, err := c.sendWithRetry(ctx, c.endpoint, body, received)
 		return response, err
 	}
 
@@ -200,8 +203,9 @@ func (c *Client) StreamWithProgress(ctx context.Context, id, effort string, mess
 		return "", nil, "", err
 	}
 	reader := streamActivityReader{Reader: response.Body, received: received}
+	var diagnostic []byte
 	if !c.omitUsage && (response.StatusCode == 400 || response.StatusCode == 422) {
-		diagnostic, _ := io.ReadAll(io.LimitReader(reader, 16*1024))
+		diagnostic, _ = io.ReadAll(io.LimitReader(reader, 16*1024))
 		if cause := context.Cause(ctx); cause != nil {
 			response.Body.Close()
 			return "", nil, "", cause
@@ -210,6 +214,7 @@ func (c *Client) StreamWithProgress(ctx context.Context, id, effort string, mess
 			response.Body.Close()
 			c.omitUsage = true
 			delete(body, "stream_options")
+			diagnostic = nil
 			response, err = send()
 			if err != nil {
 				return "", nil, "", err
@@ -219,7 +224,10 @@ func (c *Client) StreamWithProgress(ctx context.Context, id, effort string, mess
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return "", nil, "", errors.New("模型服务返回 HTTP " + http.StatusText(response.StatusCode))
+		if len(diagnostic) == 0 {
+			diagnostic, _ = io.ReadAll(io.LimitReader(reader, 8*1024))
+		}
+		return "", nil, "", formatHTTPError(response.StatusCode, diagnostic)
 	}
 	text, calls, reasoning, err := readStream(reader, emit, usage, progress)
 	if cause := context.Cause(ctx); cause != nil {
@@ -228,12 +236,56 @@ func (c *Client) StreamWithProgress(ctx context.Context, id, effort string, mess
 	return text, calls, reasoning, err
 }
 
-func (c *Client) send(ctx context.Context, body map[string]any) (*http.Response, error) {
+func (c *Client) sendWithRetry(ctx context.Context, endpoint string, body map[string]any, received func()) (*http.Response, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
+	var lastResp *http.Response
+	var lastErr error
+	for attempt := 0; attempt <= maxTransientRetries; attempt++ {
+		if attempt > 0 {
+			delay := retryDelay(attempt, lastResp)
+			if lastResp != nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(lastResp.Body, 4096))
+				lastResp.Body.Close()
+				lastResp = nil
+			}
+			if err := sleepWithContext(ctx, delay); err != nil {
+				return nil, err
+			}
+			if received != nil {
+				received()
+			}
+		}
+		resp, err := c.sendBytes(ctx, endpoint, payload)
+		if err != nil {
+			if ctx.Err() != nil || context.Cause(ctx) != nil {
+				return nil, err
+			}
+			lastErr = err
+			if attempt < maxTransientRetries && isRetryableNetError(err) {
+				continue
+			}
+			return nil, err
+		}
+		if received != nil {
+			received()
+		}
+		if isRetryableStatus(resp.StatusCode) && attempt < maxTransientRetries {
+			lastResp = resp
+			continue
+		}
+		return resp, nil
+	}
+	if lastResp != nil {
+		return lastResp, nil
+	}
+	return nil, lastErr
+}
+
+func (c *Client) sendBytes(ctx context.Context, endpoint string, payload []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
@@ -252,6 +304,110 @@ func (c *Client) send(ctx context.Context, body map[string]any) (*http.Response,
 		return nil, errors.New("无法连接模型服务")
 	}
 	return response, nil
+}
+
+func isRetryableStatus(code int) bool {
+	return code == http.StatusTooManyRequests ||
+		code == http.StatusInternalServerError ||
+		code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
+}
+
+func isRetryableNetError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "超时") || strings.Contains(msg, "timeout") || strings.Contains(msg, "reset")
+}
+
+func retryDelay(attempt int, resp *http.Response) time.Duration {
+	if resp != nil {
+		if raw := strings.TrimSpace(resp.Header.Get("Retry-After")); raw != "" {
+			if sec, err := strconv.Atoi(raw); err == nil && sec > 0 {
+				d := time.Duration(sec) * time.Second
+				if d > 30*time.Second {
+					d = 30 * time.Second
+				}
+				return d
+			}
+		}
+	}
+	shift := min(attempt-1, 4)
+	return retryBaseDelay << shift
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func formatHTTPError(statusCode int, body []byte) error {
+	detail := extractProviderError(body)
+	var prefix string
+	switch statusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		prefix = "API Key 无效或无访问权限（HTTP " + strconv.Itoa(statusCode) + "）"
+	case http.StatusNotFound:
+		prefix = "模型名称或接口地址不存在（HTTP 404）"
+	case http.StatusTooManyRequests:
+		prefix = "模型服务触发限流，重试后仍不可用（HTTP 429）"
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		prefix = "请求参数不被模型服务接受（HTTP " + strconv.Itoa(statusCode) + "）"
+	default:
+		if statusCode >= 500 {
+			prefix = "模型服务暂时不可用（HTTP " + strconv.Itoa(statusCode) + "）"
+		} else {
+			prefix = "模型服务返回 HTTP " + strconv.Itoa(statusCode)
+		}
+	}
+	if detail != "" {
+		return errors.New(prefix + "：" + detail)
+	}
+	return errors.New(prefix)
+}
+
+func extractProviderError(body []byte) string {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return ""
+	}
+	var parsed struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	msg := ""
+	if json.Unmarshal(body, &parsed) == nil {
+		if parsed.Error.Message != "" {
+			msg = parsed.Error.Message
+		} else if parsed.Message != "" {
+			msg = parsed.Message
+		}
+	}
+	if msg == "" {
+		msg = trimmed
+	}
+	msg = strings.Join(strings.Fields(msg), " ")
+	runes := []rune(msg)
+	if len(runes) > 220 {
+		msg = string(runes[:220]) + "…"
+	}
+	return msg
 }
 
 type streamActivityReader struct {

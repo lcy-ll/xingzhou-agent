@@ -24,6 +24,7 @@ type Model struct {
 	ReasoningLevels   []string `json:"reasoningLevels,omitempty"`
 	ContextWindow     int      `json:"contextWindow,omitempty"`
 	MaxOutputTokens   int      `json:"maxOutputTokens,omitempty"`
+	UseResponsesAPI   bool     `json:"useResponsesApi,omitempty"`
 }
 
 type Provider struct {
@@ -237,6 +238,7 @@ func (s *Store) Models() []task.Model {
 				ReasoningLevels:   append([]string(nil), m.ReasoningLevels...),
 				ContextWindow:     m.ContextWindow,
 				MaxOutputTokens:   m.MaxOutputTokens,
+				UseResponsesAPI:   m.UseResponsesAPI,
 			})
 		}
 	}

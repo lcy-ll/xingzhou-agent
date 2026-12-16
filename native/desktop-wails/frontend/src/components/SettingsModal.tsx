@@ -79,6 +79,7 @@ function createDefaultModel(id: string): ProviderModelConfig {
     reasoningLevels: [...DEFAULT_REASONING_LEVELS],
     contextWindow: 128000,
     maxOutputTokens: 0,
+    useResponsesApi: false,
   };
 }
 
@@ -108,6 +109,7 @@ function ModelEditorDialog({ initial, isNew, existingIds, onSave, onClose }: Mod
   );
   const [contextInput, setContextInput] = useState(formatTokenLimit(initial.contextWindow));
   const [outputInput, setOutputInput] = useState(formatTokenLimit(initial.maxOutputTokens));
+  const [useResponsesApi, setUseResponsesApi] = useState(Boolean(initial.useResponsesApi));
   const [error, setError] = useState('');
 
   const allowCloseReasoning = reasoningLevels.includes('none');
@@ -145,6 +147,7 @@ function ModelEditorDialog({ initial, isNew, existingIds, onSave, onClose }: Mod
       reasoningLevels: levels,
       contextWindow: parseTokenLimit(contextInput),
       maxOutputTokens: parseTokenLimit(outputInput),
+      useResponsesApi,
     });
   };
 
@@ -212,6 +215,14 @@ function ModelEditorDialog({ initial, isNew, existingIds, onSave, onClose }: Mod
                   <span>允许关闭思考</span>
                 </label>
               )}
+              <label className="mac-check" title="启用后使用 /responses 协议通信，适合 GPT-5 / o3 / Codex 等原生 Responses 模型">
+                <input
+                  type="checkbox"
+                  checked={useResponsesApi}
+                  onChange={(e) => setUseResponsesApi(e.target.checked)}
+                />
+                <span>OpenAI Responses API</span>
+              </label>
             </div>
           </div>
 
@@ -222,7 +233,7 @@ function ModelEditorDialog({ initial, isNew, existingIds, onSave, onClose }: Mod
                 <select value={reasoningEffort} onChange={(e) => setReasoningEffort(e.target.value)}>
                   {REASONING_TIERS.map((t) => (
                     <option key={t.value || 'default'} value={t.value}>
-                      {t.label}（{t.desc}）
+                      {t.label}{t.note ? `（${t.note}）` : ''}
                     </option>
                   ))}
                 </select>
@@ -486,6 +497,7 @@ export function SettingsModal({
         reasoningLevels: m.reasoningLevels || [],
         contextWindow: Number(m.contextWindow) || 0,
         maxOutputTokens: Number(m.maxOutputTokens) || 0,
+        useResponsesApi: Boolean(m.useResponsesApi),
       }))
       .filter((m) => m.id.length > 0);
 
@@ -807,6 +819,7 @@ export function SettingsModal({
 
                             <div className="compact-model-tags">
                               {m.supportsImage && <span className="m-tag">视觉</span>}
+                              {m.useResponsesApi && <span className="m-tag">Responses</span>}
                               {(m.supportsReasoning || m.reasoningEffort) && (
                                 <span className="m-tag accent">
                                   思考{effortLabel && m.reasoningEffort ? `·${effortLabel}` : ''}

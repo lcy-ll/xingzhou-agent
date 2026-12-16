@@ -29,7 +29,7 @@ func TestProviderSecretRotationAndAddressBinding(t *testing.T) {
 		ID: "sample", Name: "测试", Base: "https://example.com/v1", Models: []Model{{
 			ID: "global:vision", SupportsImage: true, SupportsReasoning: true,
 			ReasoningEffort: "high", ReasoningLevels: []string{"low", "high", "xhigh", "high"},
-			ContextWindow: 1_000_000, MaxOutputTokens: 64_000,
+			ContextWindow: 1_000_000, MaxOutputTokens: 64_000, UseResponsesAPI: true,
 		}},
 	}, APIKey: "test-secret-a"}
 	view, err := store.SaveProvider(input)
@@ -67,7 +67,7 @@ func TestProviderSecretRotationAndAddressBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, m, err := reopened.ModelClient("sample:global:vision")
-	if err != nil || !m.SupportsImage || !m.SupportsReasoning || m.ContextWindow != 1_000_000 || m.MaxOutputTokens != 64_000 ||
+	if err != nil || !m.SupportsImage || !m.SupportsReasoning || !m.UseResponsesAPI || m.ContextWindow != 1_000_000 || m.MaxOutputTokens != 64_000 ||
 		m.ReasoningEffort != "high" || len(m.ReasoningLevels) != 3 {
 		t.Fatalf("恢复模型失败: %+v %v", m, err)
 	}

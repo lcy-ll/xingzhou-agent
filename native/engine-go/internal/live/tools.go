@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"xingzhou-agent/native/engine-go/internal/model"
@@ -27,6 +30,7 @@ const (
 	maxGrepMatches        = 80
 	maxFindResults        = 150
 	maxReadImageBytes     = 4 * 1024 * 1024
+	maxGitDiffBytes       = 32 * 1024
 )
 
 var ignoredWalkDirs = map[string]bool{
@@ -140,6 +144,64 @@ func readImageTool() model.Tool {
 				"type": "object",
 				"properties": map[string]any{
 					"path": map[string]string{"type": "string", "description": "图片文件路径（相对、~ 或绝对路径）"},
+				},
+				"required":             []string{"path"},
+				"additionalProperties": false,
+			},
+		},
+	}
+}
+
+func gitStatusTool() model.Tool {
+	return model.Tool{
+		Type: "function",
+		Function: model.ToolDefinition{
+			Name:        "git_status",
+			Description: "只读查看当前项目或指定目录的 Git 分支、未提交文件清单与简要 diff stat，无需审批，适合修改前确认基线和提交前核对改动范围。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path": map[string]string{"type": "string", "description": "可选仓库目录路径，默认当前工作区 ."},
+				},
+				"required":             []string{},
+				"additionalProperties": false,
+			},
+		},
+	}
+}
+
+func gitDiffTool() model.Tool {
+	return model.Tool{
+		Type: "function",
+		Function: model.ToolDefinition{
+			Name:        "git_diff",
+			Description: "只读查看 Git 精确代码差异（支持全仓库或单文件、工作区或暂存区），适合交付前复核是否有误改、调试残留或无关改动。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path":   map[string]string{"type": "string", "description": "可选文件或子目录路径，留空查看全仓库差异"},
+					"staged": map[string]any{"type": "boolean", "description": "是否查看暂存区（--staged）差异，默认 false"},
+				},
+				"required":             []string{},
+				"additionalProperties": false,
+			},
+		},
+	}
+}
+
+func previewScreenshotTool() model.Tool {
+	return model.Tool{
+		Type: "function",
+		Function: model.ToolDefinition{
+			Name:        "preview_screenshot",
+			Description: "使用本机无头 Chrome/Chromium 渲染本地 HTML/SVG 文件或本机开发页面（http://127.0.0.1 / localhost）并自动截图，直接将渲染画面呈现给视觉模型做排版、遮挡与动画自检。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path":   map[string]string{"type": "string", "description": "本地 HTML/SVG 文件路径，或本机开发服务地址（如 http://127.0.0.1:5173）"},
+					"width":  map[string]any{"type": "integer", "description": "视口宽度像素，默认 1280（范围 320-2560）"},
+					"height": map[string]any{"type": "integer", "description": "视口高度像素，默认 800（范围 240-2000）"},
+					"waitMs": map[string]any{"type": "integer", "description": "页面渲染与动画等待毫秒数，默认 800（范围 100-5000）"},
 				},
 				"required":             []string{"path"},
 				"additionalProperties": false,
@@ -457,4 +519,202 @@ func readLocalImage(target, displayPath string) (map[string]any, *injectedImage,
 			MediaType: mediaType,
 			DataURL:   dataURL,
 		}, nil
+}
+
+func runGitStatus(ctx context.Context, dir string) (map[string]any, error) {
+	gitCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(gitCtx, "git", "status", "--porcelain=v1", "--branch")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if strings.Contains(strings.ToLower(msg), "not a git repository") {
+			return map[string]any{
+				"isGitRepo": false,
+				"note":      "当前目录不是 Git 仓库。",
+			}, nil
+		}
+		return nil, fmt.Errorf("git status 执行失败: %s", msg)
+	}
+	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
+	branch := ""
+	var dirtyFiles []string
+	for i, line := range lines {
+		if i == 0 && strings.HasPrefix(line, "## ") {
+			branch = strings.TrimPrefix(line, "## ")
+			continue
+		}
+		if strings.TrimSpace(line) != "" {
+			dirtyFiles = append(dirtyFiles, line)
+		}
+	}
+	statCmd := exec.CommandContext(gitCtx, "git", "diff", "--stat")
+	statCmd.Dir = dir
+	statOut, _ := statCmd.Output()
+	diffStat := strings.TrimSpace(string(statOut))
+	if len(diffStat) > 4096 {
+		diffStat = strings.ToValidUTF8(diffStat[:4096], "") + "\n…（已截断）"
+	}
+	return map[string]any{
+		"isGitRepo":  true,
+		"branch":     branch,
+		"clean":      len(dirtyFiles) == 0,
+		"dirtyCount": len(dirtyFiles),
+		"dirtyFiles": dirtyFiles,
+		"diffStat":   diffStat,
+	}, nil
+}
+
+func runGitDiff(ctx context.Context, baseDir, relOrPath string, staged bool) (map[string]any, error) {
+	gitCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	args := []string{"diff", "--no-color"}
+	if staged {
+		args = append(args, "--staged")
+	}
+	trimmed := strings.TrimSpace(relOrPath)
+	if trimmed != "" && trimmed != "." {
+		args = append(args, "--", trimmed)
+	}
+	cmd := exec.CommandContext(gitCtx, "git", args...)
+	cmd.Dir = baseDir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if strings.Contains(strings.ToLower(msg), "not a git repository") {
+			return map[string]any{
+				"isGitRepo": false,
+				"diff":      "",
+				"note":      "当前目录不是 Git 仓库。",
+			}, nil
+		}
+		return nil, fmt.Errorf("git diff 执行失败: %s", msg)
+	}
+	raw := string(out)
+	totalBytes := len(raw)
+	truncated := false
+	if len(raw) > maxGitDiffBytes {
+		raw = strings.ToValidUTF8(raw[:maxGitDiffBytes], "") + "\n…（diff 较长已截断，可传具体 path 分文件查看）"
+		truncated = true
+	}
+	return map[string]any{
+		"isGitRepo":  true,
+		"staged":     staged,
+		"path":       trimmed,
+		"empty":      totalBytes == 0,
+		"totalBytes": totalBytes,
+		"truncated":  truncated,
+		"diff":       raw,
+	}, nil
+}
+
+func findHeadlessBrowser() string {
+	candidates := []string{
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+	}
+	for _, path := range candidates {
+		if st, err := os.Stat(path); err == nil && !st.IsDir() {
+			return path
+		}
+	}
+	for _, bin := range []string{"google-chrome", "chromium", "chromium-browser"} {
+		if path, err := exec.LookPath(bin); err == nil {
+			return path
+		}
+	}
+	return ""
+}
+
+func isLocalPreviewURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+func runPreviewScreenshot(ctx context.Context, project *task.Project, rawPath string, width, height, waitMs int) (map[string]any, *injectedImage, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return nil, nil, errors.New("path 不能为空")
+	}
+	browser := findHeadlessBrowser()
+	if browser == "" {
+		return nil, nil, errors.New("未在本机找到 Chrome/Chromium/Edge/Brave 浏览器，无法自动渲染截图")
+	}
+	if width <= 0 {
+		width = 1280
+	}
+	width = max(320, min(2560, width))
+	if height <= 0 {
+		height = 800
+	}
+	height = max(240, min(2000, height))
+	if waitMs <= 0 {
+		waitMs = 800
+	}
+	waitMs = max(100, min(5000, waitMs))
+
+	targetURL := trimmed
+	if !isLocalPreviewURL(trimmed) {
+		absPath, err := resolveLocalPath(project, trimmed)
+		if err != nil {
+			return nil, nil, err
+		}
+		st, err := os.Stat(absPath)
+		if err != nil || st.IsDir() {
+			return nil, nil, fmt.Errorf("目标页面文件不存在或为目录：%s", trimmed)
+		}
+		targetURL = (&url.URL{Scheme: "file", Path: absPath}).String()
+	}
+
+	tmpDir, err := os.MkdirTemp("", "xingzhou-shot-*")
+	if err != nil {
+		return nil, nil, fmt.Errorf("无法创建临时截图目录: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	pngPath := filepath.Join(tmpDir, "preview.png")
+	profileDir := filepath.Join(tmpDir, "profile")
+
+	shotCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	args := []string{
+		"--headless=new",
+		"--disable-gpu",
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--hide-scrollbars",
+		"--allow-file-access-from-files",
+		"--user-data-dir=" + profileDir,
+		fmt.Sprintf("--window-size=%d,%d", width, height),
+		fmt.Sprintf("--virtual-time-budget=%d", waitMs),
+		"--screenshot=" + pngPath,
+		targetURL,
+	}
+	cmd := exec.CommandContext(shotCtx, browser, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if shotCtx.Err() == context.DeadlineExceeded {
+			return nil, nil, errors.New("无头浏览器渲染超时（20s）")
+		}
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 400 {
+			msg = msg[:400] + "…"
+		}
+		return nil, nil, fmt.Errorf("网页截图失败: %v %s", err, msg)
+	}
+
+	meta, img, err := readLocalImage(pngPath, trimmed)
+	if err != nil {
+		return nil, nil, fmt.Errorf("无头浏览器未生成有效截图: %w", err)
+	}
+	meta["width"] = width
+	meta["height"] = height
+	meta["note"] = "已完成无头浏览器渲染截图并附在随后的视觉消息中，请直接检查画面排版、遮挡与细节。"
+	return meta, img, nil
 }

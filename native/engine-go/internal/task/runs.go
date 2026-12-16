@@ -314,9 +314,11 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 
 func (s *Service) contextTurns(run *runState) ([]Turn, error) {
 	messages := run.chat.messages[:len(run.chat.messages)-1]
-	turns := make([]Turn, 0, min(24, len(messages)))
+	const recentWindow = 20
+	turns := make([]Turn, 0, min(recentWindow+1, len(messages)))
 	imagesLeft, textLeft := 8, 256*1024
-	for i := len(messages) - 1; i >= 0 && len(turns) < 24; i-- {
+	earliestIncluded := len(messages)
+	for i := len(messages) - 1; i >= 0 && len(turns) < recentWindow; i-- {
 		message := messages[i]
 		if len(message.Text) > textLeft {
 			break
@@ -349,12 +351,67 @@ func (s *Service) contextTurns(run *runState) ([]Turn, error) {
 		}
 		if turn.Text != "" || len(turn.Images) > 0 {
 			turns = append(turns, turn)
+			earliestIncluded = i
 		}
 	}
 	for left, right := 0, len(turns)-1; left < right; left, right = left+1, right-1 {
 		turns[left], turns[right] = turns[right], turns[left]
 	}
+	// 当会话超过最近保留窗口时，将更早的历史轮次折叠为一条结构化工作记忆摘要，防止长对话断层失忆。
+	if earliestIncluded > 0 {
+		if summary := s.summarizeOlderMessages(messages[:earliestIncluded]); summary != "" {
+			turns = append([]Turn{{Role: "user", Text: summary}}, turns...)
+		}
+	}
 	return turns, nil
+}
+
+func (s *Service) summarizeOlderMessages(older []*Message) string {
+	var userGoals []string
+	var touchedFiles []string
+	seenFiles := make(map[string]bool)
+	for _, msg := range older {
+		if msg.Role == "user" {
+			line := strings.TrimSpace(strings.ReplaceAll(msg.Text, "\n", " "))
+			if line != "" {
+				runes := []rune(line)
+				if len(runes) > 120 {
+					line = string(runes[:120]) + "…"
+				}
+				userGoals = append(userGoals, line)
+			}
+		} else if msg.Role == "assistant" && msg.TaskID != "" {
+			if prevRun := s.runs[msg.TaskID]; prevRun != nil {
+				for _, f := range prevRun.result.Files {
+					if !seenFiles[f.Path] {
+						seenFiles[f.Path] = true
+						touchedFiles = append(touchedFiles, f.Path+"("+f.Change+")")
+					}
+				}
+			}
+		}
+	}
+	if len(userGoals) == 0 && len(touchedFiles) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("[早期对话工作记忆摘要：以下为更早轮次的背景概要，供连续理解使用]\n")
+	if len(userGoals) > 0 {
+		start := max(0, len(userGoals)-10)
+		b.WriteString("- 早期用户诉求：\n")
+		for _, g := range userGoals[start:] {
+			b.WriteString("  - ")
+			b.WriteString(g)
+			b.WriteByte('\n')
+		}
+	}
+	if len(touchedFiles) > 0 {
+		limit := min(len(touchedFiles), 24)
+		b.WriteString("- 早期改动过的文件：")
+		b.WriteString(strings.Join(touchedFiles[:limit], ", "))
+		b.WriteByte('\n')
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func (s *Service) applyUpdate(run *runState, update Update) {

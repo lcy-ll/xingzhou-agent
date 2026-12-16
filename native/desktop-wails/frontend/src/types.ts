@@ -149,6 +149,7 @@ export interface ModelInfo {
   reasoningLevels?: string[];
   contextWindow?: number;
   maxOutputTokens?: number;
+  useResponsesApi?: boolean;
 }
 
 export interface EngineError {
@@ -239,6 +240,7 @@ export interface ProviderModelConfig {
   reasoningLevels?: string[];
   contextWindow: number;
   maxOutputTokens?: number;
+  useResponsesApi?: boolean;
 }
 
 export interface ProviderConfig {
@@ -289,12 +291,12 @@ export interface Notice {
 
 export type ReasoningTier = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
-export const REASONING_TIERS: { value: ReasoningTier; label: string; desc: string }[] = [
-  { value: '', label: '默认', desc: '跟随模型配置' },
-  { value: 'none', label: '无', desc: 'reasoning_effort: none' },
-  { value: 'minimal', label: '最少', desc: 'reasoning_effort: minimal' },
-  { value: 'low', label: '低', desc: 'reasoning_effort: low' },
-  { value: 'medium', label: '中', desc: 'reasoning_effort: medium' },
-  { value: 'high', label: '高', desc: 'reasoning_effort: high' },
-  { value: 'xhigh', label: '极致', desc: 'reasoning_effort: xhigh' },
+export const REASONING_TIERS: { value: ReasoningTier; label: string; note?: string }[] = [
+  { value: '', label: '默认', note: '跟随模型配置' },
+  { value: 'none', label: '无' },
+  { value: 'minimal', label: '最少' },
+  { value: 'low', label: '低' },
+  { value: 'medium', label: '中' },
+  { value: 'high', label: '高' },
+  { value: 'xhigh', label: '极致' },
 ];

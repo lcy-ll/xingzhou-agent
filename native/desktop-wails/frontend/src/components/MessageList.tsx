@@ -64,6 +64,9 @@ const TOOL_ACTION_NAMES: Record<string, string> = {
   grep_search: '搜索代码',
   find_files: '查找文件',
   read_image: '查看图片',
+  preview_screenshot: '截取页面画面',
+  git_status: '查看 Git 状态',
+  git_diff: '查看代码差异',
   web_search: '搜索网页',
   run_command: '运行命令',
 };

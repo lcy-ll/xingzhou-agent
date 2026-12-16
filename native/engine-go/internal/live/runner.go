@@ -139,6 +139,9 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		effort = input.ReasoningEffort
 	}
 	usage := usageTracker{value: task.Usage{ContextWindow: selected.ContextWindow}}
+	mem := newWorkingMemory(input.Turns)
+	gate := newVerificationGate(input.Turns)
+	var trackMu sync.Mutex
 
 	lastCallSig := ""
 	repeatCount := 0
@@ -148,7 +151,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		compactStaleToolResults(messages, keepRecentToolMessages)
+		messages = compactConversation(messages, tools, selected.ContextWindow, mem)
 		waitLabel := "正在连接模型思考…"
 		if round > 0 {
 			waitLabel = "正在整理结果并继续思考…"
@@ -156,11 +159,13 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		emit(task.Update{Activity: &task.Activity{Phase: "waiting", Label: waitLabel}})
 		var reported *model.Usage
 		thinkingOpen := false
-		text, calls, reasoning, err := client.StreamWithProgress(ctx, selected.ID, effort, messages, tools, func(delta string) {
+		onDelta := func(delta string) {
 			emit(task.Update{Text: delta})
-		}, func(value model.Usage) {
+		}
+		onUsage := func(value model.Usage) {
 			reported = &value
-		}, func(p model.StreamProgress) {
+		}
+		onProgress := func(p model.StreamProgress) {
 			switch p.Phase {
 			case "thinking":
 				if !thinkingOpen {
@@ -183,7 +188,14 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 			case "responding":
 				emit(task.Update{Activity: &task.Activity{Phase: "responding", Label: "正在输出回复"}})
 			}
-		})
+		}
+		var text, reasoning string
+		var calls []model.Call
+		if selected.UseResponsesAPI {
+			text, calls, reasoning, err = client.StreamResponsesWithProgress(ctx, selected.ID, effort, messages, tools, onDelta, onUsage, onProgress)
+		} else {
+			text, calls, reasoning, err = client.StreamWithProgress(ctx, selected.ID, effort, messages, tools, onDelta, onUsage, onProgress)
+		}
 		if thinkingOpen {
 			emit(task.Update{ToolName: "thinking", ToolStatus: "completed"})
 		}
@@ -192,6 +204,14 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		}
 		usage.record(messages, tools, text, calls, reported, emit)
 		if len(calls) == 0 {
+			if nudge, shouldContinue := gate.check(input.Project, input.PlanOnly); shouldContinue {
+				if text != "" {
+					messages = append(messages, model.Message{Role: "assistant", Content: text, ReasoningContent: reasoning})
+					emit(task.Update{Text: "\n\n"})
+				}
+				messages = append(messages, model.Message{Role: "user", Content: nudge})
+				continue
+			}
 			return nil
 		}
 		var narration any
@@ -287,6 +307,34 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 			} else {
 				stepOut, added, removed = summarizeStepOutput(name, value, lastFile, lastCmd)
 			}
+			// 同步更新结构化工作记忆与验收闭环状态。
+			trackMu.Lock()
+			switch name {
+			case "read_file":
+				if invokeErr == nil && detail != "" {
+					mem.recordRead(detail)
+				}
+			case "write_file", "edit_file":
+				if invokeErr == nil {
+					p := detail
+					kind := "modified"
+					if lastFile != nil {
+						p = lastFile.Path
+						kind = lastFile.Change
+						if lastFile.Added != nil && lastFile.Removed != nil {
+							kind = fmt.Sprintf("%s +%d -%d", lastFile.Change, *lastFile.Added, *lastFile.Removed)
+						}
+					}
+					mem.recordModify(p, kind)
+					gate.recordFile(p)
+				}
+			case "run_command":
+				if lastCmd != nil {
+					mem.recordCommand(lastCmd)
+					gate.recordCommand(lastCmd)
+				}
+			}
+			trackMu.Unlock()
 			emit(task.Update{
 				ToolName:    name,
 				ToolStatus:  state,
@@ -366,7 +414,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 			}
 			if out.img != nil && selected.SupportsImage {
 				visualParts = append(visualParts,
-					model.Part{Type: "text", Text: "以下是 read_image 读取到的图片：" + out.img.Path},
+					model.Part{Type: "text", Text: "以下是工具读取/截取的视觉画面：" + out.img.Path},
 					model.Part{Type: "image_url", ImageURL: &model.ImageURL{URL: out.img.DataURL}},
 				)
 			}
@@ -379,41 +427,16 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 
 func isParallelSafeReadTool(name string) bool {
 	switch name {
-	case "list_dir", "read_file", "grep_search", "find_files", "read_image", "web_search":
+	case "list_dir", "read_file", "grep_search", "find_files", "read_image", "web_search", "git_status", "git_diff":
 		return true
 	default:
 		return false
 	}
 }
 
-// compactStaleToolResults 精简早期大体积工具结果，避免长任务多轮调用导致上下文 token 暴涨。
+// compactStaleToolResults 保留为兼容入口，默认按温和阈值精简超长早期工具输出。
 func compactStaleToolResults(messages []model.Message, keepRecent int) {
-	toolIndices := make([]int, 0, len(messages))
-	for i, msg := range messages {
-		if msg.Role == "tool" {
-			toolIndices = append(toolIndices, i)
-		}
-	}
-	if len(toolIndices) <= keepRecent {
-		return
-	}
-	cutoff := len(toolIndices) - keepRecent
-	for _, idx := range toolIndices[:cutoff] {
-		text, ok := messages[idx].Content.(string)
-		if !ok {
-			continue
-		}
-		runes := []rune(text)
-		if len(runes) <= staleToolMaxRunes {
-			continue
-		}
-		head := string(runes[:1200])
-		tail := string(runes[len(runes)-600:])
-		messages[idx].Content = fmt.Sprintf(
-			"%s\n…[已精简 %d 字符的早期工具输出以节省上下文，如需完整内容可重新读取]…\n%s",
-			head, len(runes)-1800, tail,
-		)
-	}
+	trimOversizedToolMessages(messages, keepRecent, staleToolMaxRunes)
 }
 
 func toolDetail(call model.Function) string {
@@ -430,8 +453,18 @@ func toolDetail(call model.Function) string {
 	}
 	var detail string
 	switch call.Name {
-	case "list_dir", "read_file", "write_file", "edit_file", "read_image":
+	case "list_dir", "read_file", "write_file", "edit_file", "read_image", "preview_screenshot":
 		detail = args.Path
+	case "git_status":
+		detail = args.Path
+		if detail == "" {
+			detail = "."
+		}
+	case "git_diff":
+		detail = args.Path
+		if detail == "" {
+			detail = "全部改动"
+		}
 	case "grep_search", "find_files":
 		detail = args.Pattern
 		if args.Path != "" && args.Path != "." {
@@ -483,9 +516,38 @@ func summarizeStepOutput(name string, value any, file *task.FileResult, cmd *wor
 			}
 			return "未找到匹配文件", 0, 0
 		}
-	case "read_image":
+	case "read_image", "preview_screenshot":
 		if m, ok := value.(map[string]any); ok {
+			if w, okW := m["width"]; okW {
+				return fmt.Sprintf("%vx%v · %v · %v 字节", w, m["height"], m["mediaType"], m["sizeBytes"]), 0, 0
+			}
 			return fmt.Sprintf("%v · %v 字节", m["mediaType"], m["sizeBytes"]), 0, 0
+		}
+	case "git_status":
+		if m, ok := value.(map[string]any); ok {
+			if isRepo, _ := m["isGitRepo"].(bool); !isRepo {
+				return "非 Git 仓库", 0, 0
+			}
+			var lines []string
+			if br, _ := m["branch"].(string); br != "" {
+				lines = append(lines, "分支："+br)
+			}
+			if dirty, ok := m["dirtyFiles"].([]string); ok && len(dirty) > 0 {
+				lines = append(lines, strings.Join(dirty[:min(len(dirty), 20)], "\n"))
+			} else {
+				lines = append(lines, "工作区干净")
+			}
+			if stat, _ := m["diffStat"].(string); stat != "" {
+				lines = append(lines, stat)
+			}
+			return clip(strings.Join(lines, "\n"), 2200), 0, 0
+		}
+	case "git_diff":
+		if m, ok := value.(map[string]any); ok {
+			if diff, _ := m["diff"].(string); strings.TrimSpace(diff) != "" {
+				return clip(diff, 2400), 0, 0
+			}
+			return "无差异", 0, 0
 		}
 	case "run_command":
 		if cmd == nil {
@@ -587,11 +649,14 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 			Detail:   detail,
 			Category: "run_command",
 		}, true
-	case "list_dir", "read_file", "grep_search", "find_files", "read_image":
+	case "list_dir", "read_file", "grep_search", "find_files", "read_image", "git_status", "git_diff", "preview_screenshot":
 		var args struct {
 			Path string `json:"path"`
 		}
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		if call.Name == "preview_screenshot" && isLocalPreviewURL(args.Path) {
+			return nil, false
+		}
 		target, err := resolveLocalPath(input.Project, args.Path)
 		if err != nil {
 			return nil, false
@@ -607,6 +672,10 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 			action = "搜索工作区外目录"
 		case "read_image":
 			action = "查看工作区外图片"
+		case "git_status", "git_diff":
+			action = "读取工作区外 Git 信息"
+		case "preview_screenshot":
+			action = "截图预览工作区外页面"
 		}
 		return &task.ApprovalRequest{
 			Tool:     call.Name,
@@ -647,9 +716,11 @@ func (r *Runner) tools(input task.RunInput, canSearch, supportsImage bool) []mod
 		grepSearchTool(),
 		definition("list_dir", "列出本机目录内容。支持当前工作目录的相对路径（根目录为 .）、~ 或绝对路径。", "path"),
 		readFileTool(),
+		gitStatusTool(),
+		gitDiffTool(),
 	)
 	if supportsImage {
-		tools = append(tools, readImageTool())
+		tools = append(tools, readImageTool(), previewScreenshotTool())
 	}
 	if !input.PlanOnly {
 		tools = append(tools,
@@ -784,6 +855,10 @@ func (r *Runner) invoke(ctx context.Context, input task.RunInput, call model.Fun
 		Glob          string  `json:"glob"`
 		CaseSensitive bool    `json:"caseSensitive"`
 		Query         string  `json:"query"`
+		Staged        bool    `json:"staged"`
+		Width         int     `json:"width"`
+		Height        int     `json:"height"`
+		WaitMs        int     `json:"waitMs"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 		return nil, nil, errors.New("工具参数无效")
@@ -797,6 +872,23 @@ func (r *Runner) invoke(ctx context.Context, input task.RunInput, call model.Fun
 			emit(task.Update{Source: &task.Source{Title: result.Title, URL: result.URL}})
 		}
 		return results, nil, nil
+	}
+	if call.Name == "preview_screenshot" {
+		if !supportsImage {
+			return nil, nil, errors.New("当前模型不支持视觉图片输入")
+		}
+		return runPreviewScreenshot(ctx, input.Project, args.Path, args.Width, args.Height, args.WaitMs)
+	}
+	if call.Name == "git_diff" {
+		baseDir := ""
+		if input.Project != nil {
+			baseDir = input.Project.Path
+		}
+		if baseDir == "" {
+			return nil, nil, errors.New("当前任务缺少工作目录")
+		}
+		res, err := runGitDiff(ctx, baseDir, args.Path, args.Staged)
+		return res, nil, err
 	}
 
 	target, err := resolveLocalPath(input.Project, args.Path)
@@ -819,6 +911,9 @@ func (r *Runner) invoke(ctx context.Context, input task.RunInput, call model.Fun
 		return res, nil, err
 	case "find_files":
 		res, err := runFindFiles(ctx, target, args.Pattern)
+		return res, nil, err
+	case "git_status":
+		res, err := runGitStatus(ctx, target)
 		return res, nil, err
 	case "read_image":
 		if !supportsImage {

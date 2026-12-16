@@ -193,7 +193,7 @@ async function main() {
     await until('composer model switcher shows active model', () => script('document.querySelector(".model-switcher-name")?.textContent === "fixture-a"'));
     await click('.model-switcher-trigger');
     await until('composer switcher lists models and reasoning chips', () => script(
-      'document.querySelectorAll(".model-switcher-option").length === 2 && document.querySelectorAll(".model-switcher-reasoning button").length === 4',
+      'document.querySelectorAll(".model-switcher-option").length === 2 && document.querySelectorAll(".model-switcher-reasoning button").length === 5',
     ));
     await click('.model-switcher-reasoning button:nth-of-type(3)');
     await until('reasoning effort updated to medium', () => script('document.querySelector(".model-switcher-effort")?.textContent === "medium"'));
@@ -202,15 +202,15 @@ async function main() {
     await until('composer switcher closed and updated to fixture-z', () => script(
       '!document.querySelector(".model-switcher-popover") && document.querySelector(".model-switcher-name")?.textContent === "fixture-z"',
     ));
-    // 直接从输入框底部的独立推理等级按钮为 fixture-z 选择 high，无需先去设置里开开关
+    // 直接从输入框底部的独立推理等级按钮为 fixture-z 选择「极致」(xhigh)，无需先去设置里开开关
     await click('.reasoning-switcher-trigger');
-    await until('reasoning popover open', () => script('document.querySelectorAll(".reasoning-switcher-popover .model-switcher-option").length === 4'));
-    await click('.reasoning-switcher-popover .model-switcher-option:nth-of-type(4)');
-    await until('fixture-z reasoning effort updated to high', () => script(
-      '!document.querySelector(".reasoning-switcher-popover") && document.querySelector(".model-switcher-effort")?.textContent === "high"',
+    await until('reasoning popover open', () => script('document.querySelectorAll(".reasoning-switcher-popover .model-switcher-option").length === 5'));
+    await click('.reasoning-switcher-popover .model-switcher-option:nth-of-type(5)');
+    await until('fixture-z reasoning effort updated to 极致', () => script(
+      '!document.querySelector(".reasoning-switcher-popover") && document.querySelector(".model-switcher-effort")?.textContent === "极致"',
     ));
     assert.equal((await settings()).providers[0].models[1].reasoningEnabled, true);
-    assert.equal((await settings()).providers[0].models[1].reasoningEffort, 'high');
+    assert.equal((await settings()).providers[0].models[1].reasoningEffort, 'xhigh');
     assert.equal((await settings()).model.name, 'fixture-z');
     assert.equal(JSON.parse(await readFile(settingsFile, 'utf8')).connection.name, 'fixture-z');
     await click('.model-switcher-trigger');

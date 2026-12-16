@@ -209,6 +209,19 @@ function optionalTokenCount(input: unknown, min: number, max: number, label: str
   return input;
 }
 
+const legacyDefaultReasoningLevels: readonly ReasoningEffortLevel[] = [
+  { label: 'off', value: '' },
+  { label: 'low', value: 'low' },
+  { label: 'medium', value: 'medium' },
+  { label: 'high', value: 'high' },
+];
+
+function isLegacyDefaultReasoningLevels(levels: readonly ReasoningEffortLevel[]): boolean {
+  return levels.length === legacyDefaultReasoningLevels.length
+    && levels.every((item, index) =>
+      item.label === legacyDefaultReasoningLevels[index].label && item.value === legacyDefaultReasoningLevels[index].value);
+}
+
 function normalizeReasoningLevels(raw: unknown, apiKey?: string): ReasoningEffortLevel[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw) || raw.length > maxReasoningLevels) {
@@ -503,7 +516,10 @@ export function createModelSettings(userData: string, keys: KeyStorage, env: Nod
         for (const item of rawProviders) {
           const decrypted = await decryptCiphertext(item.ciphertext);
           assertNoKeyInFields(decrypted.apiKey, [item.label, item.name, item.baseUrl]);
-          const normalizedModels = normalizeProviderModels(item.models, item.name, decrypted.apiKey);
+          const normalizedModels = normalizeProviderModels(item.models, item.name, decrypted.apiKey)
+            .map(model => model.reasoningLevels && isLegacyDefaultReasoningLevels(model.reasoningLevels)
+              ? { ...model, reasoningLevels: defaultReasoningEffortLevels.map(level => ({ ...level })) }
+              : model);
           if (decrypted.shouldReEncrypt) needsReEncrypt = true;
           loaded.push({
             id: item.id,

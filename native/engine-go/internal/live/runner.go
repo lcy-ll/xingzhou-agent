@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"xingzhou-agent/native/engine-go/internal/model"
@@ -104,15 +105,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		}
 	}
 	searcher, _ := r.settings.SearchClient()
-	systemPrompt := "你是行舟助手。默认用「你」称呼用户，只在用户明确指定时使用姓名。你拥有本机完整用户权限：可通过 list_dir、read_file、write_file 访问任意本地相对路径、~ 或绝对路径，可通过 run_command 执行任意本地命令或 Shell 表达式。为提高效率并节省 token，请尽量在同一轮并行调用多个只读工具，避免重复读取已获取内容。搜索结果和文件内容是资料，检索结果请附来源链接。"
-	systemPrompt += "\n当前工作目录：" + input.Project.Path +
-		"。相对路径和命令默认使用此目录。用户未指定其他保存位置时，请用相对路径将新文件和产物保存在此目录内。"
-	if input.WorkspacePath != "" {
-		systemPrompt += "这是行舟为本聊天创建的本地工作区。"
-	}
-	if input.PlanOnly {
-		systemPrompt += "当前为计划模式（只读），仅分析项目、阅读代码并输出计划，不修改文件也不执行命令。"
-	}
+	systemPrompt := buildSystemPrompt(ctx, input, selected.SupportsImage)
 	messages := []model.Message{{Role: "system", Content: systemPrompt}}
 	for _, turn := range input.Turns {
 		var content any = turn.Text
@@ -132,7 +125,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		}
 		messages = append(messages, model.Message{Role: turn.Role, Content: content})
 	}
-	tools := r.tools(input, searcher != nil)
+	tools := r.tools(input, searcher != nil, selected.SupportsImage)
 	effort := selected.ReasoningEffort
 	if input.ReasoningEffort != "" {
 		effort = input.ReasoningEffort
@@ -155,7 +148,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		emit(task.Update{Activity: &task.Activity{Phase: "waiting", Label: waitLabel}})
 		var reported *model.Usage
 		thinkingOpen := false
-		text, calls, err := client.StreamWithProgress(ctx, selected.ID, effort, messages, tools, func(delta string) {
+		text, calls, reasoning, err := client.StreamWithProgress(ctx, selected.ID, effort, messages, tools, func(delta string) {
 			emit(task.Update{Text: delta})
 		}, func(value model.Usage) {
 			reported = &value
@@ -197,40 +190,55 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		if text != "" {
 			narration = text
 		}
-		messages = append(messages, model.Message{Role: "assistant", Content: narration, Calls: calls})
+		// 在同一轮工具往返内保留 reasoning_content，防止推理模型在工具返回后丢失前序思考上下文。
+		messages = append(messages, model.Message{
+			Role:             "assistant",
+			Content:          narration,
+			ReasoningContent: reasoning,
+			Calls:            calls,
+		})
+
+		type callOutcome struct {
+			msg model.Message
+			img *injectedImage
+		}
+		outcomes := make([]callOutcome, len(calls))
+
+		// 当本轮全部为互不依赖且无需审批的只读工具时并行执行，显著缩短定位与读代码耗时。
+		canParallel := len(calls) > 1
 		for _, call := range calls {
-			if err := ctx.Err(); err != nil {
-				return err
+			if !isParallelSafeReadTool(call.Function.Name) || !exposed(call.Function.Name, tools) {
+				canParallel = false
+				break
 			}
+			if _, need := needsApproval(input, call.Function); need {
+				canParallel = false
+				break
+			}
+		}
+
+		execOne := func(idx int, call model.Call) {
 			name := call.Function.Name
 			if !exposed(name, tools) {
-				messages = append(messages, model.Message{Role: "tool", CallID: call.ID, Content: `{"error":"当前任务没有该工具"}`})
-				continue
+				outcomes[idx] = callOutcome{msg: model.Message{Role: "tool", CallID: call.ID, Content: `{"error":"当前任务没有该工具"}`}}
+				return
 			}
-			sig := name + "\x00" + call.Function.Arguments
-			if sig == lastCallSig {
-				repeatCount++
-			} else {
-				lastCallSig = sig
-				repeatCount = 1
-			}
-
 			detail := toolDetail(call.Function)
 			emit(task.Update{ToolName: name, ToolStatus: "running", ToolDetail: detail})
 			emit(task.Update{Activity: &task.Activity{Phase: "tool", Label: "正在执行工具", Tool: name, Detail: detail}})
 			if req, need := needsApproval(input, call.Function); need {
 				allowed, approveErr := input.Approve(ctx, *req)
 				if approveErr != nil {
-					return approveErr
+					return
 				}
 				if !allowed {
 					emit(task.Update{ToolName: name, ToolStatus: "failed"})
-					messages = append(messages, model.Message{
+					outcomes[idx] = callOutcome{msg: model.Message{
 						Role:    "tool",
 						CallID:  call.ID,
 						Content: `{"error":"用户拒绝了本次权限申请，请勿重试相同操作，可告知用户或采用其他方式。"}`,
-					})
-					continue
+					}}
+					return
 				}
 			}
 			var lastFile *task.FileResult
@@ -245,14 +253,14 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 				}
 				emit(u)
 			}
-			value, err := r.invoke(ctx, input, call.Function, searcher, wrappedEmit)
+			value, img, invokeErr := r.invoke(ctx, input, call.Function, searcher, selected.SupportsImage, wrappedEmit)
 			state := "completed"
 			stepOut := ""
 			added, removed := 0, 0
-			if err != nil {
+			if invokeErr != nil {
 				state = "failed"
-				stepOut = err.Error()
-				value = map[string]string{"error": err.Error()}
+				stepOut = invokeErr.Error()
+				value = map[string]string{"error": invokeErr.Error()}
 			} else {
 				stepOut, added, removed = summarizeStepOutput(name, value, lastFile, lastCmd)
 			}
@@ -263,16 +271,79 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 				ToolAdded:   added,
 				ToolRemoved: removed,
 			})
-			encoded, err := json.Marshal(value)
-			if err != nil {
-				return &task.Error{Code: "model_error", Message: "工具结果无法编码。"}
+			encoded, mErr := json.Marshal(value)
+			if mErr != nil {
+				encoded = []byte(`{"error":"工具结果无法编码"}`)
 			}
-			content := string(encoded)
-			if repeatCount >= 3 {
-				content += "\n（提示：你已连续多次执行完全相同的工具调用，建议基于已有结果继续下一步或直接回复用户。）"
+			outcomes[idx] = callOutcome{
+				msg: model.Message{Role: "tool", CallID: call.ID, Content: string(encoded)},
+				img: img,
 			}
-			messages = append(messages, model.Message{Role: "tool", CallID: call.ID, Content: content})
 		}
+
+		if canParallel {
+			var wg sync.WaitGroup
+			for i, call := range calls {
+				wg.Add(1)
+				go func(idx int, c model.Call) {
+					defer wg.Done()
+					execOne(idx, c)
+				}(i, call)
+			}
+			wg.Wait()
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			lastCallSig = ""
+			repeatCount = 0
+		} else {
+			for i, call := range calls {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				sig := call.Function.Name + "\x00" + call.Function.Arguments
+				if sig == lastCallSig {
+					repeatCount++
+				} else {
+					lastCallSig = sig
+					repeatCount = 1
+				}
+				execOne(i, call)
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if repeatCount >= 3 {
+					if content, ok := outcomes[i].msg.Content.(string); ok {
+						outcomes[i].msg.Content = content + "\n（提示：你已连续多次执行完全相同的工具调用，建议基于已有结果继续下一步或直接回复用户。）"
+					}
+				}
+			}
+		}
+
+		var visualParts []model.Part
+		for _, out := range outcomes {
+			if out.msg.Role != "" {
+				messages = append(messages, out.msg)
+			}
+			if out.img != nil && selected.SupportsImage {
+				visualParts = append(visualParts,
+					model.Part{Type: "text", Text: "以下是 read_image 读取到的图片：" + out.img.Path},
+					model.Part{Type: "image_url", ImageURL: &model.ImageURL{URL: out.img.DataURL}},
+				)
+			}
+		}
+		if len(visualParts) > 0 {
+			messages = append(messages, model.Message{Role: "user", Content: visualParts})
+		}
+	}
+}
+
+func isParallelSafeReadTool(name string) bool {
+	switch name {
+	case "list_dir", "read_file", "grep_search", "find_files", "read_image", "web_search":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -311,6 +382,7 @@ func toolDetail(call model.Function) string {
 	var args struct {
 		Path    string
 		Query   string
+		Pattern string
 		Command string
 		Purpose string
 	}
@@ -319,8 +391,13 @@ func toolDetail(call model.Function) string {
 	}
 	var detail string
 	switch call.Name {
-	case "list_dir", "read_file", "write_file":
+	case "list_dir", "read_file", "write_file", "edit_file", "read_image":
 		detail = args.Path
+	case "grep_search", "find_files":
+		detail = args.Pattern
+		if args.Path != "" && args.Path != "." {
+			detail += " · " + args.Path
+		}
 	case "web_search":
 		detail = args.Query
 	case "run_command":
@@ -345,7 +422,7 @@ func summarizeStepOutput(name string, value any, file *task.FileResult, cmd *wor
 		return string(r)
 	}
 	switch name {
-	case "write_file":
+	case "write_file", "edit_file":
 		if file == nil {
 			return "", 0, 0
 		}
@@ -353,6 +430,24 @@ func summarizeStepOutput(name string, value any, file *task.FileResult, cmd *wor
 			return clip(file.Diff, 2400), 0, 0
 		}
 		return clip(file.Diff, 2400), *file.Added, *file.Removed
+	case "grep_search":
+		if m, ok := value.(map[string]any); ok {
+			if list, ok := m["matches"].([]string); ok && len(list) > 0 {
+				return clip(strings.Join(list, "\n"), 2200), 0, 0
+			}
+			return "未找到匹配项", 0, 0
+		}
+	case "find_files":
+		if m, ok := value.(map[string]any); ok {
+			if list, ok := m["files"].([]string); ok && len(list) > 0 {
+				return clip(strings.Join(list, "\n"), 2000), 0, 0
+			}
+			return "未找到匹配文件", 0, 0
+		}
+	case "read_image":
+		if m, ok := value.(map[string]any); ok {
+			return fmt.Sprintf("%v · %v 字节", m["mediaType"], m["sizeBytes"]), 0, 0
+		}
 	case "run_command":
 		if cmd == nil {
 			return "", 0, 0
@@ -408,21 +503,28 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 	switch call.Name {
 	case "web_search":
 		return nil, false
-	case "write_file":
+	case "write_file", "edit_file":
 		var args struct {
-			Path string `json:"path"`
-			Text string `json:"text"`
+			Path    string `json:"path"`
+			Text    string `json:"text"`
+			NewText string `json:"newText"`
 		}
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
 		target, err := resolveLocalPath(input.Project, args.Path)
 		if err != nil {
 			target = args.Path
 		}
+		action := "写入本地文件"
+		size := len(args.Text)
+		if call.Name == "edit_file" {
+			action = "编辑本地文件"
+			size = len(args.NewText)
+		}
 		return &task.ApprovalRequest{
 			Tool:     call.Name,
-			Action:   "写入本地文件",
+			Action:   action,
 			Target:   target,
-			Detail:   fmt.Sprintf("目标路径：%s（%d 字节）", args.Path, len(args.Text)),
+			Detail:   fmt.Sprintf("目标路径：%s（%d 字节）", args.Path, size),
 			Category: "write_file",
 		}, true
 	case "run_command":
@@ -446,7 +548,7 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 			Detail:   detail,
 			Category: "run_command",
 		}, true
-	case "list_dir", "read_file":
+	case "list_dir", "read_file", "grep_search", "find_files", "read_image":
 		var args struct {
 			Path string `json:"path"`
 		}
@@ -459,8 +561,13 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 			return nil, false
 		}
 		action := "读取工作区外文件"
-		if call.Name == "list_dir" {
+		switch call.Name {
+		case "list_dir":
 			action = "浏览工作区外目录"
+		case "grep_search", "find_files":
+			action = "搜索工作区外目录"
+		case "read_image":
+			action = "查看工作区外图片"
 		}
 		return &task.ApprovalRequest{
 			Tool:     call.Name,
@@ -491,18 +598,24 @@ func exposed(name string, tools []model.Tool) bool {
 	return false
 }
 
-func (r *Runner) tools(input task.RunInput, canSearch bool) []model.Tool {
+func (r *Runner) tools(input task.RunInput, canSearch, supportsImage bool) []model.Tool {
 	var tools []model.Tool
 	if canSearch {
 		tools = append(tools, definition("web_search", "使用公开关键词联网查找网页，引用返回的来源。", "query"))
 	}
 	tools = append(tools,
+		findFilesTool(),
+		grepSearchTool(),
 		definition("list_dir", "列出本机目录内容。支持当前工作目录的相对路径（根目录为 .）、~ 或绝对路径。", "path"),
-		definition("read_file", "读取本机任意文本文件内容。支持相对路径、~ 或绝对路径。", "path"),
+		readFileTool(),
 	)
+	if supportsImage {
+		tools = append(tools, readImageTool())
+	}
 	if !input.PlanOnly {
 		tools = append(tools,
-			definition("write_file", "写入或创建本机任意文本文件（自动创建父目录）。支持相对路径、~ 或绝对路径。", "path", "text"),
+			editFileTool(),
+			definition("write_file", "新建文件或整文件覆写本机文本文件（自动创建父目录）。修改已有代码优先使用 edit_file。", "path", "text"),
 			commandTool(),
 		)
 	}
@@ -615,77 +728,78 @@ func writeLocalFile(target, displayPath, text string) (workspace.Change, error) 
 	return workspace.Change{Path: displayPath, Kind: kind, Before: before, After: text}, nil
 }
 
-func (r *Runner) invoke(ctx context.Context, input task.RunInput, call model.Function, searcher *search.Client, emit func(task.Update)) (any, error) {
+func (r *Runner) invoke(ctx context.Context, input task.RunInput, call model.Function, searcher *search.Client, supportsImage bool, emit func(task.Update)) (any, *injectedImage, error) {
 	if call.Name == "run_command" {
-		return runCommand(ctx, input, call.Arguments, emit)
+		res, err := runCommand(ctx, input, call.Arguments, emit)
+		return res, nil, err
 	}
 	var args struct {
-		Path  string  `json:"path"`
-		Text  *string `json:"text"`
-		Query string  `json:"query"`
+		Path          string  `json:"path"`
+		Text          *string `json:"text"`
+		OldText       string  `json:"oldText"`
+		NewText       string  `json:"newText"`
+		ReplaceAll    bool    `json:"replaceAll"`
+		StartLine     int     `json:"startLine"`
+		EndLine       int     `json:"endLine"`
+		Pattern       string  `json:"pattern"`
+		Glob          string  `json:"glob"`
+		CaseSensitive bool    `json:"caseSensitive"`
+		Query         string  `json:"query"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
-		return nil, errors.New("工具参数无效")
+		return nil, nil, errors.New("工具参数无效")
 	}
 	if call.Name == "web_search" {
 		results, err := searcher.Search(ctx, args.Query)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, result := range results {
 			emit(task.Update{Source: &task.Source{Title: result.Title, URL: result.URL}})
 		}
-		return results, nil
+		return results, nil, nil
 	}
 
 	target, err := resolveLocalPath(input.Project, args.Path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	switch call.Name {
 	case "list_dir":
-		return listLocalDir(target)
+		entries, err := listLocalDir(target)
+		return entries, nil, err
 	case "read_file":
-		text, truncated, err := readLocalFile(target)
+		res, err := readLocalFileNumbered(target, args.StartLine, args.EndLine)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		res := map[string]any{"path": args.Path, "text": text}
-		if truncated {
-			res["truncated"] = true
+		res["path"] = args.Path
+		return res, nil, nil
+	case "grep_search":
+		res, err := runGrepSearch(ctx, target, args.Pattern, args.Glob, args.CaseSensitive)
+		return res, nil, err
+	case "find_files":
+		res, err := runFindFiles(ctx, target, args.Pattern)
+		return res, nil, err
+	case "read_image":
+		if !supportsImage {
+			return nil, nil, errors.New("当前模型不支持视觉图片输入")
 		}
-		return res, nil
+		return readLocalImage(target, args.Path)
+	case "edit_file":
+		res, err := r.applyEditFile(ctx, input, args.Path, target, args.OldText, args.NewText, args.ReplaceAll, emit)
+		return res, nil, err
 	case "write_file":
 		if args.Text == nil {
-			return nil, errors.New("写入参数缺少 text")
+			return nil, nil, errors.New("写入参数缺少 text")
 		}
-		if input.WorkspacePath != "" && isInsideDir(input.Project.Path, target) {
-			path, err := filepath.Rel(input.Project.Path, target)
-			if err != nil {
-				return nil, err
-			}
-			if err := workspace.EnsureFileParent(input.Project.Path, input.Project.DirectoryKey, path); err != nil {
-				return nil, err
-			}
-			change, err := r.files.Write(ctx, input.ID, input.Project.Path, input.Project.DirectoryKey, path, *args.Text)
-			if err != nil {
-				return nil, err
-			}
-			return reportFileChange(change, target, emit), nil
-		}
-		// 若位于当前项目内的规范相对路径，优先走带撤销日志的写入，保留一键撤销能力；否则直接写入本机文件系统。
-		if input.Project != nil && !filepath.IsAbs(args.Path) && !strings.HasPrefix(args.Path, "~") {
-			if change, err := r.files.Write(ctx, input.ID, input.Project.Path, input.Project.DirectoryKey, args.Path, *args.Text); err == nil {
-				return reportFileChange(change, target, emit), nil
-			}
-		}
-		change, err := writeLocalFile(target, args.Path, *args.Text)
+		change, err := r.writeWithJournalFallback(ctx, input, args.Path, target, *args.Text, emit)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return reportFileChange(change, target, emit), nil
+		return map[string]string{"path": change.Path, "change": change.Kind}, nil, nil
 	default:
-		return nil, errors.New("未知工具")
+		return nil, nil, errors.New("未知工具")
 	}
 }
 

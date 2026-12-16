@@ -2,12 +2,16 @@ package live
 
 import (
 	"context"
+	"encoding/base64"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"xingzhou-agent/native/engine-go/internal/model"
+	"xingzhou-agent/native/engine-go/internal/storage"
 	"xingzhou-agent/native/engine-go/internal/task"
+	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
 func TestCompactStaleToolResults(t *testing.T) {
@@ -80,5 +84,90 @@ func TestNeedsApprovalRules(t *testing.T) {
 	full.RequireApproval = false
 	if _, need := needsApproval(full, model.Function{Name: "run_command", Arguments: `{"command":"rm","args":["-rf","tmp"]}`}); need {
 		t.Fatal("完全访问模式不应触发审批")
+	}
+}
+
+func TestSmartToolsAndDynamicPrompt(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := os.MkdirAll(filepath.Join(dir, "src"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "node_modules", "pkg"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("始终使用中文注释并跑单测。"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "src", "app.go"), []byte("package app\n\nfunc Hello() string {\n\treturn \"old\"\n}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "node_modules", "pkg", "ignored.go"), []byte("func Hello()"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. readLocalFileNumbered 带行号与区间读取
+	readRes, err := readLocalFileNumbered(filepath.Join(dir, "src", "app.go"), 3, 5)
+	if err != nil || !strings.Contains(readRes["text"].(string), "3: func Hello()") || readRes["totalLines"].(int) != 6 {
+		t.Fatalf("带行号分段读取异常: %+v %v", readRes, err)
+	}
+
+	// 2. grep_search 命中 src/app.go 且跳过 node_modules
+	grepRes, err := runGrepSearch(ctx, dir, "func Hello", "*.go", false)
+	if err != nil || grepRes["count"].(int) != 1 {
+		t.Fatalf("grep_search 结果异常: %+v %v", grepRes, err)
+	}
+
+	// 3. find_files 命中 src/app.go 且跳过 node_modules
+	findRes, err := runFindFiles(ctx, dir, "*.go")
+	if err != nil || findRes["count"].(int) != 1 || findRes["files"].([]string)[0] != "src/app.go" {
+		t.Fatalf("find_files 结果异常: %+v %v", findRes, err)
+	}
+
+	// 4. edit_file 精准局部替换并支持撤销日志
+	canonical, key, err := workspace.Resolve(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &Runner{files: workspace.New(db)}
+	input := task.RunInput{ID: "task-edit", Project: &task.Project{ID: "p1", Name: "demo", Path: canonical, DirectoryKey: key}}
+	var sawFile *task.FileResult
+	editRes, err := runner.applyEditFile(ctx, input, "src/app.go", filepath.Join(canonical, "src", "app.go"),
+		`return "old"`, `return "new"`, false, func(u task.Update) {
+			if u.File != nil {
+				sawFile = u.File
+			}
+		})
+	if err != nil || editRes["replacements"].(int) != 1 || sawFile == nil {
+		t.Fatalf("edit_file 执行失败: %+v %v %v", editRes, sawFile, err)
+	}
+	updated, _ := os.ReadFile(filepath.Join(canonical, "src", "app.go"))
+	if !strings.Contains(string(updated), `return "new"`) {
+		t.Fatalf("edit_file 未写入新内容: %s", string(updated))
+	}
+	if err := runner.files.Undo("task-edit", canonical, key); err != nil {
+		t.Fatalf("edit_file 改动应支持撤销: %v", err)
+	}
+
+	// 5. read_image 生成视觉 DataURL
+	png1x1, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=")
+	imgPath := filepath.Join(dir, "preview.png")
+	if err := os.WriteFile(imgPath, png1x1, 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, injected, err := readLocalImage(imgPath, "preview.png")
+	if err != nil || injected == nil || !strings.HasPrefix(injected.DataURL, "data:image/png;base64,") {
+		t.Fatalf("read_image 失败: %+v %v", injected, err)
+	}
+
+	// 6. buildSystemPrompt 自动注入 AGENTS.md 与顶层目录
+	prompt := buildSystemPrompt(ctx, input, true)
+	if !strings.Contains(prompt, "始终使用中文注释并跑单测") || !strings.Contains(prompt, "src/") || !strings.Contains(prompt, "read_image") {
+		t.Fatalf("系统提示词缺少项目规则或环境画像: %s", prompt)
 	}
 }

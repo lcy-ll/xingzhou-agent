@@ -34,6 +34,11 @@ type runState struct {
 	lastSeq         int
 	clientMessageID string
 	pendingApproval *pendingApproval
+	draft           *ComposerDraft
+	retryTaskID     string
+	planOnly        bool
+	scenario        string
+	effectsTracked  bool
 }
 
 type statusData struct {
@@ -85,6 +90,9 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	if len(input.Images) == 0 {
 		input.Images = nil
 	}
+	if err := validateComposerDraft(input.Draft); err != nil {
+		return SendResult{}, err
+	}
 	// 以类型化输入算摘要，重复请求只复用一次任务，不额外保存图片正文副本。
 	raw, err := json.Marshal(input)
 	if err != nil {
@@ -105,6 +113,15 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	}
 	if chat.active != nil || s.active >= MaxActiveTasks {
 		return SendResult{}, fail("busy", "当前任务正在运行，请稍后重试。")
+	}
+	if input.RetryTaskID != "" {
+		previous, err := s.retrySource(chat, input.RetryTaskID)
+		if err != nil {
+			return SendResult{}, err
+		}
+		if !sameRetryProject(previous.record.ProjectID, chat.chat.ProjectID) {
+			return SendResult{}, fail("retry_workspace_changed", "继续前请切回原任务的工作区。")
+		}
 	}
 	if s.db == nil && len(s.runs) >= MaxStoredTasks {
 		return SendResult{}, fail("capacity_exceeded", "当前会话进程的任务数量已达上限。")
@@ -170,6 +187,8 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 			AssistantMessageID: assistant.ID, ModelID: modelID, Status: "queued", CreatedAt: now},
 		chat: chat, user: user, assistant: assistant, inputHash: fingerprint, cancel: cancel, result: emptyResult(taskID),
 		clientMessageID: input.ClientMessageID,
+		draft: input.Draft, retryTaskID: input.RetryTaskID, planOnly: input.PlanOnly,
+		scenario: input.Scenario, effectsTracked: s.db != nil,
 	}
 	s.runs[taskID] = run
 	chat.sent[input.ClientMessageID] = run
@@ -254,6 +273,7 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 			return s.requestApproval(reqCtx, run, req)
 		},
 	}
+	input.Recovery = s.retryHistory(run)
 	if run.record.ProjectID == nil && s.db != nil {
 		input.WorkspacePath = s.localWorkspace(run.chat.chat)
 	}
@@ -300,7 +320,23 @@ func (s *Service) contextTurns(run *runState) ([]Turn, error) {
 			break
 		}
 		textLeft -= len(message.Text)
-		turn := Turn{Role: message.Role, Text: message.Text}
+		turnText := message.Text
+		// 为历史助手轮次附带该轮实际改动过的文件清单，避免跨轮追问时模型失忆重复找文件。
+		if message.Role == "assistant" && message.TaskID != "" {
+			if prevRun := s.runs[message.TaskID]; prevRun != nil && len(prevRun.result.Files) > 0 {
+				items := make([]string, 0, len(prevRun.result.Files))
+				for _, f := range prevRun.result.Files {
+					items = append(items, f.Path+"("+f.Change+")")
+				}
+				note := "\n\n[本轮产物文件：" + strings.Join(items, ", ") + "]"
+				if turnText == "" {
+					turnText = strings.TrimSpace(note)
+				} else {
+					turnText += note
+				}
+			}
+		}
+		turn := Turn{Role: message.Role, Text: turnText}
 		for _, image := range message.Images[:min(len(message.Images), imagesLeft)] {
 			data, err := s.imageData(s.images[image.ID])
 			if err != nil {

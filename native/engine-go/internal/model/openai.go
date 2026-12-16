@@ -28,10 +28,11 @@ type Call struct {
 }
 
 type Message struct {
-	Role    string `json:"role"`
-	Content any    `json:"content"`
-	Calls   []Call `json:"tool_calls,omitempty"`
-	CallID  string `json:"tool_call_id,omitempty"`
+	Role             string `json:"role"`
+	Content          any    `json:"content"`
+	ReasoningContent string `json:"reasoning_content,omitempty"`
+	Calls            []Call `json:"tool_calls,omitempty"`
+	CallID           string `json:"tool_call_id,omitempty"`
 }
 
 type Part struct {
@@ -164,10 +165,11 @@ type Usage struct {
 }
 
 func (c *Client) Stream(ctx context.Context, id, effort string, messages []Message, tools []Tool, emit func(string), usage func(Usage)) (string, []Call, error) {
-	return c.StreamWithProgress(ctx, id, effort, messages, tools, emit, usage, nil)
+	text, calls, _, err := c.StreamWithProgress(ctx, id, effort, messages, tools, emit, usage, nil)
+	return text, calls, err
 }
 
-func (c *Client) StreamWithProgress(ctx context.Context, id, effort string, messages []Message, tools []Tool, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, error) {
+func (c *Client) StreamWithProgress(ctx context.Context, id, effort string, messages []Message, tools []Tool, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, string, error) {
 	body := map[string]any{"model": id, "messages": messages, "stream": true}
 	if len(tools) > 0 {
 		body["tools"] = tools
@@ -195,14 +197,14 @@ func (c *Client) StreamWithProgress(ctx context.Context, id, effort string, mess
 
 	response, err := send()
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	reader := streamActivityReader{Reader: response.Body, received: received}
 	if !c.omitUsage && (response.StatusCode == 400 || response.StatusCode == 422) {
 		diagnostic, _ := io.ReadAll(io.LimitReader(reader, 16*1024))
 		if cause := context.Cause(ctx); cause != nil {
 			response.Body.Close()
-			return "", nil, cause
+			return "", nil, "", cause
 		}
 		if strings.Contains(strings.ToLower(string(diagnostic)), "stream_options") {
 			response.Body.Close()
@@ -210,20 +212,20 @@ func (c *Client) StreamWithProgress(ctx context.Context, id, effort string, mess
 			delete(body, "stream_options")
 			response, err = send()
 			if err != nil {
-				return "", nil, err
+				return "", nil, "", err
 			}
 			reader.Reader = response.Body
 		}
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return "", nil, errors.New("模型服务返回 HTTP " + http.StatusText(response.StatusCode))
+		return "", nil, "", errors.New("模型服务返回 HTTP " + http.StatusText(response.StatusCode))
 	}
-	text, calls, err := readStream(reader, emit, usage, progress)
+	text, calls, reasoning, err := readStream(reader, emit, usage, progress)
 	if cause := context.Cause(ctx); cause != nil {
-		return "", nil, cause
+		return "", nil, "", cause
 	}
-	return text, calls, err
+	return text, calls, reasoning, err
 }
 
 func (c *Client) send(ctx context.Context, body map[string]any) (*http.Response, error) {
@@ -265,7 +267,7 @@ func (r streamActivityReader) Read(buffer []byte) (int, error) {
 	return n, err
 }
 
-func readStream(reader io.Reader, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, error) {
+func readStream(reader io.Reader, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, string, error) {
 	scan := bufio.NewScanner(reader)
 	scan.Buffer(make([]byte, 4096), 1024*1024)
 	gate := textGate{}
@@ -277,6 +279,7 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 	var lastProgress time.Time
 	var lastPhase string
 	var reasoningBuf strings.Builder
+	var reasoningFull strings.Builder
 	reasoningRunes := 0
 	reasoningFlushed := false
 	toolArgBytes := 0
@@ -344,6 +347,14 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 		}
 		if reasoningDelta := choice.Delta.ReasoningContent + choice.Delta.Reasoning; reasoningDelta != "" {
 			reasoningRunes += len([]rune(reasoningDelta))
+			if reasoningFull.Len() < 32*1024 {
+				rem := 32*1024 - reasoningFull.Len()
+				if len(reasoningDelta) > rem {
+					reasoningFull.WriteString(strings.ToValidUTF8(reasoningDelta[:rem], ""))
+				} else {
+					reasoningFull.WriteString(reasoningDelta)
+				}
+			}
 			if reasoningBuf.Len() < 8*1024 {
 				remaining := 8*1024 - reasoningBuf.Len()
 				if len(reasoningDelta) > remaining {
@@ -364,7 +375,7 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 		appendText(gate.push(choice.Delta.Content))
 		for _, fragment := range choice.Delta.Calls {
 			flushReasoning()
-			if fragment.Index < 0 || fragment.Index >= 8 {
+			if fragment.Index < 0 || fragment.Index >= 16 {
 				return errors.New("模型工具调用超出单轮上限")
 			}
 			for len(calls) <= fragment.Index {
@@ -386,7 +397,7 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 		line := scan.Text()
 		if line == "" && raw.Len() > 0 {
 			if err := event(raw.String()); err != nil {
-				return "", nil, err
+				return "", nil, "", err
 			}
 			raw.Reset()
 			if done {
@@ -399,17 +410,17 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 			}
 			raw.WriteString(strings.TrimPrefix(data, " "))
 			if raw.Len() > 1024*1024 {
-				return "", nil, errors.New("模型事件超过上限")
+				return "", nil, "", errors.New("模型事件超过上限")
 			}
 		}
 	}
 	if raw.Len() > 0 {
 		if err := event(raw.String()); err != nil {
-			return "", nil, err
+			return "", nil, "", err
 		}
 	}
 	if scan.Err() != nil || !finished {
-		return "", nil, errors.New("模型回复中途断开")
+		return "", nil, "", errors.New("模型回复中途断开")
 	}
 	if !gatedTail(gate.tail) {
 		appendText(gate.tail)
@@ -417,10 +428,10 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 	flushReasoning()
 	for _, call := range calls {
 		if call.ID == "" || call.Function.Name == "" {
-			return "", nil, errors.New("模型返回不完整的工具调用")
+			return "", nil, "", errors.New("模型返回不完整的工具调用")
 		}
 	}
-	return text.String(), calls, nil
+	return text.String(), calls, reasoningFull.String(), nil
 }
 
 type textGate struct {

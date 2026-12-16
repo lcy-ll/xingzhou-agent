@@ -7,7 +7,9 @@ import {
   IconChevronRight,
   IconEdit,
   IconEye,
+  IconFile,
   IconFolder,
+  IconImage,
   IconSearch,
   IconTerminal,
 } from './Icons';
@@ -192,7 +194,7 @@ export function TurnActivity({
             }
 
             // 编辑/写入文件行：✎ 编辑 Sidebar.tsx +0 −1
-            if (step.name === 'write_file') {
+            if (step.name === 'write_file' || step.name === 'edit_file') {
               const filePath = step.detail || '';
               const showStat = (step.added || 0) > 0 || (step.removed || 0) > 0;
               return (
@@ -235,11 +237,31 @@ export function TurnActivity({
               );
             }
 
-            // 运行命令 / 列出目录 / 联网搜索
+            // 运行命令 / 列出目录 / 搜索代码 / 查找文件 / 查看图片 / 联网搜索
             const isCmd = step.name === 'run_command';
-            const isSearch = step.name === 'web_search';
-            const Icon = isCmd ? IconTerminal : isSearch ? IconSearch : IconFolder;
-            const verb = isCmd ? '' : isSearch ? '搜索' : '列出目录';
+            const isSearch = step.name === 'web_search' || step.name === 'grep_search';
+            const isFind = step.name === 'find_files';
+            const isImg = step.name === 'read_image';
+            const Icon = isCmd
+              ? IconTerminal
+              : isSearch
+                ? IconSearch
+                : isFind
+                  ? IconFile
+                  : isImg
+                    ? IconImage
+                    : IconFolder;
+            const verb = isCmd
+              ? ''
+              : step.name === 'grep_search'
+                ? '搜索代码'
+                : step.name === 'web_search'
+                  ? '搜索网页'
+                  : isFind
+                    ? '查找文件'
+                    : isImg
+                      ? '查看图片'
+                      : '列出目录';
             let labelText = step.detail || step.name;
             if (isCmd && step.detail?.includes(' · ')) {
               // 优先显示简洁中文用途（如“查找计数徽标样式”），点击展开后可看完整命令与输出

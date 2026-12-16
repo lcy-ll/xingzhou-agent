@@ -60,6 +60,10 @@ const TOOL_ACTION_NAMES: Record<string, string> = {
   list_dir: '列出目录',
   read_file: '读取文件',
   write_file: '写入文件',
+  edit_file: '编辑文件',
+  grep_search: '搜索代码',
+  find_files: '查找文件',
+  read_image: '查看图片',
   web_search: '搜索网页',
   run_command: '运行命令',
 };

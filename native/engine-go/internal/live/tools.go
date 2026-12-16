@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -73,21 +74,46 @@ func readFileTool() model.Tool {
 	}
 }
 
+type fileEditHunk struct {
+	OldText    string `json:"oldText"`
+	NewText    string `json:"newText"`
+	ReplaceAll bool   `json:"replaceAll"`
+}
+
+type localFileBaseline struct {
+	existed bool
+	before  string
+}
+
 func editFileTool() model.Tool {
 	return model.Tool{
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "edit_file",
-			Description: "对已有文本文件执行精准局部替换（修改已有代码时优先使用，比整文件 write_file 更快更安全）。oldText 必须与文件原文完全匹配（含缩进）；若文件中有多处匹配，请补充更多上下文行或传 replaceAll: true。",
+			Description: "对已有文本文件执行精准局部替换（修改已有代码时优先使用，比整文件 write_file 更快更安全）。单处修改传 oldText + newText；同一文件修改多处请传 edits 数组一次性原子完成。oldText 必须与文件原文完全匹配（含缩进）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"path":       map[string]string{"type": "string", "description": "文件路径"},
-					"oldText":    map[string]string{"type": "string", "description": "要被替换的原始精确文本"},
-					"newText":    map[string]string{"type": "string", "description": "替换后的新文本（可为空字符串以删除）"},
-					"replaceAll": map[string]any{"type": "boolean", "description": "是否替换文件中全部匹配项，默认 false"},
+					"oldText":    map[string]string{"type": "string", "description": "单处修改时：要被替换的原始精确文本"},
+					"newText":    map[string]string{"type": "string", "description": "单处修改时：替换后的新文本（可为空字符串以删除）"},
+					"replaceAll": map[string]any{"type": "boolean", "description": "单处修改时：是否替换全部匹配项，默认 false"},
+					"edits": map[string]any{
+						"type":        "array",
+						"description": "同文件多处原子修改列表，按顺序依次应用；任一处不匹配则整体回滚不落盘",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"oldText":    map[string]string{"type": "string", "description": "要被替换的原始精确文本"},
+								"newText":    map[string]string{"type": "string", "description": "替换后的新文本"},
+								"replaceAll": map[string]any{"type": "boolean", "description": "是否替换全部匹配项，默认 false"},
+							},
+							"required":             []string{"oldText", "newText"},
+							"additionalProperties": false,
+						},
+					},
 				},
-				"required":             []string{"path", "oldText", "newText"},
+				"required":             []string{"path"},
 				"additionalProperties": false,
 			},
 		},
@@ -272,70 +298,159 @@ func readLocalFileNumbered(target string, startLine, endLine int) (map[string]an
 	return res, nil
 }
 
-func (r *Runner) writeWithJournalFallback(ctx context.Context, input task.RunInput, rawPath, target, content string, emit func(task.Update)) (workspace.Change, error) {
-	if input.WorkspacePath != "" && input.Project != nil && isInsideDir(input.Project.Path, target) {
-		rel, err := filepath.Rel(input.Project.Path, target)
-		if err != nil {
-			return workspace.Change{}, err
-		}
-		if err := workspace.EnsureFileParent(input.Project.Path, input.Project.DirectoryKey, rel); err != nil {
-			return workspace.Change{}, err
-		}
-		change, err := r.files.Write(ctx, input.ID, input.Project.Path, input.Project.DirectoryKey, rel, content)
-		if err != nil {
-			return workspace.Change{}, err
-		}
-		reportFileChange(change, target, emit)
-		return change, nil
+func buildStepFileResult(displayPath, absolutePath string, existedBefore bool, immediateBefore, after string) *task.FileResult {
+	kind := "modified"
+	if !existedBefore {
+		kind = "created"
+	} else if immediateBefore == after {
+		return nil
 	}
-	if input.Project != nil && !filepath.IsAbs(rawPath) && !strings.HasPrefix(rawPath, "~") {
-		if change, err := r.files.Write(ctx, input.ID, input.Project.Path, input.Project.DirectoryKey, rawPath, content); err == nil {
-			reportFileChange(change, target, emit)
-			return change, nil
+	summary := workspace.DescribeDiff(workspace.Change{
+		Path:   displayPath,
+		Kind:   kind,
+		Before: immediateBefore,
+		After:  after,
+	})
+	return &task.FileResult{
+		Path:         displayPath,
+		AbsolutePath: absolutePath,
+		Change:       kind,
+		Diff:         summary.Text,
+		Added:        &summary.Added,
+		Removed:      &summary.Removed,
+	}
+}
+
+func (r *Runner) writeWithJournalFallback(
+	ctx context.Context,
+	input task.RunInput,
+	rawPath, target, content string,
+	baselines map[string]localFileBaseline,
+	baseMu *sync.Mutex,
+	emit func(task.Update),
+) (workspace.Change, *task.FileResult, error) {
+	var immediateBefore string
+	existedBefore := false
+	if existing, err := os.ReadFile(target); err == nil && utf8.Valid(existing) {
+		immediateBefore = string(existing)
+		existedBefore = true
+	}
+
+	// 凡是位于当前绑定项目或本地工作区内的路径（无论模型传相对路径、./ 还是绝对路径），统一归一为规范相对路径走撤销日志与任务累计 Diff。
+	if input.Project != nil && input.Project.DirectoryKey != "" && isInsideDir(input.Project.Path, target) {
+		if rel, err := filepath.Rel(input.Project.Path, target); err == nil && rel != "." {
+			_ = workspace.EnsureFileParent(input.Project.Path, input.Project.DirectoryKey, rel)
+			if change, wErr := r.files.Write(ctx, input.ID, input.Project.Path, input.Project.DirectoryKey, rel, content); wErr == nil {
+				reportFileChange(change, target, emit)
+				stepFile := buildStepFileResult(change.Path, target, existedBefore, immediateBefore, content)
+				return change, stepFile, nil
+			}
 		}
 	}
+
+	if baselines != nil && baseMu != nil {
+		baseMu.Lock()
+		if _, seen := baselines[target]; !seen {
+			baselines[target] = localFileBaseline{existed: existedBefore, before: immediateBefore}
+		}
+		base := baselines[target]
+		baseMu.Unlock()
+
+		change, err := writeLocalFile(target, rawPath, content)
+		if err != nil {
+			return workspace.Change{}, nil, err
+		}
+		cumKind := "modified"
+		if !base.existed {
+			cumKind = "created"
+		} else if base.before == content {
+			cumKind = "unchanged"
+		}
+		taskChange := workspace.Change{
+			Path:   change.Path,
+			Kind:   cumKind,
+			Before: base.before,
+			After:  content,
+		}
+		reportFileChange(taskChange, target, emit)
+		stepFile := buildStepFileResult(change.Path, target, existedBefore, immediateBefore, content)
+		return taskChange, stepFile, nil
+	}
+
 	change, err := writeLocalFile(target, rawPath, content)
 	if err != nil {
-		return workspace.Change{}, err
+		return workspace.Change{}, nil, err
 	}
 	reportFileChange(change, target, emit)
-	return change, nil
+	stepFile := buildStepFileResult(change.Path, target, existedBefore, immediateBefore, content)
+	return change, stepFile, nil
 }
 
 func (r *Runner) applyEditFile(ctx context.Context, input task.RunInput, rawPath, target, oldText, newText string, replaceAll bool, emit func(task.Update)) (map[string]any, error) {
-	if oldText == "" {
-		return nil, errors.New("oldText 不能为空；创建新文件请使用 write_file")
+	res, _, err := r.applyEditFileBatch(ctx, input, rawPath, target, oldText, newText, replaceAll, nil, nil, nil, emit)
+	return res, err
+}
+
+func (r *Runner) applyEditFileBatch(
+	ctx context.Context,
+	input task.RunInput,
+	rawPath, target, oldText, newText string,
+	replaceAll bool,
+	edits []fileEditHunk,
+	baselines map[string]localFileBaseline,
+	baseMu *sync.Mutex,
+	emit func(task.Update),
+) (map[string]any, *task.FileResult, error) {
+	hunks := edits
+	if len(hunks) == 0 {
+		if oldText == "" {
+			return nil, nil, errors.New("oldText 不能为空（或传入非空 edits 数组）；创建新文件请使用 write_file")
+		}
+		hunks = []fileEditHunk{{OldText: oldText, NewText: newText, ReplaceAll: replaceAll}}
 	}
 	data, err := os.ReadFile(target)
 	if err != nil {
-		return nil, fmt.Errorf("无法读取待编辑文件 %s: %w", rawPath, err)
+		return nil, nil, fmt.Errorf("无法读取待编辑文件 %s: %w", rawPath, err)
 	}
 	if !utf8.Valid(data) {
-		return nil, errors.New("目标文件不是 UTF-8 文本，无法使用 edit_file")
+		return nil, nil, errors.New("目标文件不是 UTF-8 文本，无法使用 edit_file")
 	}
-	original := string(data)
-	count := strings.Count(original, oldText)
-	if count == 0 {
-		return nil, errors.New("未在文件中找到与 oldText 完全匹配的文本；请先用 read_file 确认最新原文与缩进")
+	updated := string(data)
+	totalReplacements := 0
+	for i, hunk := range hunks {
+		if hunk.OldText == "" {
+			return nil, nil, fmt.Errorf("第 %d 处编辑的 oldText 不能为空", i+1)
+		}
+		count := strings.Count(updated, hunk.OldText)
+		if count == 0 {
+			if len(hunks) == 1 {
+				return nil, nil, errors.New("未在文件中找到与 oldText 完全匹配的文本；请先用 read_file 确认最新原文与缩进")
+			}
+			return nil, nil, fmt.Errorf("第 %d 处编辑未在文件中找到完全匹配文本（整批编辑未落盘）；请用 read_file 核对最新原文与缩进", i+1)
+		}
+		if count > 1 && !hunk.ReplaceAll {
+			if len(hunks) == 1 {
+				return nil, nil, fmt.Errorf("oldText 在文件中匹配到 %d 处，请补充更多前后上下文行使其唯一，或传 replaceAll: true", count)
+			}
+			return nil, nil, fmt.Errorf("第 %d 处编辑匹配到 %d 处，请补充上下文使其唯一或传 replaceAll: true（整批编辑未落盘）", i+1, count)
+		}
+		if hunk.ReplaceAll {
+			updated = strings.ReplaceAll(updated, hunk.OldText, hunk.NewText)
+		} else {
+			updated = strings.Replace(updated, hunk.OldText, hunk.NewText, 1)
+		}
+		totalReplacements += count
 	}
-	if count > 1 && !replaceAll {
-		return nil, fmt.Errorf("oldText 在文件中匹配到 %d 处，请补充更多前后上下文行使其唯一，或传 replaceAll: true", count)
-	}
-	var updated string
-	if replaceAll {
-		updated = strings.ReplaceAll(original, oldText, newText)
-	} else {
-		updated = strings.Replace(original, oldText, newText, 1)
-	}
-	change, err := r.writeWithJournalFallback(ctx, input, rawPath, target, updated, emit)
+	change, stepFile, err := r.writeWithJournalFallback(ctx, input, rawPath, target, updated, baselines, baseMu, emit)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return map[string]any{
-		"path":         rawPath,
+		"path":         change.Path,
 		"change":       change.Kind,
-		"replacements": count,
-	}, nil
+		"hunks":        len(hunks),
+		"replacements": totalReplacements,
+	}, stepFile, nil
 }
 
 func runGrepSearch(ctx context.Context, root string, pattern, glob string, caseSensitive bool) (map[string]any, error) {

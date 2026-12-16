@@ -1,5 +1,7 @@
 # 仓库协作约定
 
+Go 与 Python 新版开发先读 [native/AGENTS.md](native/AGENTS.md)，从[架构方案](docs/go-python-migration.md)查看目录、分工和验收项。
+
 ## 默认验证
 
 - 类型检查、构建和纯 Node 测试：`npm run check:no-ui`（= 根 `typecheck`、engine/desktop 构建、engine 与 cli 的 `node --test`），不会启动 Electron。

@@ -45,6 +45,9 @@ func New(db *storage.DB) (*Runner, error) {
 
 func (r *Runner) Settings() *settings.Store { return r.settings }
 
+// WorkspaceRoot 返回设置中配置的默认保存根目录；空字符串代表内置聊天工作区。
+func (r *Runner) WorkspaceRoot() string { return r.settings.WorkspaceRoot() }
+
 func (r *Runner) WorkspaceFiles() *workspace.Manager { return r.files }
 
 func (r *Runner) Models() []task.Model { return r.settings.Models() }
@@ -144,6 +147,14 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 	var trackMu sync.Mutex
 	localBaselines := make(map[string]localFileBaseline)
 	var baseMu sync.Mutex
+	rt := &invokeRuntime{
+		client:    client,
+		selected:  selected,
+		options:   options,
+		searcher:  searcher,
+		baselines: localBaselines,
+		baseMu:    &baseMu,
+	}
 
 	lastCallSig := ""
 	repeatCount := 0
@@ -290,7 +301,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 				}
 				emit(u)
 			}
-			value, img, stepFile, invokeErr := r.invoke(ctx, input, call.Function, searcher, selected.SupportsImage, localBaselines, &baseMu, wrappedEmit)
+			value, img, stepFile, invokeErr := r.invoke(ctx, input, call.Function, rt, wrappedEmit)
 			state := "completed"
 			stepOut := ""
 			added, removed := 0, 0
@@ -327,6 +338,26 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 						}
 					}
 					mem.recordModify(p, kind)
+				}
+			case "apply_patch":
+				if invokeErr == nil {
+					if m, ok := value.(map[string]any); ok {
+						if list, ok := m["files"].([]map[string]any); ok {
+							for _, item := range list {
+								p, _ := item["path"].(string)
+								act, _ := item["action"].(string)
+								addN, _ := item["added"].(int)
+								remN, _ := item["removed"].(int)
+								if p != "" {
+									if act == "deleted" {
+										mem.recordModify(p, "deleted")
+									} else {
+										mem.recordModify(p, fmt.Sprintf("%s +%d -%d", act, addN, remN))
+									}
+								}
+							}
+						}
+					}
 				}
 			case "run_command":
 				if lastCmd != nil {
@@ -426,7 +457,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 
 func isParallelSafeReadTool(name string) bool {
 	switch name {
-	case "list_dir", "read_file", "grep_search", "find_files", "read_image", "web_search", "git_status", "git_diff":
+	case "list_dir", "read_file", "grep_search", "find_files", "read_image", "web_search", "git_status", "git_diff", "explore_codebase":
 		return true
 	default:
 		return false
@@ -441,11 +472,16 @@ func compactStaleToolResults(messages []model.Message, keepRecent int) {
 func toolDetail(call model.Function) string {
 	// 只保留用户定位步骤所需的摘要，文件内容与命令参数仍由对应功能展示。
 	var args struct {
-		Path    string
-		Query   string
-		Pattern string
-		Command string
-		Purpose string
+		Path       string
+		Query      string
+		Pattern    string
+		Command    string
+		Purpose    string
+		Question   string
+		Operations []struct {
+			Action string
+			Path   string
+		}
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 		return ""
@@ -454,6 +490,21 @@ func toolDetail(call model.Function) string {
 	switch call.Name {
 	case "list_dir", "read_file", "write_file", "edit_file", "read_image", "preview_screenshot":
 		detail = args.Path
+	case "apply_patch":
+		if len(args.Operations) > 0 {
+			paths := make([]string, 0, min(len(args.Operations), 4))
+			for _, op := range args.Operations[:min(len(args.Operations), 4)] {
+				if op.Path != "" {
+					paths = append(paths, filepath.Base(op.Path))
+				}
+			}
+			detail = fmt.Sprintf("%d 个文件 · %s", len(args.Operations), strings.Join(paths, ", "))
+		}
+	case "explore_codebase":
+		detail = args.Question
+		if args.Path != "" && args.Path != "." {
+			detail += " · " + args.Path
+		}
 	case "git_status":
 		detail = args.Path
 		if detail == "" {
@@ -501,6 +552,37 @@ func summarizeStepOutput(name string, value any, file *task.FileResult, cmd *wor
 			return clip(file.Diff, 2400), 0, 0
 		}
 		return clip(file.Diff, 2400), *file.Added, *file.Removed
+	case "apply_patch":
+		if m, ok := value.(map[string]any); ok {
+			addN, _ := m["totalAdded"].(int)
+			remN, _ := m["totalRemoved"].(int)
+			var lines []string
+			if list, ok := m["files"].([]map[string]any); ok {
+				for _, item := range list {
+					p, _ := item["path"].(string)
+					act, _ := item["action"].(string)
+					a, _ := item["added"].(int)
+					r, _ := item["removed"].(int)
+					if act == "deleted" {
+						lines = append(lines, "删除 "+p)
+					} else {
+						lines = append(lines, fmt.Sprintf("%s %s (+%d -%d)", act, p, a, r))
+					}
+				}
+			}
+			return clip(strings.Join(lines, "\n"), 2200), addN, remN
+		}
+	case "explore_codebase":
+		if m, ok := value.(map[string]any); ok {
+			rounds, _ := m["rounds"].(int)
+			summary, _ := m["summary"].(string)
+			files, _ := m["filesRead"].([]string)
+			header := fmt.Sprintf("探索 %d 轮 · 阅读 %d 个文件", rounds, len(files))
+			if strings.TrimSpace(summary) != "" {
+				return clip(header+"\n"+summary, 2400), 0, 0
+			}
+			return header, 0, 0
+		}
 	case "grep_search":
 		if m, ok := value.(map[string]any); ok {
 			if list, ok := m["matches"].([]string); ok && len(list) > 0 {
@@ -631,6 +713,22 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 			Detail:   fmt.Sprintf("目标路径：%s（%d 字节）", args.Path, size),
 			Category: "write_file",
 		}, true
+	case "apply_patch":
+		var args struct {
+			Operations []patchOperation `json:"operations"`
+		}
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		paths := make([]string, 0, min(len(args.Operations), 6))
+		for _, op := range args.Operations[:min(len(args.Operations), 6)] {
+			paths = append(paths, op.Action+":"+op.Path)
+		}
+		return &task.ApprovalRequest{
+			Tool:     call.Name,
+			Action:   fmt.Sprintf("批量修改 %d 个文件", len(args.Operations)),
+			Target:   strings.Join(paths, ", "),
+			Detail:   "将按顺序原子写入/删除上述文件",
+			Category: "write_file",
+		}, true
 	case "run_command":
 		var args workspace.CommandInput
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
@@ -652,7 +750,7 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 			Detail:   detail,
 			Category: "run_command",
 		}, true
-	case "list_dir", "read_file", "grep_search", "find_files", "read_image", "git_status", "git_diff", "preview_screenshot":
+	case "list_dir", "read_file", "grep_search", "find_files", "read_image", "git_status", "git_diff", "preview_screenshot", "explore_codebase":
 		var args struct {
 			Path string `json:"path"`
 		}
@@ -671,7 +769,7 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 		switch call.Name {
 		case "list_dir":
 			action = "浏览工作区外目录"
-		case "grep_search", "find_files":
+		case "grep_search", "find_files", "explore_codebase":
 			action = "搜索工作区外目录"
 		case "read_image":
 			action = "查看工作区外图片"
@@ -721,6 +819,7 @@ func (r *Runner) tools(input task.RunInput, canSearch, supportsImage bool) []mod
 		readFileTool(),
 		gitStatusTool(),
 		gitDiffTool(),
+		exploreCodebaseTool(),
 	)
 	if supportsImage {
 		tools = append(tools, readImageTool(), previewScreenshotTool())
@@ -728,7 +827,8 @@ func (r *Runner) tools(input task.RunInput, canSearch, supportsImage bool) []mod
 	if !input.PlanOnly {
 		tools = append(tools,
 			editFileTool(),
-			definition("write_file", "新建文件或整文件覆写本机文本文件（自动创建父目录）。修改已有代码优先使用 edit_file。", "path", "text"),
+			applyPatchTool(),
+			definition("write_file", "新建文件或整文件覆写本机文本文件（自动创建父目录）。修改已有代码优先使用 edit_file 或 apply_patch。", "path", "text"),
 			commandTool(),
 		)
 	}
@@ -841,43 +941,55 @@ func writeLocalFile(target, displayPath, text string) (workspace.Change, error) 
 	return workspace.Change{Path: displayPath, Kind: kind, Before: before, After: text}, nil
 }
 
+type invokeRuntime struct {
+	client    *model.Client
+	selected  settings.Model
+	options   model.StreamOptions
+	searcher  *search.Client
+	baselines map[string]localFileBaseline
+	baseMu    *sync.Mutex
+}
+
 func (r *Runner) invoke(
 	ctx context.Context,
 	input task.RunInput,
 	call model.Function,
-	searcher *search.Client,
-	supportsImage bool,
-	baselines map[string]localFileBaseline,
-	baseMu *sync.Mutex,
+	rt *invokeRuntime,
 	emit func(task.Update),
 ) (any, *injectedImage, *task.FileResult, error) {
+	if rt == nil {
+		rt = &invokeRuntime{}
+	}
 	if call.Name == "run_command" {
-		res, err := runCommand(ctx, input, call.Arguments, emit)
+		res, err := r.runCommand(ctx, input, call.Arguments, emit)
 		return res, nil, nil, err
 	}
 	var args struct {
-		Path          string         `json:"path"`
-		Text          *string        `json:"text"`
-		OldText       string         `json:"oldText"`
-		NewText       string         `json:"newText"`
-		ReplaceAll    bool           `json:"replaceAll"`
-		Edits         []fileEditHunk `json:"edits"`
-		StartLine     int            `json:"startLine"`
-		EndLine       int            `json:"endLine"`
-		Pattern       string         `json:"pattern"`
-		Glob          string         `json:"glob"`
-		CaseSensitive bool           `json:"caseSensitive"`
-		Query         string         `json:"query"`
-		Staged        bool           `json:"staged"`
-		Width         int            `json:"width"`
-		Height        int            `json:"height"`
-		WaitMs        int            `json:"waitMs"`
+		Path          string           `json:"path"`
+		Text          *string          `json:"text"`
+		OldText       string           `json:"oldText"`
+		NewText       string           `json:"newText"`
+		ReplaceAll    bool             `json:"replaceAll"`
+		Edits         []fileEditHunk   `json:"edits"`
+		Operations    []patchOperation `json:"operations"`
+		StartLine     int              `json:"startLine"`
+		EndLine       int              `json:"endLine"`
+		Pattern       string           `json:"pattern"`
+		Glob          string           `json:"glob"`
+		CaseSensitive bool             `json:"caseSensitive"`
+		ContextLines  int              `json:"contextLines"`
+		Query         string           `json:"query"`
+		Question      string           `json:"question"`
+		Staged        bool             `json:"staged"`
+		Width         int              `json:"width"`
+		Height        int              `json:"height"`
+		WaitMs        int              `json:"waitMs"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 		return nil, nil, nil, errors.New("工具参数无效")
 	}
 	if call.Name == "web_search" {
-		results, err := searcher.Search(ctx, args.Query)
+		results, err := rt.searcher.Search(ctx, args.Query)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -887,11 +999,19 @@ func (r *Runner) invoke(
 		return results, nil, nil, nil
 	}
 	if call.Name == "preview_screenshot" {
-		if !supportsImage {
+		if !rt.selected.SupportsImage {
 			return nil, nil, nil, errors.New("当前模型不支持视觉图片输入")
 		}
 		meta, img, err := runPreviewScreenshot(ctx, input.Project, args.Path, args.Width, args.Height, args.WaitMs)
 		return meta, img, nil, err
+	}
+	if call.Name == "explore_codebase" {
+		res, err := runExploreSubagent(ctx, rt.client, rt.selected, rt.options, input.Project, args.Question, args.Path, emit)
+		return res, nil, nil, err
+	}
+	if call.Name == "apply_patch" {
+		res, err := r.runApplyPatch(ctx, input, args.Operations, rt.baselines, rt.baseMu, emit)
+		return res, nil, nil, err
 	}
 	if call.Name == "git_diff" {
 		baseDir := ""
@@ -921,7 +1041,7 @@ func (r *Runner) invoke(
 		res["path"] = args.Path
 		return res, nil, nil, nil
 	case "grep_search":
-		res, err := runGrepSearch(ctx, target, args.Pattern, args.Glob, args.CaseSensitive)
+		res, err := runGrepSearchWithContext(ctx, target, args.Pattern, args.Glob, args.CaseSensitive, args.ContextLines)
 		return res, nil, nil, err
 	case "find_files":
 		res, err := runFindFiles(ctx, target, args.Pattern)
@@ -930,21 +1050,21 @@ func (r *Runner) invoke(
 		res, err := runGitStatus(ctx, target)
 		return res, nil, nil, err
 	case "read_image":
-		if !supportsImage {
+		if !rt.selected.SupportsImage {
 			return nil, nil, nil, errors.New("当前模型不支持视觉图片输入")
 		}
 		meta, img, err := readLocalImage(target, args.Path)
 		return meta, img, nil, err
 	case "edit_file":
 		res, stepFile, err := r.applyEditFileBatch(
-			ctx, input, args.Path, target, args.OldText, args.NewText, args.ReplaceAll, args.Edits, baselines, baseMu, emit,
+			ctx, input, args.Path, target, args.OldText, args.NewText, args.ReplaceAll, args.Edits, rt.baselines, rt.baseMu, emit,
 		)
 		return res, nil, stepFile, err
 	case "write_file":
 		if args.Text == nil {
 			return nil, nil, nil, errors.New("写入参数缺少 text")
 		}
-		change, stepFile, err := r.writeWithJournalFallback(ctx, input, args.Path, target, *args.Text, baselines, baseMu, emit)
+		change, stepFile, err := r.writeWithJournalFallback(ctx, input, args.Path, target, *args.Text, rt.baselines, rt.baseMu, emit)
 		if err != nil {
 			return nil, nil, nil, err
 		}

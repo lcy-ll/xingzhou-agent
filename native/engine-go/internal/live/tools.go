@@ -125,7 +125,7 @@ func grepSearchTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "grep_search",
-			Description: "在目录或文件中按正则表达式或字面量快速搜索代码文本，自动跳过 .git / node_modules / dist 等目录，返回 文件:行号: 内容。",
+			Description: "在目录或文件中按正则表达式或字面量快速搜索代码文本（自动遵循 .gitignore 并跳过 .git / node_modules / dist 等噪声目录），返回 文件:行号: 内容。传 contextLines（1-5）可直接附带命中前后上下文行，避免多余的二次 read_file。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -133,6 +133,7 @@ func grepSearchTool() model.Tool {
 					"path":          map[string]string{"type": "string", "description": "搜索根目录或单文件，默认 ."},
 					"glob":          map[string]string{"type": "string", "description": "可选文件名过滤通配符，例如 *.go、*.tsx"},
 					"caseSensitive": map[string]any{"type": "boolean", "description": "是否区分大小写，默认 false"},
+					"contextLines":  map[string]any{"type": "integer", "description": "可选返回每个命中行前后的上下文行数（0-5，默认 0）"},
 				},
 				"required":             []string{"pattern"},
 				"additionalProperties": false,
@@ -415,48 +416,48 @@ func (r *Runner) applyEditFileBatch(
 	if !utf8.Valid(data) {
 		return nil, nil, errors.New("目标文件不是 UTF-8 文本，无法使用 edit_file")
 	}
-	updated := string(data)
-	totalReplacements := 0
-	for i, hunk := range hunks {
-		if hunk.OldText == "" {
-			return nil, nil, fmt.Errorf("第 %d 处编辑的 oldText 不能为空", i+1)
-		}
-		count := strings.Count(updated, hunk.OldText)
-		if count == 0 {
-			if len(hunks) == 1 {
-				return nil, nil, errors.New("未在文件中找到与 oldText 完全匹配的文本；请先用 read_file 确认最新原文与缩进")
-			}
-			return nil, nil, fmt.Errorf("第 %d 处编辑未在文件中找到完全匹配文本（整批编辑未落盘）；请用 read_file 核对最新原文与缩进", i+1)
-		}
-		if count > 1 && !hunk.ReplaceAll {
-			if len(hunks) == 1 {
-				return nil, nil, fmt.Errorf("oldText 在文件中匹配到 %d 处，请补充更多前后上下文行使其唯一，或传 replaceAll: true", count)
-			}
-			return nil, nil, fmt.Errorf("第 %d 处编辑匹配到 %d 处，请补充上下文使其唯一或传 replaceAll: true（整批编辑未落盘）", i+1, count)
-		}
-		if hunk.ReplaceAll {
-			updated = strings.ReplaceAll(updated, hunk.OldText, hunk.NewText)
-		} else {
-			updated = strings.Replace(updated, hunk.OldText, hunk.NewText, 1)
-		}
-		totalReplacements += count
+	updated, totalReplacements, fuzzyUsed, err := applyHunksToText(string(data), hunks)
+	if err != nil {
+		return nil, nil, err
 	}
 	change, stepFile, err := r.writeWithJournalFallback(ctx, input, rawPath, target, updated, baselines, baseMu, emit)
 	if err != nil {
 		return nil, nil, err
 	}
-	return map[string]any{
+	out := map[string]any{
 		"path":         change.Path,
 		"change":       change.Kind,
 		"hunks":        len(hunks),
 		"replacements": totalReplacements,
-	}, stepFile, nil
+	}
+	if fuzzyUsed {
+		out["fuzzyMatched"] = true
+	}
+	return out, stepFile, nil
 }
 
 func runGrepSearch(ctx context.Context, root string, pattern, glob string, caseSensitive bool) (map[string]any, error) {
+	return runGrepSearchWithContext(ctx, root, pattern, glob, caseSensitive, 0)
+}
+
+func runGrepSearchWithContext(ctx context.Context, root string, pattern, glob string, caseSensitive bool, contextLines int) (map[string]any, error) {
 	if strings.TrimSpace(pattern) == "" {
 		return nil, errors.New("pattern 不能为空")
 	}
+	contextLines = max(0, min(5, contextLines))
+
+	info, err := os.Stat(root)
+	if err != nil {
+		return nil, fmt.Errorf("搜索路径不存在: %w", err)
+	}
+
+	// 优先调用本机 ripgrep（自动遵循 .gitignore 且在大仓库中速度领先数量级），不可用时无缝回退至纯 Go 引擎。
+	if info.IsDir() {
+		if res, ok := tryRipgrepSearch(ctx, root, pattern, glob, caseSensitive, contextLines); ok {
+			return res, nil
+		}
+	}
+
 	expr := pattern
 	if !caseSensitive {
 		expr = "(?i)" + expr
@@ -471,44 +472,76 @@ func runGrepSearch(ctx context.Context, root string, pattern, glob string, caseS
 		re = regexp.MustCompile(lit)
 	}
 
-	info, err := os.Stat(root)
-	if err != nil {
-		return nil, fmt.Errorf("搜索路径不存在: %w", err)
+	ignoreRules := loadGitignoreRules(root)
+	var matches []string
+	matchCount := 0
+	truncated := false
+	clipLine := func(s string) string {
+		trimmed := strings.TrimRight(s, "\r\n")
+		runes := []rune(trimmed)
+		if len(runes) > 220 {
+			return string(runes[:220]) + "…"
+		}
+		return trimmed
 	}
 
-	var matches []string
-	truncated := false
 	scanFile := func(filePath, displayPath string) error {
-		f, err := os.Open(filePath)
-		if err != nil {
-			return nil
-		}
-		defer f.Close()
-		st, err := f.Stat()
+		st, err := os.Stat(filePath)
 		if err != nil || st.Size() > 2*1024*1024 {
 			return nil
 		}
-		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 4096), 256*1024)
-		lineNo := 0
-		for scanner.Scan() {
-			lineNo++
-			raw := scanner.Bytes()
-			if lineNo == 1 && bytes.IndexByte(raw, 0) >= 0 {
-				return nil // 跳过二进制文件
-			}
-			line := string(raw)
+		data, err := os.ReadFile(filePath)
+		if err != nil || bytes.IndexByte(data[:min(len(data), 4096)], 0) >= 0 {
+			return nil // 跳过二进制文件
+		}
+		lines := strings.Split(string(data), "\n")
+		var hitIdx []int
+		for i, line := range lines {
 			if re.MatchString(line) {
-				trimmed := strings.TrimSpace(line)
-				runes := []rune(trimmed)
-				if len(runes) > 220 {
-					trimmed = string(runes[:220]) + "…"
+				hitIdx = append(hitIdx, i)
+				if matchCount+len(hitIdx) >= maxGrepMatches {
+					break
 				}
-				matches = append(matches, fmt.Sprintf("%s:%d: %s", displayPath, lineNo, trimmed))
-				if len(matches) >= maxGrepMatches {
+			}
+		}
+		if len(hitIdx) == 0 {
+			return nil
+		}
+		if contextLines == 0 {
+			for _, idx := range hitIdx {
+				matches = append(matches, fmt.Sprintf("%s:%d: %s", displayPath, idx+1, clipLine(strings.TrimSpace(lines[idx]))))
+				matchCount++
+				if matchCount >= maxGrepMatches {
 					truncated = true
 					return fs.SkipAll
 				}
+			}
+			return nil
+		}
+		// 带前后上下文行时合并重叠区段，命中行用 ':'，上下文行用 '-'，与 rg 输出风格一致。
+		hitSet := make(map[int]bool, len(hitIdx))
+		for _, idx := range hitIdx {
+			hitSet[idx] = true
+		}
+		emitted := make(map[int]bool)
+		for _, idx := range hitIdx {
+			start := max(0, idx-contextLines)
+			end := min(len(lines)-1, idx+contextLines)
+			for j := start; j <= end; j++ {
+				if emitted[j] {
+					continue
+				}
+				emitted[j] = true
+				sep := "-"
+				if hitSet[j] {
+					sep = ":"
+				}
+				matches = append(matches, fmt.Sprintf("%s:%d%s %s", displayPath, j+1, sep, clipLine(lines[j])))
+			}
+			matchCount++
+			if matchCount >= maxGrepMatches {
+				truncated = true
+				return fs.SkipAll
 			}
 		}
 		return nil
@@ -524,10 +557,18 @@ func runGrepSearch(ctx context.Context, root string, pattern, glob string, caseS
 			if walkErr != nil {
 				return nil
 			}
+			rel, relErr := filepath.Rel(root, p)
+			if relErr != nil {
+				rel = p
+			}
+			relSlash := filepath.ToSlash(rel)
 			if d.IsDir() {
-				if p != root && ignoredWalkDirs[d.Name()] {
+				if p != root && (ignoredWalkDirs[d.Name()] || ignoreRules.matches(d.Name(), relSlash, true)) {
 					return filepath.SkipDir
 				}
+				return nil
+			}
+			if ignoreRules.matches(d.Name(), relSlash, false) {
 				return nil
 			}
 			if glob != "" {
@@ -536,18 +577,188 @@ func runGrepSearch(ctx context.Context, root string, pattern, glob string, caseS
 					return nil
 				}
 			}
-			rel, err := filepath.Rel(root, p)
-			if err != nil {
-				rel = p
-			}
-			return scanFile(p, filepath.ToSlash(rel))
+			return scanFile(p, relSlash)
 		})
 	}
 	return map[string]any{
 		"matches":   matches,
-		"count":     len(matches),
+		"count":     matchCount,
 		"truncated": truncated,
 	}, nil
+}
+
+func tryRipgrepSearch(ctx context.Context, root, pattern, glob string, caseSensitive bool, contextLines int) (map[string]any, bool) {
+	rgBin, err := exec.LookPath("rg")
+	if err != nil {
+		// 兼容 macOS Homebrew 默认路径
+		for _, candidate := range []string{"/opt/homebrew/bin/rg", "/usr/local/bin/rg"} {
+			if st, statErr := os.Stat(candidate); statErr == nil && !st.IsDir() {
+				rgBin = candidate
+				break
+			}
+		}
+	}
+	if rgBin == "" {
+		return nil, false
+	}
+
+	run := func(fixed bool) ([]byte, error) {
+		rgCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		args := []string{
+			"--line-number",
+			"--with-filename",
+			"--no-heading",
+			"--color=never",
+			"--max-filesize=2M",
+			"--glob=!.git/**",
+			"--glob=!node_modules/**",
+			"--glob=!dist/**",
+		}
+		if !caseSensitive {
+			args = append(args, "-i")
+		}
+		if contextLines > 0 {
+			args = append(args, fmt.Sprintf("-C%d", contextLines))
+		}
+		if glob != "" {
+			args = append(args, "--glob="+glob)
+		}
+		if fixed {
+			args = append(args, "--fixed-strings")
+		}
+		args = append(args, "--", pattern, ".")
+		cmd := exec.CommandContext(rgCtx, rgBin, args...)
+		cmd.Dir = root
+		return cmd.Output()
+	}
+
+	out, err := run(false)
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if exitErr.ExitCode() == 1 {
+				return map[string]any{"matches": []string{}, "count": 0, "truncated": false}, true
+			}
+			// 正则解析失败时自动退化为字面量搜索
+			if exitErr.ExitCode() == 2 {
+				out, err = run(true)
+				if err != nil {
+					if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+						return map[string]any{"matches": []string{}, "count": 0, "truncated": false}, true
+					}
+					return nil, false
+				}
+			} else {
+				return nil, false
+			}
+		} else {
+			return nil, false
+		}
+	}
+
+	var matches []string
+	matchCount := 0
+	truncated := false
+	maxLines := maxGrepMatches * (1 + 2*contextLines)
+	scanner := bufio.NewScanner(bytes.NewReader(out))
+	scanner.Buffer(make([]byte, 4096), 256*1024)
+	for scanner.Scan() {
+		line := strings.TrimPrefix(scanner.Text(), "./")
+		if line == "" {
+			continue
+		}
+		runes := []rune(line)
+		if len(runes) > 260 {
+			line = string(runes[:260]) + "…"
+		}
+		matches = append(matches, line)
+		if line != "--" && (contextLines == 0 || isRipgrepMatchLine(line)) {
+			matchCount++
+		}
+		if matchCount >= maxGrepMatches || len(matches) >= maxLines {
+			truncated = true
+			break
+		}
+	}
+	return map[string]any{
+		"matches":   matches,
+		"count":     matchCount,
+		"truncated": truncated,
+	}, true
+}
+
+func isRipgrepMatchLine(line string) bool {
+	// 格式 path:line:text 表示命中行，path-line-text 表示上下文行
+	idx := strings.IndexByte(line, ':')
+	if idx <= 0 {
+		return false
+	}
+	rest := line[idx+1:]
+	idx2 := strings.IndexByte(rest, ':')
+	if idx2 <= 0 {
+		return false
+	}
+	for i := 0; i < idx2; i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+type gitignoreRules struct {
+	patterns []gitignorePattern
+}
+
+type gitignorePattern struct {
+	pattern string
+	dirOnly bool
+	hasPath bool
+}
+
+func loadGitignoreRules(root string) gitignoreRules {
+	data, err := os.ReadFile(filepath.Join(root, ".gitignore"))
+	if err != nil || len(data) == 0 {
+		return gitignoreRules{}
+	}
+	var rules gitignoreRules
+	for _, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
+			continue
+		}
+		dirOnly := strings.HasSuffix(line, "/")
+		line = strings.TrimSuffix(line, "/")
+		line = strings.TrimPrefix(line, "/")
+		if line == "" {
+			continue
+		}
+		rules.patterns = append(rules.patterns, gitignorePattern{
+			pattern: line,
+			dirOnly: dirOnly,
+			hasPath: strings.Contains(line, "/"),
+		})
+	}
+	return rules
+}
+
+func (g gitignoreRules) matches(name, relSlash string, isDir bool) bool {
+	for _, rule := range g.patterns {
+		if rule.dirOnly && !isDir {
+			continue
+		}
+		if rule.hasPath {
+			if ok, _ := filepath.Match(rule.pattern, relSlash); ok {
+				return true
+			}
+			continue
+		}
+		if ok, _ := filepath.Match(rule.pattern, name); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func runFindFiles(ctx context.Context, root, pattern string) (map[string]any, error) {
@@ -562,6 +773,7 @@ func runFindFiles(ctx context.Context, root, pattern string) (map[string]any, er
 	lowerPat := strings.ToLower(pat)
 	hasGlob := strings.ContainsAny(pat, "*?[")
 
+	ignoreRules := loadGitignoreRules(root)
 	var found []string
 	truncated := false
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
@@ -571,17 +783,20 @@ func runFindFiles(ctx context.Context, root, pattern string) (map[string]any, er
 		if walkErr != nil {
 			return nil
 		}
-		if d.IsDir() {
-			if p != root && ignoredWalkDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return nil
 		}
 		relSlash := filepath.ToSlash(rel)
+		if d.IsDir() {
+			if p != root && (ignoredWalkDirs[d.Name()] || ignoreRules.matches(d.Name(), relSlash, true)) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if ignoreRules.matches(d.Name(), relSlash, false) {
+			return nil
+		}
 		ok := false
 		if hasGlob {
 			if m, _ := filepath.Match(lowerPat, strings.ToLower(d.Name())); m {

@@ -269,8 +269,8 @@ func RunLocalCommand(ctx context.Context, baseDir string, input CommandInput) (C
 	cmd.Dir, cmd.Env = cwd, env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 750 * time.Millisecond
-	stdout := cappedOutput{limit: 256 * 1024}
-	stderr := cappedOutput{limit: 256 * 1024}
+	stdout := headTailOutput{headLimit: 64 * 1024, tailLimit: 192 * 1024}
+	stderr := headTailOutput{headLimit: 64 * 1024, tailLimit: 192 * 1024}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.Cancel = func() error {
 		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
@@ -349,4 +349,64 @@ func (out *cappedOutput) Write(data []byte) (int, error) {
 	_, _ = out.Buffer.Write(data[:size])
 	out.truncated = out.truncated || size < len(data)
 	return len(data), nil
+}
+
+// headTailOutput 同时保留命令输出的头部与最新尾部，避免长编译或测试日志把末尾真实报错截断丢弃。
+type headTailOutput struct {
+	head      bytes.Buffer
+	tail      []byte
+	headLimit int
+	tailLimit int
+	dropped   int64
+	truncated bool
+}
+
+func (out *headTailOutput) Write(data []byte) (int, error) {
+	remHead := out.headLimit - out.head.Len()
+	if remHead > 0 {
+		take := min(len(data), remHead)
+		_, _ = out.head.Write(data[:take])
+		data = data[take:]
+	}
+	if len(data) == 0 {
+		return 0, nil
+	}
+	if out.tailLimit <= 0 {
+		out.dropped += int64(len(data))
+		out.truncated = true
+		return len(data), nil
+	}
+	if len(data) >= out.tailLimit {
+		out.dropped += int64(len(out.tail) + len(data) - out.tailLimit)
+		out.tail = append(out.tail[:0], data[len(data)-out.tailLimit:]...)
+		out.truncated = true
+		return len(data), nil
+	}
+	overflow := len(out.tail) + len(data) - out.tailLimit
+	if overflow > 0 {
+		out.dropped += int64(overflow)
+		copy(out.tail, out.tail[overflow:])
+		out.tail = out.tail[:len(out.tail)-overflow]
+		out.truncated = true
+	}
+	out.tail = append(out.tail, data...)
+	return len(data), nil
+}
+
+func (out *headTailOutput) String() string {
+	if !out.truncated {
+		if len(out.tail) == 0 {
+			return out.head.String()
+		}
+		var b bytes.Buffer
+		b.Grow(out.head.Len() + len(out.tail))
+		b.Write(out.head.Bytes())
+		b.Write(out.tail)
+		return b.String()
+	}
+	var b bytes.Buffer
+	b.Write(out.head.Bytes())
+	b.WriteString("\n…[中间输出过长已省略部分过程日志，已保留末尾完整输出]…\n")
+	b.Write(out.tail)
+	return b.String()
 }

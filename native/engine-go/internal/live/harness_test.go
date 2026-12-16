@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"xingzhou-agent/native/engine-go/internal/model"
+	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/storage"
 	"xingzhou-agent/native/engine-go/internal/task"
 	"xingzhou-agent/native/engine-go/internal/workspace"
@@ -122,14 +123,17 @@ func TestAdaptiveSkillPlaybooksAndTestOptOut(t *testing.T) {
 		},
 	}
 	prompt := buildSystemPrompt(t.Context(), visualNoTestInput, true)
-	if !strings.Contains(prompt, "极速免测直出") {
-		t.Fatalf("免测指令应激活极速免测直出规则:\n%s", prompt)
+	if !strings.Contains(prompt, "免测约束的正确执行") || !strings.Contains(prompt, "视觉成品自检与打磨") {
+		t.Fatalf("用户说不需要测试时仍应保留视觉成品自检要求:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "极速免测直出") || strings.Contains(prompt, "严禁调用 `run_command`") {
+		t.Fatalf("免测指令不应禁止视觉渲染自查:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "preview_screenshot") {
+		t.Fatalf("视觉任务提示应要求调用 preview_screenshot 查看真实渲染:\n%s", prompt)
 	}
 	if !strings.Contains(prompt, "三层景深构图") || !strings.Contains(prompt, "2-bone IK") {
 		t.Fatalf("SVG/HTML 任务应自动挂载视觉美学与物理动效规范:\n%s", prompt)
-	}
-	if strings.Contains(prompt, "按需视觉核验") {
-		t.Fatalf("用户明确跳过测试时不应再引导模型调用截图核验")
 	}
 
 	backendBugInput := task.RunInput{
@@ -168,6 +172,7 @@ func TestMultiEditAtomicAndCumulativeDiffWithAbsolutePath(t *testing.T) {
 		Project: &task.Project{ID: "proj_1", Name: "log", Path: canonPath, DirectoryKey: dirKey},
 	}
 	baselines := make(map[string]localFileBaseline)
+	rt := &invokeRuntime{selected: settings.Model{SupportsImage: true}, baselines: baselines}
 	absTarget := filepath.Join(canonPath, "pelican-bike.html")
 
 	var latestTaskFile *task.FileResult
@@ -186,7 +191,7 @@ func TestMultiEditAtomicAndCumulativeDiffWithAbsolutePath(t *testing.T) {
 			Name:      "write_file",
 			Arguments: `{"path":"` + absTarget + `","text":"<h1>Pelican</h1>\n<svg>\n  <circle r=\"10\"/>\n</svg>\n"}`,
 		},
-		nil, true, baselines, nil, emit,
+		rt, emit,
 	)
 	if err != nil {
 		t.Fatalf("write_file 失败: %v", err)
@@ -202,7 +207,7 @@ func TestMultiEditAtomicAndCumulativeDiffWithAbsolutePath(t *testing.T) {
 			Name:      "edit_file",
 			Arguments: `{"path":"` + absTarget + `","edits":[{"oldText":"Pelican","newText":"Golden Pelican"},{"oldText":"NOT_EXIST","newText":"X"}]}`,
 		},
-		nil, true, baselines, nil, emit,
+		rt, emit,
 	)
 	if err == nil {
 		t.Fatal("包含不匹配项的批量编辑应返回错误")
@@ -219,7 +224,7 @@ func TestMultiEditAtomicAndCumulativeDiffWithAbsolutePath(t *testing.T) {
 			Name:      "edit_file",
 			Arguments: `{"path":"` + absTarget + `","edits":[{"oldText":"<h1>Pelican</h1>","newText":"<h1>海风骑行</h1>"},{"oldText":"<circle r=\"10\"/>","newText":"<circle r=\"24\"/>"}]}`,
 		},
-		nil, true, baselines, nil, emit,
+		rt, emit,
 	)
 	if err != nil {
 		t.Fatalf("批量 edit_file 失败: %v", err)
@@ -239,5 +244,177 @@ func TestMultiEditAtomicAndCumulativeDiffWithAbsolutePath(t *testing.T) {
 	}
 	if _, err := os.Stat(absTarget); !os.IsNotExist(err) {
 		t.Fatalf("撤销后新建文件应被移除，实际 err=%v", err)
+	}
+}
+
+func TestFuzzyEditFilePreservesCRLFAndIndent(t *testing.T) {
+	original := "package demo\r\n\r\nfunc calc(x int) int {   \r\n\tif x > 0 {\r\n\t\treturn x + 1\r\n\t}\r\n\treturn 0\r\n}\r\n"
+	// 模型漏掉了原文件行尾空格与缩进制表符（用 2 空格传 oldText）
+	updated, reps, fuzzy, err := applyHunksToText(original, []fileEditHunk{{
+		OldText: "  if x > 0 {\n    return x + 1\n  }",
+		NewText: "  if x > 0 {\n    return x * 2\n  }",
+	}})
+	if err != nil {
+		t.Fatalf("容错块匹配应成功: %v", err)
+	}
+	if reps != 1 || !fuzzy {
+		t.Fatalf("预期 fuzzy=true reps=1，实际 reps=%d fuzzy=%v", reps, fuzzy)
+	}
+	if !strings.Contains(updated, "\r\n") {
+		t.Fatalf("容错编辑后应保留原文件 CRLF 换行符")
+	}
+	if !strings.Contains(updated, "\tif x > 0 {\r\n") || !strings.Contains(updated, "return x * 2") {
+		t.Fatalf("应保持目标文件基础缩进并替换内容，实际:\n%q", updated)
+	}
+}
+
+func TestApplyPatchMultiFileAtomicAndRollback(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	runner, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projDir := t.TempDir()
+	canonPath, dirKey, err := runner.ResolveProject(projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(canonPath, "a.go"), []byte("package demo\nfunc Old() {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(canonPath, "obsolete.go"), []byte("package demo\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	input := task.RunInput{
+		ID:      "task_patch",
+		Project: &task.Project{ID: "p1", Name: "demo", Path: canonPath, DirectoryKey: dirKey},
+	}
+	rt := &invokeRuntime{baselines: make(map[string]localFileBaseline)}
+
+	// 1. 第 2 项不匹配时，整批回滚，第 1 项新建的文件不应落盘
+	_, _, _, err = runner.invoke(t.Context(), input, model.Function{
+		Name: "apply_patch",
+		Arguments: `{"operations":[` +
+			`{"action":"create","path":"new.go","text":"package demo\n"},` +
+			`{"action":"update","path":"a.go","edits":[{"oldText":"MISSING","newText":"X"}]}` +
+			`]}`,
+	}, rt, func(task.Update) {})
+	if err == nil {
+		t.Fatal("包含失败项的 apply_patch 应报错")
+	}
+	if _, statErr := os.Stat(filepath.Join(canonPath, "new.go")); !os.IsNotExist(statErr) {
+		t.Fatal("apply_patch 预检失败后不应写入任何文件")
+	}
+
+	// 2. 合法跨 3 文件补丁（create + update + delete）一次完成
+	resVal, _, _, err := runner.invoke(t.Context(), input, model.Function{
+		Name: "apply_patch",
+		Arguments: `{"operations":[` +
+			`{"action":"create","path":"b.go","text":"package demo\nfunc NewB() {}\n"},` +
+			`{"action":"update","path":"a.go","edits":[{"oldText":"func Old() {}","newText":"func Renamed() {}"}]},` +
+			`{"action":"delete","path":"obsolete.go"}` +
+			`]}`,
+	}, rt, func(task.Update) {})
+	if err != nil {
+		t.Fatalf("跨文件 apply_patch 失败: %v", err)
+	}
+	resMap := resVal.(map[string]any)
+	if resMap["applied"].(int) != 3 {
+		t.Fatalf("预期应用 3 项操作，实际 %+v", resMap)
+	}
+	gotA, _ := os.ReadFile(filepath.Join(canonPath, "a.go"))
+	if !strings.Contains(string(gotA), "func Renamed()") {
+		t.Fatalf("a.go 未正确更新: %s", string(gotA))
+	}
+	if _, err := os.Stat(filepath.Join(canonPath, "b.go")); err != nil {
+		t.Fatalf("b.go 应已创建: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(canonPath, "obsolete.go")); !os.IsNotExist(err) {
+		t.Fatalf("obsolete.go 应已删除")
+	}
+}
+
+func TestGrepSearchContextLinesAndGitignore(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("ignored_cache/\n*.generated.go\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "ignored_cache"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ignored_cache", "noise.go"), []byte("func TargetToken() {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	src := "line1\nline2 before\nfunc TargetToken(id string) error {\nline4 after\nline5\n"
+	if err := os.WriteFile(filepath.Join(dir, "real.go"), []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := runGrepSearchWithContext(t.Context(), dir, "TargetToken", "*.go", true, 1)
+	if err != nil {
+		t.Fatalf("grep_search 失败: %v", err)
+	}
+	lines := res["matches"].([]string)
+	joined := strings.Join(lines, "\n")
+	if strings.Contains(joined, "ignored_cache") {
+		t.Fatalf("应遵循 .gitignore 跳过 ignored_cache，实际: %s", joined)
+	}
+	if !strings.Contains(joined, "line2 before") || !strings.Contains(joined, "line4 after") {
+		t.Fatalf("contextLines=1 应同时返回前后上下文行，实际:\n%s", joined)
+	}
+}
+
+func TestCompactCommandOutputExtractsErrorsAndPersistsLog(t *testing.T) {
+	runner := &Runner{profile: t.TempDir()}
+	noisy := strings.Repeat("compiling module ok...\n", 400) +
+		"--- FAIL: TestOrderSync (0.12s)\n" +
+		"    order_test.go:42: error: expected status 200 got 500\n" +
+		strings.Repeat("more build logs ok...\n", 500) +
+		"FINAL SUMMARY: FAIL package/order\n"
+	out := runner.formatCommandResultForModel("task_big", workspace.CommandResult{
+		Command:  "go test ./...",
+		Cwd:      ".",
+		ExitCode: 1,
+		Stdout:   noisy,
+	})
+	m, ok := out.(map[string]any)
+	if !ok {
+		t.Fatalf("大输出应返回压缩结构 map，实际 %T", out)
+	}
+	stdout := m["stdout"].(string)
+	if !strings.Contains(stdout, "--- FAIL: TestOrderSync") || !strings.Contains(stdout, "FINAL SUMMARY: FAIL") {
+		t.Fatalf("压缩后的命令输出必须同时保留中间报错行与尾部汇总:\n%s", stdout)
+	}
+	logFile, _ := m["logFile"].(string)
+	if logFile == "" {
+		t.Fatal("大输出应生成可按行回读的完整 logFile")
+	}
+	fullDisk, err := os.ReadFile(logFile)
+	if err != nil || !strings.Contains(string(fullDisk), "order_test.go:42") {
+		t.Fatalf("完整日志文件读取失败: %v", err)
+	}
+}
+
+func TestExploreSubagentDowngradesEffortAndStaysReadOnly(t *testing.T) {
+	opts := chooseSubagentOptions(
+		settings.Model{ReasoningLevels: []string{"low", "medium", "high", "xhigh"}},
+		model.StreamOptions{ReasoningEffort: "xhigh"},
+	)
+	if opts.ReasoningEffort != "low" {
+		t.Fatalf("高推理档位下子 Agent 应自动降档为 low 提速，实际 %q", opts.ReasoningEffort)
+	}
+
+	_, err := invokeReadOnlySubagentTool(
+		t.Context(),
+		&task.Project{Path: t.TempDir()},
+		model.Function{Name: "write_file", Arguments: `{"path":"x.go","text":"hack"}`},
+		nil,
+	)
+	if err == nil {
+		t.Fatal("只读子 Agent 必须拒绝 write_file 等写操作")
 	}
 }

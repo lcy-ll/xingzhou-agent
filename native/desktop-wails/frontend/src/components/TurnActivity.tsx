@@ -194,24 +194,35 @@ export function TurnActivity({
             }
 
             // 编辑/写入文件行：✎ 编辑 Sidebar.tsx +0 −1
-            if (step.name === 'write_file' || step.name === 'edit_file') {
+            if (step.name === 'write_file' || step.name === 'edit_file' || step.name === 'apply_patch') {
               const filePath = step.detail || '';
               const showStat = (step.added || 0) > 0 || (step.removed || 0) > 0;
+              const isPatch = step.name === 'apply_patch';
               return (
                 <li className="turn-step-block" key={step.id}>
                   <div className="turn-step-row">
                     <IconEdit className="ico sm turn-step-ico" />
-                    <span className="turn-step-verb">编辑</span>
-                    {filePath && (
-                      <button
-                        type="button"
-                        className="turn-file-link"
-                        title={`查看 ${filePath} 差异`}
-                        onClick={() => onOpenReviewFile?.(taskId, filePath)}
-                      >
-                        {basename(filePath)}
-                      </button>
-                    )}
+                    <span className="turn-step-verb">{isPatch ? '批量补丁' : '编辑'}</span>
+                    {filePath &&
+                      (isPatch ? (
+                        <button
+                          type="button"
+                          className="turn-step-caption"
+                          title={filePath}
+                          onClick={() => hasOutput && toggleStep(step.id)}
+                        >
+                          {filePath}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="turn-file-link"
+                          title={`查看 ${filePath} 差异`}
+                          onClick={() => onOpenReviewFile?.(taskId, filePath)}
+                        >
+                          {basename(filePath)}
+                        </button>
+                      ))}
                     {showStat && (
                       <span className="turn-diff-stat">
                         <em className="add">+{step.added || 0}</em>{' '}
@@ -237,9 +248,10 @@ export function TurnActivity({
               );
             }
 
-            // 运行命令 / 列出目录 / 搜索代码 / 查找文件 / 查看图片 / 网页截图 / Git 查询 / 联网搜索
+            // 运行命令 / 列出目录 / 搜索代码 / 查找文件 / 查看图片 / 网页截图 / Git 查询 / 探索子 Agent / 联网搜索
             const isCmd = step.name === 'run_command' || step.name === 'git_status' || step.name === 'git_diff';
-            const isSearch = step.name === 'web_search' || step.name === 'grep_search';
+            const isSearch =
+              step.name === 'web_search' || step.name === 'grep_search' || step.name === 'explore_codebase';
             const isFind = step.name === 'find_files';
             const isImg = step.name === 'read_image' || step.name === 'preview_screenshot';
             const Icon = isCmd
@@ -254,21 +266,23 @@ export function TurnActivity({
             const verb =
               step.name === 'run_command'
                 ? ''
-                : step.name === 'git_status'
-                  ? '查看 Git 状态'
-                  : step.name === 'git_diff'
-                    ? '查看代码差异'
-                    : step.name === 'preview_screenshot'
-                      ? '页面截图验收'
-                      : step.name === 'grep_search'
-                        ? '搜索代码'
-                        : step.name === 'web_search'
-                          ? '搜索网页'
-                          : isFind
-                            ? '查找文件'
-                            : isImg
-                              ? '查看图片'
-                              : '列出目录';
+                : step.name === 'explore_codebase'
+                  ? '探索代码库'
+                  : step.name === 'git_status'
+                    ? '查看 Git 状态'
+                    : step.name === 'git_diff'
+                      ? '查看代码差异'
+                      : step.name === 'preview_screenshot'
+                        ? '页面截图验收'
+                        : step.name === 'grep_search'
+                          ? '搜索代码'
+                          : step.name === 'web_search'
+                            ? '搜索网页'
+                            : isFind
+                              ? '查找文件'
+                              : isImg
+                                ? '查看图片'
+                                : '列出目录';
             let labelText = step.detail || step.name;
             if (step.name === 'run_command' && step.detail?.includes(' · ')) {
               // 优先显示简洁中文用途（如“查找计数徽标样式”），点击展开后可看完整命令与输出

@@ -355,18 +355,14 @@ func validateProvider(p *Provider) (string, error) {
 			m.MaxOutputTokens < 0 || m.MaxOutputTokens > 10_000_000 {
 			return "", problem("invalid_params", "自定义模型含重复或无效字段。")
 		}
-		switch m.ReasoningEffort {
-		case "", "none", "minimal", "low", "medium", "high", "xhigh":
-		default:
+		if !task.ValidReasoningEffort(m.ReasoningEffort) {
 			return "", problem("invalid_params", "推理等级无效。")
 		}
 		if len(m.ReasoningLevels) > 0 {
 			levelSeen := make(map[string]bool, len(m.ReasoningLevels))
 			cleaned := make([]string, 0, len(m.ReasoningLevels))
 			for _, lv := range m.ReasoningLevels {
-				switch lv {
-				case "none", "minimal", "low", "medium", "high", "xhigh":
-				default:
+				if lv == "" || !task.ValidReasoningEffort(lv) {
 					return "", problem("invalid_params", "支持的思考强度无效。")
 				}
 				if !levelSeen[lv] {

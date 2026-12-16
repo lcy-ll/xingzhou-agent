@@ -82,9 +82,7 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	if input.Scenario == "" {
 		input.Scenario = "reply"
 	}
-	switch input.ReasoningEffort {
-	case "", "none", "minimal", "low", "medium", "high", "xhigh":
-	default:
+	if !ValidReasoningEffort(input.ReasoningEffort) {
 		return SendResult{}, fail("invalid_params", "不支持的推理等级。")
 	}
 	if len(input.Images) == 0 {
@@ -360,7 +358,7 @@ func (s *Service) contextTurns(run *runState) ([]Turn, error) {
 	// 当会话超过最近保留窗口时，将更早的历史轮次折叠为一条结构化工作记忆摘要，防止长对话断层失忆。
 	if earliestIncluded > 0 {
 		if summary := s.summarizeOlderMessages(messages[:earliestIncluded]); summary != "" {
-			turns = append([]Turn{{Role: "user", Text: summary}}, turns...)
+			turns = append([]Turn{{Role: "assistant", Text: summary}}, turns...)
 		}
 	}
 	return turns, nil

@@ -63,6 +63,20 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         try:
+            if text == "工程任务":
+                self.coding_turn(data)
+                return
+            if text == "把颜色改成蓝色":
+                if messages[-1]["role"] != "tool":
+                    self.calls([("edit_file", {"path": "theme.css", "oldText": "red", "newText": "blue"})])
+                else:
+                    self.delta({"content": "颜色已改为蓝色"}, "stop")
+                    self.usage()
+                return
+            if text == "输出触顶":
+                self.delta({"content": "已收到的部分回复"})
+                self.calls([("write_file", {"path": "partial.txt", "text": "不应写入"})], finish="length")
+                return
             if text.startswith("恢复测试"):
                 phase = text.splitlines()[0]
                 if messages[-1]["role"] != "tool":
@@ -121,6 +135,37 @@ class FixtureHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def coding_turn(self, data):
+        assert data["max_tokens"] == 12000 and data["reasoning_effort"] == "max"
+        messages = data["messages"]
+        assert [m["content"] for m in messages if m["role"] == "user"] == ["工程任务"]
+        steps = [m for m in messages if m["role"] == "assistant" and m.get("tool_calls")]
+        if not steps:
+            self.delta({"reasoning_content": "先定位" + "a" * (33 * 1024) + "再验证"})
+            self.calls([
+                ("grep_search", {"pattern": "outdated"}),
+                ("read_file", {"path": "main.go", "startLine": 2, "endLine": 2}),
+            ])
+            return
+
+        assert steps[0]["reasoning_content"] == "先定位" + "a" * (33 * 1024) + "再验证"
+        result = json.loads(messages[-1]["content"])
+        check = ("run_command", {"command": "grep", "args": ["-q", '"fixed"', "main.go"]})
+        if len(steps) == 1:
+            assert messages[-2]["tool_call_id"] == "call_0" and messages[-1]["tool_call_id"] == "call_1"
+            assert result["text"] == '2: const status = "outdated"'
+            self.calls([check])
+        elif len(steps) == 2:
+            assert result["exitCode"] == 1
+            self.calls([("edit_file", {"path": "main.go", "oldText": '"outdated"', "newText": '"fixed"'})])
+        elif len(steps) == 3:
+            assert result["replacements"] == 1
+            self.calls([check])
+        else:
+            assert result["exitCode"] == 0
+            self.delta({"content": "已修复并通过检查"}, "stop")
+            self.usage()
+
     def recovery_calls(self, phase):
         if phase == "恢复测试原稿":
             calls = [
@@ -137,12 +182,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
             ]
         if phase == "恢复测试最后":
             calls.append(("write_file", {"path": "last.txt", "text": "最后完成\n"}))
+        self.calls(calls)
+
+    def calls(self, calls, finish="tool_calls"):
         self.delta({"tool_calls": [
             {"index": i, "id": f"call_{i}", "type": "function",
              "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
             for i, (name, args) in enumerate(calls)
         ]})
-        self.delta({}, "tool_calls")
+        self.delta({}, finish)
         self.usage()
 
     def delta(self, data, finish=None):
@@ -413,6 +461,49 @@ class LiveTests(unittest.TestCase):
         task, _, _ = self.send(engine, chat, "搜索")
         self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
         self.assertEqual(engine.call("task.result", {"taskId": task})["sources"][0]["title"], "RSS")
+
+    def test_coding_turn_keeps_reasoning_and_real_verification_results(self):
+        (self.project / "main.go").write_text('package demo\nconst status = "outdated"\n')
+        (self.project / "go.mod").write_text("module demo\n")
+        engine = self.start()
+        engine.call("provider.save", {
+            "id": "local", "name": "联调", "baseUrl": self.env["XINGZHOU_MODEL_BASE_URL"],
+            "apiKey": "fixture-model-token", "models": [
+                {"id": "fixture-model", "reasoningEffort": "high", "reasoningLevels": ["high", "max"],
+                 "maxOutputTokens": 12000},
+            ],
+        })
+        engine.call("model.settings.set", {"modelId": "local:fixture-model"})
+        project = engine.call("project.add", {"path": str(self.project)})["id"]
+        chat = engine.call("chat.create", {"projectId": project})["id"]
+        task, _, _ = self.send(engine, chat, "工程任务", reasoningEffort="max")
+        self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
+        self.assertEqual(len(self.fixture.received), 5)
+        result = engine.call("task.result", {"taskId": task})
+        self.assertEqual([command["exitCode"] for command in result["commands"]], [1, 0])
+        self.assertEqual((self.project / "main.go").read_text(), 'package demo\nconst status = "fixed"\n')
+        events = engine.call("task.events", {"taskId": task, "afterSeq": 0, "limit": 50})["events"]
+        statuses = [event["data"]["status"] for event in events
+                    if event["type"] == "tool.status" and event["data"]["name"] == "run_command"]
+        self.assertEqual(statuses, ["running", "failed", "running", "completed"])
+        # 有项目构建入口时也不应由引擎强制追加一个用户回合。
+        (self.project / "theme.css").write_text("body { color: red; }")
+        next_task, _, _ = self.send(engine, chat, "把颜色改成蓝色")
+        self.assertEqual(engine.until_finished(next_task)["data"]["status"], "completed")
+        self.assertEqual(len(self.fixture.received), 7)
+        self.assertEqual((self.project / "theme.css").read_text(), "body { color: blue; }")
+
+    def test_incomplete_model_output_retains_text_without_running_tools(self):
+        engine = self.start()
+        project = engine.call("project.add", {"path": str(self.project)})["id"]
+        chat = engine.call("chat.create", {"projectId": project})["id"]
+        task, _, _ = self.send(engine, chat, "输出触顶")
+        self.assertEqual(engine.until_finished(task)["data"]["status"], "failed")
+        self.assertFalse((self.project / "partial.txt").exists())
+        result = engine.call("task.result", {"taskId": task})
+        self.assertEqual(result["files"], [])
+        events = engine.call("task.events", {"taskId": task, "afterSeq": 0})["events"]
+        self.assertTrue(any(event["data"].get("text") == "已收到的部分回复" for event in events))
 
     def test_settings_usage_commands_and_restart(self):
         engine = self.start()

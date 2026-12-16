@@ -134,13 +134,13 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		messages = append(messages, model.Message{Role: turn.Role, Content: content})
 	}
 	tools := r.tools(input, searcher != nil, selected.SupportsImage)
-	effort := selected.ReasoningEffort
+	options := model.StreamOptions{ReasoningEffort: selected.ReasoningEffort, MaxOutputTokens: selected.MaxOutputTokens}
 	if input.ReasoningEffort != "" {
-		effort = input.ReasoningEffort
+		options.ReasoningEffort = input.ReasoningEffort
 	}
 	usage := usageTracker{value: task.Usage{ContextWindow: selected.ContextWindow}}
-	mem := newWorkingMemory(input.Turns)
-	gate := newVerificationGate(input.Turns)
+	mem := newWorkingMemory()
+	turnStart := len(messages) - 1
 	var trackMu sync.Mutex
 
 	lastCallSig := ""
@@ -151,7 +151,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		messages = compactConversation(messages, tools, selected.ContextWindow, mem)
+		messages, turnStart = compactConversation(messages, tools, selected.ContextWindow, turnStart, mem)
 		waitLabel := "正在连接模型思考…"
 		if round > 0 {
 			waitLabel = "正在整理结果并继续思考…"
@@ -192,9 +192,9 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		var text, reasoning string
 		var calls []model.Call
 		if selected.UseResponsesAPI {
-			text, calls, reasoning, err = client.StreamResponsesWithProgress(ctx, selected.ID, effort, messages, tools, onDelta, onUsage, onProgress)
+			text, calls, reasoning, err = client.StreamResponsesWithProgress(ctx, selected.ID, options, messages, tools, onDelta, onUsage, onProgress)
 		} else {
-			text, calls, reasoning, err = client.StreamWithProgress(ctx, selected.ID, effort, messages, tools, onDelta, onUsage, onProgress)
+			text, calls, reasoning, err = client.StreamWithProgress(ctx, selected.ID, options, messages, tools, onDelta, onUsage, onProgress)
 		}
 		if thinkingOpen {
 			emit(task.Update{ToolName: "thinking", ToolStatus: "completed"})
@@ -204,14 +204,6 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		}
 		usage.record(messages, tools, text, calls, reported, emit)
 		if len(calls) == 0 {
-			if nudge, shouldContinue := gate.check(input.Project, input.PlanOnly); shouldContinue {
-				if text != "" {
-					messages = append(messages, model.Message{Role: "assistant", Content: text, ReasoningContent: reasoning})
-					emit(task.Update{Text: "\n\n"})
-				}
-				messages = append(messages, model.Message{Role: "user", Content: nudge})
-				continue
-			}
 			return nil
 		}
 		var narration any
@@ -306,8 +298,11 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 				value = map[string]string{"error": invokeErr.Error()}
 			} else {
 				stepOut, added, removed = summarizeStepOutput(name, value, lastFile, lastCmd)
+				if lastCmd != nil && (lastCmd.ExitCode != 0 || lastCmd.TimedOut || lastCmd.Cancelled) {
+					state = "failed"
+				}
 			}
-			// 同步更新结构化工作记忆与验收闭环状态。
+			// 同步记录实际工具结果，供长任务压缩时恢复进度。
 			trackMu.Lock()
 			switch name {
 			case "read_file":
@@ -326,12 +321,10 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 						}
 					}
 					mem.recordModify(p, kind)
-					gate.recordFile(p)
 				}
 			case "run_command":
 				if lastCmd != nil {
 					mem.recordCommand(lastCmd)
-					gate.recordCommand(lastCmd)
 				}
 			}
 			trackMu.Unlock()

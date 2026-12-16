@@ -34,9 +34,13 @@ export XINGZHOU_MODEL_BASE_URL=https://your-provider.example/v1
 | `XINGZHOU_SEARCH_API_KEY` | Brave API Key，Bing RSS 运行时不会发送此凭据。 |
 | `XINGZHOU_SEARCH_URL` | 可覆盖搜索端点，供本机 HTTP 夹具或指定的 HTTPS 服务使用。 |
 
-模型用 OpenAI Chat Completions 兼容流，搜索用旧版的 Bing RSS 或 Brave Web Search。模型和搜索都支持本机回环 HTTP 测试服务，远程地址使用 HTTPS。[Chat Completions 接口](https://developers.openai.com/api/reference/resources/chat) · [旧版 Bing 搜索实现](../../apps/desktop/src/main/web-search.ts) · [Brave Web Search](https://api-dashboard.search.brave.com/documentation/services/web-search)
+模型默认使用 Chat Completions 兼容流，可按模型切换 Responses API。搜索使用 Bing RSS 或 Brave Web Search。模型和搜索都支持本机回环 HTTP 测试服务，远程地址使用 HTTPS。
 
 模型流式回复持续接收数据时可一直运行。连接建立使用 HTTP 传输的连接和 TLS 握手超时，收到响应头、心跳或正文会重新计时，连续 60 分钟未收到模型数据时结束请求。桌面「停止」可以随时取消。提供商的模型列表探测保留 8 秒超时。
+
+模型达到输出上限时，任务保留已显示的部分回复，并进入可重试的失败状态。该次不完整回复里的工具调用不会执行。设置中的 `maxOutputTokens` 会随请求发送。未填写或填 0 时使用提供商默认值。
+
+长任务由 `internal/live/memory.go` 压缩早期记录。当前用户消息及图片保留原样，最近的工具调用和结果一起保留。Chat Completions 的工具往返会带回服务返回的完整推理字段。命令退出码由引擎记录并决定工具步骤状态，Agent 根据实际结果和项目约定选择后续验证。用 `native/verification/check-live-runtime.sh` 可复现「定位代码、检查失败、局部修改、检查通过、收尾」的完整过程。
 
 ## 数据与项目
 

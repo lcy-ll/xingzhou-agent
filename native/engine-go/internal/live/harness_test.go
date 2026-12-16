@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"xingzhou-agent/native/engine-go/internal/model"
-	"xingzhou-agent/native/engine-go/internal/task"
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
@@ -69,7 +68,7 @@ func TestGitStatusAndDiffTools(t *testing.T) {
 }
 
 func TestCompactConversationPreservesToolPairsAndMemory(t *testing.T) {
-	mem := newWorkingMemory([]task.Turn{{Role: "user", Text: "修复分页 bug 并补单测"}})
+	mem := newWorkingMemory()
 	mem.recordRead("internal/page.go")
 	mem.recordModify("internal/page.go", "modified +5 -2")
 	mem.recordCommand(&workspace.CommandResult{Command: "go test ./...", ExitCode: 1, Stderr: "FAIL TestPage"})
@@ -77,7 +76,9 @@ func TestCompactConversationPreservesToolPairsAndMemory(t *testing.T) {
 	bigOutput := strings.Repeat("日志行测试内容1234567890\n", 1800)
 	msgs := []model.Message{
 		{Role: "system", Content: "系统提示"},
-		{Role: "user", Content: "修复分页 bug 并补单测"},
+		{Role: "user", Content: "之前的任务"},
+		{Role: "assistant", Content: "之前的回复"},
+		{Role: "user", Content: "修复分页 bug 并补单测，保留文件格式"},
 	}
 	for i := 0; i < 6; i++ {
 		callID := "c_" + string(rune('a'+i))
@@ -90,7 +91,11 @@ func TestCompactConversationPreservesToolPairsAndMemory(t *testing.T) {
 		)
 	}
 
-	compacted := compactConversation(msgs, nil, 20000, mem)
+	compacted, turnStart := compactConversation(msgs, nil, 20000, 3, mem)
+	if turnStart != 1 || compacted[turnStart].Role != "user" ||
+		compacted[turnStart].Content != msgs[3].Content {
+		t.Fatal("压缩后丢失了当前用户指令")
+	}
 	if len(compacted) >= len(msgs) {
 		t.Fatalf("超过上下文阈值后应折叠早期轮次: before=%d after=%d", len(msgs), len(compacted))
 	}
@@ -103,52 +108,7 @@ func TestCompactConversationPreservesToolPairsAndMemory(t *testing.T) {
 		}
 	}
 	summary, _ := compacted[2].Content.(string)
-	if !strings.Contains(summary, "修复分页 bug") || !strings.Contains(summary, "internal/page.go") || !strings.Contains(summary, "FAIL TestPage") {
+	if compacted[2].Role != "assistant" || !strings.Contains(summary, "internal/page.go") || !strings.Contains(summary, "FAIL TestPage") {
 		t.Fatalf("工作记忆摘要缺失关键信息: %s", summary)
-	}
-}
-
-func TestVerificationGate(t *testing.T) {
-	goProjectDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(goProjectDir, "go.mod"), []byte("module demo\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	proj := &task.Project{Path: goProjectDir}
-
-	// 1. 修改 .go 代码但未运行验证 -> 触发一次验收提醒
-	g := newVerificationGate([]task.Turn{{Role: "user", Text: "修复逻辑"}})
-	g.recordFile("main.go")
-	nudge, ok := g.check(proj, false)
-	if !ok || !strings.Contains(nudge, "main.go") {
-		t.Fatalf("修改代码未验证时应触发验收提醒，实际: ok=%v nudge=%q", ok, nudge)
-	}
-	// 第二次不再重复死循环提醒
-	if _, ok2 := g.check(proj, false); ok2 {
-		t.Fatalf("未失败场景不应反复提醒")
-	}
-
-	// 2. 运行测试失败 -> 触发失败修复提醒；修复后运行成功 -> 放行
-	g2 := newVerificationGate([]task.Turn{{Role: "user", Text: "修单测"}})
-	g2.recordFile("main.go")
-	g2.recordCommand(&workspace.CommandResult{Command: "go test ./...", ExitCode: 1, Stderr: "expected 2 got 1"})
-	nudge2, ok := g2.check(proj, false)
-	if !ok || !strings.Contains(nudge2, "expected 2 got 1") {
-		t.Fatalf("测试失败后应触发带错误摘录的提醒，实际: ok=%v nudge=%q", ok, nudge2)
-	}
-	g2.recordCommand(&workspace.CommandResult{Command: "go test ./...", ExitCode: 0})
-	if _, stillBlocked := g2.check(proj, false); stillBlocked {
-		t.Fatalf("验证通过后应直接放行")
-	}
-
-	// 3. 修改普通 .txt 文件或用户明确要求不需要测试 -> 不触发
-	g3 := newVerificationGate([]task.Turn{{Role: "user", Text: "写个文档"}})
-	g3.recordFile("demo.txt")
-	if _, ok := g3.check(proj, false); ok {
-		t.Fatalf("普通文本文件不应触发代码验证门禁")
-	}
-	g4 := newVerificationGate([]task.Turn{{Role: "user", Text: "直接改完，不需要任何测试"}})
-	g4.recordFile("main.go")
-	if _, ok := g4.check(proj, false); ok {
-		t.Fatalf("用户明确跳过测试时应尊重用户指令")
 	}
 }

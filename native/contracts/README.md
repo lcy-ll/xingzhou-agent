@@ -129,7 +129,7 @@
 
 启动和保存设置使用本地已选模型，发起 `provider.test` 或 `provider.models` 才查询远端模型列表。一次测试连接的响应例如 `{"ok":true,"modelCount":1,"modelIds":["model-a"]}`。
 
-自定义模型填 `{id, name?, supportsImage, supportsReasoning?, reasoningEffort?, reasoningLevels?, contextWindow?, maxOutputTokens?, useResponsesApi?}`。上下文窗口与最大输出用 token 数填写，0 表示未知；`useResponsesApi:true` 时通过 OpenAI Responses API（`/responses`）通信。推理等级可选空字符串（服务默认）、`none`、`minimal`、`low`、`medium`、`high`、`xhigh`，以提供商支持范围为准。模型选择时使用 `model.list` 返回的 ID。搜索设置跨重启保留，Brave 凭据仍由启动环境注入。
+自定义模型填 `{id, name?, supportsImage, supportsReasoning?, reasoningEffort?, reasoningLevels?, contextWindow?, maxOutputTokens?, useResponsesApi?}`。上下文窗口与最大输出用 token 数填写，0 表示未知；`useResponsesApi:true` 时通过 OpenAI Responses API（`/responses`）通信。推理等级可选空字符串（服务默认）、`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`，以提供商支持范围为准。请在模型支持的思考强度中配置 `max`，选择后原样发送给提供商。模型选择时使用 `model.list` 返回的 ID。搜索设置跨重启保留，Brave 凭据仍由启动环境注入。
 
 ## 上下文与命令结果
 

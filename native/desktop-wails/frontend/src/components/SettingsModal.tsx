@@ -35,14 +35,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
   { key: 'custom', label: '中转 / 自定义', name: '本机中转', baseUrl: 'http://127.0.0.1:7864/v1' },
 ];
 
-const SELECTABLE_REASONING_LEVELS: { value: string; label: string }[] = [
-  { value: 'low', label: '低' },
-  { value: 'medium', label: '中' },
-  { value: 'high', label: '高' },
-  { value: 'minimal', label: '最少' },
-  { value: 'none', label: '关闭' },
-  { value: 'xhigh', label: '极致' },
-];
+const SELECTABLE_REASONING_LEVELS = REASONING_TIERS.filter((tier) => tier.value !== '');
 
 const DEFAULT_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh'];
 

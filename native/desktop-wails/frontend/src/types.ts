@@ -289,7 +289,7 @@ export interface Notice {
   persistent?: boolean;
 }
 
-export type ReasoningTier = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+export type ReasoningTier = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export const REASONING_TIERS: { value: ReasoningTier; label: string; note?: string }[] = [
   { value: '', label: '默认', note: '跟随模型配置' },
@@ -299,4 +299,11 @@ export const REASONING_TIERS: { value: ReasoningTier; label: string; note?: stri
   { value: 'medium', label: '中' },
   { value: 'high', label: '高' },
   { value: 'xhigh', label: '极致' },
+  { value: 'max', label: '最高 (max)' },
 ];
+
+export function supportsReasoningTier(model: ModelInfo | null | undefined, tier: ReasoningTier): boolean {
+  if (!tier || model?.reasoningEffort === tier) return true;
+  if (model?.reasoningLevels?.length) return model.reasoningLevels.includes(tier);
+  return tier !== 'max';
+}

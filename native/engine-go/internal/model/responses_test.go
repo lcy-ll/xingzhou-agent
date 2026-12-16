@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -9,6 +10,21 @@ import (
 	"testing"
 	"time"
 )
+
+func TestResponsesIncompleteDoesNotReturnToolCalls(t *testing.T) {
+	stream := strings.NewReader(`data: {"type":"response.output_text.delta","delta":"部分回复"}
+
+data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"write_file","arguments":"{}"}}
+
+data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}
+
+`)
+	var streamed strings.Builder
+	_, calls, _, err := readResponsesStream(stream, func(delta string) { streamed.WriteString(delta) }, func(Usage) {}, nil)
+	if !errors.Is(err, errOutputLimit) || len(calls) != 0 || streamed.String() != "部分回复" {
+		t.Fatalf("未完整结束的回复应只保留已输出的文字，实际得到 %q, %v, %v", streamed.String(), calls, err)
+	}
+}
 
 func TestStreamRetryOnTransientHTTPStatuses(t *testing.T) {
 	prevDelay := retryBaseDelay
@@ -143,7 +159,7 @@ func TestStreamResponsesAPIStreamingAndToolCalls(t *testing.T) {
 	var gotUsage Usage
 	var thinkingDone string
 	text, calls, reasoning, err := client.StreamResponsesWithProgress(
-		t.Context(), "gpt-5", "high", msgs, tools,
+		t.Context(), "gpt-5", StreamOptions{ReasoningEffort: "high", MaxOutputTokens: 12000}, msgs, tools,
 		func(d string) { outText.WriteString(d) },
 		func(u Usage) { gotUsage = u },
 		func(p StreamProgress) {
@@ -157,6 +173,9 @@ func TestStreamResponsesAPIStreamingAndToolCalls(t *testing.T) {
 	}
 	if capturedPath != "/v1/responses" {
 		t.Fatalf("请求路径应为 /v1/responses，实际 %q", capturedPath)
+	}
+	if capturedBody["max_output_tokens"] != float64(12000) {
+		t.Fatalf("输出上限未正确传入: %#v", capturedBody["max_output_tokens"])
 	}
 	if capturedBody["instructions"] != "系统规则" {
 		t.Fatalf("instructions 未正确传入: %#v", capturedBody["instructions"])

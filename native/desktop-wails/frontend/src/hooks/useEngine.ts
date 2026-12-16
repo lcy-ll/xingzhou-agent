@@ -15,6 +15,7 @@ import {
   saveUiPrefs,
   subscribeEngineEvents,
 } from '../bridge';
+import { supportsReasoningTier } from '../types';
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -119,7 +120,9 @@ export function useEngine() {
   const [pendingApprovalByTask, setPendingApprovalByTask] = useState<Record<string, ApprovalRequest | null>>({});
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
-  const [reasoningOverride, setReasoningOverride] = useState<ReasoningTier>('');
+  const [savedReasoning, setReasoningOverride] = useState<ReasoningTier>('');
+  const selectedModel = models.find((model) => model.id === activeModelId);
+  const reasoningOverride = supportsReasoningTier(selectedModel, savedReasoning) ? savedReasoning : '';
   const [draftTextByChat, setDraftTextByChat] = useState<Record<string, string>>({});
   const [draftImagesByChat, setDraftImagesByChat] = useState<Record<string, DraftImage[]>>({});
   const [contextByChat, setContextByChat] = useState<Record<string, ComposerContext>>({});

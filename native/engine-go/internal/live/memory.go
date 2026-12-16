@@ -2,23 +2,18 @@ package live
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
 	"xingzhou-agent/native/engine-go/internal/model"
-	"xingzhou-agent/native/engine-go/internal/task"
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
 const (
 	defaultCompactionTokens = 48000
-	minCompactionTokens     = 16000
 	extremeToolRunes        = 8000
 	maxTrackedReadFiles     = 28
 	maxTrackedCommands      = 16
-	maxVerificationNudges   = 2
 )
 
 type commandRecord struct {
@@ -30,23 +25,14 @@ type commandRecord struct {
 
 // workingMemory 持续记录单次任务中的结构化关键事实，供上下文接近上限时生成工作记忆摘要。
 type workingMemory struct {
-	userGoal      string
 	filesRead     []string
 	filesReadSet  map[string]bool
 	filesModified map[string]string
 	commands      []commandRecord
 }
 
-func newWorkingMemory(turns []task.Turn) *workingMemory {
-	goal := ""
-	for i := len(turns) - 1; i >= 0; i-- {
-		if turns[i].Role == "user" && strings.TrimSpace(turns[i].Text) != "" {
-			goal = clipRunes(strings.TrimSpace(turns[i].Text), 400)
-			break
-		}
-	}
+func newWorkingMemory() *workingMemory {
 	return &workingMemory{
-		userGoal:      goal,
 		filesReadSet:  make(map[string]bool),
 		filesModified: make(map[string]string),
 	}
@@ -98,10 +84,7 @@ func (m *workingMemory) recordCommand(res *workspace.CommandResult) {
 
 func (m *workingMemory) summaryText() string {
 	var b strings.Builder
-	b.WriteString("[任务工作记忆摘要：以下为早期已压缩轮次的结构化状态，请基于这些事实继续推进当前任务]\n")
-	if m.userGoal != "" {
-		fmt.Fprintf(&b, "- 用户目标：%s\n", m.userGoal)
-	}
+	b.WriteString("此前工具执行记录（早期工具消息已压缩）\n")
 	if len(m.filesModified) > 0 {
 		paths := make([]string, 0, len(m.filesModified))
 		for p := range m.filesModified {
@@ -136,52 +119,49 @@ func (m *workingMemory) summaryText() string {
 	return strings.TrimSpace(b.String())
 }
 
-// compactConversation 按模型上下文窗口比例触发结构化压缩：
-// 1. 远离上限时保留大部分工具输出，仅对超长早期输出做温和截断；
-// 2. 接近上限（约 72%）时将中间历史轮次折叠为一条结构化工作记忆摘要，保留 system、首轮上下文与最近完整轮次，且保证不拆断 assistant(tool_calls) 与 tool 消息配对。
-func compactConversation(messages []model.Message, tools []model.Tool, contextWindow int, mem *workingMemory) []model.Message {
+// 压缩时保留当前用户消息原文和最近完整的工具批次。
+func compactConversation(messages []model.Message, tools []model.Tool, contextWindow, turnStart int, mem *workingMemory) ([]model.Message, int) {
 	if len(messages) <= 4 {
-		return messages
+		return messages, turnStart
 	}
 	threshold := defaultCompactionTokens
 	if contextWindow > 0 {
-		threshold = max(minCompactionTokens, int(float64(contextWindow)*0.72))
+		threshold = contextWindow * 72 / 100
 	}
-	est := estimatePrompt(messages, tools)
-	if est < threshold {
-		// 未触达上限时，只精简超出 8000 字符的极早大体积工具输出，尽量保持推理完整性。
+	if estimatePrompt(messages, tools) < threshold {
 		trimOversizedToolMessages(messages, keepRecentToolMessages, extremeToolRunes)
-		return messages
+		return messages, turnStart
 	}
-
-	// 先精简历史大工具结果，若仍接近上限再做整段结构化折叠。
 	trimOversizedToolMessages(messages, keepRecentToolMessages, staleToolMaxRunes)
 	if estimatePrompt(messages, tools) < threshold {
-		return messages
+		return messages, turnStart
 	}
 
-	// 保留 messages[0]（system）和紧随其后的首条 user 目标消息。
-	headEnd := 1
-	if headEnd < len(messages) && messages[headEnd].Role == "user" {
-		headEnd = 2
-	}
-	// 至少保留尾部最近 6 条消息，并向前对齐到非 tool 边界，防止破坏 tool_calls -> tool 合法序列。
-	tailStart := max(headEnd, len(messages)-6)
-	for tailStart > headEnd && messages[tailStart].Role == "tool" {
+	tailStart := max(1, len(messages)-6)
+	// 工具图片跟在整个批次末尾，一并向前对齐到发起调用的助手消息。
+	for tailStart > 1 && (messages[tailStart].Role == "tool" ||
+		(tailStart > turnStart && messages[tailStart].Role == "user")) {
 		tailStart--
 	}
-	if tailStart <= headEnd+1 || mem == nil {
-		return messages
+	if tailStart == 1 {
+		return messages, turnStart
 	}
 
-	compacted := make([]model.Message, 0, headEnd+1+(len(messages)-tailStart))
-	compacted = append(compacted, messages[:headEnd]...)
-	compacted = append(compacted, model.Message{
-		Role:    "user",
-		Content: mem.summaryText(),
-	})
+	compacted := make([]model.Message, 0, 3+len(messages)-tailStart)
+	compacted = append(compacted, messages[0])
+	if tailStart <= turnStart {
+		compacted = append(compacted, messages[tailStart:]...)
+		return compacted, 1 + turnStart - tailStart
+	}
+	if turnStart == 1 && tailStart == turnStart+1 {
+		return messages, turnStart
+	}
+	compacted = append(compacted, messages[turnStart])
+	if tailStart > turnStart+1 {
+		compacted = append(compacted, model.Message{Role: "assistant", Content: mem.summaryText()})
+	}
 	compacted = append(compacted, messages[tailStart:]...)
-	return compacted
+	return compacted, 1
 }
 
 func trimOversizedToolMessages(messages []model.Message, keepRecent, maxRunes int) {
@@ -211,114 +191,6 @@ func trimOversizedToolMessages(messages []model.Message, keepRecent, maxRunes in
 			head, len(runes)-1800, tail,
 		)
 	}
-}
-
-// verificationGate 在引擎层维护代码修改与命令验证状态，防止改坏代码或测试失败时直接宣称完成。
-type verificationGate struct {
-	modifiedCode     []string
-	modifiedSet      map[string]bool
-	ranPassAfterEdit bool
-	lastFailed       *workspace.CommandResult
-	nudges           int
-	optOutTest       bool
-}
-
-func newVerificationGate(turns []task.Turn) *verificationGate {
-	optOut := false
-	for i := len(turns) - 1; i >= 0; i-- {
-		if turns[i].Role == "user" {
-			lower := strings.ToLower(turns[i].Text)
-			for _, kw := range []string{"不需要任何测试", "不需要测试", "不要测试", "不用测试", "跳过测试", "skip test", "no test"} {
-				if strings.Contains(lower, kw) {
-					optOut = true
-					break
-				}
-			}
-			break
-		}
-	}
-	return &verificationGate{
-		modifiedSet: make(map[string]bool),
-		optOutTest:  optOut,
-	}
-}
-
-func (g *verificationGate) recordFile(path string) {
-	if !isCodeFilePath(path) {
-		return
-	}
-	if !g.modifiedSet[path] {
-		g.modifiedSet[path] = true
-		g.modifiedCode = append(g.modifiedCode, path)
-	}
-	g.ranPassAfterEdit = false
-}
-
-func (g *verificationGate) recordCommand(res *workspace.CommandResult) {
-	if res == nil {
-		return
-	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
-		copied := *res
-		g.lastFailed = &copied
-		return
-	}
-	g.lastFailed = nil
-	g.ranPassAfterEdit = true
-}
-
-func (g *verificationGate) check(project *task.Project, planOnly bool) (string, bool) {
-	if planOnly || g.nudges >= maxVerificationNudges {
-		return "", false
-	}
-	if g.lastFailed != nil {
-		g.nudges++
-		errSnippet := strings.TrimSpace(g.lastFailed.Stderr)
-		if errSnippet == "" {
-			errSnippet = strings.TrimSpace(g.lastFailed.Stdout)
-		}
-		errSnippet = clipRunes(errSnippet, 400)
-		msg := fmt.Sprintf(
-			"[引擎验收提醒] 上一次命令 `%s` 执行失败（退出码 %d），且尚未看到修复后的成功验证。请继续定位根因并修复后重新验证；若受环境限制确实无法通过，请直接明确说明失败原因与未验证项。",
-			clipRunes(g.lastFailed.Command, 120), g.lastFailed.ExitCode,
-		)
-		if errSnippet != "" {
-			msg += "\n失败输出摘录：\n" + errSnippet
-		}
-		return msg, true
-	}
-	if len(g.modifiedCode) > 0 && !g.ranPassAfterEdit && !g.optOutTest && g.nudges == 0 && projectHasVerifier(project) {
-		g.nudges++
-		files := strings.Join(g.modifiedCode[:min(len(g.modifiedCode), 8)], ", ")
-		return fmt.Sprintf(
-			"[引擎验收提醒] 你修改了代码文件（%s），但修改后尚未运行构建、类型检查或单测验证。请主动运行相关验证命令并用 `git_diff` 复核改动，确认通过后再总结回复；若无法验证请明确说明原因。",
-			files,
-		), true
-	}
-	return "", false
-}
-
-func isCodeFilePath(path string) bool {
-	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
-	case ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rs",
-		".java", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".css", ".scss", ".vue", ".svelte":
-		return true
-	default:
-		return false
-	}
-}
-
-func projectHasVerifier(project *task.Project) bool {
-	if project == nil || project.Path == "" {
-		return false
-	}
-	markers := []string{"go.mod", "package.json", "Makefile", "Cargo.toml", "pyproject.toml"}
-	for _, name := range markers {
-		if _, err := os.Stat(filepath.Join(project.Path, name)); err == nil {
-			return true
-		}
-	}
-	return false
 }
 
 func clipRunes(s string, maxChars int) string {

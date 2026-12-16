@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { arrayBufferToBase64, formatBytes, formatCompactTokens } from '../format';
-import { REASONING_TIERS } from '../types';
+import { REASONING_TIERS, supportsReasoningTier } from '../types';
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -256,12 +256,7 @@ export function Composer({
   };
 
   const activeModel = models.find((m) => m.id === activeModelId) || null;
-  const availableReasoningTiers = useMemo(() => {
-    const allowed = activeModel?.reasoningLevels;
-    if (!allowed || allowed.length === 0) return REASONING_TIERS;
-    const set = new Set(allowed);
-    return REASONING_TIERS.filter((t) => t.value === '' || set.has(t.value));
-  }, [activeModel]);
+  const availableReasoningTiers = REASONING_TIERS.filter((tier) => supportsReasoningTier(activeModel, tier.value));
   const effectiveReasoning = reasoningOverride || (activeModel?.reasoningEffort as ReasoningTier) || '';
   const reasoningLabel = REASONING_TIERS.find((t) => t.value === effectiveReasoning)?.label || '默认';
   const hasContent = Boolean(draftText.trim() || draftImages.length ||
@@ -850,7 +845,7 @@ export function Composer({
                     >
                       <div className="menu-row-main">
                         <span>{tier.label}</span>
-                        <small>{tier.desc}</small>
+                        {tier.note && <small>{tier.note}</small>}
                       </div>
                     </button>
                   ))}

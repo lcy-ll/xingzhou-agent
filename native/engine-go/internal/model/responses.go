@@ -13,7 +13,8 @@ import (
 // StreamResponsesWithProgress 通过 OpenAI Responses API（/responses）执行流式对话与工具调用。
 func (c *Client) StreamResponsesWithProgress(
 	ctx context.Context,
-	id, effort string,
+	id string,
+	options StreamOptions,
 	messages []Message,
 	tools []Tool,
 	emit func(string),
@@ -32,8 +33,11 @@ func (c *Client) StreamResponsesWithProgress(
 	if len(tools) > 0 {
 		body["tools"] = buildResponsesTools(tools)
 	}
-	if effort != "" {
-		body["reasoning"] = map[string]any{"effort": effort}
+	if options.ReasoningEffort != "" {
+		body["reasoning"] = map[string]any{"effort": options.ReasoningEffort}
+	}
+	if options.MaxOutputTokens > 0 {
+		body["max_output_tokens"] = options.MaxOutputTokens
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -171,8 +175,11 @@ type responsesEvent struct {
 		Arguments string `json:"arguments"`
 	} `json:"item"`
 	Response *struct {
-		Status string `json:"status"`
-		Error  *struct {
+		Status            string `json:"status"`
+		IncompleteDetails struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
+		Error *struct {
 			Message string `json:"message"`
 		} `json:"error"`
 		Usage *struct {
@@ -212,6 +219,7 @@ func readResponsesStream(reader io.Reader, emit func(string), usage func(Usage),
 	toolArgBytes := 0
 	finished := false
 	done := false
+	var finishErr error
 
 	// 保持 function_call 顺序，支持按 item_id 或 output_index 增量拼接参数。
 	var calls []Call
@@ -397,6 +405,17 @@ func readResponsesStream(reader io.Reader, emit func(string), usage func(Usage),
 			}
 		case "response.completed", "response.incomplete":
 			finished = true
+			if ev.Type == "response.incomplete" || (ev.Response != nil && ev.Response.Status == "incomplete") {
+				finishErr = errors.New("模型提供商返回了未完成的回复。")
+				if ev.Response != nil {
+					switch ev.Response.IncompleteDetails.Reason {
+					case "max_output_tokens":
+						finishErr = errOutputLimit
+					case "content_filter":
+						finishErr = errContentFiltered
+					}
+				}
+			}
 			if ev.Response != nil {
 				if u := ev.Response.Usage; u != nil && u.InputTokens >= 0 && u.OutputTokens >= 0 && u.TotalTokens >= 0 {
 					usage(Usage{
@@ -460,6 +479,9 @@ func readResponsesStream(reader io.Reader, emit func(string), usage func(Usage),
 		appendText(gate.tail)
 	}
 	flushReasoning()
+	if finishErr != nil {
+		return text.String(), nil, "", finishErr
+	}
 	for _, call := range calls {
 		if call.ID == "" || call.Function.Name == "" {
 			return "", nil, "", errors.New("模型返回不完整的工具调用")

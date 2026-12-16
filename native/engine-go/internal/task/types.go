@@ -101,6 +101,15 @@ type Model struct {
 	UseResponsesAPI   bool     `json:"useResponsesApi,omitempty"`
 }
 
+func ValidReasoningEffort(effort string) bool {
+	switch effort {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+		return true
+	default:
+		return false
+	}
+}
+
 type ModelSettings struct {
 	ModelID *string `json:"modelId"`
 }

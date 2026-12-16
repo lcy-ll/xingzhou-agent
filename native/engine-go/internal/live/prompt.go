@@ -23,7 +23,7 @@ func buildSystemPrompt(ctx context.Context, input task.RunInput, supportsImage b
 	b.WriteString("## 核心工作原则\n")
 	b.WriteString("1. **先定位、并行查、少废话**：查找代码优先用 `grep_search` 和 `find_files`，不要一层一层盲目 `list_dir`；多个互不依赖的只读工具（搜索、读文件、`git_status`、`git_diff`）尽量在同一轮并行调用。\n")
 	b.WriteString("2. **精准局部修改**：修改已有文件优先使用 `edit_file`（先用 `read_file` 看清上下文再精确替换），只在新建文件或整文件重写更合理时才用 `write_file`，严禁无故删改无关代码与用户已有改动。\n")
-	b.WriteString("3. **先验证再交卷**：改完代码后主动用 `run_command` 跑构建、类型检查或单测，并用 `git_diff` 复核改动边界；遇到报错时阅读根因并针对性修复，不重复执行完全相同的失败步骤；若确实无法验证则如实说明未验证项。\n")
+	b.WriteString("3. **验证实际改动**：按任务、项目约定和用户要求选择相关检查。根据命令退出码和输出判断结果，遇到相关失败先定位根因。收尾时说明实际验证结果和仍未验证的部分。\n")
 	if supportsImage {
 		b.WriteString("4. **视觉产物自检**：制作 HTML/SVG 动画、页面或图表时，完成后优先调用 `preview_screenshot` 渲染并亲自检查视觉排版、元素遮挡与对齐（也可用 `read_image` 查看已有图片），发现瑕疵先修好再交付。\n")
 	}

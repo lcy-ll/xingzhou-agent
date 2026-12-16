@@ -53,7 +53,7 @@ func (u *usageTracker) record(messages []model.Message, tools []model.Tool, text
 func estimatePrompt(messages []model.Message, tools []model.Tool) int {
 	result := 3
 	for _, msg := range messages {
-		result += 4 + estimateText(msg.Role)
+		result += 4 + estimateText(msg.Role) + estimateText(msg.ReasoningContent)
 		switch content := msg.Content.(type) {
 		case string:
 			result += estimateText(content)

@@ -164,6 +164,11 @@ type StreamProgress struct {
 	ReasoningText string
 }
 
+type StreamOptions struct {
+	ReasoningEffort string
+	MaxOutputTokens int
+}
+
 type Usage struct {
 	Prompt     int `json:"prompt_tokens"`
 	Completion int `json:"completion_tokens"`
@@ -171,17 +176,24 @@ type Usage struct {
 }
 
 func (c *Client) Stream(ctx context.Context, id, effort string, messages []Message, tools []Tool, emit func(string), usage func(Usage)) (string, []Call, error) {
-	text, calls, _, err := c.StreamWithProgress(ctx, id, effort, messages, tools, emit, usage, nil)
+	text, calls, _, err := c.StreamWithProgress(ctx, id, StreamOptions{ReasoningEffort: effort}, messages, tools, emit, usage, nil)
 	return text, calls, err
 }
 
-func (c *Client) StreamWithProgress(ctx context.Context, id, effort string, messages []Message, tools []Tool, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, string, error) {
+func (c *Client) StreamWithProgress(ctx context.Context, id string, options StreamOptions, messages []Message, tools []Tool, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, string, error) {
 	body := map[string]any{"model": id, "messages": messages, "stream": true}
 	if len(tools) > 0 {
 		body["tools"] = tools
 	}
-	if effort != "" {
-		body["reasoning_effort"] = effort
+	if options.ReasoningEffort != "" {
+		body["reasoning_effort"] = options.ReasoningEffort
+	}
+	if options.MaxOutputTokens > 0 {
+		field := "max_tokens"
+		if c.base == DefaultBase {
+			field = "max_completion_tokens"
+		}
+		body[field] = options.MaxOutputTokens
 	}
 	if !c.omitUsage {
 		body["stream_options"] = map[string]bool{"include_usage": true}
@@ -441,6 +453,7 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 	toolArgBytes := 0
 	finished := false
 	done := false
+	var finishErr error
 	flushReasoning := func() {
 		if progress == nil || reasoningFlushed || reasoningBuf.Len() == 0 {
 			return
@@ -500,17 +513,21 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 		choice := item.Choices[0]
 		if choice.Finish != "" {
 			finished = true
-		}
-		if reasoningDelta := choice.Delta.ReasoningContent + choice.Delta.Reasoning; reasoningDelta != "" {
-			reasoningRunes += len([]rune(reasoningDelta))
-			if reasoningFull.Len() < 32*1024 {
-				rem := 32*1024 - reasoningFull.Len()
-				if len(reasoningDelta) > rem {
-					reasoningFull.WriteString(strings.ToValidUTF8(reasoningDelta[:rem], ""))
-				} else {
-					reasoningFull.WriteString(reasoningDelta)
-				}
+			switch choice.Finish {
+			case "length":
+				finishErr = errOutputLimit
+			case "content_filter":
+				finishErr = errContentFiltered
 			}
+		}
+		reasoningDelta := choice.Delta.ReasoningContent
+		if reasoningDelta == "" {
+			reasoningDelta = choice.Delta.Reasoning
+		}
+		if reasoningDelta != "" {
+			reasoningRunes += len([]rune(reasoningDelta))
+			// 工具往返使用提供商返回的完整推理，界面摘录单独限制长度。
+			reasoningFull.WriteString(reasoningDelta)
 			if reasoningBuf.Len() < 8*1024 {
 				remaining := 8*1024 - reasoningBuf.Len()
 				if len(reasoningDelta) > remaining {
@@ -582,6 +599,9 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 		appendText(gate.tail)
 	}
 	flushReasoning()
+	if finishErr != nil {
+		return text.String(), nil, "", finishErr
+	}
 	for _, call := range calls {
 		if call.ID == "" || call.Function.Name == "" {
 			return "", nil, "", errors.New("模型返回不完整的工具调用")
@@ -589,6 +609,11 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 	}
 	return text.String(), calls, reasoningFull.String(), nil
 }
+
+var (
+	errOutputLimit     = errors.New("模型达到单次输出上限。可在模型设置中调高输出上限，或把任务拆成较小的步骤后重试。")
+	errContentFiltered = errors.New("模型提供商中止了这次输出（内容过滤）。")
+)
 
 type textGate struct {
 	tail    string

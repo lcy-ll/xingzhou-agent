@@ -55,13 +55,7 @@ func NewApp(engineBin, mode, dataDir string) *App {
 }
 
 func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
-	bin, err := bridge.ResolveEngineBinary(a.engineBin)
-	if err != nil {
-		runtime.EventsEmit(ctx, "engine:disconnected", err.Error())
-		return
-	}
-	a.client = bridge.NewClient(bin, a.mode, a.dataDir, nil, bridge.Callbacks{
+	err := a.startEngine(ctx, nil, bridge.Callbacks{
 		OnConnected: func(hello json.RawMessage) {
 			runtime.EventsEmit(ctx, "engine:connected", string(hello))
 		},
@@ -78,9 +72,20 @@ func (a *App) startup(ctx context.Context) {
 			})
 		},
 	})
-	if _, err := a.client.Start(ctx); err != nil {
+	if err != nil {
 		runtime.EventsEmit(ctx, "engine:disconnected", err.Error())
 	}
+}
+
+func (a *App) startEngine(ctx context.Context, extraEnv map[string]string, callbacks bridge.Callbacks) error {
+	a.ctx = ctx
+	bin, err := bridge.ResolveEngineBinary(a.engineBin)
+	if err != nil {
+		return err
+	}
+	a.client = bridge.NewClient(bin, a.mode, a.dataDir, extraEnv, callbacks)
+	_, err = a.client.Start(ctx)
+	return err
 }
 
 func (a *App) shutdown(_ context.Context) {

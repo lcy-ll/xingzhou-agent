@@ -9,7 +9,8 @@ native/desktop-wails/
 ├── main.go                    # Wails 窗口配置、macOS 融合标题栏与前端静态资源嵌入
 ├── app.go                     # 暴露给前端的薄壳绑定（协议转发、目录选择、本地打开、Finder 定位、外观偏好）
 ├── internal/bridge/           # 常驻 xingzhou-engine 子进程管理、JSON Lines 路由与事件转发
-├── scripts/package_macos.sh   # 一键编译前端 + CGO 钥匙串引擎 + 原生 行舟.app + 冒烟校验
+├── bundle_check.go            # 使用包内应用外壳无窗口验证资源和资料重启恢复
+├── scripts/package_macos.sh   # 构建、签名校验、空档案冒烟和安装包发布
 └── frontend/                  # 独立于根 workspace 的 Vite + React + TS + CSS 界面
     └── src/
         ├── bridge.ts          # Wails 运行时封装
@@ -38,4 +39,27 @@ XINGZHOU_ENGINE_BIN="$PWD/native/engine-go/dist/xingzhou-engine" CGO_ENABLED=1 g
 ```sh
 sh native/desktop-wails/scripts/package_macos.sh
 open native/desktop-wails/dist/行舟.app
+```
+
+脚本先构建至同盘临时目录，签名内嵌引擎后签名外层应用，再用 `codesign --verify --deep --strict` 校验。打包后的桌面可执行文件以 `--verify-bundle` 启动，检查内嵌 JS/CSS、真实引擎握手、钥匙串能力和临时档案重启恢复。全部通过后才替换上一次的安装包。冒烟只使用临时档案和空模型设置，走无窗口路径。[Apple macOS 签名说明](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)
+
+### 对外分发签名
+
+默认使用本地临时签名。已有 Developer ID Application 证书时，可用其名称或证书指纹构建。脚本会启用 Hardened Runtime 和安全时间戳。构建过程只在本机完成签名及验证。[Apple 公证前置条件](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+
+```sh
+XINGZHOU_MACOS_SIGN_IDENTITY='Developer ID Application: 你的组织 (TEAMID)' \
+  sh native/desktop-wails/scripts/package_macos.sh
+```
+
+如需对外发包，确认使用正确证书后，再通过已配置的 notarytool 钥匙串配置上传。Apple 返回 `Accepted` 后附加并校验票据，随后验收 Gatekeeper 和签名版钥匙串访问。[Apple 命令行公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+```sh
+app='native/desktop-wails/dist/行舟.app'
+ditto -c -k --keepParent "$app" native/desktop-wails/dist/行舟-notarization.zip
+xcrun notarytool submit native/desktop-wails/dist/行舟-notarization.zip --keychain-profile '你的公证配置' --wait
+# 收到 Accepted 后执行以下命令。
+xcrun stapler staple "$app"
+xcrun stapler validate "$app"
+spctl --assess --type execute --verbose "$app"
 ```

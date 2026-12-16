@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 )
 
 func TestResolveSafeProjectFile(t *testing.T) {
@@ -51,5 +52,36 @@ func TestUiPrefsPersistence(t *testing.T) {
 	loaded := app.LoadUiPrefs()
 	if loaded != want {
 		t.Fatalf("读取已保存偏好失败: got=%+v want=%+v", loaded, want)
+	}
+}
+
+func TestCheckEmbeddedAssets(t *testing.T) {
+	assets := fstest.MapFS{
+		"frontend/dist/index.html":      {Data: []byte(`<script src="/assets/main.js"></script><link href="/assets/main.css">`)},
+		"frontend/dist/assets/main.js":  {Data: []byte("document.title = '行舟'")},
+		"frontend/dist/assets/main.css": {Data: []byte("body { margin: 0 }")},
+	}
+	if err := checkEmbeddedAssets(assets); err != nil {
+		t.Fatal(err)
+	}
+	delete(assets, "frontend/dist/assets/main.js")
+	assets["frontend/dist/assets/other.js"] = &fstest.MapFile{Data: []byte("unexpected()")}
+	if err := checkEmbeddedAssets(assets); err == nil {
+		t.Fatal("前端入口引用的脚本缺失时应拒绝该应用包")
+	}
+}
+
+func TestVerifyPackagedAppRejectsNonemptyProfile(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "engine.sqlite")
+	if err := os.WriteFile(marker, []byte("已有资料"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyPackagedApp(NewApp("", "core", dir), fstest.MapFS{}); err == nil {
+		t.Fatal("安装包验证必须拒绝已有档案")
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil || string(data) != "已有资料" {
+		t.Fatalf("已有资料被改动: %q %v", data, err)
 	}
 }

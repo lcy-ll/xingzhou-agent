@@ -8,33 +8,55 @@ native_dir=$(CDPATH= cd -- "$wails_dir/.." && pwd)
 engine_dir="$native_dir/engine-go"
 
 out_dir="${1:-$wails_dir/dist}"
+mkdir -p "$out_dir"
+out_dir=$(CDPATH= cd -- "$out_dir" && pwd)
 app_name="行舟"
 bundle_id="com.xingzhou.desktop"
 app_bundle="$out_dir/$app_name.app"
-macos_dir="$app_bundle/Contents/MacOS"
-res_dir="$app_bundle/Contents/Resources"
+identity="${XINGZHOU_MACOS_SIGN_IDENTITY:--}"
+build_dir=$(mktemp -d "$out_dir/.xingzhou-build.XXXXXX")
+staged_bundle="$build_dir/$app_name.app"
+previous_bundle="$build_dir/previous.app"
+macos_dir="$staged_bundle/Contents/MacOS"
+res_dir="$staged_bundle/Contents/Resources"
+
+cleanup() {
+  # 发布中断时恢复原包。若目录无法恢复，保留原包位置供手工处理。
+  if [ -e "$previous_bundle" ] || [ -L "$previous_bundle" ]; then
+    if [ ! -e "$app_bundle" ] && [ ! -L "$app_bundle" ]; then
+      if ! mv "$previous_bundle" "$app_bundle"; then
+        printf '未能恢复原安装包，备份位于 %s\n' "$previous_bundle" >&2
+        return
+      fi
+    fi
+  fi
+  rm -rf -- "$build_dir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$PATH"
 
-echo "1/4 构建 React + TypeScript 前端..."
+echo "1/5 构建 React + TypeScript 前端..."
 npm --prefix "$wails_dir/frontend" run build
 
-echo "2/4 编译 Go 引擎（CGO_ENABLED=1，启用 macOS 系统钥匙串）..."
-rm -rf "$app_bundle"
+echo "2/5 编译 Go 引擎（CGO_ENABLED=1，启用 macOS 系统钥匙串）..."
 mkdir -p "$macos_dir" "$res_dir"
 (
   cd "$engine_dir"
   CGO_ENABLED=1 go build -trimpath -o "$macos_dir/xingzhou-engine" ./cmd/engine
 )
 
-echo "3/4 编译 Wails 原生 macOS 桌面外壳..."
+echo "3/5 编译 Wails 原生 macOS 桌面外壳..."
 (
   cd "$wails_dir"
   CGO_ENABLED=1 go build -tags desktop,production -trimpath -ldflags="-s -w" -o "$macos_dir/$app_name" .
 )
 
-echo "4/4 写入 Info.plist 并签名..."
-cat > "$app_bundle/Contents/Info.plist" <<EOF
+echo "4/5 签名并严格验证应用包..."
+cat > "$staged_bundle/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -68,30 +90,32 @@ cat > "$app_bundle/Contents/Info.plist" <<EOF
 EOF
 
 chmod +x "$macos_dir/$app_name" "$macos_dir/xingzhou-engine"
-if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$app_bundle" >/dev/null 2>&1 || true
+sign() {
+  if [ "$identity" = "-" ]; then
+    codesign --force --sign - "$1"
+  else
+    codesign --force --options runtime --timestamp --sign "$identity" "$1"
+  fi
+}
+# 先签内嵌引擎，再签外层应用，任何一步失败都停止发布。
+sign "$macos_dir/xingzhou-engine"
+sign "$staged_bundle"
+codesign --verify --deep --strict "$staged_bundle"
+if [ "$identity" = "-" ]; then
+  printf '签名模式：本地临时签名\n'
+else
+  printf '签名模式：%s\n' "$identity"
 fi
 
-# 无窗口干净档案冒烟校验内置引擎握手与钥匙串能力
-smoke_dir=$(mktemp -d "${TMPDIR:-/tmp}/xingzhou-wails-smoke.XXXXXX")
-trap 'rm -rf -- "$smoke_dir"' EXIT HUP INT TERM
-python3 - "$macos_dir/xingzhou-engine" "$smoke_dir" <<'PY'
-import json, subprocess, sys
-bin_path, data_dir = sys.argv[1], sys.argv[2]
-p = subprocess.Popen(
-    [bin_path, "--mode", "core", "--data-dir", data_dir],
-    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-)
-p.stdin.write(json.dumps({"id": "1", "method": "hello", "params": {"protocolVersion": 1}}) + "\n")
-p.stdin.write(json.dumps({"id": "2", "method": "config.get"}) + "\n")
-p.stdin.flush()
-hello = json.loads(p.stdout.readline())["result"]
-cfg = json.loads(p.stdout.readline())["result"]
-p.stdin.close()
-p.wait(timeout=5)
-assert hello["protocolVersion"] == 1 and hello["mode"] == "core", hello
-assert cfg["keychainAvailable"] is True, cfg
-PY
+echo "5/5 从包内启动并验证空档案..."
+smoke_dir="$build_dir/smoke"
+mkdir "$smoke_dir"
+"$macos_dir/$app_name" --verify-bundle --mode core --data-dir "$smoke_dir"
+
+if [ -e "$app_bundle" ] || [ -L "$app_bundle" ]; then
+  mv "$app_bundle" "$previous_bundle"
+fi
+mv "$staged_bundle" "$app_bundle"
 
 size=$(du -sh "$app_bundle" | awk '{print $1}')
-printf '构建完成：%s（体积 %s，内置引擎 v1 握手与 macOS 钥匙串校验通过）\n' "$app_bundle" "$size"
+printf '构建完成：%s（体积 %s，严格签名验证与空档案恢复通过）\n' "$app_bundle" "$size"

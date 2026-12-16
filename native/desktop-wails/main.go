@@ -20,9 +20,16 @@ func main() {
 	engineBin := flag.String("engine-bin", "", "Go 引擎二进制路径")
 	mode := flag.String("mode", envOr("XINGZHOU_ENGINE_MODE", "core"), "引擎模式：core 或 mock")
 	dataDir := flag.String("data-dir", os.Getenv("XINGZHOU_DATA_DIR"), "独立 SQLite 资料目录")
+	verifyBundle := flag.Bool("verify-bundle", false, "无窗口验证安装包，必须指定空资料目录")
 	flag.Parse()
 
 	app := NewApp(*engineBin, *mode, *dataDir)
+	if *verifyBundle {
+		if err := verifyPackagedApp(app, assets); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	// macOS WKWebView 必须挂载标准 EditMenu，⌘C / ⌘V / ⌘X / ⌘A / ⌘Z 剪贴板快捷键才会生效。
 	appMenu := menu.NewMenu()

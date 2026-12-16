@@ -151,6 +151,10 @@ func (s *Server) handle(line []byte) (response, bool) {
 		reply.Error = &task.Error{Code: "handshake_required", Message: "请先完成版本握手。"}
 		return reply, false
 	}
+	if err := s.service.StorageError(); err != nil {
+		reply.Error = task.ProtocolError(err)
+		return reply, false
+	}
 	result, err := s.dispatch(req)
 	if err != nil {
 		reply.Error = task.ProtocolError(err)
@@ -161,6 +165,9 @@ func (s *Server) handle(line []byte) (response, bool) {
 }
 
 func (s *Server) publish(write func(any) error) error {
+	if err := s.service.StorageError(); err != nil {
+		return err
+	}
 	ids := make([]string, 0, len(s.subscriptions))
 	for id := range s.subscriptions {
 		ids = append(ids, id)

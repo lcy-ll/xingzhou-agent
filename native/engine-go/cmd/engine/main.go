@@ -6,34 +6,62 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"xingzhou-agent/native/engine-go/internal/ipc"
+	"xingzhou-agent/native/engine-go/internal/live"
+	"xingzhou-agent/native/engine-go/internal/storage"
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	mode := flag.String("mode", "core", "运行模式，可选 core 或 mock")
+	dataDir := flag.String("data-dir", os.Getenv("XINGZHOU_DATA_DIR"), "真实引擎的资料目录")
 	flag.Parse()
 	if flag.NArg() != 0 || (*mode != "core" && *mode != "mock") {
-		fmt.Fprintln(os.Stderr, "请使用 --mode core 或 --mode mock。")
-		os.Exit(2)
+		return fmt.Errorf("请使用 --mode core 或 --mode mock")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	var runner task.Runner
+	var service *task.Service
 	if *mode == "mock" {
-		runner = task.MockRunner{}
-	}
-	service := task.New(ctx, runner)
-	if *mode == "mock" {
+		service = task.New(ctx, task.MockRunner{})
 		service.SeedMock()
+	} else {
+		if *dataDir == "" {
+			parent, err := os.UserConfigDir()
+			if err != nil {
+				return fmt.Errorf("找不到新版资料目录")
+			}
+			*dataDir = filepath.Join(parent, "行舟 Native")
+		}
+		db, err := storage.Open(*dataDir)
+		if err != nil {
+			return fmt.Errorf("无法打开新版 SQLite 资料: %w", err)
+		}
+		defer db.Close()
+		runner, err := live.New(db)
+		if err != nil {
+			return err
+		}
+		service, err = task.NewPersistent(ctx, runner, db)
+		if err != nil {
+			return fmt.Errorf("无法恢复新版 SQLite 资料: %w", err)
+		}
 	}
-	if err := ipc.New(service, *mode, version).Serve(ctx, os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "引擎通信结束。")
-		os.Exit(1)
-	}
+	err := ipc.New(service, *mode, version).Serve(ctx, os.Stdin, os.Stdout)
+	stop()
+	service.Wait()
+	return err
 }

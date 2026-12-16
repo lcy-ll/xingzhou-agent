@@ -1,0 +1,220 @@
+package task
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	"xingzhou-agent/native/engine-go/internal/storage"
+)
+
+type storedRun struct {
+	Record          Record
+	ClientMessageID string
+	InputHash       [32]byte
+	LastSeq         int
+}
+
+func NewPersistent(ctx context.Context, runner Runner, db *storage.DB) (*Service, error) {
+	s := New(ctx, runner)
+	s.db = db
+	if err := s.restore(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func loadEntries[T any](db *storage.DB, kind string, consume func(string, T) error) error {
+	entries, err := db.Load(kind)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		var item T
+		if err := json.Unmarshal(entry.Value, &item); err != nil {
+			return fmt.Errorf("%s 记录不可读取: %w", kind, err)
+		}
+		if err := consume(entry.Key, item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) restore() error {
+	if err := loadEntries(s.db, "project", func(_ string, project Project) error {
+		s.projects = append(s.projects, project)
+		s.advanceID(project.ID)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := loadEntries(s.db, "chat", func(_ string, chat Chat) error {
+		state := &chatState{chat: chat, sent: make(map[string]*runState)}
+		s.chats[chat.ID] = state
+		s.chatOrder = append(s.chatOrder, state)
+		s.advanceID(chat.ID)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := loadEntries(s.db, "run", func(_ string, saved storedRun) error {
+		chat := s.chats[saved.Record.ChatID]
+		if chat == nil {
+			return errors.New("任务指向不存在的聊天")
+		}
+		run := &runState{record: saved.Record, result: emptyResult(saved.Record.ID), chat: chat, clientMessageID: saved.ClientMessageID,
+			inputHash: saved.InputHash, lastSeq: saved.LastSeq}
+		s.runs[run.record.ID] = run
+		chat.sent[run.clientMessageID] = run
+		s.advanceID(run.record.ID)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := loadEntries(s.db, "result", func(id string, result Result) error {
+		run := s.runs[id]
+		if run == nil || result.TaskID != id {
+			return errors.New("任务结果引用无效")
+		}
+		run.result = result
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := loadEntries(s.db, "message", func(_ string, message Message) error {
+		run := s.runs[message.TaskID]
+		if run == nil {
+			return errors.New("消息指向不存在的任务")
+		}
+		switch message.ID {
+		case run.record.UserMessageID:
+			run.user = &message
+		case run.record.AssistantMessageID:
+			run.assistant = &message
+		default:
+			return errors.New("消息和任务记录不匹配")
+		}
+		run.chat.messages = append(run.chat.messages, &message)
+		s.advanceID(message.ID)
+		for _, img := range message.Images {
+			s.advanceID(img.ID)
+			s.images[img.ID] = storedImage{image: img, chatID: run.chat.chat.ID}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := loadEntries(s.db, "event", func(_ string, event Event) error {
+		run := s.runs[event.TaskID]
+		if run == nil {
+			return errors.New("事件指向不存在的任务")
+		}
+		run.events = append(run.events, event)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := loadEntries(s.db, "setting", func(key string, modelID string) error {
+		if key == "model" {
+			for _, item := range s.Models() {
+				if item.ID == modelID {
+					s.model = &modelID
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, run := range s.runs {
+		if run.user == nil || run.assistant == nil || len(run.events) != min(MaxEvents, run.lastSeq) {
+			return errors.New("聊天消息或任务事件记录不完整")
+		}
+		sort.Slice(run.events, func(i, j int) bool { return run.events[i].Seq < run.events[j].Seq })
+		for index, event := range run.events {
+			if event.Seq != run.firstSeq()+index {
+				return errors.New("任务事件序号不连续")
+			}
+		}
+		if run.record.Status == "running" || run.record.Status == "queued" {
+			run.record.Status = "interrupted"
+			run.record.Error = &Error{Code: "interrupted", Message: "上次运行中断，任务未重新执行。"}
+			s.appendEvent(run, "task.finished", statusData{Status: run.record.Status, Error: run.record.Error})
+		}
+	}
+	return s.storageFailure
+}
+
+func (s *Service) advanceID(id string) {
+	_, suffix, ok := strings.Cut(id, "_")
+	if ok {
+		n, err := strconv.ParseUint(suffix, 10, 64)
+		if err == nil {
+			s.nextID = max(s.nextID, n)
+		}
+	}
+}
+
+type change struct {
+	kind  string
+	key   string
+	value any
+}
+
+func (s *Service) save(changes ...change) error {
+	if s.db == nil || s.storageFailure != nil {
+		return s.storageFailure
+	}
+	entries := make([]storage.Entry, 0, len(changes))
+	for _, item := range changes {
+		var encoded []byte
+		var err error
+		if binary, ok := item.value.([]byte); ok {
+			encoded = binary
+		} else {
+			encoded, err = json.Marshal(item.value)
+		}
+		if err != nil {
+			s.storageFailure = &Error{Code: "storage_error", Message: "资料编码失败，已停止引擎写入。"}
+			return s.storageFailure
+		}
+		entries = append(entries, storage.Entry{Kind: item.kind, Key: item.key, Value: encoded})
+	}
+	if err := s.db.Save(entries...); err != nil {
+		s.storageFailure = &Error{Code: "storage_error", Message: "SQLite 写入失败，已停止引擎写入。"}
+	}
+	return s.storageFailure
+}
+
+func (s *Service) persistEvent(run *runState, event Event, extra []change) error {
+	if s.db == nil {
+		return nil
+	}
+	state := storedRun{Record: run.record, LastSeq: run.lastSeq,
+		ClientMessageID: run.clientMessageID, InputHash: run.inputHash}
+	changes := append(extra, change{"run", run.record.ID, state},
+		change{"event", fmt.Sprintf("%s/%03d", run.record.ID, event.Seq%MaxEvents), event})
+	switch event.Type {
+	case "message.delta":
+		changes = append(changes, change{"message", run.assistant.ID, *run.assistant})
+	case "task.finished":
+		changes = append(changes, change{"message", run.assistant.ID, *run.assistant},
+			change{"chat", run.chat.chat.ID, run.chat.chat}, change{"result", run.record.ID, run.result})
+	case "file.preview", "search.source", "task.undo":
+		changes = append(changes, change{"result", run.record.ID, run.result})
+	}
+	return s.save(changes...)
+}
+
+func (s *Service) StorageError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.storageFailure
+}
+
+func (s *Service) Wait() { s.workers.Wait() }

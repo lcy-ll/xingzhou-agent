@@ -1,0 +1,221 @@
+"""用本机 HTTP 夹具和临时工作区验收真实引擎。"""
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+import test_protocol
+
+
+class FixtureHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        route = urlsplit(self.path)
+        assert route.path in ("/search", "/rss")
+        params = parse_qs(route.query)
+        assert params["q"] == ["行舟"]
+        if route.path == "/rss":
+            assert params["format"] == ["rss"] and params["mkt"] == ["zh-CN"]
+            assert self.headers["X-Subscription-Token"] is None
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(
+                b"<rss><channel><item><title>RSS</title><link>https://example.com/reference</link>"
+                b"<description>RSS fixture</description></item></channel></rss>"
+            )
+            return
+        assert self.headers["X-Subscription-Token"] == "fixture-search-token"
+        content = json.dumps(
+            {"web": {"results": [{
+                "title": "行舟资料", "url": "https://example.com/reference", "description": "测试来源",
+            }]}},
+            ensure_ascii=False,
+        ).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(content)
+
+    def do_POST(self):
+        assert self.path == "/v1/chat/completions"
+        assert self.headers["Authorization"] == "Bearer fixture-model-token"
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert data["model"] == "fixture-model" and data["stream"]
+        self.server.received.append(data)
+        messages = data["messages"]
+        user = next(message["content"] for message in reversed(messages) if message["role"] == "user")
+        text = user if isinstance(user, str) else next(part["text"] for part in user if part["type"] == "text")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            if text == "挂起":
+                self.delta({"content": "部分回答"})
+                self.server.unblock.wait(timeout=12)
+            elif messages[-1]["role"] != "tool" and text in ("搜索", "写文件", "拒绝越界"):
+                tools = {tool["function"]["name"] for tool in data["tools"]}
+                name = "web_search" if text == "搜索" else "write_file"
+                assert name in tools
+                args = {"query": "行舟"} if name == "web_search" else {
+                    "path": "../outside.txt" if text == "拒绝越界" else "demo.txt", "text": "新版写入\n",
+                }
+                encoded = json.dumps(args, ensure_ascii=False)
+                split = len(encoded) // 2
+                self.delta({"tool_calls": [{
+                    "index": 0, "id": "call_local", "type": "function",
+                    "function": {"name": name, "arguments": encoded[:split]},
+                }]})
+                self.delta({"tool_calls": [{"index": 0, "function": {"arguments": encoded[split:]}}]})
+                self.delta({}, "tool_calls")
+                return
+            elif messages[-1]["role"] == "tool":
+                outcome = json.loads(messages[-1]["content"])
+                if text == "搜索":
+                    assert outcome[0]["url"] == "https://example.com/reference"
+                if text == "拒绝越界":
+                    assert "error" in outcome
+                self.delta({"content": "工具完成"})
+            else:
+                self.delta({"reasoning_content": "内部思考"})
+                self.delta({"content": "模型回复<ds_sa"})
+                self.delta({"content": "fety>内部标记</ds_safety>Safe"})
+            self.delta({}, "stop")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def delta(self, data, finish=None):
+        body = {"choices": [{"delta": data, "finish_reason": finish}]}
+        self.wfile.write(("data: " + json.dumps(body, ensure_ascii=False) + "\n\n").encode())
+        self.wfile.flush()
+
+
+class LiveTests(unittest.TestCase):
+    engine = test_protocol.WireTests.engine
+    assert_error = test_protocol.WireTests.assert_error
+
+    def setUp(self):
+        fixture = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
+        fixture.received = []
+        fixture.unblock = threading.Event()
+        self.fixture = fixture
+        self.addCleanup(fixture.server_close)
+        self.addCleanup(fixture.shutdown)
+        self.addCleanup(fixture.unblock.set)
+        threading.Thread(target=fixture.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{fixture.server_port}"
+        self.env = {
+            "XINGZHOU_MODEL_NAME": "fixture-model",
+            "XINGZHOU_MODEL_API_KEY": "fixture-model-token",
+            "XINGZHOU_MODEL_BASE_URL": base + "/v1",
+            "XINGZHOU_MODEL_SUPPORTS_IMAGE": "1",
+            "XINGZHOU_SEARCH_URL": base + "/search",
+            "XINGZHOU_SEARCH_API_KEY": "fixture-search-token",
+        }
+        location = tempfile.TemporaryDirectory()
+        self.addCleanup(location.cleanup)
+        self.path = Path(location.name)
+        self.profile = str(self.path / "profile")
+        self.project = self.path / "project"
+        self.project.mkdir()
+
+    def start(self):
+        return self.engine("core", data_dir=self.profile, env=self.env)
+
+    @staticmethod
+    def send(engine, chat, text, **extra):
+        payload = {"chatId": chat, "clientMessageId": f"{text}-{len(engine.events)}", "text": text, **extra}
+        result = engine.call("chat.send", payload)
+        task = result["task"]["id"]
+        engine.call("task.subscribe", {"taskId": task, "afterSeq": 0})
+        return task, result, payload
+
+    def test_search_both_contexts_images_and_restart(self):
+        engine = self.start()
+        hello = engine.call("hello", {"protocolVersion": 1})
+        self.assertTrue(hello["capabilities"]["persistence"] and hello["capabilities"]["search"])
+        project = engine.call("project.add", {"path": str(self.project)})["id"]
+        chat = engine.call("chat.create")["id"]
+        picture = test_protocol.png()
+        first, result, payload = self.send(engine, chat, "看看", images=[picture])
+        self.assertEqual(engine.until_finished(first)["data"]["status"], "completed")
+        self.assertEqual(engine.call("task.get", {"taskId": first})["assistantMessage"]["text"], "模型回复")
+        self.assertEqual(self.fixture.received[-1]["messages"][-1]["content"][1]["image_url"]["url"],
+                         "data:image/png;base64," + picture["dataBase64"])
+        for chosen in (None, project):
+            if chosen is not None:
+                engine.call("chat.setProject", {"chatId": chat, "projectId": project})
+            task, _, _ = self.send(engine, chat, "搜索", clientMessageId=f"search-{chosen}")
+            self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
+            self.assertEqual(engine.call("task.result", {"taskId": task})["sources"][0]["title"], "行舟资料")
+        self.assertTrue((Path(self.profile) / "engine.sqlite").exists())
+        engine.close()
+        reopened = self.start()
+        saved = reopened.call("chat.messages", {"chatId": chat})["items"]
+        self.assertEqual(len(saved), 6)
+        self.assertEqual(saved[1]["text"], "模型回复")
+        received = reopened.call("image.get", {"chatId": chat, "imageId": result["userMessage"]["images"][0]["id"]})
+        self.assertEqual(received["dataBase64"], picture["dataBase64"])
+        retry = reopened.call("chat.send", payload)
+        self.assertEqual(retry["task"]["id"], first)
+        task, _, _ = self.send(reopened, chat, "再聊一句")
+        self.assertEqual(reopened.until_finished(task)["data"]["status"], "completed")
+
+    def test_workspace_undo_after_restart_and_conflict(self):
+        file = self.project / "demo.txt"
+        file.write_text("原始文件\n", encoding="utf-8")
+        engine = self.start()
+        project = engine.call("project.add", {"path": str(self.project)})["id"]
+        chat = engine.call("chat.create", {"projectId": project})["id"]
+        task, _, _ = self.send(engine, chat, "写文件")
+        self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
+        self.assertEqual(file.read_text(), "新版写入\n")
+        self.assertIn("+新版写入", engine.call("task.result", {"taskId": task})["files"][0]["diff"])
+        invalid, _, _ = self.send(engine, chat, "拒绝越界")
+        self.assertEqual(engine.until_finished(invalid)["data"]["status"], "completed")
+        self.assertFalse((self.path / "outside.txt").exists())
+        engine.close()
+        reopened = self.start()
+        file.write_text("外部修改\n")
+        self.assert_error(reopened, "task.undo", "undo_conflict", {"taskId": task})
+        self.assertEqual(file.read_text(), "外部修改\n")
+        file.write_text("新版写入\n")
+        self.assertEqual(reopened.call("task.undo", {"taskId": task})["undo"], "undone")
+        self.assertEqual(file.read_text(), "原始文件\n")
+        self.assertEqual(reopened.call("task.undo", {"taskId": task})["undo"], "undone")
+
+    def test_default_search_without_key(self):
+        env = dict(self.env)
+        del env["XINGZHOU_SEARCH_API_KEY"]
+        env["XINGZHOU_SEARCH_URL"] = env["XINGZHOU_SEARCH_URL"].replace("/search", "/rss")
+        engine = self.engine("core", data_dir=self.profile, env=env)
+        chat = engine.call("chat.create")["id"]
+        task, _, _ = self.send(engine, chat, "搜索")
+        self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
+        self.assertEqual(engine.call("task.result", {"taskId": task})["sources"][0]["title"], "RSS")
+
+    def test_interrupted_task_is_not_replayed(self):
+        engine = self.start()
+        chat = engine.call("chat.create")["id"]
+        task, _, _ = self.send(engine, chat, "挂起")
+        while True:
+            frame = engine.receive()
+            if frame.get("event", {}).get("type") == "message.delta":
+                break
+        engine.process.kill()
+        engine.process.wait(timeout=5)
+        engine.close()
+        reopened = self.start()
+        snapshot = reopened.call("task.get", {"taskId": task})
+        self.assertEqual(snapshot["task"]["status"], "interrupted")
+        self.assertEqual(snapshot["assistantMessage"]["text"], "部分回答")
+        self.assertIsNone(reopened.call("chat.get", {"chatId": chat})["activeTaskId"])
+        self.assertEqual(len(self.fixture.received), 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

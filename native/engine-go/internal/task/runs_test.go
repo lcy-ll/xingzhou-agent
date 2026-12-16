@@ -13,7 +13,7 @@ func (burstRunner) Models() []Model { return []Model{{ID: "burst"}} }
 
 func (burstRunner) Validate(string, *string) error { return nil }
 
-func (burstRunner) Run(ctx context.Context, _ string, emit func(Update)) error {
+func (burstRunner) Run(ctx context.Context, _ RunInput, emit func(Update)) error {
 	for i := 0; i < MaxEvents+3; i++ {
 		if err := ctx.Err(); err != nil {
 			return err

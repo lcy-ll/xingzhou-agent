@@ -1,0 +1,367 @@
+package workspace
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"xingzhou-agent/native/engine-go/internal/storage"
+)
+
+type Change struct {
+	Path   string
+	Kind   string
+	Before string
+	After  string
+}
+
+type entry struct {
+	Path         string
+	Before       Fingerprint
+	BeforeText   string
+	Expected     Fingerprint
+	After        Fingerprint
+	State        string
+	Restore      Fingerprint
+	PreviousTask string
+}
+
+type journal struct {
+	ProjectKey string
+	Entries    []entry
+}
+
+type owner struct {
+	TaskID string
+	After  Fingerprint
+}
+
+type Manager struct {
+	mu sync.Mutex
+	db *storage.DB
+}
+
+func New(db *storage.DB) *Manager { return &Manager{db: db} }
+
+func (m *Manager) read(id string) (journal, error) {
+	raw, err := m.db.Read("journal", id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return journal{}, nil
+	}
+	if err != nil {
+		return journal{}, err
+	}
+	var record journal
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return journal{}, err
+	}
+	return record, nil
+}
+
+func (m *Manager) save(id string, record journal, extra ...storage.Entry) error {
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return m.db.Save(append(extra, storage.Entry{Kind: "journal", Key: id, Value: encoded})...)
+}
+
+func ownerKey(project, path string) string { return project + "/" + path }
+
+func (m *Manager) owner(key string) (owner, error) {
+	encoded, err := m.db.Read("file_owner", key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return owner{}, nil
+	}
+	if err != nil {
+		return owner{}, err
+	}
+	var value owner
+	if err := json.Unmarshal(encoded, &value); err != nil {
+		return owner{}, err
+	}
+	return value, nil
+}
+
+func ownerEntry(key string, value owner) storage.Entry {
+	encoded, _ := json.Marshal(value)
+	return storage.Entry{Kind: "file_owner", Key: key, Value: encoded}
+}
+
+func (m *Manager) UndoState(id string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record, err := m.read(id)
+	if err != nil || len(record.Entries) == 0 {
+		return "unavailable", err
+	}
+	for _, item := range record.Entries {
+		if item.State != "undone" {
+			return "available", nil
+		}
+	}
+	return "undone", nil
+}
+
+func (m *Manager) Write(ctx context.Context, id, rootPath, key, rel, text string) (Change, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Change{}, err
+	}
+	if len(text) > MaxFileBytes || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+		return Change{}, errors.New("写入内容必须是最多 256 KiB 的 UTF-8 文本")
+	}
+	root, err := openProject(rootPath, key)
+	if err != nil {
+		return Change{}, err
+	}
+	defer root.Close()
+	dir, name, err := parent(root, rel)
+	if err != nil {
+		return Change{}, err
+	}
+	defer dir.Close()
+	before, original, err := current(dir, name)
+	if err != nil {
+		return Change{}, err
+	}
+	if before.Identity != "" && string(original) == text {
+		return Change{Path: rel, Kind: "unchanged"}, nil
+	}
+	record, err := m.read(id)
+	if err != nil {
+		return Change{}, err
+	}
+	if record.ProjectKey != "" && record.ProjectKey != key {
+		return Change{}, errors.New("撤销记录所属项目不匹配")
+	}
+	record.ProjectKey = key
+	var item *entry
+	for i := range record.Entries {
+		if record.Entries[i].Path == rel {
+			item = &record.Entries[i]
+			break
+		}
+	}
+	if item == nil {
+		if len(record.Entries) >= 16 {
+			return Change{}, errors.New("单次任务的文件改动数量达到上限")
+		}
+		prior, err := m.owner(ownerKey(key, rel))
+		if err != nil {
+			return Change{}, err
+		}
+		previousTask := ""
+		if prior.After == before {
+			previousTask = prior.TaskID
+		}
+		record.Entries = append(record.Entries, entry{Path: rel, Before: before, BeforeText: string(original), PreviousTask: previousTask})
+		item = &record.Entries[len(record.Entries)-1]
+	} else if item.State != "applied" || before != item.After {
+		return Change{}, errors.New("文件已变化，先处理当前任务的撤销记录")
+	}
+	mode := fs.FileMode(0644)
+	if before.Identity != "" {
+		mode = before.Mode
+	}
+	temp, after, err := stage(dir, text, mode)
+	if err != nil {
+		return Change{}, err
+	}
+	defer dir.Remove(temp)
+	item.Expected, item.After, item.State = before, after, "prepared"
+	// 先落盘原件及预期身份，再替换项目文件。崩溃后可按身份分辨写入是否生效。
+	if err := m.save(id, record); err != nil {
+		return Change{}, err
+	}
+	if err := replace(dir, temp, name, before); err != nil {
+		return Change{}, err
+	}
+	item.State = "applied"
+	if err := m.save(id, record, ownerEntry(ownerKey(key, rel), owner{TaskID: id, After: after})); err != nil {
+		return Change{}, err
+	}
+	kind := "modified"
+	if item.Before.Identity == "" {
+		kind = "created"
+	}
+	return Change{Path: rel, Kind: kind, Before: item.BeforeText, After: text}, nil
+}
+
+func (m *Manager) Undo(id, rootPath, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record, err := m.read(id)
+	if err != nil {
+		return err
+	}
+	if record.ProjectKey != key || len(record.Entries) == 0 {
+		return errors.New("没有属于此项目的撤销记录")
+	}
+	root, err := openProject(rootPath, key)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	// 先核对所有目标，避免遇到明显冲突时已经恢复其他文件。
+	for i := range record.Entries {
+		if err := checkUndo(root, &record.Entries[i]); err != nil {
+			return err
+		}
+	}
+	for i := len(record.Entries) - 1; i >= 0; i-- {
+		item := &record.Entries[i]
+		if item.State == "undone" {
+			continue
+		}
+		if err := m.undoOne(root, id, record, item); err != nil {
+			return err
+		}
+	}
+	return m.save(id, record)
+}
+
+func checkUndo(root *os.Root, item *entry) error {
+	if item.State == "undone" {
+		return nil
+	}
+	dir, name, err := parent(root, item.Path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	actual, _, err := current(dir, name)
+	if err != nil {
+		return err
+	}
+	if (item.State == "undoing" || item.State == "restored") && actual == item.Restore {
+		item.State = "restored"
+		return nil
+	}
+	if item.State == "prepared" && actual == item.Expected && item.Expected == item.Before {
+		item.State = "undone"
+		return nil
+	}
+	if item.State == "prepared" && actual == item.Expected {
+		item.After = item.Expected
+	}
+	if actual != item.After {
+		return errors.New("文件内容或身份已改变，撤销存在冲突")
+	}
+	return nil
+}
+
+func (m *Manager) undoOne(root *os.Root, id string, record journal, item *entry) error {
+	if item.State == "restored" {
+		return m.finishUndo(id, record, item)
+	}
+	dir, name, err := parent(root, item.Path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	var temp string
+	if item.Before.Identity != "" {
+		temp, item.Restore, err = stage(dir, item.BeforeText, item.Before.Mode)
+		if err != nil {
+			return err
+		}
+		defer dir.Remove(temp)
+	}
+	item.State = "undoing"
+	if err := m.save(id, record); err != nil {
+		return err
+	}
+	if err := replace(dir, temp, name, item.After); err != nil {
+		return err
+	}
+	return m.finishUndo(id, record, item)
+}
+
+func (m *Manager) finishUndo(id string, record journal, item *entry) error {
+	var previous owner
+	var also []storage.Entry
+	if item.PreviousTask != "" {
+		predecessor, err := m.read(item.PreviousTask)
+		if err != nil {
+			return err
+		}
+		if predecessor.ProjectKey == record.ProjectKey {
+			for i := range predecessor.Entries {
+				prior := &predecessor.Entries[i]
+				if prior.Path == item.Path && prior.State == "applied" && prior.After == item.Before {
+					// 恢复会替换 inode，只把新身份交给原本匹配的上一条改动。
+					prior.After = item.Restore
+					previous = owner{TaskID: item.PreviousTask, After: item.Restore}
+					encoded, err := json.Marshal(predecessor)
+					if err != nil {
+						return err
+					}
+					also = append(also, storage.Entry{Kind: "journal", Key: item.PreviousTask, Value: encoded})
+					break
+				}
+			}
+		}
+	}
+	item.State = "undone"
+	also = append(also, ownerEntry(ownerKey(record.ProjectKey, item.Path), previous))
+	return m.save(id, record, also...)
+}
+
+func stage(dir *os.Root, text string, mode fs.FileMode) (string, Fingerprint, error) {
+	var tag [12]byte
+	if _, err := rand.Read(tag[:]); err != nil {
+		return "", Fingerprint{}, err
+	}
+	name := ".xingzhou-" + hex.EncodeToString(tag[:])
+	file, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", Fingerprint{}, err
+	}
+	_, writeErr := file.WriteString(text)
+	err = errors.Join(writeErr, file.Chmod(mode), file.Sync(), file.Close())
+	if err != nil {
+		dir.Remove(name)
+		return "", Fingerprint{}, err
+	}
+	fingerprint, _, err := current(dir, name)
+	if err != nil {
+		dir.Remove(name)
+		return "", Fingerprint{}, err
+	}
+	return name, fingerprint, nil
+}
+
+func replace(dir *os.Root, temp, name string, expected Fingerprint) error {
+	actual, _, err := current(dir, name)
+	if err != nil || actual != expected {
+		return errors.New("文件在操作期间发生变化")
+	}
+	switch {
+	case temp == "":
+		err = dir.Remove(name)
+	case expected.Identity == "":
+		// 排他重命名可原子发布新文件，并保全其他进程刚创建的同名文件。
+		err = renameExclusive(dir, temp, name)
+	default:
+		err = dir.Rename(temp, name)
+	}
+	if err != nil {
+		return err
+	}
+	handle, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	defer handle.Close()
+	return handle.Sync()
+}

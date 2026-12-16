@@ -3,12 +3,15 @@ package task
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"xingzhou-agent/native/engine-go/internal/storage"
 )
 
 type chatState struct {
@@ -25,19 +28,22 @@ type storedImage struct {
 }
 
 type Service struct {
-	mu         sync.Mutex
-	ctx        context.Context
-	runner     Runner
-	changed    chan struct{}
-	nextID     uint64
-	chats      map[string]*chatState
-	chatOrder  []*chatState
-	projects   []Project
-	runs       map[string]*runState
-	images     map[string]storedImage
-	imageBytes int
-	active     int
-	model      *string
+	mu             sync.Mutex
+	ctx            context.Context
+	runner         Runner
+	changed        chan struct{}
+	nextID         uint64
+	chats          map[string]*chatState
+	chatOrder      []*chatState
+	projects       []Project
+	runs           map[string]*runState
+	images         map[string]storedImage
+	imageBytes     int
+	active         int
+	model          *string
+	db             *storage.DB
+	storageFailure error
+	workers        sync.WaitGroup
 }
 
 func New(ctx context.Context, runner Runner) *Service {
@@ -66,6 +72,11 @@ func (s *Service) Models() []Model {
 	return s.runner.Models()
 }
 
+func (s *Service) SearchEnabled() bool {
+	runner, ok := s.runner.(interface{ SearchEnabled() bool })
+	return ok && runner.SearchEnabled()
+}
+
 func (s *Service) Settings() ModelSettings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -80,6 +91,9 @@ func (s *Service) SetModel(modelID string) (ModelSettings, error) {
 	}
 	for _, model := range s.Models() {
 		if model.ID == modelID {
+			if err := s.save(change{"setting", "model", modelID}); err != nil {
+				return ModelSettings{}, err
+			}
 			s.model = &modelID
 			return ModelSettings{ModelID: s.model}, nil
 		}
@@ -101,32 +115,47 @@ func (s *Service) AddProject(path, name string) (Project, error) {
 	if !filepath.IsAbs(path) || len(path) > 4096 || strings.ContainsRune(path, 0) || utf8.RuneCountInString(name) > 120 {
 		return Project{}, fail("invalid_params", "请使用有效的绝对项目路径和项目名称。")
 	}
+	var identity string
+	if runner, ok := s.runner.(WorkspaceRunner); ok {
+		var err error
+		path, identity, err = runner.ResolveProject(path)
+		if err != nil {
+			return Project{}, err
+		}
+	}
 	for _, project := range s.projects {
-		if project.Path == path {
+		if project.Path == path && project.DirectoryKey == identity {
 			return project, nil
 		}
 	}
-	if len(s.projects) >= MaxStoredChats {
+	if s.db == nil && len(s.projects) >= MaxStoredChats {
 		return Project{}, fail("capacity_exceeded", "当前会话进程的项目数量已达上限。")
 	}
 	if name == "" {
 		name = filepath.Base(path)
 	}
-	project := Project{ID: s.id("proj"), Name: name, Path: path}
+	project := Project{ID: s.id("proj"), Name: name, Path: path, DirectoryKey: identity}
+	if err := s.save(change{"project", project.ID, project}); err != nil {
+		return Project{}, err
+	}
 	s.projects = append(s.projects, project)
 	return project, nil
 }
 
 func (s *Service) hasProject(projectID *string) bool {
+	return projectID == nil || s.project(projectID) != nil
+}
+
+func (s *Service) project(projectID *string) *Project {
 	if projectID == nil {
-		return true
+		return nil
 	}
 	for _, project := range s.projects {
 		if project.ID == *projectID {
-			return true
+			return &project
 		}
 	}
-	return false
+	return nil
 }
 
 func (s *Service) CreateChat(projectID *string) (ChatSummary, error) {
@@ -135,13 +164,16 @@ func (s *Service) CreateChat(projectID *string) (ChatSummary, error) {
 	if !s.hasProject(projectID) {
 		return ChatSummary{}, fail("not_found", "未找到指定项目。")
 	}
-	if len(s.chats) >= MaxStoredChats {
+	if s.db == nil && len(s.chats) >= MaxStoredChats {
 		return ChatSummary{}, fail("capacity_exceeded", "当前会话进程的聊天数量已达上限。")
 	}
 	now := time.Now().UTC()
 	state := &chatState{
 		chat: Chat{ID: s.id("chat"), Title: "新聊天", ProjectID: projectID, CreatedAt: now, UpdatedAt: now},
 		sent: make(map[string]*runState),
+	}
+	if err := s.save(change{"chat", state.chat.ID, state.chat}); err != nil {
+		return ChatSummary{}, err
 	}
 	s.chats[state.chat.ID] = state
 	s.chatOrder = append(s.chatOrder, state)
@@ -168,8 +200,13 @@ func (s *Service) SetProject(chatID string, projectID *string) (ChatSummary, err
 	if state.active != nil {
 		return ChatSummary{}, fail("busy", "请结束当前任务后再切换项目。")
 	}
-	state.chat.ProjectID = projectID
-	state.chat.UpdatedAt = time.Now().UTC()
+	chat := state.chat
+	chat.ProjectID = projectID
+	chat.UpdatedAt = time.Now().UTC()
+	if err := s.save(change{"chat", chat.ID, chat}); err != nil {
+		return ChatSummary{}, err
+	}
+	state.chat = chat
 	return state.summary(), nil
 }
 
@@ -198,10 +235,29 @@ func (s *Service) Messages(chatID, cursor string, limit int) (Page[Message], err
 	if state == nil {
 		return Page[Message]{}, fail("not_found", "未找到指定聊天。")
 	}
-	return listPage(state.messages, cursor, limit,
+	page, err := listPage(state.messages, cursor, limit,
 		func(message *Message) string { return message.ID },
 		func(message *Message) Message { return *message },
 	)
+	if err != nil {
+		return Page[Message]{}, err
+	}
+	// 长消息占满一页时继续使用已有游标，避免一次向界面推送整段大对话。
+	total := 0
+	for i, message := range page.Items {
+		if i > 0 && total+len(message.Text) > 512*1024 {
+			next := page.Items[i-1].ID
+			page.NextCursor = &next
+			page.Items = page.Items[:i]
+			break
+		}
+		bytes, err := json.Marshal(message)
+		if err != nil {
+			return Page[Message]{}, err
+		}
+		total += len(bytes)
+	}
+	return page, nil
 }
 
 func listPage[T, U any](values []T, cursor string, limit int, id func(T) string, value func(T) U) (Page[U], error) {
@@ -250,7 +306,19 @@ func (s *Service) Image(chatID, imageID string) (ImageData, error) {
 	if !exists || image.chatID != chatID {
 		return ImageData{}, fail("not_found", "未找到指定图片。")
 	}
-	return ImageData{Image: image.image, DataBase64: base64.StdEncoding.EncodeToString(image.bytes)}, nil
+	return s.imageData(image)
+}
+
+func (s *Service) imageData(image storedImage) (ImageData, error) {
+	bytes := image.bytes
+	if s.db != nil {
+		var err error
+		bytes, err = s.db.Read("image", image.image.ID)
+		if err != nil || len(bytes) != image.image.SizeBytes {
+			return ImageData{}, fail("storage_error", "图片资料不可读取。")
+		}
+	}
+	return ImageData{Image: image.image, DataBase64: base64.StdEncoding.EncodeToString(bytes)}, nil
 }
 
 // 单条历史由当前进程提供，方便界面启动后直接验证导航和回放。

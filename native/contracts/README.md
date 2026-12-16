@@ -8,7 +8,7 @@
 - 请求为 `{"id":"r1","method":"hello","params":{"protocolVersion":1}}`。当前连接内由客户端为每个在途请求分配不同的非空字符串 ID，最长 128 字节。`params` 可以省略，有参数时传对象。服务器校验字段和类型。
 - 首条请求发 `hello`。成功回复包含 `protocolVersion`、`engineVersion`、`mode`、`capabilities` 和 `limits`。默认模式是 `core`，模拟端为 `mock`。能力为 `false` 时，界面应禁用相应入口。支持的协议目前为整数 `1`。
 - 成功响应为 `{"type":"response","id":"r1","result":{...}}`，失败响应把 `result` 换成 `"error":{"code":"…","message":"…","details":{...}}`。`details` 可省略。无法识别请求 ID 的错误使用 `id:null`。事件可在其他请求等待响应时到达。
-- 请求上限为每行 18 MiB，能够容纳四张各 3 MiB 的图片经 Base64 编码后的请求。超限属于传输错误，进程退出。写端关闭或进程终止会结束连接。两种模式的能力中 `persistence` 和 `realExecution` 均为 `false`。进程重启后重新握手并刷新列表，清空旧进程的待响应请求和事件游标。
+- 请求上限为每行 18 MiB，能够容纳四张各 3 MiB 的图片经 Base64 编码后的请求。超限属于传输错误，进程退出。写端关闭或进程终止会结束连接。进程重启后重新握手并刷新列表，清空旧进程的待响应请求。按 `persistence` 判断旧聊天、图片和任务 ID 是否可以重新打开。真实模式见[运行配置](../engine-go/README.md#启动真实引擎)。
 - `capabilities` 的键为 `projects`、`chats`、`taskEvents`、`chatSend`、`images`、`modelSettings`、`search`、`fileResults`、`undo`、`persistence`、`realExecution`。`limits` 提供 `maxFrameBytes`、`maxImagesPerMessage`、`maxImageBytes`、`maxTextBytes` 和 `maxPageSize`。
 
 ## 请求方法
@@ -34,7 +34,7 @@
 | `task.events` | `{taskId, afterSeq?, limit?}` | `{events, nextSeq, firstAvailableSeq, lastSeq, hasMore}` |
 | `task.subscribe` | `{taskId, afterSeq?}` | `{taskId, afterSeq, firstAvailableSeq, lastSeq}`，之后推送事件 |
 | `task.unsubscribe` | `{taskId}` | `{unsubscribed}` |
-| `task.cancel` | `{taskId}` | `Task`。对已结束任务返回当前状态 |
+| `task.cancel` | `{taskId}` | `Task`。等待 `task.finished` 确认取消；对已结束任务返回当前状态 |
 | `task.result` | `{taskId}` | `{taskId, files, sources, undo}` |
 | `task.undo` | `{taskId}` | 更新后的任务结果。重复撤销返回同一状态 |
 
@@ -42,7 +42,7 @@
 
 | 对象 | 字段 |
 | --- | --- |
-| `Project` | `id, name, path` |
+| `Project` | `id, name, path, directoryKey?`。目录身份由引擎管理 |
 | `Chat` | `id, title, projectId, createdAt, updatedAt, activeTaskId`，项目和进行中任务可为 `null` |
 | `Message` | `id, role, text, images, taskId, createdAt`，角色为 `user` 或 `assistant` |
 | `Image` | `id, mediaType, sizeBytes` |
@@ -51,7 +51,7 @@
 | `File` | `path, change, diff`，`diff` 是统一差异文本 |
 | `Source` | `title, url` |
 
-时间使用 UTC RFC 3339，ID 当作不透明字符串处理。任务状态为 `queued`、`running`、`completed`、`failed` 或 `cancelled`。结果中 `files`、`sources` 始终为数组，`undo` 为 `unavailable`、`available` 或 `undone`。
+时间使用 UTC RFC 3339，ID 当作不透明字符串处理。任务状态为 `queued`、`running`、`completed`、`failed`、`cancelled` 或 `interrupted`。SQLite 恢复时会将未结算任务标为 `interrupted`，并保留已保存的消息。结果中 `files`、`sources` 始终为数组，`undo` 为 `unavailable`、`available` 或 `undone`。
 
 `images` 输入为 `[{mediaType, dataBase64}]`，用标准 Base64，允许 PNG、JPEG、WebP 和 GIF。一条消息可只发图片，文字上限为 64 KiB。客户端给每次发送生成一个 `clientMessageId`，如果因超时重试，使用同一 ID 和完整的原参数。服务在同一聊天内复用已有任务。重复 ID 的输入发生变化时返回 `conflict`。同一聊天一次运行一个任务，任务运行中切换项目返回 `busy`。
 
@@ -63,7 +63,7 @@
 | --- | --- |
 | `task.status` | `{status}` |
 | `message.delta` | `{messageId, text}`，只把新文本追加到对应助手消息 |
-| `tool.status` | `{name, status}`，模拟状态为 `running` 或 `completed` |
+| `tool.status` | `{name, status}`，状态为 `running`、`completed` 或 `failed` |
 | `search.source` | `{title, url}` |
 | `file.preview` | `{path, change, diff}` |
 | `task.finished` | `{status, error?}`，该次任务结束 |
@@ -74,4 +74,4 @@
 - 回放只取 `seq > afterSeq`。每个任务最多保留最近 128 条事件。游标落在保留范围前会收到 `event_gap`。若订阅推送时遇到缺口，收到 `{"type":"subscription_error","taskId":"…","error":{...}}`，该订阅已解除。按上一条重新获取快照和订阅。
 - 连接仍在时，等待响应超时可按原参数重试发送或读取任务快照。进程退出时清理等待状态；若新进程报告 `persistence:false`，旧 ID 和游标一并废弃。
 
-错误码可用于 UI 提示。请求阶段包括 `invalid_request`、`invalid_params`、`handshake_required`、`version_mismatch`、`unknown_method`、`unsupported`。数据和执行阶段包括 `not_found`、`invalid_cursor`、`event_gap`、`conflict`、`busy`、`capacity_exceeded`、`invalid_image`、`image_too_large`、`model_image_unsupported`、`project_required`、`model_error`、`undo_unavailable`、`internal_error`。
+错误码可用于 UI 提示。请求阶段包括 `invalid_request`、`invalid_params`、`handshake_required`、`version_mismatch`、`unknown_method`、`unsupported`。数据和执行阶段包括 `not_found`、`invalid_cursor`、`event_gap`、`conflict`、`busy`、`capacity_exceeded`、`invalid_image`、`image_too_large`、`model_image_unsupported`、`model_not_configured`、`project_required`、`workspace_error`、`storage_error`、`model_error`、`tool_limit`、`interrupted`、`undo_unavailable`、`undo_conflict`、`internal_error`。

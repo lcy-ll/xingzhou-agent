@@ -11,15 +11,16 @@ import (
 )
 
 type runState struct {
-	record    Record
-	chat      *chatState
-	user      *Message
-	assistant *Message
-	inputHash [32]byte
-	cancel    context.CancelFunc
-	result    Result
-	events    []Event
-	lastSeq   int
+	record          Record
+	chat            *chatState
+	user            *Message
+	assistant       *Message
+	inputHash       [32]byte
+	cancel          context.CancelFunc
+	result          Result
+	events          []Event
+	lastSeq         int
+	clientMessageID string
 }
 
 type statusData struct {
@@ -80,7 +81,7 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	if chat.active != nil || s.active >= MaxActiveTasks {
 		return SendResult{}, fail("busy", "当前任务正在运行，请稍后重试。")
 	}
-	if len(s.runs) >= MaxStoredTasks {
+	if s.db == nil && len(s.runs) >= MaxStoredTasks {
 		return SendResult{}, fail("capacity_exceeded", "当前会话进程的任务数量已达上限。")
 	}
 	if err := s.runner.Validate(input.Scenario, chat.chat.ProjectID); err != nil {
@@ -109,20 +110,27 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	if err != nil {
 		return SendResult{}, err
 	}
-	if s.imageBytes+bytes > MaxImageMemory {
+	if s.db == nil && s.imageBytes+bytes > MaxImageMemory {
 		return SendResult{}, fail("capacity_exceeded", "当前会话进程的图片容量已达上限。")
 	}
 	now := time.Now().UTC()
 	taskID := s.id("task")
 	user := &Message{ID: s.id("msg"), Role: "user", Text: input.Text, TaskID: taskID, CreatedAt: now, Images: []Image{}}
 	assistant := &Message{ID: s.id("msg"), Role: "assistant", TaskID: taskID, CreatedAt: now, Images: []Image{}}
+	var changes []change
 	for _, blob := range blobs {
 		blob.image.ID = s.id("img")
 		blob.chatID = input.ChatID
+		if s.db != nil {
+			changes = append(changes, change{"image", blob.image.ID, blob.bytes})
+			blob.bytes = nil
+		}
 		s.images[blob.image.ID] = blob
 		user.Images = append(user.Images, blob.image)
 	}
-	s.imageBytes += bytes
+	if s.db == nil {
+		s.imageBytes += bytes
+	}
 	if len(chat.messages) == 0 {
 		chat.chat.Title = title(input.Text)
 	}
@@ -134,13 +142,23 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 		record: Record{ID: taskID, ChatID: input.ChatID, ProjectID: chat.chat.ProjectID, UserMessageID: user.ID,
 			AssistantMessageID: assistant.ID, ModelID: modelID, Status: "queued", CreatedAt: now},
 		chat: chat, user: user, assistant: assistant, inputHash: fingerprint, cancel: cancel, result: emptyResult(taskID),
+		clientMessageID: input.ClientMessageID,
 	}
 	s.runs[taskID] = run
 	chat.sent[input.ClientMessageID] = run
 	chat.active = run
 	s.active++
-	s.appendEvent(run, "task.status", statusData{Status: "queued"})
-	go s.execute(ctx, run, input.Scenario)
+	changes = append(changes, change{"chat", chat.chat.ID, chat.chat},
+		change{"message", user.ID, *user}, change{"message", assistant.ID, *assistant})
+	if err := s.appendEvent(run, "task.status", statusData{Status: "queued"}, changes...); err != nil {
+		cancel()
+		return SendResult{}, err
+	}
+	s.workers.Add(1)
+	go func() {
+		defer s.workers.Done()
+		s.execute(ctx, run, input.Scenario)
+	}()
 	return run.sendResult(), nil
 }
 
@@ -196,16 +214,30 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario string) {
 		return
 	}
 	run.record.Status = "running"
-	s.appendEvent(run, "task.status", statusData{Status: "running"})
+	if err := s.appendEvent(run, "task.status", statusData{Status: "running"}); err != nil {
+		run.cancel()
+		s.mu.Unlock()
+		return
+	}
+	input := RunInput{ID: run.record.ID, Scenario: scenario, ModelID: run.record.ModelID, Project: s.project(run.record.ProjectID)}
+	var err error
+	if s.db != nil {
+		input.Turns, err = s.contextTurns(run)
+	}
 	s.mu.Unlock()
 
-	err := s.runner.Run(ctx, scenario, func(update Update) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if run.chat.active == run {
-			s.applyUpdate(run, update)
-		}
-	})
+	if err == nil {
+		err = s.runner.Run(ctx, input, func(update Update) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if run.chat.active == run && ctx.Err() == nil && s.storageFailure == nil {
+				s.applyUpdate(run, update)
+				if s.storageFailure != nil {
+					run.cancel()
+				}
+			}
+		})
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if run.chat.active != run {
@@ -221,6 +253,35 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario string) {
 	}
 }
 
+func (s *Service) contextTurns(run *runState) ([]Turn, error) {
+	messages := run.chat.messages[:len(run.chat.messages)-1]
+	turns := make([]Turn, 0, min(24, len(messages)))
+	imagesLeft, textLeft := 8, 256*1024
+	for i := len(messages) - 1; i >= 0 && len(turns) < 24; i-- {
+		message := messages[i]
+		if len(message.Text) > textLeft {
+			break
+		}
+		textLeft -= len(message.Text)
+		turn := Turn{Role: message.Role, Text: message.Text}
+		for _, image := range message.Images[:min(len(message.Images), imagesLeft)] {
+			data, err := s.imageData(s.images[image.ID])
+			if err != nil {
+				return nil, err
+			}
+			turn.Images = append(turn.Images, data)
+			imagesLeft--
+		}
+		if turn.Text != "" || len(turn.Images) > 0 {
+			turns = append(turns, turn)
+		}
+	}
+	for left, right := 0, len(turns)-1; left < right; left, right = left+1, right-1 {
+		turns[left], turns[right] = turns[right], turns[left]
+	}
+	return turns, nil
+}
+
 func (s *Service) applyUpdate(run *runState, update Update) {
 	switch {
 	case update.Text != "":
@@ -232,24 +293,37 @@ func (s *Service) applyUpdate(run *runState, update Update) {
 		run.result.Sources = append(run.result.Sources, *update.Source)
 		s.appendEvent(run, "search.source", *update.Source)
 	case update.File != nil:
-		run.result.Files = append(run.result.Files, *update.File)
+		found := false
+		for i, file := range run.result.Files {
+			if file.Path == update.File.Path {
+				run.result.Files[i] = *update.File
+				found = true
+				break
+			}
+		}
+		if !found {
+			run.result.Files = append(run.result.Files, *update.File)
+		}
 		s.appendEvent(run, "file.preview", *update.File)
 	}
 }
 
-func (s *Service) appendEvent(run *runState, kind string, data any) {
+func (s *Service) appendEvent(run *runState, kind string, data any, extra ...change) error {
 	if len(run.events) == MaxEvents {
 		run.events = append(run.events[:0], run.events[1:]...)
 	}
 	run.lastSeq++
-	run.events = append(run.events, Event{
+	event := Event{
 		TaskID: run.record.ID, Seq: run.lastSeq, At: time.Now().UTC(), Type: kind, Data: data,
-	})
+	}
+	run.events = append(run.events, event)
+	err := s.persistEvent(run, event, extra)
 	// 唤醒可合并，事件以各任务的序号回放，不依赖通知次数。
 	select {
 	case s.changed <- struct{}{}:
 	default:
 	}
+	return err
 }
 
 func (s *Service) finish(run *runState, status string, problem *Error) {
@@ -262,6 +336,11 @@ func (s *Service) finish(run *runState, status string, problem *Error) {
 	if status == "completed" && len(run.result.Files) > 0 {
 		run.result.Undo = "available"
 	}
+	if runner, ok := s.runner.(WorkspaceRunner); ok {
+		if state, err := runner.CanUndo(run.record.ID); err == nil {
+			run.result.Undo = state
+		}
+	}
 	s.appendEvent(run, "task.finished", statusData{Status: status, Error: problem})
 }
 
@@ -273,7 +352,11 @@ func (s *Service) Cancel(id string) (Record, error) {
 		return Record{}, fail("not_found", "未找到指定任务。")
 	}
 	if run.chat.active == run {
-		s.finish(run, "cancelled", nil)
+		if s.db != nil {
+			run.cancel()
+		} else {
+			s.finish(run, "cancelled", nil)
+		}
 	}
 	return run.record, nil
 }
@@ -327,6 +410,13 @@ func (s *Service) Result(id string) (Result, error) {
 		return Result{}, fail("not_found", "未找到指定任务。")
 	}
 	result := run.result
+	if runner, ok := s.runner.(WorkspaceRunner); ok && run.chat.active != run {
+		state, err := runner.CanUndo(id)
+		if err != nil {
+			return Result{}, err
+		}
+		result.Undo = state
+	}
 	result.Files = append([]FileResult{}, result.Files...)
 	result.Sources = append([]Source{}, result.Sources...)
 	return result, nil
@@ -339,12 +429,29 @@ func (s *Service) Undo(id string) (Result, error) {
 	if run == nil {
 		return Result{}, fail("not_found", "未找到指定任务。")
 	}
+	if run.chat.active == run {
+		return Result{}, fail("busy", "任务进行中，请结束后再撤销。")
+	}
+	if runner, ok := s.runner.(WorkspaceRunner); ok {
+		project := s.project(run.record.ProjectID)
+		if project == nil {
+			return Result{}, fail("undo_unavailable", "当前任务没有工作区改动。")
+		}
+		if err := runner.Undo(id, *project); err != nil {
+			return Result{}, err
+		}
+		if run.result.Undo != "undone" {
+			run.result.Undo = "available"
+		}
+	}
 	switch run.result.Undo {
 	case "available":
 		run.result.Undo = "undone"
-		s.appendEvent(run, "task.undo", struct {
+		if err := s.appendEvent(run, "task.undo", struct {
 			Status string `json:"status"`
-		}{Status: "undone"})
+		}{Status: "undone"}); err != nil {
+			return Result{}, err
+		}
 	case "undone":
 	default:
 		return Result{}, fail("undo_unavailable", "当前任务没有可撤销的模拟改动。")

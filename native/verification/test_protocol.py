@@ -7,6 +7,7 @@ from pathlib import Path
 import queue
 import struct
 import subprocess
+import tempfile
 import threading
 import unittest
 import zlib
@@ -36,9 +37,15 @@ def png(target_size=None):
 
 
 class EngineProcess:
-    def __init__(self, mode):
+    def __init__(self, mode, data_dir=None, env=None):
+        command = [os.environ["XINGZHOU_ENGINE_BIN"], "--mode", mode]
+        if data_dir is not None:
+            command.extend(["--data-dir", data_dir])
+        environment = {key: value for key, value in os.environ.items()
+                       if not key.startswith(("XINGZHOU_MODEL_", "XINGZHOU_SEARCH_")) and key != "XINGZHOU_DATA_DIR"}
+        environment.update(env or {})
         self.process = subprocess.Popen(
-            [os.environ["XINGZHOU_ENGINE_BIN"], "--mode", mode],
+            command, env=environment,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -59,6 +66,8 @@ class EngineProcess:
             self.frames.put(EOFError("引擎已关闭 stdout。"))
 
     def close(self):
+        if self.process.stdin.closed:
+            return
         self.process.stdin.close()
         try:
             self.process.wait(timeout=5)
@@ -114,8 +123,12 @@ class EngineProcess:
 
 
 class WireTests(unittest.TestCase):
-    def engine(self, mode="mock", hello=True):
-        engine = EngineProcess(mode)
+    def engine(self, mode="mock", hello=True, data_dir=None, env=None):
+        if mode == "core" and data_dir is None:
+            location = tempfile.TemporaryDirectory()
+            self.addCleanup(location.cleanup)
+            data_dir = location.name
+        engine = EngineProcess(mode, data_dir, env)
         self.addCleanup(engine.close)
         if hello:
             engine.call("hello", {"protocolVersion": 1})
@@ -145,7 +158,7 @@ class WireTests(unittest.TestCase):
         self.assert_error(engine, "unknown", "unknown_method")
         self.assert_error(engine, "chat.create", "invalid_params", {"unexpected": 1})
         chat = engine.call("chat.create")
-        self.assert_error(engine, "chat.send", "unsupported", {
+        self.assert_error(engine, "chat.send", "model_not_configured", {
             "chatId": chat["id"], "clientMessageId": "one", "text": "你好",
         })
         fresh = self.engine("core")

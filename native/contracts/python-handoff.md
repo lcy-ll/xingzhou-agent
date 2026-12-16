@@ -11,7 +11,7 @@
 native/engine-go/dist/xingzhou-engine --mode mock
 ```
 
-启动依赖 Go 1.22 或更新版本。日常联调让 PySide6 的 `QProcess` 直接启动构建出的二进制，参数为 `["--mode", "mock"]`。在开发配置中给出二进制的绝对路径，后续打包再用应用内部路径。模拟进程常驻，使用 stdin/stdout 通信。
+启动依赖 Go 1.25 或更新版本。日常联调让 PySide6 的 `QProcess` 直接启动构建出的二进制，参数为 `["--mode", "mock"]`。在开发配置中给出二进制的绝对路径，后续打包再用应用内部路径。模拟进程常驻，使用 stdin/stdout 通信。
 
 用种子请求手工检查握手和历史：
 
@@ -44,6 +44,8 @@ native/engine-go/dist/xingzhou-engine --mode mock < native/contracts/examples/se
 | `search` | 工具状态、链接来源和回复均有事件，有项目和无项目都可用 |
 | `artifact` | 需要选中项目。返回 `demo.txt` 的模拟差异，可调用 `task.undo` 验证按钮和状态 |
 
-模拟使用内存数据和固定响应，支持同一个进程中的多轮对话、图片取回和历史回放。项目登记、文件差异和撤销只操作模拟状态。SQLite、真实模型、真实项目文件、网络和跨进程恢复安排在后续引擎阶段。选择视觉模型 `mock-vision` 可发图，切换到 `mock-text` 可验证图片能力提示。
+模拟使用内存数据和固定响应，支持同一个进程中的多轮对话、图片取回和历史回放。项目登记、文件差异和撤销只操作模拟状态。选择视觉模型 `mock-vision` 可发图，切换到 `mock-text` 可验证图片能力提示。
+
+接入真实后端时，启动参数换成 `["--mode","core"]`，通过 `XINGZHOU_DATA_DIR` 或 `--data-dir` 指定档案，按[真实引擎配置](../engine-go/README.md#启动真实引擎)传入模型环境变量。协议 v1 的已有方法继续使用，去掉模拟场景参数。握手中 `persistence:true` 时，重启后重新加载同一聊天 ID。任务处于 `interrupted` 时，展示已恢复的部分正文与中断状态。真实取消收到 `task.finished` 后再解除当前任务状态。搜索和文件改动仍通过同一组事件及 `task.result` 展示。
 
 首个可交付界面用模拟进程跑通「打开种子聊天 → 新聊天 → 默认项目 / 清除 / 重选 → 粘贴与移除图片 → 发送 → 流式回复或取消 → 左侧导航跳转」。验收交付包含位于 `native/desktop-py/` 的界面代码和运行说明，以及用模拟进程复现这些操作的测试结果。

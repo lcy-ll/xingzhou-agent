@@ -45,12 +45,13 @@ func (s *Server) dispatch(req request) (any, error) {
 		}
 		s.ready = true
 		mock := s.mode == "mock"
+		canSend := len(s.service.Models()) != 0
 		return map[string]any{
 			"protocolVersion": ProtocolVersion, "engineVersion": s.version, "mode": s.mode,
 			"capabilities": map[string]bool{
-				"projects": true, "chats": true, "taskEvents": mock, "chatSend": mock, "images": mock,
-				"modelSettings": mock, "search": mock, "fileResults": mock, "undo": mock,
-				"persistence": false, "realExecution": false,
+				"projects": true, "chats": true, "taskEvents": true, "chatSend": canSend, "images": hasImageModel(s.service.Models()),
+				"modelSettings": canSend, "search": mock || s.service.SearchEnabled(), "fileResults": true, "undo": true,
+				"persistence": !mock, "realExecution": !mock,
 			},
 			"limits": map[string]int{
 				"maxFrameBytes": MaxFrameBytes, "maxImagesPerMessage": task.MaxImages,
@@ -171,6 +172,15 @@ func (s *Server) dispatch(req request) (any, error) {
 	default:
 		return nil, &task.Error{Code: "unknown_method", Message: "引擎不支持该请求方法。"}
 	}
+}
+
+func hasImageModel(models []task.Model) bool {
+	for _, item := range models {
+		if item.SupportsImage {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) taskAction(method, id string) (any, error) {

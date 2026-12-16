@@ -28,7 +28,8 @@ func (MockRunner) Validate(scenario string, project *string) error {
 	}
 }
 
-func (MockRunner) Run(ctx context.Context, scenario string, emit func(Update)) error {
+func (MockRunner) Run(ctx context.Context, input RunInput, emit func(Update)) error {
+	scenario := input.Scenario
 	if scenario == "slow" {
 		emit(Update{Text: "正在等待模拟回复。"})
 		if !pause(ctx, 8*time.Second) {

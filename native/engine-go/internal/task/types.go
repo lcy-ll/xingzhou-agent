@@ -37,9 +37,10 @@ func ProtocolError(err error) *Error {
 }
 
 type Project struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Path string `json:"path"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Path         string `json:"path"`
+	DirectoryKey string `json:"directoryKey,omitempty"`
 }
 
 type Chat struct {
@@ -150,6 +151,20 @@ type FileResult struct {
 	Diff   string `json:"diff"`
 }
 
+type Turn struct {
+	Role   string
+	Text   string
+	Images []ImageData
+}
+
+type RunInput struct {
+	ID       string
+	Scenario string
+	ModelID  string
+	Project  *Project
+	Turns    []Turn
+}
+
 type Result struct {
 	TaskID  string       `json:"taskId"`
 	Files   []FileResult `json:"files"`
@@ -168,5 +183,11 @@ type Update struct {
 type Runner interface {
 	Models() []Model
 	Validate(scenario string, project *string) error
-	Run(ctx context.Context, scenario string, emit func(Update)) error
+	Run(ctx context.Context, input RunInput, emit func(Update)) error
+}
+
+type WorkspaceRunner interface {
+	ResolveProject(path string) (canonical string, identity string, err error)
+	CanUndo(taskID string) (string, error)
+	Undo(taskID string, project Project) error
 }

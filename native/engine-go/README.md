@@ -1,6 +1,6 @@
-# 行舟 Go 引擎骨架
+# 行舟 Go 引擎
 
-入口位于 `cmd/engine`。从本目录用 Go 1.22 或更新版本构建。骨架仅依赖 Go 标准库。
+入口位于 `cmd/engine`。从本目录用 Go 1.25 或更新版本构建。SQLite 由固定版本的纯 Go 驱动提供，普通运行无需安装 SQLite 命令行工具。
 
 ```sh
 mkdir -p dist
@@ -8,15 +8,56 @@ go build -trimpath -o dist/xingzhou-engine ./cmd/engine
 ./dist/xingzhou-engine --mode mock
 ```
 
-程序从 stdin 等待一行一条的 JSON 请求，stdout 输出响应和事件，stderr 输出进程诊断。在终端启动后没有提示符，第一条请求发 `hello`。GUI 接入命令和完整流程见[反重力对接说明](../contracts/python-handoff.md)。
+程序从 stdin 等待一行一条的 JSON 请求，stdout 输出响应和事件，stderr 输出进程诊断。第一条请求发 `hello`。GUI 接入见[反重力对接说明](../contracts/python-handoff.md)。
+
+## 启动真实引擎
+
+在配置了模型凭据的终端启动 Python 客户端，让它启动以下进程。也可直接运行进程进行协议调试：
+
+```sh
+export XINGZHOU_MODEL_NAME=your-model
+export XINGZHOU_MODEL_BASE_URL=https://your-provider.example/v1
+./dist/xingzhou-engine --mode core --data-dir "$PWD/dist/local-profile"
+```
+
+| 配置 | 用途 |
+| --- | --- |
+| `--mode core` | 默认模式。SQLite 持久化、真实模型、搜索、项目工具和撤销。 |
+| `--data-dir` 或 `XINGZHOU_DATA_DIR` | 指定独立资料目录，命令行优先。macOS 默认是 `~/Library/Application Support/行舟 Native`。同一档案只允许一个引擎进程使用。 |
+| `XINGZHOU_MODEL_NAME` | 模型名称。缺省时可浏览资料和撤销历史，并且 `chatSend` 为 `false`。 |
+| `XINGZHOU_MODEL_BASE_URL` | 默认 `https://api.openai.com/v1`，支持 OpenAI 兼容的 Chat Completions 流。 |
+| `XINGZHOU_MODEL_API_KEY` | 从环境或进程启动器传入模型凭据。仅当本机服务本身允许无凭据时可以省略。 |
+| `XINGZHOU_MODEL_SUPPORTS_IMAGE=1` | 声明配置的模型支持视觉，历史中近期图片可随请求传给模型。 |
+| `XINGZHOU_SEARCH_PROVIDER` | 默认沿用旧版 Bing RSS，不需要 API Key。设置为 `brave` 使用 Brave Web Search，设为 `off` 关闭搜索。存在搜索密钥但未显式指定提供商时选 Brave。 |
+| `XINGZHOU_SEARCH_API_KEY` | Brave API Key，Bing RSS 运行时不会发送此凭据。 |
+| `XINGZHOU_SEARCH_URL` | 可覆盖搜索端点，供本机 HTTP 夹具或指定的 HTTPS 服务使用。 |
+
+模型用 OpenAI Chat Completions 兼容流，搜索用旧版的 Bing RSS 或 Brave Web Search。模型和搜索都支持本机回环 HTTP 测试服务，远程地址使用 HTTPS。[Chat Completions 接口](https://developers.openai.com/api/reference/resources/chat) · [旧版 Bing 搜索实现](../../apps/desktop/src/main/web-search.ts) · [Brave Web Search](https://api-dashboard.search.brave.com/documentation/services/web-search)
+
+## 数据与项目
+
+- SQLite 保存聊天、任务、消息、项目、图片字节、可回放事件和撤销日志。创建聊天、发送消息与任务状态在返回给客户端前持久化。强制退出后，运行中的任务标为 `interrupted`，已保存的回复仍可读。
+- 用户选择的项目目录按真实路径登记。模型有 `list_dir`、`read_file`、`write_file` 三个项目工具。支持在现有目录里创建和修改 UTF-8 文本。工具检查路径与文件身份，并在写入前保存撤销原件。撤销根据原任务的项目执行，遇到外部修改或目录身份变化会报告冲突。
+- 无项目聊天和有项目聊天均可使用同一搜索工具。搜索来源和文件差异通过事件及 `task.result` 展示。
+- `mock` 模式继续供界面团队使用。示例聊天、模拟模型、文件差异和撤销保存在内存，随进程退出清空。
+- 这一阶段的凭据由启动环境提供。桌面钥匙串配置界面、通用命令执行与更完整的文件编辑功能随后接入。
 
 | 目录 | 职责 |
 | --- | --- |
-| `cmd/engine` | 选择模式、组装运行器、管理进程生命周期 |
-| `internal/ipc` | 版本握手、消息校验、路由、事件订阅与回放 |
-| `internal/task` | 内存项目、聊天、图片和任务状态，通过 `Runner` 接入执行 |
-| `internal/task/mock.go` | 确定性的回复、搜索、慢任务、错误和模拟产物 |
+| `cmd/engine` | 选择模式、组装引擎、管理进程和档案生命周期 |
+| `internal/ipc` | 版本握手、消息校验、路由、订阅与回放 |
+| `internal/task` | 聊天和任务编排、事件、状态恢复与模拟场景 |
+| `internal/storage` | SQLite 连接、档案锁与事务 |
+| `internal/model`、`internal/search` | 真实 HTTP 模型流和搜索提供商 |
+| `internal/workspace`、`internal/live` | 项目文件、撤销及各工具的真实运行编排 |
 
-默认 `--mode core` 从空状态启动，可以验证握手、新聊天和项目选择。显式 `--mode mock` 增加种子历史以及模拟模型、图片、工具结果和撤销。项目路径只在内存中登记。模型、搜索、产物和撤销都用本地模拟数据，工作区文件不会被读写。两种模式的状态随进程退出清空。
+## 验证
 
-在本目录运行 `go test -race ./...` 和 `go vet ./...`。在仓库根运行 `native/verification/check-protocol.sh`，脚本会构建真实子进程并用 Python 标准库验证协议。Go 编译缓存路径按环境配置；若默认缓存目录不可写，可为 `GOCACHE` 指定一个可写的绝对路径。
+在本目录运行 `go test -race ./...` 和 `go vet ./...`。从仓库根目录运行以下脚本：
+
+```sh
+native/verification/check-protocol.sh
+native/verification/check-live-runtime.sh
+```
+
+协议脚本用于确认模拟端和核心端的约定。真实引擎脚本在回环地址启动模型与搜索夹具，使用临时 SQLite 和项目目录验证真实写入、撤销、续聊和强制退出恢复。两者均使用 Python 3 标准库。

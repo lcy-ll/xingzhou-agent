@@ -1,7 +1,7 @@
 /** 右侧代码审查抽屉，展示文件改动、来源、撤销和命令输出。 */
 
 import { useEffect, useState } from 'react';
-import { openExternalUrl } from '../bridge';
+import { handleTitlebarDoubleClick, openExternalUrl } from '../bridge';
 import { formatOutputPath } from '../format';
 import type { TaskResult } from '../types';
 import {
@@ -61,7 +61,7 @@ export function ReviewDrawer({
 
   return (
     <aside className="review-drawer">
-      <div className="review-head wails-drag">
+      <div className="review-head wails-drag" onDoubleClick={handleTitlebarDoubleClick}>
         <strong className="wails-no-drag">代码审查</strong>
         <div className="review-head-actions wails-no-drag">
           {result?.undo === 'available' && (

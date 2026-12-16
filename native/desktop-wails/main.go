@@ -16,6 +16,9 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+//go:embed assets/icon.png
+var appIcon []byte
+
 func main() {
 	engineBin := flag.String("engine-bin", "", "Go 引擎二进制路径")
 	mode := flag.String("mode", envOr("XINGZHOU_ENGINE_MODE", "core"), "引擎模式：core 或 mock")
@@ -31,19 +34,20 @@ func main() {
 		return
 	}
 
-	// macOS WKWebView 必须挂载标准 EditMenu，⌘C / ⌘V / ⌘X / ⌘A / ⌘Z 剪贴板快捷键才会生效。
+	// macOS WKWebView 挂载标准 App / Edit / Window 菜单，支持 ⌘C/⌘V 剪贴板及原生窗口缩放快捷键。
 	appMenu := menu.NewMenu()
 	appMenu.Append(menu.AppMenu())
 	appMenu.Append(menu.EditMenu())
+	appMenu.Append(menu.WindowMenu())
 
 	err := wails.Run(&options.App{
 		Title:            "行舟",
 		Width:            1220,
 		Height:           780,
-		MinWidth:         880,
-		MinHeight:        580,
+		MinWidth:         420,
+		MinHeight:        360,
 		Menu:             appMenu,
-		BackgroundColour: &options.RGBA{R: 24, G: 24, B: 24, A: 255},
+		BackgroundColour: &options.RGBA{R: 17, G: 17, B: 17, A: 255},
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
@@ -66,6 +70,7 @@ func main() {
 			About: &mac.AboutInfo{
 				Title:   "行舟",
 				Message: "原生轻量化桌面 AI 助手（Go + Wails）",
+				Icon:    appIcon,
 			},
 		},
 	})

@@ -105,12 +105,40 @@ h1, h2, h3, p {
 /* ---------- 三栏主布局 ---------- */
 .app-shell {
   display: grid;
-  grid-template-columns: clamp(216px, 18vw, 248px) minmax(0, 1fr);
+  grid-template-columns: clamp(196px, 20vw, 248px) minmax(0, 1fr);
   height: 100vh;
 }
 
 .app-shell.with-review {
-  grid-template-columns: clamp(216px, 18vw, 248px) minmax(0, 1fr) clamp(324px, 31vw, 430px);
+  grid-template-columns: clamp(196px, 19vw, 244px) minmax(0, 1fr) clamp(280px, 31vw, 420px);
+}
+
+.app-shell.sidebar-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.app-shell.sidebar-collapsed.with-review {
+  grid-template-columns: minmax(0, 1fr) clamp(280px, 34vw, 420px);
+}
+
+.chat-header.sidebar-hidden {
+  /* 侧栏收起时为左上角 macOS 红黄绿交通灯留出空间 */
+  padding-left: 84px;
+}
+
+@media (max-width: 760px) {
+  .thread-scroll {
+    padding: 18px 16px 14px 20px;
+  }
+  .composer-dock {
+    padding: 6px 14px 14px;
+  }
+  .composer-foot {
+    flex-wrap: wrap;
+  }
+  .turn-nav {
+    display: none;
+  }
 }
 
 /* ---------- 左侧边栏 ---------- */

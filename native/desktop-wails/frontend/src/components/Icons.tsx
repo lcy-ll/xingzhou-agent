@@ -188,7 +188,10 @@ export const IconTrash = (p: IconProps) => (
 
 export const IconBoat = (p: IconProps) => (
   <BaseIcon {...p}>
-    <path d="M10 3.5v9.5M10 4.5l5 5.5h-5M10 6.5l-3.8 3.5H10M3.5 13.5h13l-1.5 2.5H5l-1.5-2.5z" />
+    <path d="M10.2 3.2c2.8 2.1 4.2 5 4.2 8.1H10.2V3.2z" />
+    <path d="M8.8 5.2c-1.7 1.8-2.6 3.9-2.8 6.1h2.8V5.2z" />
+    <path d="M3.4 12.8h13.2c-.8 1.5-2.1 2.2-3.8 2.2H7.2c-1.7 0-3-.7-3.8-2.2z" />
+    <path d="M3.2 16.9c2.2-.8 4.4-.8 6.8 0s4.6.8 6.8 0" stroke="#339cff" />
   </BaseIcon>
 );
 
@@ -291,5 +294,12 @@ export const IconSideAsk = (p: IconProps) => (
   <BaseIcon {...p}>
     <rect x="3" y="4" width="14" height="12" rx="2.4" />
     <path d="M10.5 4v12M13 8.2h2.2M13 11.4h1.6" />
+  </BaseIcon>
+);
+
+export const IconSidebar = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <rect x="3" y="4" width="14" height="12" rx="2.4" />
+    <path d="M8.2 4v12" />
   </BaseIcon>
 );

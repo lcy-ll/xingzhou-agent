@@ -1,6 +1,7 @@
 /** 原生 macOS 风格左侧栏：主导航（新聊天/代码审查）、项目树、最近与已归档会话、完整右键菜单及左下角独立设置按钮。 */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { handleTitlebarDoubleClick } from '../bridge';
 import { formatRelativeTime } from '../format';
 import type { ChatRecord, ProjectRecord } from '../types';
 import {
@@ -19,6 +20,7 @@ import {
   IconReview,
   IconSearch,
   IconSettings,
+  IconSidebar,
   IconTrash,
 } from './Icons';
 
@@ -46,6 +48,7 @@ interface SidebarProps {
   onCopyChatPart: (chat: ChatRecord, part: 'name' | 'transcript' | 'id') => void;
   onExportChat: (chat: ChatRecord) => void;
   onDeleteChat: (chatId: string) => void;
+  onToggleCollapse: () => void;
   onOpenSettings: () => void;
 }
 
@@ -83,6 +86,7 @@ export function Sidebar({
   onCopyChatPart,
   onExportChat,
   onDeleteChat,
+  onToggleCollapse,
   onOpenSettings,
 }: SidebarProps) {
   const [query, setQuery] = useState('');
@@ -202,7 +206,7 @@ export function Sidebar({
 
   return (
     <aside className="sidebar">
-      <div className="sidebar-brand wails-drag">
+      <div className="sidebar-brand wails-drag" onDoubleClick={handleTitlebarDoubleClick}>
         <div className="brand-left wails-no-drag">
           <span className="brand-mark">
             <IconBoat />
@@ -210,6 +214,15 @@ export function Sidebar({
           <span className="brand-title">行舟</span>
           <span className={`mode-chip ${connected ? '' : 'offline'}`}>{modeBadge}</span>
         </div>
+        <button
+          type="button"
+          className="icon-btn sm wails-no-drag"
+          onClick={onToggleCollapse}
+          title="收起侧边栏（⌘\）"
+          aria-label="收起侧边栏"
+        >
+          <IconSidebar className="ico sm" />
+        </button>
       </div>
 
       <div className="sidebar-actions">
@@ -283,7 +296,6 @@ export function Sidebar({
                       {collapsed ? <IconChevronRight className="ico sm" /> : <IconChevronDown className="ico sm" />}
                       <IconFolder className="ico sm" />
                       <span className="project-name">{proj.name}</span>
-                      {projChats.length > 0 && <span className="project-count">{projChats.length}</span>}
                     </button>
                     <button
                       type="button"

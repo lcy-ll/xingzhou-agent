@@ -143,6 +143,13 @@ func toCallResponse(raw json.RawMessage, err error) CallResponse {
 	return CallResponse{Result: string(raw)}
 }
 
+// ToggleWindowMaximize 切换窗口铺满屏幕/还原（双击顶栏空白处触发）。
+func (a *App) ToggleWindowMaximize() {
+	if a.ctx != nil {
+		runtime.WindowToggleMaximise(a.ctx)
+	}
+}
+
 // PickDirectory 调起 macOS 原生目录选择框，返回所选项目绝对路径。
 func (a *App) PickDirectory() (string, error) {
 	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{

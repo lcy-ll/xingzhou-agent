@@ -1,7 +1,8 @@
-/** 极简 macOS 顶栏：项目位置、会话标题、状态轻提示、侧边提问与代码审查抽屉开关。 */
+/** 极简 macOS 顶栏：支持双击空白处缩放铺满、折叠侧栏开关、项目位置、会话标题、状态轻提示、侧边提问与代码审查抽屉开关。 */
 
+import { handleTitlebarDoubleClick } from '../bridge';
 import type { ChatRecord, ProjectRecord, TaskInfo } from '../types';
-import { IconFolder, IconReview, IconSideAsk } from './Icons';
+import { IconFolder, IconReview, IconSideAsk, IconSidebar } from './Icons';
 
 const STATUS_LABELS: Record<string, string> = {
   queued: '排队中',
@@ -15,8 +16,10 @@ interface HeaderProps {
   chat: ChatRecord | null;
   project: ProjectRecord | null;
   task: TaskInfo | null;
+  sidebarCollapsed: boolean;
   reviewOpen: boolean;
   sideAskOpen: boolean;
+  onToggleSidebar: () => void;
   onToggleReview: () => void;
   onToggleSideAsk: () => void;
 }
@@ -25,16 +28,32 @@ export function Header({
   chat,
   project,
   task,
+  sidebarCollapsed,
   reviewOpen,
   sideAskOpen,
+  onToggleSidebar,
   onToggleReview,
   onToggleSideAsk,
 }: HeaderProps) {
   const showStatus = task && task.status !== 'completed';
 
   return (
-    <header className="chat-header wails-drag">
+    <header
+      className={`chat-header wails-drag ${sidebarCollapsed ? 'sidebar-hidden' : ''}`}
+      onDoubleClick={handleTitlebarDoubleClick}
+    >
       <div className="header-left wails-no-drag">
+        {sidebarCollapsed && (
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onToggleSidebar}
+            title="展开侧边栏（⌘\）"
+            aria-label="展开侧边栏"
+          >
+            <IconSidebar />
+          </button>
+        )}
         <span className={`header-project ${project ? 'bound' : ''}`} title={project?.path || '当前聊天未绑定项目'}>
           <IconFolder />
           <span>{project ? project.name : '未选项目'}</span>

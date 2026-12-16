@@ -1,6 +1,7 @@
 /** 右侧「侧边提问」独立流式抽屉：围绕划词片段多轮追问，不污染主对话与左侧列表，支持一键引用回主输入框。 */
 
 import { useEffect, useRef, useState } from 'react';
+import { handleTitlebarDoubleClick } from '../bridge';
 import type { MessageRecord, SideQuoteContext, TaskInfo, UiPrefs } from '../types';
 import { IconClose, IconQuote, IconSend, IconSideAsk, IconStop, IconTrash } from './Icons';
 import { MarkdownView } from './MarkdownView';
@@ -68,7 +69,7 @@ export function SideAskDrawer({
 
   return (
     <aside className="side-ask-drawer">
-      <div className="review-head wails-drag">
+      <div className="review-head wails-drag" onDoubleClick={handleTitlebarDoubleClick}>
         <span className="side-ask-title wails-no-drag">
           <IconSideAsk className="ico sm" />
           <strong>侧边提问</strong>

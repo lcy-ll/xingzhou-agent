@@ -1,5 +1,6 @@
 /** Wails 原生桥接封装：统一处理协议调用、事件监听与系统能力。 */
 
+import type { MouseEvent as ReactMouseEvent } from 'react';
 import type { EngineError, HelloResult, TaskEvent, UiPrefs } from './types';
 
 interface CallResponse {
@@ -19,10 +20,12 @@ interface WailsAppBinding {
   SaveTextFile(defaultName: string, content: string): Promise<boolean>;
   LoadUiPrefs(): Promise<UiPrefs>;
   SaveUiPrefs(prefs: UiPrefs): Promise<void>;
+  ToggleWindowMaximize(): Promise<void>;
 }
 
 interface WailsRuntime {
   EventsOn(eventName: string, callback: (...data: unknown[]) => void): () => void;
+  WindowToggleMaximise?: () => void;
 }
 
 declare global {
@@ -94,6 +97,17 @@ export async function revealDirectory(dirPath: string): Promise<void> {
 
 export async function saveTextFile(defaultName: string, content: string): Promise<boolean> {
   return getApp().SaveTextFile(defaultName, content);
+}
+
+/** 切换窗口铺满/还原（双击顶栏空白区域触发，自动忽略按钮与输入框上的双击）。 */
+export function handleTitlebarDoubleClick(e: ReactMouseEvent): void {
+  const target = e.target as HTMLElement | null;
+  if (target?.closest('button, a, input, select, textarea, [role="button"]')) return;
+  if (window.runtime?.WindowToggleMaximise) {
+    window.runtime.WindowToggleMaximise();
+    return;
+  }
+  void window.go?.main?.App?.ToggleWindowMaximize?.();
 }
 
 export async function loadUiPrefs(): Promise<UiPrefs> {

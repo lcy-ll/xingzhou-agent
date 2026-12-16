@@ -15,6 +15,7 @@ type RightDrawer = 'none' | 'review' | 'sideAsk';
 
 export function App() {
   const engine = useEngine();
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [rightDrawer, setRightDrawer] = useState<RightDrawer>('none');
   const [sideFocusSeq, setSideFocusSeq] = useState(0);
   const [reviewTaskId, setReviewTaskId] = useState<string | null>(null);
@@ -36,6 +37,9 @@ export function App() {
       } else if (e.key === ',') {
         e.preventDefault();
         setSettingsOpen(true);
+      } else if (e.key === '\\') {
+        e.preventDefault();
+        setSidebarCollapsed((v) => !v);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -50,44 +54,51 @@ export function App() {
   const sideAskOpen = rightDrawer === 'sideAsk';
 
   return (
-    <div className={`app-shell ${rightDrawer !== 'none' ? 'with-review' : ''}`}>
-      <Sidebar
-        mode={engine.hello?.mode || 'core'}
-        connected={engine.connected}
-        chats={engine.chats}
-        projects={engine.projects}
-        activeChatId={engine.activeChatId}
-        reviewOpen={reviewOpen}
-        searchInputRef={searchInputRef}
-        onNewChat={(pid) => void engine.createNewChat(pid)}
-        onToggleReview={() => setRightDrawer((d) => (d === 'review' ? 'none' : 'review'))}
-        onSelectChat={(id) => {
-          setReviewTaskId(null);
-          void engine.selectChat(id);
-        }}
-        onPickAddProject={() => void engine.pickAndAddProject(false)}
-        onRenameProject={(pid, name) => void engine.renameProject(pid, name)}
-        onRemoveProject={(pid) => void engine.removeProject(pid)}
-        onRevealProject={(path) => void engine.revealProject(path)}
-        onArchiveProjectChats={(pid) => void engine.archiveProjectChats(pid)}
-        onRenameChat={(id, title) => void engine.renameChat(id, title)}
-        onTogglePin={(id, pinned) => void engine.togglePinChat(id, pinned)}
-        onToggleUnread={(id, unread) => void engine.toggleUnreadChat(id, unread)}
-        onToggleArchive={(id, archived) => void engine.toggleArchiveChat(id, archived)}
-        onForkChat={(id) => void engine.forkChat(id)}
-        onCopyChatPart={(chat, part) => void engine.copyChatPart(chat, part)}
-        onExportChat={(chat) => void engine.exportChatMarkdown(chat)}
-        onDeleteChat={(id) => void engine.deleteChat(id)}
-        onOpenSettings={() => setSettingsOpen(true)}
-      />
+    <div
+      className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${rightDrawer !== 'none' ? 'with-review' : ''}`}
+    >
+      {!sidebarCollapsed && (
+        <Sidebar
+          mode={engine.hello?.mode || 'core'}
+          connected={engine.connected}
+          chats={engine.chats}
+          projects={engine.projects}
+          activeChatId={engine.activeChatId}
+          reviewOpen={reviewOpen}
+          searchInputRef={searchInputRef}
+          onNewChat={(pid) => void engine.createNewChat(pid)}
+          onToggleReview={() => setRightDrawer((d) => (d === 'review' ? 'none' : 'review'))}
+          onSelectChat={(id) => {
+            setReviewTaskId(null);
+            void engine.selectChat(id);
+          }}
+          onPickAddProject={() => void engine.pickAndAddProject(false)}
+          onRenameProject={(pid, name) => void engine.renameProject(pid, name)}
+          onRemoveProject={(pid) => void engine.removeProject(pid)}
+          onRevealProject={(path) => void engine.revealProject(path)}
+          onArchiveProjectChats={(pid) => void engine.archiveProjectChats(pid)}
+          onRenameChat={(id, title) => void engine.renameChat(id, title)}
+          onTogglePin={(id, pinned) => void engine.togglePinChat(id, pinned)}
+          onToggleUnread={(id, unread) => void engine.toggleUnreadChat(id, unread)}
+          onToggleArchive={(id, archived) => void engine.toggleArchiveChat(id, archived)}
+          onForkChat={(id) => void engine.forkChat(id)}
+          onCopyChatPart={(chat, part) => void engine.copyChatPart(chat, part)}
+          onExportChat={(chat) => void engine.exportChatMarkdown(chat)}
+          onDeleteChat={(id) => void engine.deleteChat(id)}
+          onToggleCollapse={() => setSidebarCollapsed(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+      )}
 
       <main className="center-pane">
         <Header
           chat={engine.activeChat}
           project={engine.activeProject}
           task={engine.activeTask}
+          sidebarCollapsed={sidebarCollapsed}
           reviewOpen={reviewOpen}
           sideAskOpen={sideAskOpen}
+          onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
           onToggleReview={() => setRightDrawer((d) => (d === 'review' ? 'none' : 'review'))}
           onToggleSideAsk={() => {
             setRightDrawer((d) => (d === 'sideAsk' ? 'none' : 'sideAsk'));

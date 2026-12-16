@@ -1,11 +1,23 @@
-/** 原生 macOS 双栏极简设置弹窗：模型提供商（快速模板/钥匙串/显隐眼睛/拉取远端模型与一键加入/简写窗口）、联网搜索、常规与外观。 */
+/** 原生 macOS 双栏设置弹窗：提供商管理、可视化可搜索拉取模型多选列表、图 3 风格独立「编辑模型」弹窗、联网搜索与常规外观。 */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ProtocolError, engineCall } from '../bridge';
 import { DEFAULT_UI_PREFS } from '../hooks/useEngine';
 import { REASONING_TIERS } from '../types';
 import type { EngineConfig, ProviderModelConfig, UiPrefs } from '../types';
-import { IconClose, IconCpu, IconEye, IconEyeOff, IconGlobe, IconSliders, IconTrash } from './Icons';
+import {
+  IconClose,
+  IconCpu,
+  IconEdit,
+  IconEye,
+  IconEyeOff,
+  IconGlobe,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+  IconSliders,
+  IconTrash,
+} from './Icons';
 
 type SettingsTab = 'providers' | 'search' | 'general';
 
@@ -14,29 +26,27 @@ interface ProviderPreset {
   label: string;
   name: string;
   baseUrl: string;
-  sampleModel?: string;
 }
 
 const PROVIDER_PRESETS: ProviderPreset[] = [
-  { key: 'openai', label: 'OpenAI', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', sampleModel: 'gpt-4o' },
-  {
-    key: 'deepseek',
-    label: 'DeepSeek',
-    name: 'DeepSeek',
-    baseUrl: 'https://api.deepseek.com/v1',
-    sampleModel: 'deepseek-chat',
-  },
-  {
-    key: 'ollama',
-    label: '本机 Ollama',
-    name: '本机 Ollama',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    sampleModel: 'qwen2.5-coder',
-  },
+  { key: 'openai', label: 'OpenAI', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
+  { key: 'deepseek', label: 'DeepSeek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' },
+  { key: 'ollama', label: '本机 Ollama', name: '本机 Ollama', baseUrl: 'http://127.0.0.1:11434/v1' },
   { key: 'custom', label: '中转 / 自定义', name: '本机中转', baseUrl: 'http://127.0.0.1:7864/v1' },
 ];
 
-/** 解析 128K / 200K / 1M / 128000 等上下文窗口简写 */
+const SELECTABLE_REASONING_LEVELS: { value: string; label: string }[] = [
+  { value: 'low', label: '低' },
+  { value: 'medium', label: '中' },
+  { value: 'high', label: '高' },
+  { value: 'minimal', label: '最少' },
+  { value: 'none', label: '关闭' },
+  { value: 'xhigh', label: '极致' },
+];
+
+const DEFAULT_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh'];
+
+/** 解析 128K / 200K / 1M / 1000000 等 token 数简写 */
 function parseTokenLimit(raw: string): number {
   const s = raw.trim().toUpperCase().replaceAll(',', '');
   if (!s) return 0;
@@ -52,15 +62,225 @@ function parseTokenLimit(raw: string): number {
   return Math.round(num);
 }
 
-function formatTokenLimit(tokens: number): string {
+function formatTokenLimit(tokens?: number): string {
   if (!tokens || tokens <= 0) return '';
   if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) return `${tokens / 1_000_000}M`;
   if (tokens >= 1_000 && tokens % 1_000 === 0) return `${tokens / 1_000}K`;
   return String(tokens);
 }
 
-interface EditableModel extends ProviderModelConfig {
-  windowInput: string;
+function createDefaultModel(id: string): ProviderModelConfig {
+  return {
+    id,
+    name: '',
+    supportsImage: true,
+    supportsReasoning: true,
+    reasoningEffort: '',
+    reasoningLevels: [...DEFAULT_REASONING_LEVELS],
+    contextWindow: 128000,
+    maxOutputTokens: 0,
+  };
+}
+
+interface ModelEditorDialogProps {
+  initial: ProviderModelConfig;
+  isNew: boolean;
+  existingIds: Set<string>;
+  onSave: (model: ProviderModelConfig) => void;
+  onClose: () => void;
+}
+
+/** 独立「编辑模型」弹窗（参考简洁深色卡片布局：能力复选框、默认思考强度、支持的思考强度网格、输入/输出 token 上限） */
+function ModelEditorDialog({ initial, isNew, existingIds, onSave, onClose }: ModelEditorDialogProps) {
+  const [id, setId] = useState(initial.id);
+  const [name, setName] = useState(initial.name === initial.id ? '' : initial.name);
+  const [supportsImage, setSupportsImage] = useState(Boolean(initial.supportsImage));
+  const [supportsReasoning, setSupportsReasoning] = useState(
+    initial.supportsReasoning !== undefined
+      ? initial.supportsReasoning
+      : Boolean(initial.reasoningEffort || (initial.reasoningLevels && initial.reasoningLevels.length > 0)),
+  );
+  const [reasoningEffort, setReasoningEffort] = useState(initial.reasoningEffort || '');
+  const [reasoningLevels, setReasoningLevels] = useState<string[]>(
+    initial.reasoningLevels && initial.reasoningLevels.length > 0
+      ? [...initial.reasoningLevels]
+      : [...DEFAULT_REASONING_LEVELS],
+  );
+  const [contextInput, setContextInput] = useState(formatTokenLimit(initial.contextWindow));
+  const [outputInput, setOutputInput] = useState(formatTokenLimit(initial.maxOutputTokens));
+  const [error, setError] = useState('');
+
+  const allowCloseReasoning = reasoningLevels.includes('none');
+
+  const toggleLevel = (lv: string) => {
+    setReasoningLevels((prev) => (prev.includes(lv) ? prev.filter((x) => x !== lv) : [...prev, lv]));
+  };
+
+  const toggleAllowClose = (checked: boolean) => {
+    setReasoningLevels((prev) => {
+      if (checked) return prev.includes('none') ? prev : [...prev, 'none'];
+      return prev.filter((x) => x !== 'none');
+    });
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanId = id.trim();
+    if (!cleanId) {
+      setError('请填写模型 ID（例如 global:deepseek-v4.1-flash）。');
+      return;
+    }
+    if (cleanId !== initial.id && existingIds.has(cleanId)) {
+      setError('该模型 ID 已在当前提供商列表中。');
+      return;
+    }
+    const levels = supportsReasoning ? reasoningLevels : [];
+    const effort = supportsReasoning ? reasoningEffort : '';
+    onSave({
+      id: cleanId,
+      name: name.trim(),
+      supportsImage,
+      supportsReasoning,
+      reasoningEffort: effort,
+      reasoningLevels: levels,
+      contextWindow: parseTokenLimit(contextInput),
+      maxOutputTokens: parseTokenLimit(outputInput),
+    });
+  };
+
+  return (
+    <div className="submodal-backdrop" onMouseDown={onClose}>
+      <form className="model-editor-modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
+        <div className="submodal-head">
+          <h3>{isNew ? '添加模型' : '编辑模型'}</h3>
+          <button type="button" className="icon-btn" onClick={onClose} title="关闭">
+            <IconClose />
+          </button>
+        </div>
+
+        <div className="submodal-body">
+          <div className="field-block">
+            <label>模型 ID</label>
+            <input
+              type="text"
+              autoFocus
+              value={id}
+              onChange={(e) => {
+                setId(e.target.value);
+                setError('');
+              }}
+              placeholder="例如 global:deepseek-v4.1-flash"
+            />
+          </div>
+
+          <div className="field-block">
+            <label>显示名称（可选）</label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="留空则直接显示模型 ID"
+            />
+          </div>
+
+          <div className="field-block">
+            <label>高级配置</label>
+            <div className="check-row-wrap">
+              <label className="mac-check">
+                <input
+                  type="checkbox"
+                  checked={supportsImage}
+                  onChange={(e) => setSupportsImage(e.target.checked)}
+                />
+                <span>图片输入</span>
+              </label>
+              <label className="mac-check">
+                <input
+                  type="checkbox"
+                  checked={supportsReasoning}
+                  onChange={(e) => setSupportsReasoning(e.target.checked)}
+                />
+                <span>思考模式</span>
+              </label>
+              {supportsReasoning && (
+                <label className="mac-check">
+                  <input
+                    type="checkbox"
+                    checked={allowCloseReasoning}
+                    onChange={(e) => toggleAllowClose(e.target.checked)}
+                  />
+                  <span>允许关闭思考</span>
+                </label>
+              )}
+            </div>
+          </div>
+
+          {supportsReasoning && (
+            <>
+              <div className="field-block">
+                <label>默认思考强度</label>
+                <select value={reasoningEffort} onChange={(e) => setReasoningEffort(e.target.value)}>
+                  {REASONING_TIERS.map((t) => (
+                    <option key={t.value || 'default'} value={t.value}>
+                      {t.label}（{t.desc}）
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field-block">
+                <label>支持的思考强度</label>
+                <div className="level-check-grid">
+                  {SELECTABLE_REASONING_LEVELS.map((lv) => (
+                    <label key={lv.value} className="mac-check">
+                      <input
+                        type="checkbox"
+                        checked={reasoningLevels.includes(lv.value)}
+                        onChange={() => toggleLevel(lv.value)}
+                      />
+                      <span>{lv.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="field-two-col">
+            <div className="field-block">
+              <label>输入（上下文窗口）</label>
+              <input
+                type="text"
+                value={contextInput}
+                onChange={(e) => setContextInput(e.target.value)}
+                placeholder="例如 128K、200K、1M"
+              />
+            </div>
+            <div className="field-block">
+              <label>输出（最大输出）</label>
+              <input
+                type="text"
+                value={outputInput}
+                onChange={(e) => setOutputInput(e.target.value)}
+                placeholder="例如 16K、64K、128K"
+              />
+            </div>
+          </div>
+
+          {error && <div className="submodal-error">{error}</div>}
+        </div>
+
+        <div className="submodal-foot">
+          <button type="button" className="btn-outline" onClick={onClose}>
+            取消
+          </button>
+          <button type="submit" className="btn-light-primary">
+            保存
+          </button>
+        </div>
+      </form>
+    </div>
+  );
 }
 
 interface SettingsModalProps {
@@ -81,6 +301,7 @@ export function SettingsModal({
   const [tab, setTab] = useState<SettingsTab>(providerSettingsEnabled ? 'providers' : 'general');
   const [config, setConfig] = useState<EngineConfig | null>(null);
   const [busy, setBusy] = useState(false);
+  const [statusLevel, setStatusLevel] = useState<'info' | 'ok' | 'err'>('info');
   const [statusText, setStatusText] = useState(
     providerSettingsEnabled ? '' : '模拟模式下仅可调整「常规」外观；本地核心模式支持管理提供商与系统钥匙串。',
   );
@@ -93,13 +314,24 @@ export function SettingsModal({
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [clearKey, setClearKey] = useState(false);
-  const [models, setModels] = useState<EditableModel[]>([]);
+  const [models, setModels] = useState<ProviderModelConfig[]>([]);
+
+  // 远端模型多选抽屉状态
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
-  const [pickedRemote, setPickedRemote] = useState('');
+  const [remoteOpen, setRemoteOpen] = useState(false);
+  const [remoteSearch, setRemoteSearch] = useState('');
+
+  // 图 3 风格独立「编辑模型」弹窗状态
+  const [editingModel, setEditingModel] = useState<{ index: number | null; data: ProviderModelConfig } | null>(null);
 
   // 搜索表单状态
   const [searchEnabled, setSearchEnabled] = useState(true);
   const [searchProvider, setSearchProvider] = useState('bing');
+
+  const setStatus = (level: 'info' | 'ok' | 'err', text: string) => {
+    setStatusLevel(level);
+    setStatusText(text);
+  };
 
   const fillProvider = useCallback((cfg: EngineConfig, targetId: string) => {
     const found = cfg.providers.find((p) => p.id === targetId);
@@ -108,7 +340,7 @@ export function SettingsModal({
       setDraftId(found.id);
       setName(found.name);
       setBaseUrl(found.baseUrl || 'https://api.openai.com/v1');
-      setModels(found.models.map((m) => ({ ...m, windowInput: formatTokenLimit(m.contextWindow) })));
+      setModels(found.models.map((m) => ({ ...m, reasoningLevels: m.reasoningLevels ? [...m.reasoningLevels] : undefined })));
     } else {
       setSelectedId('');
       setDraftId(crypto.randomUUID().replaceAll('-', ''));
@@ -119,7 +351,8 @@ export function SettingsModal({
     setApiKey('');
     setClearKey(false);
     setRemoteModels([]);
-    setPickedRemote('');
+    setRemoteOpen(false);
+    setRemoteSearch('');
   }, []);
 
   const applyConfig = useCallback(
@@ -147,7 +380,7 @@ export function SettingsModal({
       })
       .catch((err) => {
         if (!alive) return;
-        setStatusText(err instanceof Error ? err.message : '读取设置失败');
+        setStatus('err', err instanceof Error ? err.message : '读取设置失败');
       })
       .finally(() => {
         if (alive) setBusy(false);
@@ -159,14 +392,23 @@ export function SettingsModal({
 
   useEffect(() => {
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      if (editingModel) setEditingModel(null);
+      else onClose();
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [onClose]);
+  }, [editingModel, onClose]);
 
   const activeProvider = config?.providers.find((p) => p.id === selectedId) || null;
   const keychainAvailable = Boolean(config?.keychainAvailable);
+  const configuredIds = useMemo(() => new Set(models.map((m) => m.id)), [models]);
+
+  const filteredRemoteModels = useMemo(() => {
+    const kw = remoteSearch.trim().toLowerCase();
+    if (!kw) return remoteModels;
+    return remoteModels.filter((id) => id.toLowerCase().includes(kw));
+  }, [remoteModels, remoteSearch]);
 
   const applyPreset = (preset: ProviderPreset) => {
     setSelectedId('');
@@ -175,28 +417,15 @@ export function SettingsModal({
     setBaseUrl(preset.baseUrl);
     setApiKey('');
     setClearKey(false);
+    setModels([]);
     setRemoteModels([]);
-    setPickedRemote('');
-    if (preset.sampleModel) {
-      setModels([
-        {
-          id: preset.sampleModel,
-          name: '',
-          supportsImage: preset.key === 'openai',
-          reasoningEffort: '',
-          contextWindow: 128000,
-          windowInput: '128K',
-        },
-      ]);
-    } else {
-      setModels([]);
-    }
-    setStatusText(`已套用「${preset.label}」模板，填入 API Key 或拉取远端模型后保存即可。`);
+    setRemoteOpen(false);
+    setStatus('info', `已套用「${preset.label}」模板，填入 API Key 后点击「拉取模型」勾选要启用的模型。`);
   };
 
   const probe = async (method: 'provider.test' | 'provider.models') => {
     setBusy(true);
-    setStatusText(method === 'provider.test' ? '正在测试连接…' : '正在拉取远端模型列表…');
+    setStatus('info', method === 'provider.test' ? '正在测试连接…' : '正在拉取远端模型列表…');
     try {
       const payload: Record<string, unknown> = {
         id: clearKey ? '' : draftId,
@@ -205,44 +434,82 @@ export function SettingsModal({
       if (apiKey.trim()) payload.apiKey = apiKey.trim();
       const res = await engineCall<{ modelCount?: number; modelIds?: string[] }>(method, payload);
       if (method === 'provider.test') {
-        setStatusText(`连接成功，提供商返回 ${res.modelCount ?? 0} 个模型。`);
+        setStatus('ok', `连接成功，服务商共返回 ${res.modelCount ?? 0} 个模型。`);
       } else {
         const ids = Array.isArray(res.modelIds) ? res.modelIds : [];
         setRemoteModels(ids);
-        setPickedRemote(ids[0] || '');
-        setStatusText(`已拉取 ${ids.length} 个远端模型，可逐个添加或点击「全部加入」。`);
+        setRemoteOpen(true);
+        setRemoteSearch('');
+        setStatus('ok', `已拉取 ${ids.length} 个模型，点击下方列表即可勾选启用。`);
       }
     } catch (err) {
-      setStatusText(err instanceof ProtocolError ? err.message : '连接探测失败，请检查地址与 API Key。');
+      setStatus('err', err instanceof ProtocolError ? err.message : '连接失败，请检查 Base URL 与 API Key。');
     } finally {
       setBusy(false);
     }
   };
 
+  const toggleRemoteModel = (id: string) => {
+    setModels((prev) => {
+      if (prev.some((m) => m.id === id)) {
+        return prev.filter((m) => m.id !== id);
+      }
+      return [...prev, createDefaultModel(id)];
+    });
+  };
+
+  const selectAllFilteredRemote = () => {
+    setModels((prev) => {
+      const existing = new Set(prev.map((m) => m.id));
+      const added: ProviderModelConfig[] = [];
+      for (const id of filteredRemoteModels) {
+        if (!existing.has(id)) added.push(createDefaultModel(id));
+      }
+      return [...prev, ...added];
+    });
+  };
+
   const saveProvider = async () => {
+    const trimmedName = name.trim();
+    const trimmedUrl = baseUrl.trim();
+    if (!trimmedName) {
+      setStatus('err', '请先填写提供商显示名称。');
+      return;
+    }
+    if (!trimmedUrl) {
+      setStatus('err', '请先填写 Base URL。');
+      return;
+    }
+    const cleanModels = models
+      .map((m) => ({
+        id: m.id.trim(),
+        name: m.name.trim(),
+        supportsImage: Boolean(m.supportsImage),
+        supportsReasoning: Boolean(m.supportsReasoning),
+        reasoningEffort: m.reasoningEffort || '',
+        reasoningLevels: m.reasoningLevels || [],
+        contextWindow: Number(m.contextWindow) || 0,
+        maxOutputTokens: Number(m.maxOutputTokens) || 0,
+      }))
+      .filter((m) => m.id.length > 0);
+
     setBusy(true);
-    setStatusText('正在保存提供商配置…');
+    setStatus('info', '正在保存提供商配置…');
     try {
       const payload: Record<string, unknown> = {
         id: draftId,
-        name: name.trim(),
-        baseUrl: baseUrl.trim(),
-        models: models.map((m) => ({
-          id: m.id.trim(),
-          name: m.name.trim(),
-          supportsImage: Boolean(m.supportsImage),
-          reasoningEffort: m.reasoningEffort || '',
-          contextWindow: parseTokenLimit(m.windowInput),
-        })),
+        name: trimmedName,
+        baseUrl: trimmedUrl,
+        models: cleanModels,
         clearApiKey: clearKey,
       };
       if (apiKey.trim() && !clearKey) payload.apiKey = apiKey.trim();
       const updated = await engineCall<EngineConfig>('provider.save', payload);
       applyConfig(updated, draftId);
       await onEngineConfigChanged();
-      setStatusText('提供商设置已保存。');
+      setStatus('ok', `已保存「${trimmedName}」（共 ${cleanModels.length} 个模型）。`);
     } catch (err) {
-      setStatusText(err instanceof Error ? err.message : '保存失败');
+      setStatus('err', err instanceof Error ? err.message : '保存失败');
     } finally {
       setBusy(false);
     }
@@ -255,9 +522,9 @@ export function SettingsModal({
       const updated = await engineCall<EngineConfig>('provider.remove', { id: activeProvider.id });
       applyConfig(updated);
       await onEngineConfigChanged();
-      setStatusText('已删除该提供商。');
+      setStatus('ok', '已删除该提供商。');
     } catch (err) {
-      setStatusText(err instanceof Error ? err.message : '删除失败');
+      setStatus('err', err instanceof Error ? err.message : '删除失败');
     } finally {
       setBusy(false);
     }
@@ -272,43 +539,15 @@ export function SettingsModal({
       });
       applyConfig(updated, selectedId);
       await onEngineConfigChanged();
-      setStatusText('搜索设置已保存。');
+      setStatus('ok', '搜索设置已保存。');
     } catch (err) {
-      setStatusText(err instanceof Error ? err.message : '保存搜索设置失败');
+      setStatus('err', err instanceof Error ? err.message : '保存搜索设置失败');
     } finally {
       setBusy(false);
     }
   };
 
-  const addModelRow = (id = '') => {
-    if (id && models.some((m) => m.id === id)) return;
-    setModels((prev) => [
-      ...prev,
-      { id, name: '', supportsImage: true, reasoningEffort: '', contextWindow: 128000, windowInput: '128K' },
-    ]);
-  };
-
-  const addAllRemoteModels = () => {
-    if (remoteModels.length === 0) return;
-    setModels((prev) => {
-      const existing = new Set(prev.map((m) => m.id));
-      const added: EditableModel[] = [];
-      for (const id of remoteModels) {
-        if (!existing.has(id)) {
-          added.push({
-            id,
-            name: '',
-            supportsImage: true,
-            reasoningEffort: '',
-            contextWindow: 128000,
-            windowInput: '128K',
-          });
-        }
-      }
-      return [...prev, ...added];
-    });
-    setStatusText(`已将远端列表中的模型全部加入，别忘了点击下方「保存提供商」。`);
-  };
+  const tabTitle = tab === 'providers' ? '模型提供商' : tab === 'search' ? '联网搜索' : '常规与外观';
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -344,52 +583,63 @@ export function SettingsModal({
         </aside>
 
         <section className="settings-content">
-          <div className="settings-top-close">
+          {/* 独立固定顶栏，彻底避免关闭按钮遮挡滚动正文 */}
+          <header className="settings-header">
+            <h2>{tabTitle}</h2>
             <button type="button" className="icon-btn" onClick={onClose} title="关闭设置">
               <IconClose />
             </button>
-          </div>
+          </header>
 
           <div className="settings-scroll">
             {tab === 'providers' && (
               <div className="settings-pane">
-                <h2>模型提供商</h2>
-                <p className="settings-sub">
-                  支持任意 OpenAI 兼容接口（OpenAI、DeepSeek、Ollama、本机中转），API Key 仅保存在 macOS 系统钥匙串。
-                </p>
-
-                {/* 快速模板条 */}
-                <div className="preset-bar">
-                  <span>快速新建模板：</span>
-                  {PROVIDER_PRESETS.map((p) => (
+                {/* 已有提供商切换条 + 新建 */}
+                <div className="provider-pills-bar">
+                  {(config?.providers || []).map((p) => (
                     <button
-                      key={p.key}
+                      key={p.id}
                       type="button"
-                      className="preset-chip"
+                      className={`provider-pill ${selectedId === p.id ? 'active' : ''}`}
                       disabled={busy}
-                      onClick={() => applyPreset(p)}
+                      onClick={() => config && fillProvider(config, p.id)}
                     >
-                      {p.label}
+                      <span>{p.name}</span>
+                      <small>{p.models.length}</small>
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    className={`provider-pill new-pill ${selectedId === '' ? 'active' : ''}`}
+                    disabled={busy}
+                    onClick={() => config && fillProvider(config, '')}
+                  >
+                    <IconPlus className="ico sm" />
+                    <span>新建提供商</span>
+                  </button>
                 </div>
 
+                {/* 仅在新建时展示快捷模板，避免编辑已有提供商时产生歧义 */}
+                {selectedId === '' && (
+                  <div className="preset-bar">
+                    <span>常用模板：</span>
+                    {PROVIDER_PRESETS.map((p) => (
+                      <button
+                        key={p.key}
+                        type="button"
+                        className="preset-chip"
+                        disabled={busy}
+                        onClick={() => applyPreset(p)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* 接口连接配置卡片 */}
                 <div className="settings-card">
                   <div className="form-grid">
-                    <label>当前提供商</label>
-                    <select
-                      value={selectedId}
-                      disabled={busy}
-                      onChange={(e) => config && fillProvider(config, e.target.value)}
-                    >
-                      <option value="">＋ 新建提供商</option>
-                      {(config?.providers || []).map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-
                     <label>显示名称</label>
                     <input
                       type="text"
@@ -421,7 +671,7 @@ export function SettingsModal({
                               ? '此构建未启用 macOS 钥匙串'
                               : activeProvider?.hasApiKey
                                 ? '钥匙串已保存，留空保留原密钥'
-                                : '输入后写入系统钥匙串'
+                                : '输入后安全写入 macOS 钥匙串'
                           }
                         />
                         <button
@@ -460,172 +710,145 @@ export function SettingsModal({
                   </div>
                 </div>
 
+                {/* 模型管理卡片：可视化拉取列表 + 紧凑模型行（点击编辑弹出图 3 风格弹窗） */}
                 <div className="settings-card">
-                  <div className="remote-toolbar">
-                    <select
-                      value={pickedRemote}
-                      disabled={busy || remoteModels.length === 0}
-                      onChange={(e) => setPickedRemote(e.target.value)}
-                    >
-                      {remoteModels.length === 0 ? (
-                        <option value="">点击右侧「拉取模型」获取远端列表…</option>
-                      ) : (
-                        remoteModels.map((id) => (
-                          <option key={id} value={id}>
-                            {id}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                    <button
-                      type="button"
-                      className="btn-outline"
-                      disabled={busy}
-                      onClick={() => void probe('provider.models')}
-                    >
-                      拉取模型
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-outline"
-                      disabled={busy || !pickedRemote}
-                      onClick={() => addModelRow(pickedRemote)}
-                    >
-                      添加所选
-                    </button>
-                    {remoteModels.length > 1 && (
-                      <button type="button" className="btn-outline" disabled={busy} onClick={addAllRemoteModels}>
-                        全部加入
+                  <div className="models-card-head">
+                    <div className="models-card-title">
+                      <strong>模型列表</strong>
+                      <span>已选 {models.length} 个</span>
+                    </div>
+                    <div className="models-card-actions">
+                      <button
+                        type="button"
+                        className="btn-outline sm"
+                        disabled={busy}
+                        onClick={() => void probe('provider.models')}
+                      >
+                        <IconRefresh className="ico sm" />
+                        <span>拉取模型列表</span>
                       </button>
-                    )}
-                    <button type="button" className="btn-outline" disabled={busy} onClick={() => addModelRow('')}>
-                      + 自定义
-                    </button>
+                      <button
+                        type="button"
+                        className="btn-outline sm"
+                        disabled={busy}
+                        onClick={() => setEditingModel({ index: null, data: createDefaultModel('') })}
+                      >
+                        <IconPlus className="ico sm" />
+                        <span>手动添加</span>
+                      </button>
+                    </div>
                   </div>
 
-                  {models.length === 0 ? (
-                    <div className="model-empty">暂未添加模型，请点击「拉取模型」或「+ 自定义」。</div>
-                  ) : (
-                    <div className="model-list">
-                      {models.map((m, idx) => (
-                        <div key={idx} className="model-item-card">
-                          <div className="model-item-grid">
-                            <div>
-                              <span className="mini-label">模型 ID</span>
-                              <input
-                                type="text"
-                                value={m.id}
-                                placeholder="例如 deepseek-v4.1-flash"
-                                onChange={(e) =>
-                                  setModels((prev) =>
-                                    prev.map((row, i) => (i === idx ? { ...row, id: e.target.value } : row)),
-                                  )
-                                }
-                              />
-                            </div>
-                            <div>
-                              <span className="mini-label">显示名称</span>
-                              <input
-                                type="text"
-                                value={m.name}
-                                placeholder="可选，例如 DeepSeek-V4.1-Flash"
-                                onChange={(e) =>
-                                  setModels((prev) =>
-                                    prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
-                                  )
-                                }
-                              />
-                            </div>
-                            <div>
-                              <span className="mini-label">默认推理等级</span>
-                              <select
-                                value={m.reasoningEffort}
-                                onChange={(e) =>
-                                  setModels((prev) =>
-                                    prev.map((row, i) =>
-                                      i === idx ? { ...row, reasoningEffort: e.target.value } : row,
-                                    ),
-                                  )
-                                }
-                              >
-                                {REASONING_TIERS.map((t) => (
-                                  <option key={t.value || 'def'} value={t.value}>
-                                    {t.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            <div>
-                              <span className="mini-label">上下文窗口（支持 128K、200K、1M）</span>
-                              <input
-                                type="text"
-                                value={m.windowInput}
-                                placeholder="例如 128K、200K、1M"
-                                onChange={(e) =>
-                                  setModels((prev) =>
-                                    prev.map((row, i) =>
-                                      i === idx
-                                        ? {
-                                            ...row,
-                                            windowInput: e.target.value,
-                                            contextWindow: parseTokenLimit(e.target.value),
-                                          }
-                                        : row,
-                                    ),
-                                  )
-                                }
-                              />
-                            </div>
-                          </div>
-                          <div className="model-item-foot">
-                            <label className="checkbox-inline">
-                              <input
-                                type="checkbox"
-                                checked={m.supportsImage}
-                                onChange={(e) =>
-                                  setModels((prev) =>
-                                    prev.map((row, i) =>
-                                      i === idx ? { ...row, supportsImage: e.target.checked } : row,
-                                    ),
-                                  )
-                                }
-                              />
-                              <span>支持视觉贴图</span>
-                            </label>
-                            <button
-                              type="button"
-                              className="icon-btn danger"
-                              title="移除该模型"
-                              onClick={() => setModels((prev) => prev.filter((_, i) => i !== idx))}
-                            >
-                              <IconTrash />
-                            </button>
-                          </div>
+                  {/* 拉取出来的远端模型多选区：全部展示、支持搜索、一键勾选添加 */}
+                  {remoteOpen && (
+                    <div className="remote-picker-box">
+                      <div className="remote-picker-bar">
+                        <label className="remote-search-input">
+                          <IconSearch className="ico sm" />
+                          <input
+                            type="text"
+                            value={remoteSearch}
+                            onChange={(e) => setRemoteSearch(e.target.value)}
+                            placeholder={`搜索远端模型（共 ${remoteModels.length} 个）…`}
+                          />
+                        </label>
+                        {filteredRemoteModels.length > 0 && (
+                          <button type="button" className="btn-ghost sm" onClick={selectAllFilteredRemote}>
+                            全部勾选
+                          </button>
+                        )}
+                        <button type="button" className="btn-ghost sm" onClick={() => setRemoteOpen(false)}>
+                          收起
+                        </button>
+                      </div>
+
+                      {filteredRemoteModels.length === 0 ? (
+                        <div className="remote-picker-empty">
+                          {remoteModels.length === 0 ? '服务端未返回任何模型，可点击「手动添加」。' : '没有匹配的模型'}
                         </div>
-                      ))}
+                      ) : (
+                        <div className="remote-picker-list">
+                          {filteredRemoteModels.map((id) => {
+                            const checked = configuredIds.has(id);
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                className={`remote-model-row ${checked ? 'checked' : ''}`}
+                                onClick={() => toggleRemoteModel(id)}
+                              >
+                                <span className={`remote-check-box ${checked ? 'on' : ''}`}>
+                                  {checked ? '✓' : ''}
+                                </span>
+                                <span className="remote-model-id">{id}</span>
+                                <span className="remote-model-action">{checked ? '已添加' : '+ 选择'}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
 
-                <div className="settings-actions-row">
-                  <button
-                    type="button"
-                    className="btn-danger"
-                    disabled={busy || !activeProvider}
-                    onClick={() => void removeProvider()}
-                  >
-                    删除提供商
-                  </button>
-                  <button type="button" className="btn-primary" disabled={busy} onClick={() => void saveProvider()}>
-                    保存提供商
-                  </button>
+                  {/* 已配置模型紧凑列表：点铅笔打开独立「编辑模型」弹窗 */}
+                  {models.length === 0 ? (
+                    <div className="model-empty">
+                      点击右上角「拉取模型列表」直接勾选，或点「手动添加」配置模型。
+                    </div>
+                  ) : (
+                    <div className="compact-model-list">
+                      {models.map((m, idx) => {
+                        const displayName = m.name && m.name !== m.id ? m.name : m.id;
+                        const effortLabel = REASONING_TIERS.find((t) => t.value === m.reasoningEffort)?.label;
+                        const winTag = formatTokenLimit(m.contextWindow);
+                        const outTag = formatTokenLimit(m.maxOutputTokens);
+                        return (
+                          <div key={`${m.id}-${idx}`} className="compact-model-row">
+                            <div className="compact-model-info">
+                              <div className="compact-model-name">{displayName}</div>
+                              {m.name && m.name !== m.id && <div className="compact-model-id">{m.id}</div>}
+                            </div>
+
+                            <div className="compact-model-tags">
+                              {m.supportsImage && <span className="m-tag">视觉</span>}
+                              {(m.supportsReasoning || m.reasoningEffort) && (
+                                <span className="m-tag accent">
+                                  思考{effortLabel && m.reasoningEffort ? `·${effortLabel}` : ''}
+                                </span>
+                              )}
+                              {winTag && <span className="m-tag mono">{winTag}</span>}
+                              {outTag && <span className="m-tag mono">出 {outTag}</span>}
+                            </div>
+
+                            <div className="compact-model-ops">
+                              <button
+                                type="button"
+                                className="icon-btn sm"
+                                title="编辑模型能力与思考强度"
+                                onClick={() => setEditingModel({ index: idx, data: { ...m } })}
+                              >
+                                <IconEdit className="ico sm" />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn sm danger"
+                                title="移除该模型"
+                                onClick={() => setModels((prev) => prev.filter((_, i) => i !== idx))}
+                              >
+                                <IconTrash className="ico sm" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
 
             {tab === 'search' && (
               <div className="settings-pane">
-                <h2>联网搜索</h2>
                 <p className="settings-sub">有项目与无项目对话均可使用联网搜索，来源链接自动附在回复下方。</p>
                 <div className="settings-card">
                   <div className="form-grid">
@@ -647,17 +870,11 @@ export function SettingsModal({
                     </select>
                   </div>
                 </div>
-                <div className="settings-actions-row end">
-                  <button type="button" className="btn-primary" disabled={busy} onClick={() => void saveSearch()}>
-                    保存搜索设置
-                  </button>
-                </div>
               </div>
             )}
 
             {tab === 'general' && (
               <div className="settings-pane">
-                <h2>常规与外观</h2>
                 <p className="settings-sub">调节界面与代码字号、阅读宽度、发送快捷键及工具过程默认展开状态，立即生效并自动保存。</p>
                 <div className="settings-card">
                   <div className="form-grid">
@@ -745,31 +962,73 @@ export function SettingsModal({
                     </label>
                   </div>
                 </div>
-
-                <div className="settings-actions-row end">
-                  <button
-                    type="button"
-                    className="btn-outline"
-                    onClick={() => {
-                      onUpdateUiPrefs(DEFAULT_UI_PREFS);
-                      setStatusText('已恢复常规与外观默认设置。');
-                    }}
-                  >
-                    恢复默认
-                  </button>
-                </div>
               </div>
             )}
           </div>
 
+          {/* 固定底部操作栏：保存/删除按钮始终可见，不再随长列表滚走 */}
           <footer className="settings-footer">
-            <span className="settings-status">{statusText}</span>
-            <button type="button" className="btn-outline" onClick={onClose}>
-              完成
-            </button>
+            <span className={`settings-status lv-${statusLevel}`}>{statusText}</span>
+            <div className="settings-footer-actions">
+              {tab === 'providers' && (
+                <>
+                  {activeProvider && (
+                    <button
+                      type="button"
+                      className="btn-danger"
+                      disabled={busy}
+                      onClick={() => void removeProvider()}
+                    >
+                      删除提供商
+                    </button>
+                  )}
+                  <button type="button" className="btn-primary" disabled={busy} onClick={() => void saveProvider()}>
+                    保存提供商
+                  </button>
+                </>
+              )}
+              {tab === 'search' && (
+                <button type="button" className="btn-primary" disabled={busy} onClick={() => void saveSearch()}>
+                  保存搜索设置
+                </button>
+              )}
+              {tab === 'general' && (
+                <button
+                  type="button"
+                  className="btn-outline"
+                  onClick={() => {
+                    onUpdateUiPrefs(DEFAULT_UI_PREFS);
+                    setStatus('ok', '已恢复常规与外观默认设置。');
+                  }}
+                >
+                  恢复默认
+                </button>
+              )}
+              <button type="button" className="btn-outline" onClick={onClose}>
+                完成
+              </button>
+            </div>
           </footer>
         </section>
       </div>
+
+      {/* 独立「编辑模型」子弹窗（参考简洁深色卡片风格） */}
+      {editingModel && (
+        <ModelEditorDialog
+          initial={editingModel.data}
+          isNew={editingModel.index === null}
+          existingIds={configuredIds}
+          onClose={() => setEditingModel(null)}
+          onSave={(saved) => {
+            setModels((prev) => {
+              if (editingModel.index === null) return [...prev, saved];
+              return prev.map((row, idx) => (idx === editingModel.index ? saved : row));
+            });
+            setEditingModel(null);
+            setStatus('info', `已更新模型「${saved.name || saved.id}」，请点击右下角「保存提供商」生效。`);
+          }}
+        />
+      )}
     </div>
   );
 }

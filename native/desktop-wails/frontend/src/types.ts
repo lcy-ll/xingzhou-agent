@@ -119,8 +119,11 @@ export interface ModelInfo {
   id: string;
   name: string;
   supportsImage: boolean;
+  supportsReasoning?: boolean;
   reasoningEffort?: string;
+  reasoningLevels?: string[];
   contextWindow?: number;
+  maxOutputTokens?: number;
 }
 
 export interface EngineError {
@@ -196,8 +199,11 @@ export interface ProviderModelConfig {
   id: string;
   name: string;
   supportsImage: boolean;
+  supportsReasoning?: boolean;
   reasoningEffort: string;
+  reasoningLevels?: string[];
   contextWindow: number;
+  maxOutputTokens?: number;
 }
 
 export interface ProviderConfig {

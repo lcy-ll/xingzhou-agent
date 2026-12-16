@@ -87,11 +87,14 @@ type Message struct {
 }
 
 type Model struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	SupportsImage   bool   `json:"supportsImage"`
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
-	ContextWindow   int    `json:"contextWindow,omitempty"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	SupportsImage     bool     `json:"supportsImage"`
+	SupportsReasoning bool     `json:"supportsReasoning,omitempty"`
+	ReasoningEffort   string   `json:"reasoningEffort,omitempty"`
+	ReasoningLevels   []string `json:"reasoningLevels,omitempty"`
+	ContextWindow     int      `json:"contextWindow,omitempty"`
+	MaxOutputTokens   int      `json:"maxOutputTokens,omitempty"`
 }
 
 type ModelSettings struct {

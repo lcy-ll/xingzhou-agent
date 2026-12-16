@@ -26,11 +26,14 @@ type Secrets interface {
 }
 
 type Model struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	SupportsImage   bool   `json:"supportsImage"`
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
-	ContextWindow   int    `json:"contextWindow,omitempty"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	SupportsImage     bool     `json:"supportsImage"`
+	SupportsReasoning bool     `json:"supportsReasoning,omitempty"`
+	ReasoningEffort   string   `json:"reasoningEffort,omitempty"`
+	ReasoningLevels   []string `json:"reasoningLevels,omitempty"`
+	ContextWindow     int      `json:"contextWindow,omitempty"`
+	MaxOutputTokens   int      `json:"maxOutputTokens,omitempty"`
 }
 
 type Provider struct {
@@ -266,8 +269,16 @@ func (s *Store) Models() []task.Model {
 	models := []task.Model{}
 	for _, provider := range s.data.Providers {
 		for _, m := range provider.Models {
-			models = append(models, task.Model{ID: provider.ID + ":" + m.ID, Name: m.Name, SupportsImage: m.SupportsImage,
-				ReasoningEffort: m.ReasoningEffort, ContextWindow: m.ContextWindow})
+			models = append(models, task.Model{
+				ID:                provider.ID + ":" + m.ID,
+				Name:              m.Name,
+				SupportsImage:     m.SupportsImage,
+				SupportsReasoning: m.SupportsReasoning,
+				ReasoningEffort:   m.ReasoningEffort,
+				ReasoningLevels:   append([]string(nil), m.ReasoningLevels...),
+				ContextWindow:     m.ContextWindow,
+				MaxOutputTokens:   m.MaxOutputTokens,
+			})
 		}
 	}
 	if s.env.ID != "" {
@@ -383,13 +394,30 @@ func validateProvider(p *Provider) (string, error) {
 	seen := make(map[string]bool)
 	for i, m := range p.Models {
 		if strings.TrimSpace(m.ID) != m.ID || m.ID == "" || len(m.ID) > 200 || strings.ContainsAny(m.ID, "\r\n\x00") ||
-			seen[m.ID] || len(m.Name) > 120 || m.ContextWindow < 0 || m.ContextWindow > 10_000_000 {
+			seen[m.ID] || len(m.Name) > 120 || m.ContextWindow < 0 || m.ContextWindow > 10_000_000 ||
+			m.MaxOutputTokens < 0 || m.MaxOutputTokens > 10_000_000 {
 			return "", problem("invalid_params", "自定义模型含重复或无效字段。")
 		}
 		switch m.ReasoningEffort {
 		case "", "none", "minimal", "low", "medium", "high", "xhigh":
 		default:
 			return "", problem("invalid_params", "推理等级无效。")
+		}
+		if len(m.ReasoningLevels) > 0 {
+			levelSeen := make(map[string]bool, len(m.ReasoningLevels))
+			cleaned := make([]string, 0, len(m.ReasoningLevels))
+			for _, lv := range m.ReasoningLevels {
+				switch lv {
+				case "none", "minimal", "low", "medium", "high", "xhigh":
+				default:
+					return "", problem("invalid_params", "支持的思考强度无效。")
+				}
+				if !levelSeen[lv] {
+					levelSeen[lv] = true
+					cleaned = append(cleaned, lv)
+				}
+			}
+			p.Models[i].ReasoningLevels = cleaned
 		}
 		if m.Name == "" {
 			p.Models[i].Name = m.ID

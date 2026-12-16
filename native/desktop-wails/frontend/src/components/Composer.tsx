@@ -230,6 +230,12 @@ export function Composer({
   };
 
   const activeModel = models.find((m) => m.id === activeModelId) || null;
+  const availableReasoningTiers = useMemo(() => {
+    const allowed = activeModel?.reasoningLevels;
+    if (!allowed || allowed.length === 0) return REASONING_TIERS;
+    const set = new Set(allowed);
+    return REASONING_TIERS.filter((t) => t.value === '' || set.has(t.value));
+  }, [activeModel]);
   const effectiveReasoning = reasoningOverride || (activeModel?.reasoningEffort as ReasoningTier) || '';
   const reasoningLabel = REASONING_TIERS.find((t) => t.value === effectiveReasoning)?.label || '默认';
   const hasContent = draftText.trim().length > 0 || draftImages.length > 0;
@@ -699,7 +705,7 @@ export function Composer({
                       配置档位
                     </button>
                   </div>
-                  {REASONING_TIERS.map((tier) => (
+                  {availableReasoningTiers.map((tier) => (
                     <button
                       key={tier.value || 'default'}
                       type="button"

@@ -1,7 +1,7 @@
-/** 极简 macOS 顶栏：项目位置、会话标题、状态轻提示与代码审查抽屉开关。 */
+/** 极简 macOS 顶栏：项目位置、会话标题、状态轻提示、侧边提问与代码审查抽屉开关。 */
 
 import type { ChatRecord, ProjectRecord, TaskInfo } from '../types';
-import { IconFolder, IconReview } from './Icons';
+import { IconFolder, IconReview, IconSideAsk } from './Icons';
 
 const STATUS_LABELS: Record<string, string> = {
   queued: '排队中',
@@ -16,10 +16,20 @@ interface HeaderProps {
   project: ProjectRecord | null;
   task: TaskInfo | null;
   reviewOpen: boolean;
+  sideAskOpen: boolean;
   onToggleReview: () => void;
+  onToggleSideAsk: () => void;
 }
 
-export function Header({ chat, project, task, reviewOpen, onToggleReview }: HeaderProps) {
+export function Header({
+  chat,
+  project,
+  task,
+  reviewOpen,
+  sideAskOpen,
+  onToggleReview,
+  onToggleSideAsk,
+}: HeaderProps) {
   const showStatus = task && task.status !== 'completed';
 
   return (
@@ -40,6 +50,15 @@ export function Header({ chat, project, task, reviewOpen, onToggleReview }: Head
             {STATUS_LABELS[task.status] || task.status}
           </span>
         )}
+        <button
+          type="button"
+          className={`icon-btn ${sideAskOpen ? 'active' : ''}`}
+          onClick={onToggleSideAsk}
+          title="切换右侧「侧边提问」抽屉"
+          aria-pressed={sideAskOpen}
+        >
+          <IconSideAsk />
+        </button>
         <button
           type="button"
           className={`icon-btn ${reviewOpen ? 'active' : ''}`}

@@ -47,6 +47,7 @@ export interface ChatRecord {
   pinned?: boolean;
   archived?: boolean;
   unread?: boolean;
+  hidden?: boolean;
   createdAt: string;
   updatedAt: string;
   activeTaskId: string | null;
@@ -67,6 +68,12 @@ export interface ComposerContext {
   references: FileReference[];
   goal: string;
   planOnly: boolean;
+  quote: string;
+}
+
+export interface SideQuoteContext {
+  text: string;
+  sourceText?: string;
 }
 
 export interface PendingInstructionItem {

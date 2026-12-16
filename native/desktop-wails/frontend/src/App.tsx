@@ -1,4 +1,4 @@
-/** 行舟主应用壳：装配三栏原生 macOS 布局、快捷键与通知条。 */
+/** 行舟主应用壳：装配三栏原生 macOS 布局（侧栏 / 主对话 / 右侧代码审查或侧边提问抽屉）、快捷键与通知条。 */
 
 import { useEffect, useRef, useState } from 'react';
 import { Composer } from './components/Composer';
@@ -7,12 +7,16 @@ import { IconClose, IconRefresh } from './components/Icons';
 import { MessageList } from './components/MessageList';
 import { ReviewDrawer } from './components/ReviewDrawer';
 import { SettingsModal } from './components/SettingsModal';
+import { SideAskDrawer } from './components/SideAskDrawer';
 import { Sidebar } from './components/Sidebar';
 import { useEngine } from './hooks/useEngine';
 
+type RightDrawer = 'none' | 'review' | 'sideAsk';
+
 export function App() {
   const engine = useEngine();
-  const [reviewOpen, setReviewOpen] = useState(false);
+  const [rightDrawer, setRightDrawer] = useState<RightDrawer>('none');
+  const [sideFocusSeq, setSideFocusSeq] = useState(0);
   const [reviewTaskId, setReviewTaskId] = useState<string | null>(null);
   const [reviewFocusPath, setReviewFocusPath] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -42,8 +46,11 @@ export function App() {
   const activeReviewResult =
     (activeReviewTaskId ? engine.resultsByTask[activeReviewTaskId] : null) || engine.latestResult || null;
 
+  const reviewOpen = rightDrawer === 'review';
+  const sideAskOpen = rightDrawer === 'sideAsk';
+
   return (
-    <div className={`app-shell ${reviewOpen ? 'with-review' : ''}`}>
+    <div className={`app-shell ${rightDrawer !== 'none' ? 'with-review' : ''}`}>
       <Sidebar
         mode={engine.hello?.mode || 'core'}
         connected={engine.connected}
@@ -53,7 +60,7 @@ export function App() {
         reviewOpen={reviewOpen}
         searchInputRef={searchInputRef}
         onNewChat={(pid) => void engine.createNewChat(pid)}
-        onToggleReview={() => setReviewOpen((v) => !v)}
+        onToggleReview={() => setRightDrawer((d) => (d === 'review' ? 'none' : 'review'))}
         onSelectChat={(id) => {
           setReviewTaskId(null);
           void engine.selectChat(id);
@@ -80,7 +87,12 @@ export function App() {
           project={engine.activeProject}
           task={engine.activeTask}
           reviewOpen={reviewOpen}
-          onToggleReview={() => setReviewOpen((v) => !v)}
+          sideAskOpen={sideAskOpen}
+          onToggleReview={() => setRightDrawer((d) => (d === 'review' ? 'none' : 'review'))}
+          onToggleSideAsk={() => {
+            setRightDrawer((d) => (d === 'sideAsk' ? 'none' : 'sideAsk'));
+            setSideFocusSeq((n) => n + 1);
+          }}
         />
 
         {engine.notice && (
@@ -117,12 +129,19 @@ export function App() {
           onOpenReviewFile={(taskId, path) => {
             setReviewTaskId(taskId);
             setReviewFocusPath(path);
-            setReviewOpen(true);
+            setRightDrawer('review');
           }}
           onOpenProjectFile={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
           onRevealProjectFile={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
           onUndoTask={(taskId) => void engine.undoTask(taskId)}
           onRetryMessage={(text) => void engine.retryMessage(text)}
+          onQuoteSelection={(text) => engine.quoteToComposer(text)}
+          onSideAskSelection={(text, sourceText) => {
+            engine.startSideAsk({ text, sourceText }, false);
+            setRightDrawer('sideAsk');
+            setSideFocusSeq((n) => n + 1);
+          }}
+          onCopiedSelection={() => engine.raiseNotice('info', '已复制选中文本。')}
         />
 
         <Composer
@@ -143,6 +162,7 @@ export function App() {
           pendingInstructions={engine.pendingInstructions}
           pendingApproval={engine.pendingApproval}
           activeTaskId={engine.activeChat?.activeTaskId || null}
+          focusSeq={engine.composerFocusSeq}
           onDraftTextChange={engine.setDraftText}
           onAddImages={engine.addDraftImages}
           onRemoveImage={engine.removeDraftImage}
@@ -166,10 +186,28 @@ export function App() {
         <ReviewDrawer
           result={activeReviewResult}
           focusPath={reviewFocusPath}
-          onClose={() => setReviewOpen(false)}
+          onClose={() => setRightDrawer('none')}
           onUndo={(taskId) => void engine.undoTask(taskId)}
           onOpenLocal={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
           onRevealFinder={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
+        />
+      )}
+
+      {sideAskOpen && (
+        <SideAskDrawer
+          canSend={Boolean(engine.connected && engine.hello?.capabilities.chatSend)}
+          isRunning={engine.sideIsRunning}
+          quote={engine.sideQuote}
+          messages={engine.sideMessages}
+          tasksById={engine.tasksById}
+          uiPrefs={engine.uiPrefs}
+          focusSeq={sideFocusSeq}
+          onClearQuote={() => engine.startSideAsk(null, false)}
+          onClearThread={() => void engine.clearSideAsk()}
+          onSend={(q) => void engine.sendSideAsk(q)}
+          onCancel={() => void engine.cancelSideAsk()}
+          onQuoteToMain={(text) => engine.quoteToComposer(text)}
+          onClose={() => setRightDrawer('none')}
         />
       )}
 

@@ -280,3 +280,16 @@ export const IconShieldAlert = (p: IconProps) => (
     <circle cx="10" cy="13.2" r="0.7" fill="currentColor" stroke="none" />
   </BaseIcon>
 );
+
+export const IconQuote = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M4.2 6.8h4.2v4.4L6.2 14M11.6 6.8h4.2v4.4L13.6 14" />
+  </BaseIcon>
+);
+
+export const IconSideAsk = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <rect x="3" y="4" width="14" height="12" rx="2.4" />
+    <path d="M10.5 4v12M13 8.2h2.2M13 11.4h1.6" />
+  </BaseIcon>
+);

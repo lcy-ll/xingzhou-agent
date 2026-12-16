@@ -285,6 +285,10 @@ func (s *Service) project(projectID *string) *Project {
 }
 
 func (s *Service) CreateChat(projectID *string) (ChatSummary, error) {
+	return s.CreateChatWithOptions(projectID, false)
+}
+
+func (s *Service) CreateChatWithOptions(projectID *string, hidden bool) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.hasProject(projectID) {
@@ -294,8 +298,12 @@ func (s *Service) CreateChat(projectID *string) (ChatSummary, error) {
 		return ChatSummary{}, fail("capacity_exceeded", "当前会话进程的聊天数量已达上限。")
 	}
 	now := time.Now().UTC()
+	chatTitle := "新聊天"
+	if hidden {
+		chatTitle = "侧边提问"
+	}
 	state := &chatState{
-		chat: Chat{ID: s.id("chat"), Title: "新聊天", ProjectID: projectID, CreatedAt: now, UpdatedAt: now},
+		chat: Chat{ID: s.id("chat"), Title: chatTitle, ProjectID: projectID, Hidden: hidden, CreatedAt: now, UpdatedAt: now},
 		sent: make(map[string]*runState),
 	}
 	if err := s.save(change{"chat", state.chat.ID, state.chat}); err != nil {
@@ -595,7 +603,13 @@ func (c *chatState) summary() ChatSummary {
 func (s *Service) Chats(cursor string, limit int) (Page[ChatSummary], error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return listPage(s.chatOrder, cursor, limit,
+	visible := make([]*chatState, 0, len(s.chatOrder))
+	for _, state := range s.chatOrder {
+		if !state.chat.Hidden {
+			visible = append(visible, state)
+		}
+	}
+	return listPage(visible, cursor, limit,
 		func(state *chatState) string { return state.chat.ID },
 		func(state *chatState) ChatSummary { return state.summary() },
 	)

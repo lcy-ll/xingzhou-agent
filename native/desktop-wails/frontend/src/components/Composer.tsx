@@ -30,6 +30,7 @@ import {
   IconImage,
   IconLightbulb,
   IconPlus,
+  IconQuote,
   IconSearch,
   IconSend,
   IconSettings,
@@ -90,6 +91,7 @@ interface ComposerProps {
   pendingInstructions: PendingInstructionItem[];
   pendingApproval: ApprovalRequest | null;
   activeTaskId: string | null;
+  focusSeq: number;
   onDraftTextChange: (text: string) => void;
   onAddImages: (images: DraftImage[]) => void;
   onRemoveImage: (localId: string) => void;
@@ -126,6 +128,7 @@ export function Composer({
   pendingInstructions,
   pendingApproval,
   activeTaskId,
+  focusSeq,
   onDraftTextChange,
   onAddImages,
   onRemoveImage,
@@ -170,6 +173,12 @@ export function Composer({
     el.style.height = 'auto';
     el.style.height = `${Math.min(180, Math.max(40, el.scrollHeight))}px`;
   }, [draftText]);
+
+  useEffect(() => {
+    if (focusSeq > 0) {
+      textareaRef.current?.focus();
+    }
+  }, [focusSeq]);
 
   useEffect(() => {
     if (!openMenu) {
@@ -554,6 +563,24 @@ export function Composer({
                 </button>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* 引用卡片：划词点「引用」后显示于输入框顶部 */}
+        {composerContext.quote && (
+          <div className="composer-quote-box">
+            <div className="composer-quote-body">
+              <IconQuote className="ico sm" />
+              <span className="composer-quote-text">{composerContext.quote}</span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn sm"
+              title="移除引用"
+              onClick={() => onComposerContextChange({ ...composerContext, quote: '' })}
+            >
+              <IconClose className="ico sm" />
+            </button>
           </div>
         )}
 

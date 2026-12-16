@@ -6,10 +6,13 @@ import { countDiffLines, formatBytes } from '../format';
 import type { ImageMeta, MessageRecord, ProjectRecord, TaskInfo, TaskResult, ToolStepRecord } from '../types';
 import {
   IconClose,
+  IconCopy,
   IconExternal,
   IconFile,
   IconLink,
+  IconQuote,
   IconRefresh,
+  IconSideAsk,
   IconSparkle,
   IconUndo,
 } from './Icons';
@@ -75,6 +78,9 @@ interface MessageListProps {
   onRevealProjectFile: (taskId: string, filePath: string) => void;
   onUndoTask: (taskId: string) => void;
   onRetryMessage: (userText: string) => void;
+  onQuoteSelection: (selectedText: string) => void;
+  onSideAskSelection: (selectedText: string, sourceText?: string) => void;
+  onCopiedSelection: () => void;
 }
 
 export function MessageList({
@@ -94,14 +100,70 @@ export function MessageList({
   onRevealProjectFile,
   onUndoTask,
   onRetryMessage,
+  onQuoteSelection,
+  onSideAskSelection,
+  onCopiedSelection,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ src: string; meta: ImageMeta } | null>(null);
   const [fileMenu, setFileMenu] = useState<{ x: number; y: number; taskId: string; path: string } | null>(null);
+  const [selBar, setSelBar] = useState<{ x: number; y: number; text: string; sourceText?: string } | null>(null);
 
   const turns = useMemo(() => extractTurnMarkers(messages), [messages]);
+
+  const updateSelectionBar = useCallback(() => {
+    const container = scrollRef.current;
+    const sel = window.getSelection();
+    if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelBar(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (text.length < 2) {
+      setSelBar(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const common = range.commonAncestorContainer;
+    const el = common.nodeType === Node.ELEMENT_NODE ? (common as HTMLElement) : common.parentElement;
+    if (!el || !container.contains(el)) {
+      setSelBar(null);
+      return;
+    }
+    const msgRow = el.closest<HTMLElement>('[data-message-id]');
+    if (!msgRow) {
+      setSelBar(null);
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      setSelBar(null);
+      return;
+    }
+    const msgId = msgRow.getAttribute('data-message-id');
+    const found = msgId ? messages.find((m) => m.id === msgId) : undefined;
+    const x = Math.min(Math.max(rect.left + rect.width / 2, 140), window.innerWidth - 140);
+    const y = rect.top > 96 ? rect.top - 10 : rect.bottom + 42;
+    setSelBar({ x, y, text, sourceText: found?.text });
+  }, [messages]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelBar(null);
+    };
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) setSelBar(null);
+    };
+    window.addEventListener('keydown', onKey);
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, []);
 
   useEffect(() => {
     if (!fileMenu) return;
@@ -152,7 +214,16 @@ export function MessageList({
     <div className="thread-frame">
       <TurnNav turns={turns} activeTurnId={activeTurnId} onJump={jumpToMessage} />
 
-      <div className="thread-scroll" ref={scrollRef} onScroll={handleScroll}>
+      <div
+        className="thread-scroll"
+        ref={scrollRef}
+        onScroll={() => {
+          setSelBar(null);
+          handleScroll();
+        }}
+        onMouseUp={() => window.setTimeout(updateSelectionBar, 0)}
+        onKeyUp={() => window.setTimeout(updateSelectionBar, 0)}
+      >
         <div className="thread-column">
           {messages.length === 0 ? (
             <div className="empty-hero">
@@ -338,6 +409,52 @@ export function MessageList({
           )}
         </div>
       </div>
+
+      {/* 划词悬浮工具条：引用 / 侧边提问 / 复制 */}
+      {selBar && (
+        <div
+          className="selection-toolbar"
+          style={{ left: `${selBar.x}px`, top: `${selBar.y}px` }}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              onQuoteSelection(selBar.text);
+              window.getSelection()?.removeAllRanges();
+              setSelBar(null);
+            }}
+          >
+            <IconQuote className="ico sm" />
+            <span>引用</span>
+          </button>
+          <span className="sel-sep" />
+          <button
+            type="button"
+            onClick={() => {
+              onSideAskSelection(selBar.text, selBar.sourceText);
+              window.getSelection()?.removeAllRanges();
+              setSelBar(null);
+            }}
+          >
+            <IconSideAsk className="ico sm" />
+            <span>侧边提问</span>
+          </button>
+          <span className="sel-sep" />
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard.writeText(selBar.text);
+              onCopiedSelection();
+              window.getSelection()?.removeAllRanges();
+              setSelBar(null);
+            }}
+          >
+            <IconCopy className="ico sm" />
+            <span>复制</span>
+          </button>
+        </div>
+      )}
 
       {/* 产物芯片右键快捷菜单 */}
       {fileMenu && (

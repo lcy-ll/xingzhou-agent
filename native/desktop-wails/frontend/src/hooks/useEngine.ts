@@ -32,6 +32,7 @@ import type {
   ProjectDirEntry,
   ProjectRecord,
   ReasoningTier,
+  SideQuoteContext,
   TaskEvent,
   TaskInfo,
   TaskResult,
@@ -46,6 +47,7 @@ export const EMPTY_COMPOSER_CONTEXT: ComposerContext = {
   references: [],
   goal: '',
   planOnly: false,
+  quote: '',
 };
 
 export const DEFAULT_UI_PREFS: UiPrefs = {
@@ -63,6 +65,14 @@ function isTaskActive(status?: string): boolean {
 
 export function buildPromptWithContext(rawText: string, ctx: ComposerContext): string {
   const parts: string[] = [];
+  if (ctx.quote?.trim()) {
+    const quotedLines = ctx.quote
+      .trim()
+      .split('\n')
+      .map((line) => `> ${line}`)
+      .join('\n');
+    parts.push(quotedLines);
+  }
   const trimmed = rawText.trim();
   if (trimmed) parts.push(trimmed);
   if (ctx.goal.trim()) {
@@ -105,6 +115,13 @@ export function useEngine() {
   const [pendingByChat, setPendingByChat] = useState<Record<string, PendingInstructionItem[]>>({});
   const [notice, setNotice] = useState<Notice | null>(null);
   const [uiPrefs, setUiPrefs] = useState<UiPrefs>(DEFAULT_UI_PREFS);
+  const [composerFocusSeq, setComposerFocusSeq] = useState(0);
+  const [sideChatId, setSideChatId] = useState<string | null>(null);
+  const [sideActiveTaskId, setSideActiveTaskId] = useState<string | null>(null);
+  const [sideQuote, setSideQuote] = useState<SideQuoteContext | null>(null);
+  const sideChatIdRef = useRef<string | null>(null);
+  const sideQuoteSentRef = useRef(false);
+  sideChatIdRef.current = sideChatId;
 
   const activeChatRef = useRef<string | null>(null);
   const preferredChatRef = useRef<string | null>(null);
@@ -226,7 +243,7 @@ export function useEngine() {
   const refreshChat = useCallback(async (chatId: string) => {
     try {
       const updated = await engineCall<ChatRecord>('chat.get', { chatId });
-      if (updated && updated.id) {
+      if (updated && updated.id && !updated.hidden) {
         setChats((prev) => {
           const exists = prev.some((c) => c.id === updated.id);
           return exists ? prev.map((c) => (c.id === updated.id ? updated : c)) : [updated, ...prev];
@@ -566,6 +583,7 @@ export function useEngine() {
             setChats((prev) =>
               prev.map((c) => (c.id === chatId && c.activeTaskId === event.taskId ? { ...c, activeTaskId: null } : c)),
             );
+            setSideActiveTaskId((prev) => (prev === event.taskId ? null : prev));
             if (err) raiseNotice('error', err.message);
             void fetchTaskResult(event.taskId);
             void refreshChat(chatId);
@@ -915,6 +933,143 @@ export function useEngine() {
     (next: ComposerContext) => setContextByChat((prev) => ({ ...prev, [draftKey]: next })),
     [draftKey],
   );
+
+  const quoteToComposer = useCallback(
+    (quoteText: string) => {
+      const clean = quoteText.trim();
+      if (!clean) return;
+      setContextByChat((prev) => ({
+        ...prev,
+        [draftKey]: { ...(prev[draftKey] || EMPTY_COMPOSER_CONTEXT), quote: clean },
+      }));
+      setComposerFocusSeq((n) => n + 1);
+    },
+    [draftKey],
+  );
+
+  const startSideAsk = useCallback((quote: SideQuoteContext | null, resetThread = false) => {
+    if (resetThread) {
+      setSideChatId(null);
+      setSideActiveTaskId(null);
+      sideQuoteSentRef.current = false;
+    } else if (quote?.text) {
+      sideQuoteSentRef.current = false;
+    }
+    setSideQuote(quote);
+  }, []);
+
+  const clearSideAsk = useCallback(async () => {
+    if (sideActiveTaskId) {
+      try {
+        await engineCall('task.cancel', { taskId: sideActiveTaskId });
+      } catch {
+        // ignore
+      }
+    }
+    if (sideChatIdRef.current) {
+      const oldId = sideChatIdRef.current;
+      setMessagesByChat((prev) => {
+        const copy = { ...prev };
+        delete copy[oldId];
+        return copy;
+      });
+    }
+    setSideChatId(null);
+    setSideActiveTaskId(null);
+    setSideQuote(null);
+    sideQuoteSentRef.current = false;
+  }, [sideActiveTaskId]);
+
+  const sendSideAsk = useCallback(
+    async (rawQuestion: string) => {
+      const question = rawQuestion.trim();
+      if (!question) return;
+      if (!helloRef.current?.capabilities.chatSend) {
+        raiseNotice('warn', '尚未配置可用模型，请点击左下角「设置」添加提供商与 API Key。');
+        return;
+      }
+      try {
+        let targetSideChatId = sideChatIdRef.current;
+        if (!targetSideChatId) {
+          const currentChat = chats.find((c) => c.id === activeChatRef.current);
+          const created = await engineCall<ChatRecord>('chat.create', {
+            projectId: currentChat?.projectId ?? null,
+            hidden: true,
+          });
+          targetSideChatId = created.id;
+          sideChatIdRef.current = targetSideChatId;
+          setSideChatId(targetSideChatId);
+          setMessagesByChat((prev) => ({ ...prev, [created.id]: [] }));
+        }
+
+        let promptText = question;
+        if (sideQuote?.text?.trim() && !sideQuoteSentRef.current) {
+          const quotedLines = sideQuote.text
+            .trim()
+            .split('\n')
+            .map((line) => `> ${line}`)
+            .join('\n');
+          const parts = [quotedLines, question];
+          if (sideQuote.sourceText && sideQuote.sourceText.trim().length > sideQuote.text.trim().length) {
+            const excerpt = sideQuote.sourceText.trim().slice(0, 1200);
+            parts.push(`（以上引用出自当前对话片段，供参考上下文：\n${excerpt}）`);
+          }
+          promptText = parts.join('\n\n');
+          sideQuoteSentRef.current = true;
+        }
+
+        const params: Record<string, unknown> = {
+          chatId: targetSideChatId,
+          clientMessageId: `side-${crypto.randomUUID()}`,
+          text: promptText,
+          planOnly: true,
+        };
+        if (activeModelId) params.modelId = activeModelId;
+        if (reasoningOverride) params.reasoningEffort = reasoningOverride;
+
+        const res = await engineCall<{
+          task: TaskInfo;
+          userMessage: MessageRecord;
+          assistantMessage: MessageRecord;
+          lastSeq: number;
+        }>('chat.send', params);
+
+        setMessagesByChat((prev) => {
+          const list = prev[targetSideChatId!] || [];
+          const merged = [...list];
+          for (const msg of [res.userMessage, res.assistantMessage]) {
+            const idx = merged.findIndex((m) => m.id === msg.id);
+            if (idx >= 0) merged[idx] = msg;
+            else merged.push(msg);
+          }
+          return { ...prev, [targetSideChatId!]: merged };
+        });
+        setTasksById((prev) => ({ ...prev, [res.task.id]: res.task }));
+        lastSeqRef.current[res.task.id] = Math.max(lastSeqRef.current[res.task.id] || 0, res.lastSeq || 0);
+        setSideActiveTaskId(isTaskActive(res.task.status) ? res.task.id : null);
+
+        if (isTaskActive(res.task.status)) {
+          await subscribeTask(res.task.id, res.lastSeq || 0);
+        }
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [activeModelId, chats, raiseNotice, reasoningOverride, reportError, sideQuote, subscribeTask],
+  );
+
+  const cancelSideAsk = useCallback(async () => {
+    if (!sideActiveTaskId) return;
+    try {
+      const updated = await engineCall<TaskInfo>('task.cancel', { taskId: sideActiveTaskId });
+      setTasksById((prev) => ({ ...prev, [updated.id]: updated }));
+      if (!isTaskActive(updated.status)) {
+        setSideActiveTaskId(null);
+      }
+    } catch (err) {
+      reportError(err);
+    }
+  }, [reportError, sideActiveTaskId]);
 
   const addDraftImages = useCallback(
     (incoming: DraftImage[]) => {
@@ -1275,6 +1430,16 @@ export function useEngine() {
     removeDraftImage,
     composerContext,
     setComposerContext,
+    composerFocusSeq,
+    quoteToComposer,
+    sideChatId,
+    sideQuote,
+    sideMessages: sideChatId ? messagesByChat[sideChatId] || [] : [],
+    sideIsRunning: Boolean(sideActiveTaskId && isTaskActive(tasksById[sideActiveTaskId]?.status)),
+    startSideAsk,
+    clearSideAsk,
+    sendSideAsk,
+    cancelSideAsk,
     pendingInstructions,
     updatePendingInstruction,
     notice,

@@ -296,3 +296,21 @@ func TestApprovalPauseResumeAndCategoryReuse(t *testing.T) {
 		t.Fatalf("审批结果不符合预期: %+v", got)
 	}
 }
+
+func TestHiddenSideAskChatExcludedFromList(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	svc := New(ctx, &captureRunner{})
+	visible, err := svc.CreateChat(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := svc.CreateChatWithOptions(nil, true)
+	if err != nil || !hidden.Hidden {
+		t.Fatalf("创建隐藏侧边提问会话失败: %+v %v", hidden, err)
+	}
+	page, err := svc.Chats("", 50)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != visible.ID {
+		t.Fatalf("隐藏会话不应出现在 chat.list: %+v %v", page.Items, err)
+	}
+}

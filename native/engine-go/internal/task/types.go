@@ -52,6 +52,7 @@ type Chat struct {
 	Pinned    bool      `json:"pinned,omitempty"`
 	Archived  bool      `json:"archived,omitempty"`
 	Unread    bool      `json:"unread,omitempty"`
+	Hidden    bool      `json:"hidden,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }

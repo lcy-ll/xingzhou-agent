@@ -102,11 +102,12 @@ func (s *Server) dispatch(req request) (any, error) {
 	case "chat.create":
 		p, err := params[struct {
 			ProjectID *string `json:"projectId"`
+			Hidden    bool    `json:"hidden"`
 		}](req)
 		if err != nil {
 			return nil, err
 		}
-		return s.service.CreateChat(p.ProjectID)
+		return s.service.CreateChatWithOptions(p.ProjectID, p.Hidden)
 	case "chat.get":
 		p, err := params[chatParams](req)
 		if err != nil {

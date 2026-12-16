@@ -23,7 +23,7 @@
 | `project.rename` | `{projectId, name}` | 重命名后的 `Project` |
 | `project.remove` | `{projectId}` | `{removed: true, projectId}`。清除关联聊天的项目绑定；有运行中任务返回 `busy` |
 | `project.listFiles` | `{projectId, dir?}` | `[{name, kind}]`，列出项目内相对目录的文件与文件夹（自动跳过 `.git`、`node_modules`） |
-| `chat.create` | `{projectId?}` | `Chat`。省略或传 `null` 时创建无项目聊天 |
+| `chat.create` | `{projectId?, hidden?}` | `Chat`。省略或传 `null` 时创建无项目聊天；`hidden:true` 用于侧边提问，不出现在 `chat.list` |
 | `chat.list` | `{cursor?, limit?}` | `Chat` 分页 |
 | `chat.get` | `{chatId}` | `Chat` |
 | `chat.setProject` | `{chatId, projectId}` | 当前 `Chat`。清除项目传 `null` |

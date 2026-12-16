@@ -14,6 +14,9 @@ import (
 
 var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07`)
 
+// 行内建议的灰色（真彩色 #9aa4b5），需与 shell_integration.go 中 ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE 保持一致。
+const suggestColor = "\x1b[38;2;154;164;181m"
+
 func stripANSI(text string) string {
 	return ansiPattern.ReplaceAllString(text, "")
 }
@@ -98,6 +101,9 @@ func TestZshIntegrationFilesWritten(t *testing.T) {
 	}
 	if !strings.Contains(string(rc), "matcher-list") || !strings.Contains(string(rc), "ZSH_AUTOSUGGEST_STRATEGY=(xz history)") {
 		t.Fatalf(".zshrc 应启用大小写不敏感补全与路径策略: %s", rc)
+	}
+	if !strings.Contains(string(rc), "ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE='fg=#9aa4b5'") {
+		t.Fatalf(".zshrc 应使用清晰可读的灰色建议颜色: %s", rc)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "xz-autosuggest.zsh")); err != nil {
 		t.Fatalf("缺少 xz-autosuggest.zsh: %v", err)
@@ -414,7 +420,7 @@ func TestManagerZshInlinePathSuggestionCorrectsCase(t *testing.T) {
 	if err := manager.Write(info.ID, "cd us"); err != nil {
 		t.Fatal(err)
 	}
-	waitRawContains(t, mu, raw, "\x1b[90mers/", 6*time.Second)
+	waitRawContains(t, mu, raw, suggestColor+"ers/", 6*time.Second)
 	mu.Lock()
 	beforeAccept := stripANSI(raw.String())
 	mu.Unlock()
@@ -529,7 +535,7 @@ func TestManagerZshEnterWorksAfterCaseCorrection(t *testing.T) {
 	if err := manager.Write(info.ID, "cd users"); err != nil {
 		t.Fatal(err)
 	}
-	waitRawContains(t, mu, raw, "\x1b[90m/", 6*time.Second)
+	waitRawContains(t, mu, raw, suggestColor+"/", 6*time.Second)
 	// 直接回车应执行已纠正的真实路径 cd Users
 	if err := manager.Write(info.ID, "\r"); err != nil {
 		t.Fatal(err)

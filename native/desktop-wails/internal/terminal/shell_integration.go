@@ -77,7 +77,7 @@ fi
 
 # Inline gray suggestions (vendored zsh-autosuggestions, MIT) + smart path suggestions
 if [[ -r "$XZ_WRAPPER_ZDOTDIR/zsh-autosuggestions.zsh" ]] && (( ! $+functions[_zsh_autosuggest_start] )); then
-  ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE='fg=8'
+  ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE='fg=#9aa4b5'
   ZSH_AUTOSUGGEST_STRATEGY=(xz history)
   ZSH_AUTOSUGGEST_HISTORY_IGNORE='(cd *|pushd *)'
   ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=80

@@ -143,3 +143,57 @@ func TestLegacyModelSettingsMigration(t *testing.T) {
 		t.Fatalf("旧模型无法使用新保存的本地密钥: %v", err)
 	}
 }
+
+func TestWorkspaceRootPersistenceAndValidation(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	db, err := storage.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root := store.Get().WorkspaceRoot; root != "" {
+		t.Fatalf("默认应使用内置工作区，实际: %q", root)
+	}
+	if _, err := store.SetWorkspaceRoot("relative/path"); err == nil || task.ProtocolError(err).Code != "invalid_params" {
+		t.Fatalf("相对路径应被拒绝: %v", err)
+	}
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetWorkspaceRoot(file); err == nil || task.ProtocolError(err).Code != "invalid_params" {
+		t.Fatalf("文件路径应被拒绝: %v", err)
+	}
+	chosen := t.TempDir()
+	canonical, err := filepath.EvalSymlinks(chosen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := store.SetWorkspaceRoot(chosen)
+	if err != nil || view.WorkspaceRoot != canonical {
+		t.Fatalf("保存默认位置失败: view=%+v err=%v", view, err)
+	}
+	// 保存搜索设置不能覆盖默认保存位置。
+	if _, err := store.SetSearch(Search{Enabled: false, Provider: "bing"}); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.WorkspaceRoot() != canonical || reopened.Get().WorkspaceRoot != canonical {
+		t.Fatalf("重启后未恢复默认保存位置: %q", reopened.WorkspaceRoot())
+	}
+	reset, err := reopened.SetWorkspaceRoot("")
+	if err != nil || reset.WorkspaceRoot != "" {
+		t.Fatalf("恢复默认失败: %+v %v", reset, err)
+	}
+	again, err := New(db)
+	if err != nil || again.WorkspaceRoot() != "" {
+		t.Fatalf("重置后重启仍应为内置工作区: %q %v", again.WorkspaceRoot(), err)
+	}
+}

@@ -2,8 +2,11 @@ package settings
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -62,6 +65,11 @@ type View struct {
 	Search            Search         `json:"search"`
 	CredentialStorage string         `json:"credentialStorage"`
 	EnvironmentModel  bool           `json:"environmentModel"`
+	WorkspaceRoot     string         `json:"workspaceRoot"`
+}
+
+type workspaceConfig struct {
+	Root string `json:"root"`
 }
 
 const maxProviders = 20
@@ -77,6 +85,7 @@ type Store struct {
 	searchURL     string
 	searchKey     string
 	searchDefault Search
+	workspaceRoot string
 }
 
 func New(db *storage.DB) (*Store, error) {
@@ -109,7 +118,78 @@ func New(db *storage.DB) (*Store, error) {
 	if err := s.loadProfile(); err != nil {
 		return nil, err
 	}
+	if err := s.loadWorkspaceRoot(); err != nil {
+		return nil, err
+	}
 	return s, nil
+}
+
+func (s *Store) loadWorkspaceRoot() error {
+	raw, err := s.db.Read("config", "workspace")
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var saved workspaceConfig
+	if json.Unmarshal(raw, &saved) != nil {
+		return errors.New("无法读取默认保存位置设置")
+	}
+	root := strings.TrimSpace(saved.Root)
+	if root == "" || !filepath.IsAbs(root) {
+		return nil
+	}
+	s.workspaceRoot = filepath.Clean(root)
+	return nil
+}
+
+// WorkspaceRoot 返回未选择项目的对话默认保存根目录；空字符串表示使用内置工作区。
+func (s *Store) WorkspaceRoot() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.workspaceRoot
+}
+
+// SetWorkspaceRoot 保存默认保存根目录；传入空字符串恢复内置工作区。
+func (s *Store) SetWorkspaceRoot(raw string) (View, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	root := strings.TrimSpace(raw)
+	if root == "" {
+		if err := s.db.Delete(storage.Key{Kind: "config", Key: "workspace"}); err != nil {
+			return View{}, problem("storage_error", "无法保存默认保存位置。")
+		}
+		s.workspaceRoot = ""
+		return s.view(), nil
+	}
+	if !filepath.IsAbs(root) || len(root) > 4096 || strings.ContainsRune(root, 0) {
+		return View{}, problem("invalid_params", "请选择有效的文件夹。")
+	}
+	canonical, err := filepath.EvalSymlinks(filepath.Clean(root))
+	if err != nil {
+		return View{}, problem("invalid_params", "所选文件夹不存在或无法访问。")
+	}
+	info, err := os.Stat(canonical)
+	if err != nil || !info.IsDir() {
+		return View{}, problem("invalid_params", "所选路径不是文件夹。")
+	}
+	probe, err := os.CreateTemp(canonical, ".xingzhou-write-check-*")
+	if err != nil {
+		return View{}, problem("invalid_params", "所选文件夹不可写。")
+	}
+	probePath := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(probePath)
+	entry, err := json.Marshal(workspaceConfig{Root: canonical})
+	if err == nil {
+		err = s.db.Save(storage.Entry{Kind: "config", Key: "workspace", Value: entry})
+	}
+	if err != nil {
+		return View{}, problem("storage_error", "无法保存默认保存位置。")
+	}
+	s.workspaceRoot = canonical
+	return s.view(), nil
 }
 
 func (s *Store) searchSettings() Search {
@@ -127,7 +207,7 @@ func (s *Store) Get() View {
 
 func (s *Store) view() View {
 	val := View{Providers: make([]ProviderView, 0, len(s.providers)), Search: s.searchSettings(),
-		CredentialStorage: "file", EnvironmentModel: s.env.ID != ""}
+		CredentialStorage: "file", EnvironmentModel: s.env.ID != "", WorkspaceRoot: s.workspaceRoot}
 	for _, provider := range s.providers {
 		val.Providers = append(val.Providers, ProviderView{Provider: provider.Provider,
 			HasAPIKey: provider.APIKey != "", NeedsAPIKey: provider.NeedsAPIKey})

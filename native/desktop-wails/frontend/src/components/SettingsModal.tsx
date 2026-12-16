@@ -1,7 +1,7 @@
 /** 原生 macOS 双栏设置弹窗：提供商管理、可视化可搜索拉取模型多选列表、图 3 风格独立「编辑模型」弹窗、联网搜索与常规外观。 */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ProtocolError, engineCall } from '../bridge';
+import { ProtocolError, engineCall, pickDirectory } from '../bridge';
 import { DEFAULT_UI_PREFS } from '../hooks/useEngine';
 import { REASONING_TIERS } from '../types';
 import type { EngineConfig, ProviderModelConfig, UiPrefs } from '../types';
@@ -548,6 +548,38 @@ export function SettingsModal({
     }
   };
 
+  const chooseWorkspaceRoot = async () => {
+    try {
+      const selected = await pickDirectory();
+      if (!selected) return;
+      setBusy(true);
+      const updated = await engineCall<EngineConfig>('workspace.root.set', { root: selected });
+      setConfig(updated);
+      await onEngineConfigChanged();
+      setStatus('ok', `默认保存位置已设置为 ${updated.workspaceRoot || selected}，之后新建的未选项目对话将保存到该文件夹。`);
+    } catch (err) {
+      setStatus('err', err instanceof Error ? err.message : '保存默认保存位置失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetWorkspaceRoot = async () => {
+    setBusy(true);
+    try {
+      const updated = await engineCall<EngineConfig>('workspace.root.set', { root: '' });
+      setConfig(updated);
+      await onEngineConfigChanged();
+      setStatus('ok', '已恢复为行舟内置工作区。');
+    } catch (err) {
+      setStatus('err', err instanceof Error ? err.message : '恢复默认保存位置失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const workspaceRoot = config?.workspaceRoot || '';
+
   const tabTitle = tab === 'providers' ? '模型提供商' : tab === 'search' ? '联网搜索' : '常规与外观';
 
   return (
@@ -878,6 +910,35 @@ export function SettingsModal({
             {tab === 'general' && (
               <div className="settings-pane">
                 <p className="settings-sub">调节界面与代码字号、阅读宽度、发送快捷键及工具过程默认展开状态，立即生效并自动保存。</p>
+                {providerSettingsEnabled && (
+                  <div className="settings-card">
+                    <div className="models-card-head">
+                      <div className="models-card-title">
+                        <strong>默认保存位置</strong>
+                        <span>未选择项目的对话</span>
+                      </div>
+                    </div>
+                    <div className="workspace-root-row">
+                      <div
+                        className={`workspace-root-path ${workspaceRoot ? '' : 'empty'}`}
+                        title={workspaceRoot || '默认（行舟应用数据目录内的聊天工作区）'}
+                      >
+                        {workspaceRoot || '默认（行舟应用数据目录内的聊天工作区）'}
+                      </div>
+                      <button type="button" className="btn-outline" disabled={busy} onClick={() => void chooseWorkspaceRoot()}>
+                        选择文件夹
+                      </button>
+                      {workspaceRoot && (
+                        <button type="button" className="btn-ghost" disabled={busy} onClick={() => void resetWorkspaceRoot()}>
+                          恢复默认
+                        </button>
+                      )}
+                    </div>
+                    <p className="workspace-root-note">
+                      未选择项目的对话会把生成文件保存到所选文件夹下的「日期 / 对话 ID」子目录。修改后仅对之后新建的对话生效，已有对话保持原目录。
+                    </p>
+                  </div>
+                )}
                 <div className="settings-card">
                   <div className="form-grid">
                     <label>界面字号</label>

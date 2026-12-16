@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,6 +68,13 @@ func TestRunLocalCommandUnrestricted(t *testing.T) {
 		t.Fatalf("Shell 管道命令执行失败: res=%+v err=%v", res, err)
 	}
 
+	multi, err := RunLocalCommand(context.Background(), base, CommandInput{
+		Command: "printf 'one\\n'; printf 'two\\n'; printf 'three\\n'",
+	})
+	if err != nil || multi.ExitCode != 0 || !strings.Contains(multi.Stdout, "one\ntwo\nthree") {
+		t.Fatalf("连续输出命令不应因输出管道提前关闭而失败: res=%+v err=%v", multi, err)
+	}
+
 	parent := filepath.Dir(base)
 	res2, err := RunLocalCommand(context.Background(), base, CommandInput{
 		Command: "pwd",
@@ -82,5 +90,20 @@ func TestRunLocalCommandUnrestricted(t *testing.T) {
 	res3, err := RunLocalCommand(ctx, base, CommandInput{Command: "sleep", Args: []string{"10"}})
 	if err != nil || !res3.Cancelled {
 		t.Fatalf("无限制模式取消命令失败: res=%+v err=%v", res3, err)
+	}
+}
+
+func TestHeadTailOutputWriteContract(t *testing.T) {
+	out := headTailOutput{headLimit: 5, tailLimit: 4}
+	chunks := []string{"abc", "defgh", "ij", "klmnopqrst"}
+	for _, chunk := range chunks {
+		n, err := out.Write([]byte(chunk))
+		if err != nil || n != len(chunk) {
+			t.Fatalf("Write(%q) = %d, %v; 必须完整报告写入长度，否则 exec 的 stdout 管道会提前关闭并触发 SIGPIPE", chunk, n, err)
+		}
+	}
+	got := out.String()
+	if !strings.HasPrefix(got, "abcde") || !strings.HasSuffix(got, "rst") || !out.truncated {
+		t.Fatalf("head/tail 截断统计异常: %q truncated=%v", got, out.truncated)
 	}
 }

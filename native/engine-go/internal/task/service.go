@@ -302,8 +302,10 @@ func (s *Service) CreateChatWithOptions(projectID *string, hidden bool) (ChatSum
 	if hidden {
 		chatTitle = "侧边提问"
 	}
+	id := s.id("chat")
 	state := &chatState{
-		chat: Chat{ID: s.id("chat"), Title: chatTitle, ProjectID: projectID, Hidden: hidden, CreatedAt: now, UpdatedAt: now},
+		chat: Chat{ID: id, Title: chatTitle, ProjectID: projectID, Hidden: hidden,
+			WorkspaceDir: s.newWorkspaceDir(now, id), CreatedAt: now, UpdatedAt: now},
 		sent: make(map[string]*runState),
 	}
 	if err := s.save(change{"chat", state.chat.ID, state.chat}); err != nil {
@@ -436,10 +438,12 @@ func (s *Service) ForkChat(chatID string) (ChatSummary, error) {
 		v := *src.chat.ProjectID
 		projCopy = &v
 	}
+	forkedID := s.id("chat")
 	forked := &chatState{
 		chat: Chat{
-			ID: s.id("chat"), Title: newTitle, ProjectID: projCopy,
-			CreatedAt: now, UpdatedAt: now,
+			ID: forkedID, Title: newTitle, ProjectID: projCopy,
+			WorkspaceDir: s.newWorkspaceDir(now, forkedID),
+			CreatedAt:    now, UpdatedAt: now,
 		},
 		sent: make(map[string]*runState),
 	}
@@ -496,6 +500,7 @@ func (s *Service) ForkChat(chatID string) (ChatSummary, error) {
 			if original := s.runs[aSrc.TaskID]; original != nil && original != src.active {
 				assistantMsg.DurationMS = aSrc.DurationMS
 				run.result.ToolSteps = append([]ToolStep(nil), original.result.ToolSteps...)
+				run.result.ContextSteps = append([]ContextStep(nil), original.result.ContextSteps...)
 				assistantMsg.ToolStepCount = len(run.result.ToolSteps)
 			}
 		}

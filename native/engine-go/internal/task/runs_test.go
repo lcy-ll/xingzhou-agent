@@ -3,8 +3,11 @@ package task
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"xingzhou-agent/native/engine-go/internal/storage"
 )
 
 type burstRunner struct{}
@@ -79,5 +82,63 @@ func TestRecoverFromEventGap(t *testing.T) {
 	page, err = service.Events(reply.Task.ID, snapshot.LastSeq, 1)
 	if err != nil || len(page.Events) != 0 || page.NextSeq != snapshot.LastSeq {
 		t.Fatalf("从快照接续失败: %+v %v", page, err)
+	}
+}
+
+type rootRunner struct {
+	captureRunner
+	root string
+}
+
+func (r *rootRunner) WorkspaceRoot() string { return r.root }
+
+func TestChatWorkspaceDirUsesConfiguredRoot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	chosen := t.TempDir()
+	canonical, err := filepath.EvalSymlinks(chosen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewPersistent(ctx, &rootRunner{root: canonical}, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := service.CreateChat(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(canonical, chat.CreatedAt.UTC().Format(time.DateOnly), chat.ID)
+	if chat.WorkspaceDir != want || service.localWorkspace(chat.Chat) != want {
+		t.Fatalf("新对话应使用配置的默认保存根目录: got=%q want=%q", chat.WorkspaceDir, want)
+	}
+	legacy := Chat{ID: "chat_old", CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+	wantLegacy := filepath.Join(db.ProfileDir(), "workspaces", "2026-01-02", "chat_old")
+	if got := service.localWorkspace(legacy); got != wantLegacy {
+		t.Fatalf("没有记录位置的旧对话应保持内置工作区: got=%q want=%q", got, wantLegacy)
+	}
+
+	plainDB, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plainDB.Close()
+	plain, err := NewPersistent(ctx, &captureRunner{}, plainDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat2, err := plain.CreateChat(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chat2.WorkspaceDir != "" || plain.localWorkspace(chat2.Chat) !=
+		filepath.Join(plainDB.ProfileDir(), "workspaces", chat2.CreatedAt.UTC().Format(time.DateOnly), chat2.ID) {
+		t.Fatalf("未配置保存位置时应沿用内置工作区: %q %q", chat2.WorkspaceDir, plain.localWorkspace(chat2.Chat))
 	}
 }

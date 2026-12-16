@@ -1,7 +1,8 @@
-/** 行舟主应用壳：装配三栏原生 macOS 布局（侧栏 / 主对话 / 右侧代码审查或侧边提问抽屉）、快捷键与通知条。 */
+/** 行舟主应用壳：装配三栏原生 macOS 布局（侧栏 / 主对话 / 右侧代码审查、侧边提问或上下文洞察抽屉）、快捷键与通知条。 */
 
 import { useEffect, useRef, useState } from 'react';
 import { Composer } from './components/Composer';
+import { ContextInsightsDrawer } from './features/context-insights';
 import { FileEditor } from './components/FileEditor';
 import { Header } from './components/Header';
 import { IconClose, IconRefresh } from './components/Icons';
@@ -14,7 +15,7 @@ import { useEngine } from './hooks/useEngine';
 import type { EditorTarget } from './types';
 import './styles/file-review.css';
 
-type RightDrawer = 'none' | 'review' | 'sideAsk';
+type RightDrawer = 'none' | 'review' | 'sideAsk' | 'insights';
 
 export function App() {
   const engine = useEngine();
@@ -56,6 +57,7 @@ export function App() {
 
   const reviewOpen = rightDrawer === 'review';
   const sideAskOpen = rightDrawer === 'sideAsk';
+  const insightsOpen = rightDrawer === 'insights';
   const editableChatId = engine.hello?.capabilities.fileEditor ? engine.activeChatId : null;
 
   return (
@@ -103,12 +105,14 @@ export function App() {
           sidebarCollapsed={sidebarCollapsed}
           reviewOpen={reviewOpen}
           sideAskOpen={sideAskOpen}
+          insightsOpen={insightsOpen}
           onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
           onToggleReview={() => setRightDrawer((d) => (d === 'review' ? 'none' : 'review'))}
           onToggleSideAsk={() => {
             setRightDrawer((d) => (d === 'sideAsk' ? 'none' : 'sideAsk'));
             setSideFocusSeq((n) => n + 1);
           }}
+          onToggleInsights={() => setRightDrawer((d) => (d === 'insights' ? 'none' : 'insights'))}
         />
 
         {engine.notice && (
@@ -193,12 +197,22 @@ export function App() {
           onSelectModel={(mid) => void engine.selectModel(mid)}
           onSelectReasoning={engine.setReasoningOverride}
           onOpenSettings={() => setSettingsOpen(true)}
+          onOpenInsights={() => setRightDrawer('insights')}
           onSend={(scenario) => void engine.sendMessage(scenario)}
           onCancel={() => void engine.cancelActiveTask()}
           onWarn={(msg) => engine.raiseNotice('warn', msg)}
           onCancelRetry={engine.cancelRetry}
         />
       </main>
+
+      {insightsOpen && (
+        <ContextInsightsDrawer
+          chatId={engine.activeChatId}
+          isRunning={engine.isRunning}
+          revisionKey={`${engine.activeTask?.id || ''}:${engine.activeTask?.status || ''}:${engine.latestResult?.taskId || ''}:${engine.activeMessages.length}`}
+          onClose={() => setRightDrawer('none')}
+        />
+      )}
 
       {reviewOpen && (
         <ReviewDrawer

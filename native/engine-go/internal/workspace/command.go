@@ -361,7 +361,9 @@ type headTailOutput struct {
 	truncated bool
 }
 
-func (out *headTailOutput) Write(data []byte) (int, error) {
+func (out *headTailOutput) Write(raw []byte) (int, error) {
+	total := len(raw)
+	data := raw
 	remHead := out.headLimit - out.head.Len()
 	if remHead > 0 {
 		take := min(len(data), remHead)
@@ -369,18 +371,18 @@ func (out *headTailOutput) Write(data []byte) (int, error) {
 		data = data[take:]
 	}
 	if len(data) == 0 {
-		return 0, nil
+		return total, nil
 	}
 	if out.tailLimit <= 0 {
 		out.dropped += int64(len(data))
 		out.truncated = true
-		return len(data), nil
+		return total, nil
 	}
 	if len(data) >= out.tailLimit {
 		out.dropped += int64(len(out.tail) + len(data) - out.tailLimit)
 		out.tail = append(out.tail[:0], data[len(data)-out.tailLimit:]...)
 		out.truncated = true
-		return len(data), nil
+		return total, nil
 	}
 	overflow := len(out.tail) + len(data) - out.tailLimit
 	if overflow > 0 {
@@ -390,7 +392,7 @@ func (out *headTailOutput) Write(data []byte) (int, error) {
 		out.truncated = true
 	}
 	out.tail = append(out.tail, data...)
-	return len(data), nil
+	return total, nil
 }
 
 func (out *headTailOutput) String() string {

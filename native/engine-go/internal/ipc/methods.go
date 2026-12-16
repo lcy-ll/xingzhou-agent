@@ -53,7 +53,7 @@ func (s *Server) dispatch(req request) (any, error) {
 				"modelSettings": canSend, "search": mock || s.service.SearchEnabled(), "fileResults": true, "undo": true,
 				"persistence": !mock, "realExecution": !mock,
 				"providerSettings": s.config != nil, "tokenUsage": !mock, "commandExecution": !mock,
-				"fileEditor": !mock,
+				"fileEditor": !mock, "contextInsights": true,
 			},
 			"limits": map[string]int{
 				"maxFrameBytes": MaxFrameBytes, "maxImagesPerMessage": task.MaxImages,
@@ -237,6 +237,14 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.SetModel(p.ModelID)
+	case "context.insights":
+		p, err := params[struct {
+			ChatID string `json:"chatId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.ContextInsights(p.ChatID)
 	case "task.events":
 		p, err := params[eventParams](req)
 		if err != nil {

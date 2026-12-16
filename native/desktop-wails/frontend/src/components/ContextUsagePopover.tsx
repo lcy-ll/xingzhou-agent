@@ -1,6 +1,7 @@
 /** 上下文用量环形按钮与明细浮层（置于输入区右下角，支持真实用量与实时估算双源回退）。 */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { OpenInsightsLink } from '../features/context-insights';
 import { formatCompactTokens } from '../format';
 import type { ContextUsage, DraftImage, MessageRecord } from '../types';
 
@@ -33,6 +34,7 @@ interface ContextUsagePopoverProps {
   draftText: string;
   draftImages: DraftImage[];
   placement?: 'up-right' | 'down-right';
+  onOpenInsights?: () => void;
 }
 
 export function ContextUsagePopover({
@@ -42,6 +44,7 @@ export function ContextUsagePopover({
   draftText,
   draftImages,
   placement = 'up-right',
+  onOpenInsights,
 }: ContextUsagePopoverProps) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -185,6 +188,18 @@ export function ContextUsagePopover({
                   {usage.rounds} 次 · {SOURCE_LABELS[usage.source] || '未知'}
                 </span>
               </div>
+            </>
+          )}
+
+          {onOpenInsights && (
+            <>
+              <div className="usage-divider" />
+              <OpenInsightsLink
+                onOpen={() => {
+                  setOpen(false);
+                  onOpenInsights();
+                }}
+              />
             </>
           )}
         </div>

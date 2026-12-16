@@ -1,4 +1,4 @@
-/** 底部悬浮输入区：待发指令队列、＋工具菜单（文件引用/任务目标/计划模式）、项目切换、选图、可搜索模型/推理等级切换、上下文圆环与发送键配置。 */
+/** 底部悬浮输入区：待发指令队列、＋工具菜单（文件引用/任务目标/计划模式）、项目切换、可搜索模型/推理等级切换、上下文圆环与发送键配置；截图走 ⌘V 粘贴。 */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { arrayBufferToBase64, formatBytes, formatCompactTokens } from '../format';
@@ -27,7 +27,6 @@ import {
   IconEdit,
   IconFile,
   IconFolder,
-  IconImage,
   IconLightbulb,
   IconPlus,
   IconQuote,
@@ -107,6 +106,7 @@ interface ComposerProps {
   onSelectModel: (modelId: string) => void;
   onSelectReasoning: (tier: ReasoningTier) => void;
   onOpenSettings: () => void;
+  onOpenInsights: () => void;
   onSend: (scenario?: string) => void;
   onCancel: () => void;
   onWarn: (message: string) => void;
@@ -146,13 +146,13 @@ export function Composer({
   onSelectModel,
   onSelectReasoning,
   onOpenSettings,
+  onOpenInsights,
   onSend,
   onCancel,
   onWarn,
   onCancelRetry,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const menuWrapRef = useRef<HTMLDivElement>(null);
 
   const [openMenu, setOpenMenu] = useState<'project' | 'tools' | 'permission' | 'model' | 'reasoning' | null>(null);
@@ -280,15 +280,6 @@ export function Composer({
     if (imageFiles.length === 0) return;
     e.preventDefault();
     const { valid, error } = await filesToDraftImages(imageFiles);
-    if (error) onWarn(error);
-    if (valid.length > 0) onAddImages(valid);
-  };
-
-  const handleFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const list = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (list.length === 0) return;
-    const { valid, error } = await filesToDraftImages(list);
     if (error) onWarn(error);
     if (valid.length > 0) onAddImages(valid);
   };
@@ -717,23 +708,6 @@ export function Composer({
               )}
             </div>
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              multiple
-              hidden
-              onChange={(e) => void handleFileInput(e)}
-            />
-            <button
-              type="button"
-              className="composer-ghost-btn"
-              onClick={() => fileInputRef.current?.click()}
-              title="选择本地图片（最多 4 张，单张 ≤ 3 MiB）"
-            >
-              <IconImage />
-              <span>图片</span>
-            </button>
           </div>
 
           <div className="composer-foot-right">
@@ -861,6 +835,7 @@ export function Composer({
               draftText={draftText}
               draftImages={draftImages}
               placement="up-right"
+              onOpenInsights={onOpenInsights}
             />
 
             {isRunning && hasContent && (

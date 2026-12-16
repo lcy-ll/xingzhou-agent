@@ -171,3 +171,26 @@ func TestSmartToolsAndDynamicPrompt(t *testing.T) {
 		t.Fatalf("系统提示词缺少项目规则或环境画像: %s", prompt)
 	}
 }
+
+func TestOpenLocalWorkspaceAllowsConfiguredRoot(t *testing.T) {
+	profile := t.TempDir()
+	chosen := t.TempDir()
+	canonical, err := filepath.EvalSymlinks(chosen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &Runner{profile: profile}
+	path := filepath.Join(canonical, "2026-12-16", "chat_custom")
+	project, err := runner.openLocalWorkspace(path)
+	if err != nil || project.Path != path || project.DirectoryKey == "" {
+		t.Fatalf("应允许在配置的保存根目录下创建聊天工作区: %+v %v", project, err)
+	}
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		t.Fatalf("聊天工作区目录未创建: %v", err)
+	}
+	legacyPath := filepath.Join(profile, "workspaces", "2026-12-16", "chat_builtin")
+	legacy, err := runner.openLocalWorkspace(legacyPath)
+	if err != nil || legacy.DirectoryKey == "" {
+		t.Fatalf("内置工作区路径应保持可用: %+v %v", legacy, err)
+	}
+}

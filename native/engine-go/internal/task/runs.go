@@ -440,6 +440,15 @@ func (s *Service) applyUpdate(run *runState, update Update) {
 		s.appendEvent(run, "file.preview", *update.File)
 	case update.Usage != nil:
 		run.result.Usage = update.Usage
+		if update.ContextStep != nil {
+			step := *update.ContextStep
+			step.TaskID = run.record.ID
+			const maxContextSteps = 240
+			if len(run.result.ContextSteps) >= maxContextSteps {
+				run.result.ContextSteps = append(run.result.ContextSteps[:0], run.result.ContextSteps[len(run.result.ContextSteps)-maxContextSteps+1:]...)
+			}
+			run.result.ContextSteps = append(run.result.ContextSteps, step)
+		}
 		s.appendEvent(run, "task.usage", *update.Usage)
 	case update.Command != nil:
 		if len(run.result.Commands) == 16 {
@@ -648,6 +657,7 @@ func (s *Service) Result(id string) (Result, error) {
 	result.Sources = append([]Source{}, result.Sources...)
 	result.Commands = slices.Clone(result.Commands)
 	result.ToolSteps = slices.Clone(result.ToolSteps)
+	result.ContextSteps = slices.Clone(result.ContextSteps)
 	return result, nil
 }
 
@@ -703,9 +713,22 @@ func (s *Service) Undo(id string) (Result, error) {
 	result.Sources = append([]Source{}, result.Sources...)
 	result.Commands = slices.Clone(result.Commands)
 	result.ToolSteps = slices.Clone(result.ToolSteps)
+	result.ContextSteps = slices.Clone(result.ContextSteps)
 	return result, nil
 }
 
+func (s *Service) newWorkspaceDir(now time.Time, chatID string) string {
+	if configured, ok := s.runner.(interface{ WorkspaceRoot() string }); ok {
+		if root := configured.WorkspaceRoot(); root != "" {
+			return filepath.Join(root, now.UTC().Format(time.DateOnly), chatID)
+		}
+	}
+	return ""
+}
+
 func (s *Service) localWorkspace(chat Chat) string {
+	if chat.WorkspaceDir != "" {
+		return chat.WorkspaceDir
+	}
 	return filepath.Join(s.db.ProfileDir(), "workspaces", chat.CreatedAt.UTC().Format(time.DateOnly), chat.ID)
 }

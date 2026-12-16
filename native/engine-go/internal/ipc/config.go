@@ -9,7 +9,7 @@ import (
 
 func configMethod(name string) bool {
 	switch name {
-	case "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set":
+	case "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set", "workspace.root.set":
 		return true
 	default:
 		return false
@@ -58,6 +58,14 @@ func (s *Server) requestConfig(ctx context.Context, req request) (any, error) {
 			return nil, err
 		}
 		return s.config.SetSearch(input)
+	case "workspace.root.set":
+		input, err := params[struct {
+			Root string `json:"root"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.config.SetWorkspaceRoot(input.Root)
 	case "provider.test", "provider.models":
 		input, err := params[settings.ProbeInput](req)
 		if err != nil {

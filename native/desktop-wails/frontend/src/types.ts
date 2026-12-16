@@ -16,6 +16,7 @@ export interface EngineCapabilities {
   tokenUsage: boolean;
   commandExecution: boolean;
   fileEditor?: boolean;
+  contextInsights?: boolean;
 }
 
 export interface EngineLimits {
@@ -189,6 +190,29 @@ export interface WebSource {
   url: string;
 }
 
+export interface ContextBreakdown {
+  system: number;
+  tools: number;
+  user: number;
+  assistant: number;
+  reasoning: number;
+  toolCalls: number;
+  toolResults: number;
+  images: number;
+}
+
+export interface ContextStep {
+  taskId?: string;
+  round: number;
+  at: string;
+  inputTokens: number;
+  outputTokens: number;
+  contextTokens: number;
+  contextWindow?: number;
+  source: string;
+  breakdown: ContextBreakdown;
+}
+
 export interface ContextUsage {
   inputTokens: number;
   outputTokens: number;
@@ -198,6 +222,7 @@ export interface ContextUsage {
   source: string;
   contextSource: string;
   rounds: number;
+  breakdown?: ContextBreakdown;
 }
 
 export interface CommandOutput {
@@ -219,6 +244,7 @@ export interface TaskResult {
   sources: WebSource[];
   undo: 'unavailable' | 'available' | 'undone';
   usage?: ContextUsage;
+  contextSteps?: ContextStep[];
   toolSteps?: ToolStepRecord[];
   commands?: CommandOutput[];
 }
@@ -260,6 +286,7 @@ export interface EngineConfig {
   };
   credentialStorage: 'file';
   environmentModel: boolean;
+  workspaceRoot?: string;
 }
 
 export interface ApprovalRequest {

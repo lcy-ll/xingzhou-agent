@@ -2,6 +2,7 @@
 
 import { handleTitlebarDoubleClick } from '../bridge';
 import type { ChatRecord, ProjectRecord, TaskInfo } from '../types';
+import { InsightsHeaderButton } from '../features/context-insights';
 import { IconFolder, IconReview, IconSideAsk, IconSidebar } from './Icons';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -19,9 +20,11 @@ interface HeaderProps {
   sidebarCollapsed: boolean;
   reviewOpen: boolean;
   sideAskOpen: boolean;
+  insightsOpen: boolean;
   onToggleSidebar: () => void;
   onToggleReview: () => void;
   onToggleSideAsk: () => void;
+  onToggleInsights: () => void;
 }
 
 export function Header({
@@ -31,9 +34,11 @@ export function Header({
   sidebarCollapsed,
   reviewOpen,
   sideAskOpen,
+  insightsOpen,
   onToggleSidebar,
   onToggleReview,
   onToggleSideAsk,
+  onToggleInsights,
 }: HeaderProps) {
   const showStatus = task && task.status !== 'completed';
 
@@ -69,6 +74,7 @@ export function Header({
             {STATUS_LABELS[task.status] || task.status}
           </span>
         )}
+        <InsightsHeaderButton open={insightsOpen} onToggle={onToggleInsights} />
         <button
           type="button"
           className={`icon-btn ${sideAskOpen ? 'active' : ''}`}

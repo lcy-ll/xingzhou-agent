@@ -46,15 +46,16 @@ type Project struct {
 }
 
 type Chat struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	ProjectID *string   `json:"projectId"`
-	Pinned    bool      `json:"pinned,omitempty"`
-	Archived  bool      `json:"archived,omitempty"`
-	Unread    bool      `json:"unread,omitempty"`
-	Hidden    bool      `json:"hidden,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID           string    `json:"id"`
+	Title        string    `json:"title"`
+	ProjectID    *string   `json:"projectId"`
+	Pinned       bool      `json:"pinned,omitempty"`
+	Archived     bool      `json:"archived,omitempty"`
+	Unread       bool      `json:"unread,omitempty"`
+	Hidden       bool      `json:"hidden,omitempty"`
+	WorkspaceDir string    `json:"workspaceDir,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
 }
 
 type ChatSummary struct {
@@ -212,13 +213,14 @@ type RunInput struct {
 }
 
 type Result struct {
-	TaskID    string                    `json:"taskId"`
-	Files     []FileResult              `json:"files"`
-	Sources   []Source                  `json:"sources"`
-	Undo      string                    `json:"undo"`
-	Usage     *Usage                    `json:"usage,omitempty"`
-	Commands  []workspace.CommandResult `json:"commands,omitempty"`
-	ToolSteps []ToolStep                `json:"toolSteps,omitempty"`
+	TaskID       string                    `json:"taskId"`
+	Files        []FileResult              `json:"files"`
+	Sources      []Source                  `json:"sources"`
+	Undo         string                    `json:"undo"`
+	Usage        *Usage                    `json:"usage,omitempty"`
+	ContextSteps []ContextStep             `json:"contextSteps,omitempty"`
+	Commands     []workspace.CommandResult `json:"commands,omitempty"`
+	ToolSteps    []ToolStep                `json:"toolSteps,omitempty"`
 }
 
 type ToolStep struct {
@@ -233,14 +235,44 @@ type ToolStep struct {
 }
 
 type Usage struct {
-	InputTokens   int    `json:"inputTokens"`
-	OutputTokens  int    `json:"outputTokens"`
-	TotalTokens   int    `json:"totalTokens"`
-	ContextTokens int    `json:"contextTokens"`
-	ContextWindow int    `json:"contextWindow,omitempty"`
-	Source        string `json:"source"`
-	ContextSource string `json:"contextSource"`
-	Rounds        int    `json:"rounds"`
+	InputTokens   int               `json:"inputTokens"`
+	OutputTokens  int               `json:"outputTokens"`
+	TotalTokens   int               `json:"totalTokens"`
+	ContextTokens int               `json:"contextTokens"`
+	ContextWindow int               `json:"contextWindow,omitempty"`
+	Source        string            `json:"source"`
+	ContextSource string            `json:"contextSource"`
+	Rounds        int               `json:"rounds"`
+	Breakdown     *ContextBreakdown `json:"breakdown,omitempty"`
+}
+
+// ContextBreakdown 是单次模型请求的上下文分类估算（单位 token）。
+type ContextBreakdown struct {
+	System      int `json:"system"`
+	Tools       int `json:"tools"`
+	User        int `json:"user"`
+	Assistant   int `json:"assistant"`
+	Reasoning   int `json:"reasoning"`
+	ToolCalls   int `json:"toolCalls"`
+	ToolResults int `json:"toolResults"`
+	Images      int `json:"images"`
+}
+
+func (b ContextBreakdown) Sum() int {
+	return b.System + b.Tools + b.User + b.Assistant + b.Reasoning + b.ToolCalls + b.ToolResults + b.Images
+}
+
+// ContextStep 保存一次模型请求的上下文快照，用于逐轮时间线与构成洞察。
+type ContextStep struct {
+	TaskID        string           `json:"taskId,omitempty"`
+	Round         int              `json:"round"`
+	At            time.Time        `json:"at"`
+	InputTokens   int              `json:"inputTokens"`
+	OutputTokens  int              `json:"outputTokens"`
+	ContextTokens int              `json:"contextTokens"`
+	ContextWindow int              `json:"contextWindow,omitempty"`
+	Source        string           `json:"source"`
+	Breakdown     ContextBreakdown `json:"breakdown"`
 }
 
 type Activity struct {
@@ -262,6 +294,7 @@ type Update struct {
 	Source      *Source
 	File        *FileResult
 	Usage       *Usage
+	ContextStep *ContextStep
 	Command     *workspace.CommandResult
 	Activity    *Activity
 }

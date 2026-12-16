@@ -168,12 +168,9 @@ func (a *App) ToggleWindowMaximize() {
 	}
 }
 
-// PickDirectory 调起 macOS 原生目录选择框，返回所选项目绝对路径。
+// PickDirectory 调起系统原生目录选择框，返回所选项目绝对路径。
 func (a *App) PickDirectory() (string, error) {
-	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title:                "选择项目文件夹",
-		CanCreateDirectories: true,
-	})
+	return pickDirectoryDialog(a.ctx, "选择项目文件夹")
 }
 
 // OpenExternalURL 仅允许打开 http/https 外部网页来源。
@@ -231,14 +228,7 @@ func (a *App) SaveTextFile(defaultName, content string) (bool, error) {
 	if strings.TrimSpace(defaultName) == "" {
 		defaultName = "chat.md"
 	}
-	dest, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		Title:           "导出聊天记录",
-		DefaultFilename: defaultName,
-		Filters: []runtime.FileFilter{
-			{DisplayName: "Markdown (*.md)", Pattern: "*.md"},
-			{DisplayName: "文本文件 (*.txt)", Pattern: "*.txt"},
-		},
-	})
+	dest, err := saveFileDialog(a.ctx, "导出聊天记录", defaultName)
 	if err != nil || dest == "" {
 		return false, err
 	}

@@ -88,15 +88,21 @@ func (s *Service) editorLocation(input EditorInput) (Project, string, error) {
 	}
 	var project Project
 	if projectID == nil {
-		local := s.localWorkspace(chat.chat)
+		local := filepath.Clean(s.localWorkspace(chat.chat))
 		path, key, err := workspace.Resolve(local)
 		if err != nil {
 			return Project{}, "", err
 		}
-		profile, err := filepath.EvalSymlinks(s.db.ProfileDir())
-		relative, relErr := filepath.Rel(s.db.ProfileDir(), local)
-		if err != nil || relErr != nil || path != filepath.Join(profile, relative) {
-			return Project{}, "", fail("workspace_error", "聊天工作区目录已变化。")
+		if chat.chat.WorkspaceDir != "" {
+			if path != local {
+				return Project{}, "", fail("workspace_error", "聊天工作区目录已变化。")
+			}
+		} else {
+			profile, err := filepath.EvalSymlinks(s.db.ProfileDir())
+			relative, relErr := filepath.Rel(s.db.ProfileDir(), local)
+			if err != nil || relErr != nil || path != filepath.Join(profile, relative) {
+				return Project{}, "", fail("workspace_error", "聊天工作区目录已变化。")
+			}
 		}
 		project = Project{Path: path, DirectoryKey: key}
 	} else if registered := s.project(projectID); registered != nil {

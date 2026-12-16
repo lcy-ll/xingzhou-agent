@@ -1,43 +1,79 @@
-/** 会话里的用时与工具步骤。历史步骤仅在展开时读取。 */
+/** 可折叠执行步骤时间线：顶行「已完成 29s ⌄ / 执行中 12s ⌄」，展开后按时间顺序展示深度思考、已读取、编辑（+N -M）与运行命令，每步可点开查看详情。 */
 
 import { useEffect, useId, useState } from 'react';
 import { formatElapsedTime } from '../format';
-import type { TaskResult, ToolStepRecord } from '../types';
-import { IconChevronRight, IconFile, IconSearch, IconTerminal } from './Icons';
-
-const actions: Record<string, string> = {
-  list_dir: '列出目录',
-  read_file: '读取文件',
-  write_file: '写入文件',
-  web_search: '搜索网页',
-  run_command: '运行命令',
-};
+import type { TaskInfo, TaskResult, ToolStepRecord } from '../types';
+import {
+  IconChevronRight,
+  IconEdit,
+  IconEye,
+  IconFolder,
+  IconSearch,
+  IconTerminal,
+} from './Icons';
 
 const statuses: Record<ToolStepRecord['status'], string> = {
-  running: '执行中',
+  running: '进行中',
   completed: '完成',
   failed: '失败',
   cancelled: '已停止',
   interrupted: '已中断',
 };
 
+function basename(path: string): string {
+  const clean = path.replace(/\/+$/, '');
+  const idx = clean.lastIndexOf('/');
+  return idx >= 0 ? clean.slice(idx + 1) : clean;
+}
+
+function formatLiveElapsed(startedAt?: string, nowMs = Date.now()): string {
+  if (!startedAt) return '';
+  const start = Date.parse(startedAt);
+  if (Number.isNaN(start)) return '';
+  const sec = Math.max(0, Math.floor((nowMs - start) / 1000));
+  if (sec < 60) return `${sec}s`;
+  return `${Math.floor(sec / 60)}m ${sec % 60}s`;
+}
+
 interface TurnActivityProps {
   taskId: string;
+  status?: TaskInfo['status'];
+  startedAt?: string;
   durationMs?: number;
   hasSteps: boolean;
   steps?: ToolStepRecord[];
   expandByDefault: boolean;
   loadTaskResult: (taskId: string) => Promise<TaskResult | undefined>;
+  onOpenReviewFile?: (taskId: string, filePath: string) => void;
+  onOpenProjectFile?: (taskId: string, filePath: string) => void;
 }
 
-export function TurnActivity({ taskId, durationMs, hasSteps, steps, expandByDefault, loadTaskResult }: TurnActivityProps) {
+export function TurnActivity({
+  taskId,
+  status,
+  startedAt,
+  durationMs,
+  hasSteps,
+  steps,
+  expandByDefault,
+  loadTaskResult,
+  onOpenReviewFile,
+  onOpenProjectFile,
+}: TurnActivityProps) {
   const panelId = useId();
+  const running = status === 'queued' || status === 'running';
   const [open, setOpen] = useState(expandByDefault);
+  const [expandedStepIds, setExpandedStepIds] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState(false);
-  const elapsed = formatElapsedTime(durationMs);
-  const label = elapsed ? `用时 ${elapsed}` : '工具过程';
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => setOpen(expandByDefault), [expandByDefault]);
+
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [running]);
 
   useEffect(() => {
     if (!open || !hasSteps || steps !== undefined) return;
@@ -51,41 +87,193 @@ export function TurnActivity({ taskId, durationMs, hasSteps, steps, expandByDefa
     };
   }, [open, hasSteps, steps, taskId, loadTaskResult]);
 
-  if (!hasSteps) {
-    return elapsed ? <div className="turn-activity-label">{label}</div> : null;
+  const elapsed = running ? formatLiveElapsed(startedAt, nowMs) : formatElapsedTime(durationMs);
+
+  let prefix = '已完成';
+  if (running) prefix = '执行中';
+  else if (status === 'failed') prefix = '失败';
+  else if (status === 'cancelled') prefix = '已停止';
+  else if (status === 'interrupted') prefix = '已中断';
+
+  const headerLabel = elapsed ? `${prefix} ${elapsed}` : hasSteps ? '执行过程' : prefix;
+  const canExpand = hasSteps || running;
+
+  if (!canExpand) {
+    return elapsed ? <div className="turn-activity-label">{headerLabel}</div> : null;
   }
+
+  const toggleStep = (id: string) => {
+    setExpandedStepIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   return (
     <section className="turn-activity">
       <button
         type="button"
-        className="turn-activity-toggle"
+        className={`turn-activity-toggle ${running ? 'is-running' : ''}`}
         aria-expanded={open}
         aria-controls={panelId}
         onClick={() => setOpen((value) => !value)}
       >
-        <span>{label}</span>
-        <IconChevronRight className={open ? 'is-open' : undefined} aria-hidden="true" />
+        {running && <span className="turn-live-dot" aria-hidden="true" />}
+        <span>{headerLabel}</span>
+        <IconChevronRight className={`turn-chevron ${open ? 'is-open' : ''}`} aria-hidden="true" />
       </button>
+
       {open && (
         <ol id={panelId} className="turn-activity-steps">
           {steps?.map((step) => {
-            const Icon = step.name === 'run_command' ? IconTerminal : step.name === 'web_search' ? IconSearch : IconFile;
+            const stepOpen = Boolean(expandedStepIds[step.id]);
+            const hasOutput = Boolean(step.output && step.output.trim());
+
+            // 深度思考独立极简行，可点击展开思考过程原文
+            if (step.name === 'thinking') {
+              return (
+                <li className="turn-step-block" key={step.id}>
+                  <button
+                    type="button"
+                    className={`turn-step-row thinking-row ${hasOutput ? 'clickable' : ''}`}
+                    onClick={() => hasOutput && toggleStep(step.id)}
+                    disabled={!hasOutput}
+                  >
+                    <span className="turn-thinking-label">深度思考</span>
+                    {step.status === 'running' ? (
+                      <span className="turn-activity-status st-running">思考中…</span>
+                    ) : step.detail ? (
+                      <span className="turn-step-muted">{step.detail}</span>
+                    ) : null}
+                    {hasOutput && (
+                      <IconChevronRight className={`turn-step-chevron ${stepOpen ? 'is-open' : ''}`} />
+                    )}
+                  </button>
+                  {stepOpen && hasOutput && <pre className="turn-step-output thinking">{step.output}</pre>}
+                </li>
+              );
+            }
+
+            // 读取文件行：👁 已读取 Sidebar.tsx
+            if (step.name === 'read_file') {
+              const filePath = step.detail || '';
+              return (
+                <li className="turn-step-block" key={step.id}>
+                  <div className="turn-step-row">
+                    <IconEye className="ico sm turn-step-ico" />
+                    <span className="turn-step-verb">已读取</span>
+                    {filePath && (
+                      <button
+                        type="button"
+                        className="turn-file-link"
+                        title={filePath}
+                        onClick={() => {
+                          if (hasOutput) toggleStep(step.id);
+                          else onOpenProjectFile?.(taskId, filePath);
+                        }}
+                      >
+                        {basename(filePath)}
+                      </button>
+                    )}
+                    {step.status !== 'completed' && (
+                      <span className={`turn-activity-status st-${step.status}`}>{statuses[step.status]}</span>
+                    )}
+                    {hasOutput && (
+                      <button
+                        type="button"
+                        className="turn-expand-btn"
+                        aria-label="展开读取摘要"
+                        onClick={() => toggleStep(step.id)}
+                      >
+                        <IconChevronRight className={`turn-step-chevron ${stepOpen ? 'is-open' : ''}`} />
+                      </button>
+                    )}
+                  </div>
+                  {stepOpen && hasOutput && <pre className="turn-step-output">{step.output}</pre>}
+                </li>
+              );
+            }
+
+            // 编辑/写入文件行：✎ 编辑 Sidebar.tsx +0 −1
+            if (step.name === 'write_file') {
+              const filePath = step.detail || '';
+              const showStat = (step.added || 0) > 0 || (step.removed || 0) > 0;
+              return (
+                <li className="turn-step-block" key={step.id}>
+                  <div className="turn-step-row">
+                    <IconEdit className="ico sm turn-step-ico" />
+                    <span className="turn-step-verb">编辑</span>
+                    {filePath && (
+                      <button
+                        type="button"
+                        className="turn-file-link"
+                        title={`查看 ${filePath} 差异`}
+                        onClick={() => onOpenReviewFile?.(taskId, filePath)}
+                      >
+                        {basename(filePath)}
+                      </button>
+                    )}
+                    {showStat && (
+                      <span className="turn-diff-stat">
+                        <em className="add">+{step.added || 0}</em>{' '}
+                        <em className="del">−{step.removed || 0}</em>
+                      </span>
+                    )}
+                    {step.status !== 'completed' && (
+                      <span className={`turn-activity-status st-${step.status}`}>{statuses[step.status]}</span>
+                    )}
+                    {hasOutput && (
+                      <button
+                        type="button"
+                        className="turn-expand-btn"
+                        aria-label="展开差异预览"
+                        onClick={() => toggleStep(step.id)}
+                      >
+                        <IconChevronRight className={`turn-step-chevron ${stepOpen ? 'is-open' : ''}`} />
+                      </button>
+                    )}
+                  </div>
+                  {stepOpen && hasOutput && <pre className="turn-step-output">{step.output}</pre>}
+                </li>
+              );
+            }
+
+            // 运行命令 / 列出目录 / 联网搜索
+            const isCmd = step.name === 'run_command';
+            const isSearch = step.name === 'web_search';
+            const Icon = isCmd ? IconTerminal : isSearch ? IconSearch : IconFolder;
+            const verb = isCmd ? '' : isSearch ? '搜索' : '列出目录';
+            let labelText = step.detail || step.name;
+            if (isCmd && step.detail?.includes(' · ')) {
+              // 优先显示简洁中文用途（如“查找计数徽标样式”），点击展开后可看完整命令与输出
+              const parts = step.detail.split(' · ');
+              labelText = parts[1] || parts[0];
+            }
+
             return (
-              <li className="turn-activity-step" key={step.id}>
-                <Icon aria-hidden="true" />
-                <span className="turn-activity-action">
-                  {actions[step.name] || step.name}
-                  {step.detail && <span className="turn-activity-detail" title={step.detail}>{step.detail}</span>}
-                </span>
-                {step.status !== 'completed' && (
-                  <span className={`turn-activity-status st-${step.status}`}>{statuses[step.status]}</span>
-                )}
+              <li className="turn-step-block" key={step.id}>
+                <button
+                  type="button"
+                  className={`turn-step-row ${hasOutput ? 'clickable' : ''}`}
+                  title={step.detail || step.name}
+                  onClick={() => hasOutput && toggleStep(step.id)}
+                  disabled={!hasOutput}
+                >
+                  <Icon className="ico sm turn-step-ico" />
+                  {verb && <span className="turn-step-verb">{verb}</span>}
+                  <span className={`turn-step-caption ${stepOpen ? 'is-active' : ''}`}>{labelText}</span>
+                  {step.status !== 'completed' && (
+                    <span className={`turn-activity-status st-${step.status}`}>{statuses[step.status]}</span>
+                  )}
+                  {hasOutput && (
+                    <IconChevronRight className={`turn-step-chevron ${stepOpen ? 'is-open' : ''}`} />
+                  )}
+                </button>
+                {stepOpen && hasOutput && <pre className="turn-step-output">{step.output}</pre>}
               </li>
             );
           })}
           {!steps?.length && (
-            <li className="turn-activity-placeholder">{failed ? '工具步骤暂不可用' : '正在载入工具步骤…'}</li>
+            <li className="turn-activity-placeholder">
+              {running ? '正在准备下一步操作…' : failed ? '工具步骤暂不可用' : '正在载入执行步骤…'}
+            </li>
           )}
         </ol>
       )}

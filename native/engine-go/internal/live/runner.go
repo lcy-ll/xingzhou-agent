@@ -152,6 +152,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		}
 		emit(task.Update{Activity: &task.Activity{Phase: "waiting", Label: waitLabel}})
 		var reported *model.Usage
+		thinkingOpen := false
 		text, calls, err := client.StreamWithProgress(ctx, selected.ID, effort, messages, tools, func(delta string) {
 			emit(task.Update{Text: delta})
 		}, func(value model.Usage) {
@@ -159,13 +160,30 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		}, func(p model.StreamProgress) {
 			switch p.Phase {
 			case "thinking":
+				if !thinkingOpen {
+					thinkingOpen = true
+					emit(task.Update{ToolName: "thinking", ToolStatus: "running"})
+				}
 				emit(task.Update{Activity: &task.Activity{Phase: "thinking", Label: "正在深度思考", Bytes: p.Bytes}})
+			case "thinking_done":
+				if thinkingOpen {
+					thinkingOpen = false
+					emit(task.Update{
+						ToolName:   "thinking",
+						ToolStatus: "completed",
+						ToolDetail: fmt.Sprintf("%d 字", p.Bytes),
+						ToolOutput: p.ReasoningText,
+					})
+				}
 			case "generating_tool":
 				emit(task.Update{Activity: &task.Activity{Phase: "generating_tool", Label: "正在生成工具内容", Tool: p.ToolName, Bytes: p.Bytes}})
 			case "responding":
 				emit(task.Update{Activity: &task.Activity{Phase: "responding", Label: "正在输出回复"}})
 			}
 		})
+		if thinkingOpen {
+			emit(task.Update{ToolName: "thinking", ToolStatus: "completed"})
+		}
 		if err != nil {
 			return &task.Error{Code: "model_error", Message: err.Error()}
 		}
@@ -213,13 +231,36 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 					continue
 				}
 			}
-			value, err := r.invoke(ctx, input, call.Function, searcher, emit)
+			var lastDiff string
+			var lastCmd *workspace.CommandResult
+			wrappedEmit := func(u task.Update) {
+				if u.File != nil {
+					lastDiff = u.File.Diff
+				}
+				if u.Command != nil {
+					copied := *u.Command
+					lastCmd = &copied
+				}
+				emit(u)
+			}
+			value, err := r.invoke(ctx, input, call.Function, searcher, wrappedEmit)
 			state := "completed"
+			stepOut := ""
+			added, removed := 0, 0
 			if err != nil {
 				state = "failed"
+				stepOut = err.Error()
 				value = map[string]string{"error": err.Error()}
+			} else {
+				stepOut, added, removed = summarizeStepOutput(name, value, lastDiff, lastCmd)
 			}
-			emit(task.Update{ToolName: name, ToolStatus: state})
+			emit(task.Update{
+				ToolName:    name,
+				ToolStatus:  state,
+				ToolOutput:  stepOut,
+				ToolAdded:   added,
+				ToolRemoved: removed,
+			})
 			encoded, err := json.Marshal(value)
 			if err != nil {
 				return &task.Error{Code: "model_error", Message: "工具结果无法编码。"}
@@ -291,6 +332,73 @@ func toolDetail(call model.Function) string {
 		return string(text[:160]) + "…"
 	}
 	return string(text)
+}
+
+func summarizeStepOutput(name string, value any, fileDiff string, cmd *workspace.CommandResult) (string, int, int) {
+	clip := func(s string, maxChars int) string {
+		r := []rune(strings.TrimSpace(s))
+		if len(r) > maxChars {
+			return string(r[:maxChars]) + "\n…（已截断）"
+		}
+		return string(r)
+	}
+	switch name {
+	case "write_file":
+		added, removed := 0, 0
+		for _, line := range strings.Split(fileDiff, "\n") {
+			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+				added++
+			} else if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
+				removed++
+			}
+		}
+		return clip(fileDiff, 2400), added, removed
+	case "run_command":
+		if cmd == nil {
+			return "", 0, 0
+		}
+		var parts []string
+		parts = append(parts, fmt.Sprintf("$ %s（退出码 %d，%dms）", cmd.Command, cmd.ExitCode, cmd.DurationMS))
+		if s := strings.TrimSpace(cmd.Stdout); s != "" {
+			parts = append(parts, s)
+		}
+		if s := strings.TrimSpace(cmd.Stderr); s != "" {
+			parts = append(parts, "[stderr]\n"+s)
+		}
+		return clip(strings.Join(parts, "\n"), 3200), 0, 0
+	case "list_dir":
+		if entries, ok := value.([]workspace.DirEntry); ok {
+			names := make([]string, 0, min(len(entries), 30))
+			for _, e := range entries[:min(len(entries), 30)] {
+				if e.Kind == "directory" {
+					names = append(names, e.Name+"/")
+				} else {
+					names = append(names, e.Name)
+				}
+			}
+			suffix := ""
+			if len(entries) > 30 {
+				suffix = fmt.Sprintf("\n…共 %d 项", len(entries))
+			}
+			return strings.Join(names, "  ") + suffix, 0, 0
+		}
+	case "read_file":
+		if m, ok := value.(map[string]any); ok {
+			if txt, ok := m["text"].(string); ok {
+				lines := strings.Count(txt, "\n") + 1
+				return fmt.Sprintf("共 %d 行（%d 字节）\n%s", lines, len(txt), clip(txt, 1200)), 0, 0
+			}
+		}
+	case "web_search":
+		if results, ok := value.([]search.Result); ok && len(results) > 0 {
+			lines := make([]string, 0, len(results))
+			for _, res := range results {
+				lines = append(lines, "• "+res.Title+"\n  "+res.URL)
+			}
+			return clip(strings.Join(lines, "\n"), 2000), 0, 0
+		}
+	}
+	return "", 0, 0
 }
 
 func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequest, bool) {

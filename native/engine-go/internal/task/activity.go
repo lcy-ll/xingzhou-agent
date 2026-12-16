@@ -13,6 +13,13 @@ func (r *runState) trackToolStep(event Event) {
 		data.Name, _ = raw["name"].(string)
 		data.Status, _ = raw["status"].(string)
 		data.Detail, _ = raw["detail"].(string)
+		data.Output, _ = raw["output"].(string)
+		if v, ok := raw["added"].(float64); ok {
+			data.Added = int(v)
+		}
+		if v, ok := raw["removed"].(float64); ok {
+			data.Removed = int(v)
+		}
 	}
 	if data.Name == "" {
 		return
@@ -23,6 +30,18 @@ func (r *runState) trackToolStep(event Event) {
 			step := &r.result.ToolSteps[i]
 			if step.Name == data.Name && step.Status == "running" {
 				step.Status = data.Status
+				if data.Detail != "" {
+					step.Detail = data.Detail
+				}
+				if data.Output != "" {
+					step.Output = data.Output
+				}
+				if data.Added > 0 {
+					step.Added = data.Added
+				}
+				if data.Removed > 0 {
+					step.Removed = data.Removed
+				}
 				return
 			}
 		}
@@ -31,7 +50,8 @@ func (r *runState) trackToolStep(event Event) {
 		return
 	}
 	r.result.ToolSteps = append(r.result.ToolSteps, ToolStep{
-		ID: strconv.Itoa(event.Seq), Name: data.Name, Status: data.Status, At: event.At, Detail: data.Detail,
+		ID: strconv.Itoa(event.Seq), Name: data.Name, Status: data.Status, At: event.At,
+		Detail: data.Detail, Output: data.Output, Added: data.Added, Removed: data.Removed,
 	})
 	r.assistant.ToolStepCount = len(r.result.ToolSteps)
 }

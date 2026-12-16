@@ -90,6 +90,9 @@ export interface ToolStepRecord {
   status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
   at: string;
   detail?: string;
+  output?: string;
+  added?: number;
+  removed?: number;
 }
 
 export interface TaskActivity {

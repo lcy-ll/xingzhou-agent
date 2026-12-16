@@ -366,14 +366,18 @@ export function MessageList({
 
               return (
                 <div key={msg.id} data-message-id={msg.id} className="msg-row assistant">
-                  {msg.taskId && (hasSteps || msg.durationMs !== undefined) && (
+                  {msg.taskId && (running || hasSteps || msg.durationMs !== undefined) && (
                     <TurnActivity
                       taskId={msg.taskId}
+                      status={task?.status}
+                      startedAt={task?.createdAt}
                       durationMs={msg.durationMs}
                       hasSteps={hasSteps}
                       steps={steps}
                       expandByDefault={expandToolSteps}
                       loadTaskResult={loadTaskResult}
+                      onOpenReviewFile={onOpenReviewFile}
+                      onOpenProjectFile={onOpenProjectFile}
                     />
                   )}
 

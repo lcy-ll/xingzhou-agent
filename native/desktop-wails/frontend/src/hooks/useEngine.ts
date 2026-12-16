@@ -487,22 +487,44 @@ export function useEngine() {
           case 'tool.status': {
             const name = String(event.data.name || '');
             const detail = typeof event.data.detail === 'string' ? event.data.detail : undefined;
+            const output = typeof event.data.output === 'string' ? event.data.output : undefined;
+            const added = typeof event.data.added === 'number' ? event.data.added : undefined;
+            const removed = typeof event.data.removed === 'number' ? event.data.removed : undefined;
             const status = String(event.data.status || '') as ToolStepRecord['status'];
-            setToolStatusByChat((prev) => ({
-              ...prev,
-              [chatId]: status === 'running' ? { name, status } : null,
-            }));
+            if (name !== 'thinking') {
+              setToolStatusByChat((prev) => ({
+                ...prev,
+                [chatId]: status === 'running' ? { name, status } : null,
+              }));
+            }
             setToolStepsByTask((prev) => {
               const list = [...(prev[event.taskId] || [])];
               if (status === 'running') {
-                list.push({ id: `${event.seq}`, name, detail, status: 'running', at: event.at });
+                list.push({ id: `${event.seq}`, name, detail, output, added, removed, status: 'running', at: event.at });
               } else {
                 const runningIdx = [...list].reverse().findIndex((s) => s.name === name && s.status === 'running');
                 if (runningIdx >= 0) {
                   const realIdx = list.length - 1 - runningIdx;
-                  list[realIdx] = { ...list[realIdx], status: status === 'failed' ? 'failed' : 'completed' };
+                  const prevStep = list[realIdx];
+                  list[realIdx] = {
+                    ...prevStep,
+                    status: status === 'failed' ? 'failed' : 'completed',
+                    detail: detail || prevStep.detail,
+                    output: output || prevStep.output,
+                    added: added ?? prevStep.added,
+                    removed: removed ?? prevStep.removed,
+                  };
                 } else {
-                  list.push({ id: `${event.seq}`, name, status: status === 'failed' ? 'failed' : 'completed', at: event.at });
+                  list.push({
+                    id: `${event.seq}`,
+                    name,
+                    detail,
+                    output,
+                    added,
+                    removed,
+                    status: status === 'failed' ? 'failed' : 'completed',
+                    at: event.at,
+                  });
                 }
               }
               return { ...prev, [event.taskId]: list };

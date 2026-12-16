@@ -49,9 +49,12 @@ type deltaData struct {
 }
 
 type toolData struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Detail  string `json:"detail,omitempty"`
+	Output  string `json:"output,omitempty"`
+	Added   int    `json:"added,omitempty"`
+	Removed int    `json:"removed,omitempty"`
 }
 
 type TaskSnapshot struct {
@@ -322,7 +325,10 @@ func (s *Service) applyUpdate(run *runState, update Update) {
 		run.assistant.Text += update.Text
 		s.appendEvent(run, "message.delta", deltaData{MessageID: run.assistant.ID, Text: update.Text})
 	case update.ToolName != "":
-		s.appendEvent(run, "tool.status", toolData{Name: update.ToolName, Status: update.ToolStatus, Detail: update.ToolDetail})
+		s.appendEvent(run, "tool.status", toolData{
+			Name: update.ToolName, Status: update.ToolStatus, Detail: update.ToolDetail,
+			Output: update.ToolOutput, Added: update.ToolAdded, Removed: update.ToolRemoved,
+		})
 	case update.Source != nil:
 		run.result.Sources = append(run.result.Sources, *update.Source)
 		s.appendEvent(run, "search.source", *update.Source)

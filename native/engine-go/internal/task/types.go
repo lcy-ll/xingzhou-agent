@@ -207,11 +207,14 @@ type Result struct {
 }
 
 type ToolStep struct {
-	ID     string    `json:"id"`
-	Name   string    `json:"name"`
-	Status string    `json:"status"`
-	At     time.Time `json:"at"`
-	Detail string    `json:"detail,omitempty"`
+	ID      string    `json:"id"`
+	Name    string    `json:"name"`
+	Status  string    `json:"status"`
+	At      time.Time `json:"at"`
+	Detail  string    `json:"detail,omitempty"`
+	Output  string    `json:"output,omitempty"`
+	Added   int       `json:"added,omitempty"`
+	Removed int       `json:"removed,omitempty"`
 }
 
 type Usage struct {
@@ -234,15 +237,18 @@ type Activity struct {
 }
 
 type Update struct {
-	Text       string
-	ToolName   string
-	ToolStatus string
-	ToolDetail string
-	Source     *Source
-	File       *FileResult
-	Usage      *Usage
-	Command    *workspace.CommandResult
-	Activity   *Activity
+	Text        string
+	ToolName    string
+	ToolStatus  string
+	ToolDetail  string
+	ToolOutput  string
+	ToolAdded   int
+	ToolRemoved int
+	Source      *Source
+	File        *FileResult
+	Usage       *Usage
+	Command     *workspace.CommandResult
+	Activity    *Activity
 }
 
 type Runner interface {

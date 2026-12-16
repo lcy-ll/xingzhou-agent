@@ -2252,12 +2252,6 @@ h1, h2, h3, p {
   font-weight: 450;
 }
 
-.project-count {
-  font-size: 11px;
-  color: var(--dimmer);
-  font-variant-numeric: tabular-nums;
-}
-
 .project-add-chat {
   flex: none;
   width: 22px;
@@ -3869,4 +3863,179 @@ h1, h2, h3, p {
   font-size: 11.5px;
   color: var(--dimmer);
   font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 升级版可展开执行步骤时间线（深度思考 / 已读取 / 编辑 +N -M / 命令详情） ---------- */
+.turn-activity-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 0;
+  font-size: 12.5px;
+  color: var(--dimmer);
+  transition: color 0.12s ease;
+}
+
+.turn-activity-toggle:hover,
+.turn-activity-toggle.is-running {
+  color: var(--dim);
+}
+
+.turn-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.turn-chevron,
+.turn-step-chevron {
+  width: 13px;
+  height: 13px;
+  color: var(--dimmer);
+  transition: transform 0.14s ease;
+}
+
+.turn-chevron.is-open,
+.turn-step-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.turn-activity-steps {
+  list-style: none;
+  margin: 6px 0 2px;
+  padding: 2px 0 2px 12px;
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.turn-step-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.turn-step-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  width: fit-content;
+  max-width: 100%;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--dimmer);
+}
+
+.turn-step-row.clickable {
+  cursor: pointer;
+}
+
+.turn-step-row.clickable:hover {
+  color: var(--dim);
+}
+
+.turn-step-row.clickable:hover .turn-step-caption,
+.turn-step-caption.is-active {
+  color: var(--text);
+}
+
+.turn-step-row:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.turn-step-ico {
+  color: var(--dimmer);
+}
+
+.turn-thinking-label {
+  color: var(--dimmer);
+  font-size: 12.5px;
+}
+
+.turn-step-muted {
+  font-size: 11px;
+  color: rgba(142, 142, 149, 0.72);
+  font-family: var(--mono);
+}
+
+.turn-step-verb {
+  color: var(--dimmer);
+}
+
+.turn-step-caption {
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 520px;
+}
+
+.turn-file-link {
+  color: #4aa3ff;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  transition: color 0.12s ease;
+}
+
+.turn-file-link:hover {
+  color: #7cc0ff;
+  text-decoration: underline;
+}
+
+.turn-diff-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.turn-diff-stat em {
+  font-style: normal;
+}
+
+.turn-diff-stat .add {
+  color: #4ade80;
+}
+
+.turn-diff-stat .del {
+  color: #f87171;
+}
+
+.turn-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 4px;
+}
+
+.turn-expand-btn:hover {
+  background: var(--hover);
+}
+
+.turn-step-output {
+  margin: 0 0 2px 4px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(18, 18, 21, 0.9);
+  border: 1px solid var(--line);
+  font: 11.5px/1.55 var(--mono);
+  color: var(--dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.turn-step-output.thinking {
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--dimmer);
+  background: rgba(255, 255, 255, 0.025);
 }

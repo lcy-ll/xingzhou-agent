@@ -151,9 +151,10 @@ type chunk struct {
 }
 
 type StreamProgress struct {
-	Phase    string
-	ToolName string
-	Bytes    int
+	Phase         string
+	ToolName      string
+	Bytes         int
+	ReasoningText string
 }
 
 type Usage struct {
@@ -275,10 +276,23 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 	var lastFlush time.Time
 	var lastProgress time.Time
 	var lastPhase string
+	var reasoningBuf strings.Builder
 	reasoningRunes := 0
+	reasoningFlushed := false
 	toolArgBytes := 0
 	finished := false
 	done := false
+	flushReasoning := func() {
+		if progress == nil || reasoningFlushed || reasoningBuf.Len() == 0 {
+			return
+		}
+		reasoningFlushed = true
+		progress(StreamProgress{
+			Phase:         "thinking_done",
+			Bytes:         reasoningRunes,
+			ReasoningText: strings.TrimSpace(reasoningBuf.String()),
+		})
+	}
 	notifyProgress := func(phase, toolName string, count int) {
 		if progress == nil {
 			return
@@ -330,16 +344,26 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 		}
 		if reasoningDelta := choice.Delta.ReasoningContent + choice.Delta.Reasoning; reasoningDelta != "" {
 			reasoningRunes += len([]rune(reasoningDelta))
+			if reasoningBuf.Len() < 8*1024 {
+				remaining := 8*1024 - reasoningBuf.Len()
+				if len(reasoningDelta) > remaining {
+					reasoningBuf.WriteString(strings.ToValidUTF8(reasoningDelta[:remaining], ""))
+				} else {
+					reasoningBuf.WriteString(reasoningDelta)
+				}
+			}
 			notifyProgress("thinking", "", reasoningRunes)
 		}
 		if text.Len()+len(choice.Delta.Content) > 256*1024 {
 			return errors.New("模型文本输出超过单轮上限")
 		}
 		if choice.Delta.Content != "" {
+			flushReasoning()
 			notifyProgress("responding", "", text.Len()+len(choice.Delta.Content))
 		}
 		appendText(gate.push(choice.Delta.Content))
 		for _, fragment := range choice.Delta.Calls {
+			flushReasoning()
 			if fragment.Index < 0 || fragment.Index >= 8 {
 				return errors.New("模型工具调用超出单轮上限")
 			}
@@ -390,6 +414,7 @@ func readStream(reader io.Reader, emit func(string), usage func(Usage), progress
 	if !gatedTail(gate.tail) {
 		appendText(gate.tail)
 	}
+	flushReasoning()
 	for _, call := range calls {
 		if call.ID == "" || call.Function.Name == "" {
 			return "", nil, errors.New("模型返回不完整的工具调用")

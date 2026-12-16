@@ -162,9 +162,10 @@ type Source struct {
 }
 
 type FileResult struct {
-	Path   string `json:"path"`
-	Change string `json:"change"`
-	Diff   string `json:"diff"`
+	Path         string `json:"path"`
+	AbsolutePath string `json:"absolutePath,omitempty"`
+	Change       string `json:"change"`
+	Diff         string `json:"diff"`
 }
 
 type Turn struct {
@@ -190,6 +191,7 @@ type RunInput struct {
 	PlanOnly        bool
 	RequireApproval bool
 	Project         *Project
+	WorkspacePath   string
 	Turns           []Turn
 	Approve         func(ctx context.Context, req ApprovalRequest) (bool, error)
 }

@@ -58,7 +58,7 @@
 | `Image` | `id, mediaType, sizeBytes` |
 | `Model` | `id, name, supportsImage, reasoningEffort?, contextWindow?` |
 | `Task` | `id, chatId, projectId, userMessageId, assistantMessageId, modelId, status, createdAt, error?` |
-| `File` | `path, change, diff`，`diff` 是统一差异文本 |
+| `File` | `path, absolutePath?, change, diff`，`diff` 是统一差异文本。`absolutePath` 为实际写入位置，供客户端打开和定位 |
 | `Source` | `title, url` |
 
 时间使用 UTC RFC 3339，ID 当作不透明字符串处理。任务状态为 `queued`、`running`、`completed`、`failed`、`cancelled` 或 `interrupted`。SQLite 恢复时会将未结算任务标为 `interrupted`，并保留已保存的消息。结果中 `files`、`sources` 始终为数组，`undo` 为 `unavailable`、`available` 或 `undone`。
@@ -75,7 +75,7 @@
 | `message.delta` | `{messageId, text}`，只把新文本追加到对应助手消息 |
 | `tool.status` | `{name, status, detail?}`，状态为 `running`、`completed` 或 `failed` |
 | `search.source` | `{title, url}` |
-| `file.preview` | `{path, change, diff}` |
+| `file.preview` | `{path, absolutePath?, change, diff}` |
 | `task.usage` | `Usage`，本轮模型流结束后的累计快照 |
 | `command.result` | `CommandResult`，一条项目命令的结算结果 |
 | `approval.required` | `{id, tool, action, target, detail?, category}`，安全审批模式下等待用户确认 |
@@ -115,4 +115,4 @@
 
 助手消息的 `durationMs` 记录从任务创建到结束的用时，异常退出而无法确认结束时间时省略。打开历史轮次时可通过 `task.result.toolSteps` 读取步骤，参数为 `{id, name, status, at, detail?}`。步骤独立于滚动事件窗口保存。旧档案从仍在事件窗口中的记录恢复，已裁剪的历史步骤无法找回。
 
-`CommandResult` 为 `{command, cwd, purpose?, exitCode, stdout, stderr, durationMs, timedOut, cancelled, truncated}`。真实工作区任务通过模型工具 `run_command` 执行命令。参数为 `{command, args?, cwd?, timeoutMs?, purpose?}`，默认工作目录为项目根，默认 30 秒，最长 120 秒。工具启动可执行文件并原样传递参数数组。进程退出、超时或取消时清理该命令进程组。最近 16 条结果保存在任务中，stdout 和 stderr 各保留前 16 KiB。命令对磁盘造成的改动由该命令管理，文件工具的撤销只覆盖文件工具记录的改动。
+`CommandResult` 为 `{command, cwd, purpose?, exitCode, stdout, stderr, durationMs, timedOut, cancelled, truncated}`。模型工具 `run_command` 的参数为 `{command, args?, cwd?, timeoutMs?, purpose?}`。已绑定项目时默认使用项目根目录，无项目时默认使用此聊天在档案目录下的工作区。进程退出、超时或取消时清理该命令进程组。文件工具的撤销覆盖由该工具记录的改动。

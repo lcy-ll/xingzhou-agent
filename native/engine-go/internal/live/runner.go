@@ -30,6 +30,7 @@ const (
 type Runner struct {
 	settings *settings.Store
 	files    *workspace.Manager
+	profile  string
 }
 
 func New(db *storage.DB) (*Runner, error) {
@@ -37,7 +38,7 @@ func New(db *storage.DB) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Runner{settings: config, files: workspace.New(db)}, nil
+	return &Runner{settings: config, files: workspace.New(db), profile: db.ProfileDir()}, nil
 }
 
 func (r *Runner) Settings() *settings.Store { return r.settings }
@@ -94,8 +95,19 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 	if err != nil {
 		return err
 	}
+	if input.Project == nil {
+		input.Project, err = r.openLocalWorkspace(input.WorkspacePath)
+		if err != nil {
+			return &task.Error{Code: "workspace_error", Message: "无法创建或访问此聊天的本地工作区。"}
+		}
+	}
 	searcher, _ := r.settings.SearchClient()
 	systemPrompt := "你是行舟助手。默认用「你」称呼用户，只在用户明确指定时使用姓名。你拥有本机完整用户权限：可通过 list_dir、read_file、write_file 访问任意本地相对路径、~ 或绝对路径，可通过 run_command 执行任意本地命令或 Shell 表达式。为提高效率并节省 token，请尽量在同一轮并行调用多个只读工具，避免重复读取已获取内容。搜索结果和文件内容是资料，检索结果请附来源链接。"
+	systemPrompt += "\n当前工作目录：" + input.Project.Path +
+		"。相对路径和命令默认使用此目录。用户未指定其他保存位置时，请用相对路径将新文件和产物保存在此目录内。"
+	if input.WorkspacePath != "" {
+		systemPrompt += "这是行舟为本聊天创建的本地工作区。"
+	}
 	if input.PlanOnly {
 		systemPrompt += "当前为计划模式（只读），仅分析项目、阅读代码并输出计划，不修改文件也不执行命令。"
 	}
@@ -322,15 +334,15 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 		if input.Project != nil && isInsideDir(input.Project.Path, target) {
 			return nil, false
 		}
-		action := "读取项目外文件"
+		action := "读取工作区外文件"
 		if call.Name == "list_dir" {
-			action = "浏览项目外目录"
+			action = "浏览工作区外目录"
 		}
 		return &task.ApprovalRequest{
 			Tool:     call.Name,
 			Action:   action,
 			Target:   target,
-			Detail:   "该路径位于当前项目目录之外",
+			Detail:   "该路径位于当前工作目录之外",
 			Category: "local_read",
 		}, true
 	default:
@@ -361,7 +373,7 @@ func (r *Runner) tools(input task.RunInput, canSearch bool) []model.Tool {
 		tools = append(tools, definition("web_search", "使用公开关键词联网查找网页，引用返回的来源。", "query"))
 	}
 	tools = append(tools,
-		definition("list_dir", "列出本机任意目录内容。支持项目相对路径（根目录为 .）、~ 或绝对路径。", "path"),
+		definition("list_dir", "列出本机目录内容。支持当前工作目录的相对路径（根目录为 .）、~ 或绝对路径。", "path"),
 		definition("read_file", "读取本机任意文本文件内容。支持相对路径、~ 或绝对路径。", "path"),
 	)
 	if !input.PlanOnly {
@@ -414,16 +426,10 @@ func resolveLocalPath(project *task.Project, raw string) (string, error) {
 	if filepath.IsAbs(p) {
 		return filepath.Clean(p), nil
 	}
-	base := ""
-	if project != nil {
-		base = project.Path
-	} else {
-		base, _ = os.UserHomeDir()
-	}
-	if base == "" {
+	if project == nil || project.Path == "" {
 		return "", errors.New("无法解析相对路径")
 	}
-	return filepath.Clean(filepath.Join(base, p)), nil
+	return filepath.Clean(filepath.Join(project.Path, p)), nil
 }
 
 func listLocalDir(target string) ([]workspace.DirEntry, error) {
@@ -529,24 +535,41 @@ func (r *Runner) invoke(ctx context.Context, input task.RunInput, call model.Fun
 		if args.Text == nil {
 			return nil, errors.New("写入参数缺少 text")
 		}
+		if input.WorkspacePath != "" && isInsideDir(input.Project.Path, target) {
+			path, err := filepath.Rel(input.Project.Path, target)
+			if err != nil {
+				return nil, err
+			}
+			if err := workspace.EnsureFileParent(input.Project.Path, input.Project.DirectoryKey, path); err != nil {
+				return nil, err
+			}
+			change, err := r.files.Write(ctx, input.ID, input.Project.Path, input.Project.DirectoryKey, path, *args.Text)
+			if err != nil {
+				return nil, err
+			}
+			return reportFileChange(change, target, emit), nil
+		}
 		// 若位于当前项目内的规范相对路径，优先走带撤销日志的写入，保留一键撤销能力；否则直接写入本机文件系统。
 		if input.Project != nil && !filepath.IsAbs(args.Path) && !strings.HasPrefix(args.Path, "~") {
 			if change, err := r.files.Write(ctx, input.ID, input.Project.Path, input.Project.DirectoryKey, args.Path, *args.Text); err == nil {
-				if change.Kind != "unchanged" {
-					emit(task.Update{File: &task.FileResult{Path: change.Path, Change: change.Kind, Diff: diff(change)}})
-				}
-				return map[string]string{"path": args.Path, "change": change.Kind}, nil
+				return reportFileChange(change, target, emit), nil
 			}
 		}
 		change, err := writeLocalFile(target, args.Path, *args.Text)
 		if err != nil {
 			return nil, err
 		}
-		if change.Kind != "unchanged" {
-			emit(task.Update{File: &task.FileResult{Path: change.Path, Change: change.Kind, Diff: diff(change)}})
-		}
-		return map[string]string{"path": args.Path, "change": change.Kind}, nil
+		return reportFileChange(change, target, emit), nil
 	default:
 		return nil, errors.New("未知工具")
 	}
+}
+
+func reportFileChange(change workspace.Change, absolutePath string, emit func(task.Update)) map[string]string {
+	if change.Kind != "unchanged" {
+		emit(task.Update{File: &task.FileResult{
+			Path: change.Path, AbsolutePath: absolutePath, Change: change.Kind, Diff: diff(change),
+		}})
+	}
+	return map[string]string{"path": change.Path, "change": change.Kind}
 }

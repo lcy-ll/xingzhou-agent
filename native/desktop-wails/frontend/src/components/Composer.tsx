@@ -420,10 +420,10 @@ export function Composer({
               type="button"
               className={`composer-pill ${activeProject ? 'bound' : ''}`}
               onClick={() => setOpenMenu((m) => (m === 'project' ? null : 'project'))}
-              title={activeProject?.path || '点击选择本地项目目录'}
+              title={activeProject?.path || '使用行舟本地工作区，点击切换项目'}
             >
               {activeProject ? <IconFolder /> : <IconChat />}
-              <span>{activeProject ? activeProject.name : '选择项目'}</span>
+              <span>{activeProject?.name ?? (mode === 'mock' ? '选择项目' : '本地工作区')}</span>
               <IconChevronDown className="ico chevron" />
             </button>
 
@@ -437,7 +437,7 @@ export function Composer({
                     setOpenMenu(null);
                   }}
                 >
-                  <span>不在项目中工作（清除项目）</span>
+                  <span>使用本地工作区（无项目）</span>
                 </button>
                 {projects.length > 0 && <div className="menu-divider" />}
                 {projects.map((p) => (
@@ -728,7 +728,7 @@ export function Composer({
 
           <div className="composer-foot-right">
             {/* 可搜索模型选择器 */}
-            <div className="dropdown-anchor">
+            <div className="dropdown-anchor composer-model-anchor">
               <button
                 type="button"
                 className="composer-ghost-btn"

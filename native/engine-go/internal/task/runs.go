@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -249,6 +250,9 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 		Approve: func(reqCtx context.Context, req ApprovalRequest) (bool, error) {
 			return s.requestApproval(reqCtx, run, req)
 		},
+	}
+	if run.record.ProjectID == nil && s.db != nil {
+		input.WorkspacePath = s.localWorkspace(run.chat.chat)
 	}
 	var err error
 	if s.db != nil {
@@ -558,6 +562,19 @@ func (s *Service) Undo(id string) (Result, error) {
 	}
 	if runner, ok := s.runner.(WorkspaceRunner); ok {
 		project := s.project(run.record.ProjectID)
+		if project == nil && run.record.ProjectID == nil && s.db != nil {
+			state, err := runner.CanUndo(id)
+			if err != nil {
+				return Result{}, err
+			}
+			if state != "unavailable" {
+				path, key, err := runner.ResolveProject(s.localWorkspace(run.chat.chat))
+				if err != nil {
+					return Result{}, fail("undo_conflict", "找不到此聊天的本地工作区。")
+				}
+				project = &Project{Path: path, DirectoryKey: key}
+			}
+		}
 		if project == nil {
 			return Result{}, fail("undo_unavailable", "当前任务没有工作区改动。")
 		}
@@ -586,4 +603,8 @@ func (s *Service) Undo(id string) (Result, error) {
 	result.Commands = slices.Clone(result.Commands)
 	result.ToolSteps = slices.Clone(result.ToolSteps)
 	return result, nil
+}
+
+func (s *Service) localWorkspace(chat Chat) string {
+	return filepath.Join(s.db.ProfileDir(), "workspaces", chat.CreatedAt.UTC().Format(time.DateOnly), chat.ID)
 }

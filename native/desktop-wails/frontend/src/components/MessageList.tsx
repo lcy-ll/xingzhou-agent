@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openExternalUrl } from '../bridge';
-import { countDiffLines, formatBytes } from '../format';
+import { countDiffLines, formatBytes, formatOutputPath } from '../format';
 import type { ImageMeta, MessageRecord, ProjectRecord, TaskInfo, TaskResult, ToolStepRecord } from '../types';
 import {
   IconClose,
@@ -335,7 +335,7 @@ export function MessageList({
                             <button
                               type="button"
                               className="chip-file"
-                              title="左键查看差异，右键本地打开或在 Finder 显示"
+                              title={f.absolutePath || f.path}
                               onClick={() => onOpenReviewFile(result.taskId, f.path)}
                               onContextMenu={(e) => {
                                 e.preventDefault();
@@ -348,7 +348,7 @@ export function MessageList({
                               }}
                             >
                               <IconFile />
-                              <span>{f.path}</span>
+                              <span className="chip-file-name">{formatOutputPath(f.path)}</span>
                               {(added > 0 || removed > 0) && (
                                 <span className="diff-stat">
                                   <em className="add">+{added}</em> <em className="del">−{removed}</em>
@@ -359,7 +359,7 @@ export function MessageList({
                               <button
                                 type="button"
                                 className="chip-open-local"
-                                title={`使用系统默认应用本地打开 ${f.path}`}
+                                title={`使用系统默认应用本地打开 ${f.absolutePath || f.path}`}
                                 onClick={() => onOpenProjectFile(result.taskId, f.path)}
                               >
                                 <IconExternal className="ico sm" />

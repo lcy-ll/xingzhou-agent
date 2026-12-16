@@ -53,6 +53,10 @@ export function countDiffLines(diff: string): { added: number; removed: number }
   return { added, removed };
 }
 
+export function formatOutputPath(path: string): string {
+  return path.startsWith('/') ? path.slice(path.lastIndexOf('/') + 1) : path;
+}
+
 export function plainExcerpt(text: string, maxLen = 72): string {
   const cleaned = text.replace(/```[\s\S]*?```/g, ' [代码] ').replace(/[#*`_>]/g, '').replace(/\s+/g, ' ').trim();
   if (!cleaned) return '图片消息';

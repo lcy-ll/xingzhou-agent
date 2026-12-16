@@ -114,6 +114,19 @@ func parent(root *os.Root, path string) (*os.Root, string, error) {
 	return dir, parts[len(parts)-1], err
 }
 
+// EnsureFileParent 为受管理的工作区在根目录内创建文件的父目录。
+func EnsureFileParent(rootPath, key, rel string) error {
+	if _, err := segments(rel); err != nil || rel == "." {
+		return errors.New("文件路径无效")
+	}
+	root, err := openProject(rootPath, key)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.MkdirAll(filepath.Dir(rel), 0755)
+}
+
 func current(dir *os.Root, name string) (Fingerprint, []byte, error) {
 	info, err := dir.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {

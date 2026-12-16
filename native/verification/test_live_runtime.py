@@ -65,15 +65,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if text == "挂起":
                 self.delta({"content": "部分回答"})
                 self.server.unblock.wait(timeout=12)
-            elif messages[-1]["role"] != "tool" and text in ("搜索", "写文件", "跨目录写入", "运行命令"):
+            elif messages[-1]["role"] != "tool" and text in ("搜索", "写文件", "跨目录写入", "运行命令", "生成网页", "查看工作目录"):
                 tools = {tool["function"]["name"] for tool in data["tools"]}
-                name = {"搜索": "web_search", "运行命令": "run_command"}.get(text, "write_file")
+                name = {"搜索": "web_search", "运行命令": "run_command", "查看工作目录": "run_command"}.get(text, "write_file")
                 assert name in tools
                 args = {"query": "行舟"} if name == "web_search" else {
                     "path": "../outside.txt" if text == "跨目录写入" else "demo.txt", "text": "新版写入\n",
                 }
                 if name == "run_command":
                     args = {"command": "printf", "args": ["工作区命令已运行"], "timeoutMs": 1000}
+                if text == "生成网页":
+                    args = {"path": "site/index.html", "text": "<h1>测试产物</h1>\n"}
+                if text == "查看工作目录":
+                    args = {"command": "pwd"}
                 encoded = json.dumps(args, ensure_ascii=False)
                 split = len(encoded) // 2
                 self.delta({"tool_calls": [{
@@ -219,6 +223,40 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(reopened.call("task.undo", {"taskId": task})["undo"], "undone")
         self.assertEqual(file.read_text(), "原始文件\n")
         self.assertEqual(reopened.call("task.undo", {"taskId": task})["undo"], "undone")
+
+    def test_standalone_workspace_and_artifacts_survive_restart(self):
+        engine = self.start()
+        chat = engine.call("chat.create")
+        chat_id = chat["id"]
+        workspace = Path(self.profile).resolve() / "workspaces" / chat["createdAt"][:10] / chat_id
+        task, sent, _ = self.send(engine, chat_id, "生成网页")
+        self.assertIsNone(sent["task"]["projectId"])
+        self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
+        result = engine.call("task.result", {"taskId": task})
+        artifact = workspace / "site/index.html"
+        self.assertEqual(artifact.read_text(), "<h1>测试产物</h1>\n")
+        self.assertEqual(result["files"][0]["path"], "site/index.html")
+        self.assertEqual(result["files"][0]["absolutePath"], str(artifact))
+        self.assertEqual(result["undo"], "available")
+        second_chat = engine.call("chat.create")["id"]
+        other, _, _ = self.send(engine, second_chat, "生成网页")
+        self.assertEqual(engine.until_finished(other)["data"]["status"], "completed")
+        other_path = Path(engine.call("task.result", {"taskId": other})["files"][0]["absolutePath"])
+        self.assertEqual(other_path.parent.parent.name, second_chat)
+        self.assertTrue(other_path.exists())
+        engine.close()
+
+        reopened = self.start()
+        self.assertEqual(reopened.call("task.result", {"taskId": task})["files"][0]["absolutePath"], str(artifact))
+        command, _, _ = self.send(reopened, chat_id, "查看工作目录")
+        self.assertEqual(reopened.until_finished(command)["data"]["status"], "completed")
+        commands = reopened.call("task.result", {"taskId": command})["commands"]
+        self.assertEqual(commands[0]["stdout"].strip(), str(workspace))
+        project = reopened.call("project.add", {"path": str(self.project)})["id"]
+        reopened.call("chat.setProject", {"chatId": chat_id, "projectId": project})
+        self.assertEqual(reopened.call("task.undo", {"taskId": task})["undo"], "undone")
+        self.assertFalse(artifact.exists())
+        self.assertTrue(other_path.exists())
 
     def test_default_search_without_key(self):
         env = dict(self.env)

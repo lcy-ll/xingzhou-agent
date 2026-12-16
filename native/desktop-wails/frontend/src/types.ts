@@ -148,6 +148,7 @@ export interface TaskInfo {
 
 export interface FileDiff {
   path: string;
+  absolutePath?: string;
   change: string;
   diff: string;
 }

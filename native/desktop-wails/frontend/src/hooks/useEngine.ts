@@ -1320,46 +1320,52 @@ export function useEngine() {
     [chats, resolveApproval, updateUiPrefs],
   );
 
-  const resolveProjectPathForTask = useCallback(
-    (taskId: string): string | null => {
+  const resolveOutputFile = useCallback(
+    (taskId: string, path: string) => {
+      const file = resultsByTask[taskId]?.files.find((item) => item.path === path);
+      const absolute = file?.absolutePath || (path.startsWith('/') ? path : '');
+      if (absolute) {
+        const separator = absolute.lastIndexOf('/');
+        return { directory: absolute.slice(0, separator) || '/', name: absolute.slice(separator + 1) };
+      }
       const task = tasksById[taskId];
-      const projectId = task?.projectId || chats.find((c) => c.id === activeChatId)?.projectId || null;
-      if (!projectId) return null;
-      return projects.find((p) => p.id === projectId)?.path || null;
+      const projectId = task ? task.projectId : chats.find((c) => c.id === activeChatId)?.projectId;
+      const directory = projects.find((p) => p.id === projectId)?.path;
+      return directory ? { directory, name: path } : null;
     },
-    [activeChatId, chats, projects, tasksById],
+    [activeChatId, chats, projects, resultsByTask, tasksById],
   );
 
   const handleOpenProjectFile = useCallback(
     async (taskId: string, relPath: string) => {
-      const projPath = resolveProjectPathForTask(taskId);
-      if (!projPath) {
-        raiseNotice('warn', '当前对话未关联本地项目目录。');
+      const file = resolveOutputFile(taskId, relPath);
+      if (!file) {
+        raiseNotice('warn', '找不到此产物的本地目录。');
         return;
       }
       try {
-        await openProjectFile(projPath, relPath);
+        await openProjectFile(file.directory, file.name);
       } catch (err) {
         reportError(err);
       }
     },
-    [raiseNotice, reportError, resolveProjectPathForTask],
+    [raiseNotice, reportError, resolveOutputFile],
   );
 
   const handleRevealProjectFile = useCallback(
     async (taskId: string, relPath: string) => {
-      const projPath = resolveProjectPathForTask(taskId);
-      if (!projPath) {
-        raiseNotice('warn', '当前对话未关联本地项目目录。');
+      const file = resolveOutputFile(taskId, relPath);
+      if (!file) {
+        raiseNotice('warn', '找不到此产物的本地目录。');
         return;
       }
       try {
-        await revealProjectFile(projPath, relPath);
+        await revealProjectFile(file.directory, file.name);
       } catch (err) {
         reportError(err);
       }
     },
-    [raiseNotice, reportError, resolveProjectPathForTask],
+    [raiseNotice, reportError, resolveOutputFile],
   );
 
   const orderedChats = useMemo(

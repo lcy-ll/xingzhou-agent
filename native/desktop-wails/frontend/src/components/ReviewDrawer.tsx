@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { openExternalUrl } from '../bridge';
+import { formatOutputPath } from '../format';
 import type { TaskResult } from '../types';
 import {
   IconClose,
@@ -105,9 +106,10 @@ export function ReviewDrawer({
                           key={f.path}
                           type="button"
                           className={`file-tab ${activeFile?.path === f.path ? 'active' : ''}`}
+                          title={f.absolutePath || f.path}
                           onClick={() => setSelectedPath(f.path)}
                         >
-                          {f.path}
+                          {formatOutputPath(f.path)}
                         </button>
                       ))}
                     </div>

@@ -1060,8 +1060,16 @@ h1, h2, h3, p {
 }
 
 .chip-file {
+  min-width: 0;
   font-family: var(--mono);
   color: #7cc0ff;
+}
+
+.chip-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chip-source {
@@ -1093,8 +1101,10 @@ h1, h2, h3, p {
 }
 
 .diff-stat {
+  flex: none;
   font-size: 11px;
   margin-left: 2px;
+  white-space: nowrap;
 }
 
 .diff-stat em {
@@ -1249,6 +1259,7 @@ h1, h2, h3, p {
 
 .composer-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1257,8 +1268,45 @@ h1, h2, h3, p {
 .composer-foot-left,
 .composer-foot-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composer-foot-right {
+  margin-inline-start: auto;
+  justify-content: flex-end;
+}
+
+.composer-foot-left > *,
+.composer-foot-right > * {
+  flex: none;
+}
+
+.composer-foot-right > .composer-model-anchor {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composer-model-anchor > button {
+  max-width: 100%;
+}
+
+.composer-foot .ico,
+.chip-file .ico,
+.chip-open-local .ico {
+  flex-shrink: 0;
+}
+
+.composer-ghost-btn,
+.composer-foot .permission-pill,
+.composer-foot .queue-btn,
+.composer-foot .send-btn,
+.composer-foot .stop-btn {
+  white-space: nowrap;
 }
 
 .composer-ghost-btn {
@@ -1282,6 +1330,7 @@ h1, h2, h3, p {
 }
 
 .truncate-label {
+  min-width: 0;
   max-width: 170px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1513,6 +1562,10 @@ h1, h2, h3, p {
 }
 
 .file-tab {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 4px 9px;
   border-radius: 7px;
   font: 11.5px var(--mono);
@@ -2745,10 +2798,14 @@ h1, h2, h3, p {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .chip-open-local {
   display: inline-flex;
+  flex: none;
+  white-space: nowrap;
   align-items: center;
   gap: 4px;
   padding: 5px 8px;

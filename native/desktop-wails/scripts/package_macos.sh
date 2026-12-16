@@ -56,6 +56,9 @@ echo "3/5 编译 Wails 原生 macOS 桌面外壳..."
 )
 
 echo "4/5 签名并严格验证应用包..."
+if [ -f "$wails_dir/assets/icon.icns" ]; then
+  cp "$wails_dir/assets/icon.icns" "$res_dir/icon.icns"
+fi
 cat > "$staged_bundle/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -67,6 +70,8 @@ cat > "$staged_bundle/Contents/Info.plist" <<EOF
   <string>$app_name</string>
   <key>CFBundleExecutable</key>
   <string>$app_name</string>
+  <key>CFBundleIconFile</key>
+  <string>icon</string>
   <key>CFBundleIdentifier</key>
   <string>$bundle_id</string>
   <key>CFBundleInfoDictionaryVersion</key>

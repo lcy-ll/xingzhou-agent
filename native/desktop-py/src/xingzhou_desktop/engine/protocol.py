@@ -27,9 +27,15 @@ ERROR_LABELS: dict[str, str] = {
     "invalid_image": "图片格式不受支持或内容已损坏（支持 PNG、JPEG、WebP、GIF）。",
     "image_too_large": "单张图片超过 3 MiB 上限。",
     "model_image_unsupported": "当前模型不支持图片输入，请切换到支持视觉的模型。",
+    "model_not_configured": "尚未配置模型，请点击左下角「设置」配置模型接口与名称。",
     "project_required": "该操作需要先为对话选择一个项目目录。",
+    "workspace_error": "项目文件操作受限或路径超出项目目录。",
+    "storage_error": "本地资料库读写失败，请检查磁盘空间与权限。",
     "model_error": "模型调用失败，请检查模型配置或稍后重试。",
+    "tool_limit": "单次任务工具调用次数已达上限。",
+    "interrupted": "上次任务因进程退出而中断，已保留已生成的部分回复。",
     "undo_unavailable": "当前任务没有可撤销的文件改动。",
+    "undo_conflict": "文件已被外部修改或目录变更，为防止覆盖已阻止撤销。",
     "internal_error": "引擎内部错误，请查看日志或重启引擎。",
 }
 
@@ -70,6 +76,9 @@ class EngineCapabilities:
     undo: bool = False
     persistence: bool = False
     real_execution: bool = False
+    provider_settings: bool = False
+    token_usage: bool = False
+    command_execution: bool = False
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> EngineCapabilities:
@@ -85,6 +94,9 @@ class EngineCapabilities:
             undo=bool(raw.get("undo")),
             persistence=bool(raw.get("persistence")),
             real_execution=bool(raw.get("realExecution")),
+            provider_settings=bool(raw.get("providerSettings")),
+            token_usage=bool(raw.get("tokenUsage")),
+            command_execution=bool(raw.get("commandExecution")),
         )
 
 
@@ -285,11 +297,65 @@ class WebSource:
 
 
 @dataclass(frozen=True)
+class ContextUsage:
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    context_tokens: int
+    context_window: int
+    rounds: int
+    source: str
+    context_source: str
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> ContextUsage:
+        return cls(
+            input_tokens=int(raw.get("inputTokens") or 0),
+            output_tokens=int(raw.get("outputTokens") or 0),
+            total_tokens=int(raw.get("totalTokens") or 0),
+            context_tokens=int(raw.get("contextTokens") or 0),
+            context_window=int(raw.get("contextWindow") or 0),
+            rounds=int(raw.get("rounds") or 0),
+            source=str(raw.get("source") or ""),
+            context_source=str(raw.get("contextSource") or ""),
+        )
+
+
+@dataclass(frozen=True)
+class CommandOutput:
+    command: str
+    cwd: str
+    purpose: str
+    exit_code: int
+    stdout: str
+    stderr: str
+    timed_out: bool
+    cancelled: bool
+    truncated: bool
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> CommandOutput:
+        return cls(
+            command=str(raw.get("command") or ""),
+            cwd=str(raw.get("cwd") or "."),
+            purpose=str(raw.get("purpose") or ""),
+            exit_code=int(raw.get("exitCode", -1)),
+            stdout=str(raw.get("stdout") or ""),
+            stderr=str(raw.get("stderr") or ""),
+            timed_out=bool(raw.get("timedOut")),
+            cancelled=bool(raw.get("cancelled")),
+            truncated=bool(raw.get("truncated")),
+        )
+
+
+@dataclass(frozen=True)
 class TaskResult:
     task_id: str
     files: tuple[FileDiff, ...] = ()
     sources: tuple[WebSource, ...] = ()
     undo: str = "unavailable"
+    usage: ContextUsage | None = None
+    commands: tuple[CommandOutput, ...] = ()
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> TaskResult:
@@ -298,6 +364,8 @@ class TaskResult:
             files=tuple(FileDiff.from_dict(item) for item in (raw.get("files") or [])),
             sources=tuple(WebSource.from_dict(item) for item in (raw.get("sources") or [])),
             undo=str(raw.get("undo") or "unavailable"),
+            usage=ContextUsage.from_dict(raw["usage"]) if isinstance(raw.get("usage"), dict) else None,
+            commands=tuple(CommandOutput.from_dict(item) for item in (raw.get("commands") or [])),
         )
 
 

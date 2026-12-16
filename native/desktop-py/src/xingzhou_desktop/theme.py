@@ -56,6 +56,9 @@ _ICON_PATHS: dict[str, str] = {
     "file": '<path d="M6 3.5h5.4l3.6 3.6v9.4a1.2 1.2 0 0 1-1.2 1.2H6a1.2 1.2 0 0 1-1.2-1.2V4.7A1.2 1.2 0 0 1 6 3.5z"/><path d="M11.2 3.6v3.7h3.7"/>',
     "link": '<path d="M8.6 11.4l2.8-2.8"/><path d="M7.2 8.8L5.6 10.4a2.8 2.8 0 0 0 4 4l1.6-1.6"/><path d="M12.8 11.2l1.6-1.6a2.8 2.8 0 0 0-4-4L8.8 7.2"/>',
     "refresh": '<path d="M15.8 10a5.8 5.8 0 1 1-1.5-3.9"/><path d="M15.8 4.4v3h-3"/>',
+    "settings": '<circle cx="10" cy="10" r="2.6"/><path d="M10 3.2v1.9M10 14.9v1.9M3.2 10h1.9M14.9 10h1.9M5.2 5.2l1.3 1.3M13.5 13.5l1.3 1.3M14.8 5.2l-1.3 1.3M6.5 13.5l-1.3 1.3"/>',
+    "eye": '<path d="M2.6 10s2.8-4.6 7.4-4.6 7.4 4.6 7.4 4.6-2.8 4.6-7.4 4.6S2.6 10 2.6 10z"/><circle cx="10" cy="10" r="2.1"/>',
+    "eye_off": '<path d="M3.4 3.4l13.2 13.2"/><path d="M8.2 5.7A7.6 7.6 0 0 1 10 5.4c4.6 0 7.4 4.6 7.4 4.6a12.8 12.8 0 0 1-2.5 2.9"/><path d="M11.7 14.3A7.4 7.4 0 0 1 10 14.6C5.4 14.6 2.6 10 2.6 10a13 13 0 0 1 2.9-3.2"/>',
 }
 
 
@@ -258,6 +261,10 @@ def build_stylesheet(ui_font_size: int = 13) -> str:
     #StatusPill[state="failed"], #StatusPill[state="cancelled"] {{
         color: {t.red};
         background-color: #36191A;
+    }}
+    #StatusPill[state="interrupted"] {{
+        color: {t.amber};
+        background-color: #332612;
     }}
 
     /* 通用轻按钮 */
@@ -485,5 +492,123 @@ def build_stylesheet(ui_font_size: int = 13) -> str:
         height: 1px;
         background-color: {t.border_strong};
         margin: 4px 6px;
+    }}
+
+    /* 侧栏底部设置入口 */
+    #SidebarFooter {{
+        border-top: 1px solid {t.border};
+        padding-top: 6px;
+    }}
+    #SidebarSettingsBtn {{
+        background: transparent;
+        color: {t.text_secondary};
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 6px 10px;
+        font-size: 12.5px;
+        text-align: left;
+    }}
+    #SidebarSettingsBtn:hover {{
+        background-color: {t.hover_bg};
+        color: {t.text_primary};
+    }}
+
+    /* 原生 macOS 风格设置弹窗与表单控件 */
+    QTabWidget::pane {{
+        border: 1px solid {t.border};
+        border-radius: 10px;
+        background-color: {t.surface_bg};
+        top: -1px;
+    }}
+    QTabBar::tab {{
+        background: transparent;
+        color: {t.text_secondary};
+        padding: 7px 14px;
+        margin-right: 4px;
+        border-top-left-radius: 7px;
+        border-top-right-radius: 7px;
+        font-size: 12.5px;
+    }}
+    QTabBar::tab:selected {{
+        background-color: {t.surface_bg};
+        color: {t.text_primary};
+        border: 1px solid {t.border};
+        border-bottom: none;
+        font-weight: 600;
+    }}
+    QTabBar::tab:hover:!selected {{
+        color: {t.text_primary};
+        background-color: {t.hover_bg};
+    }}
+    QDialog QLineEdit, QDialog QComboBox, QDialog QSpinBox {{
+        background-color: {t.canvas_bg};
+        color: {t.text_primary};
+        border: 1px solid {t.border_strong};
+        border-radius: 7px;
+        padding: 5px 9px;
+        font-size: 12.5px;
+    }}
+    QDialog QLineEdit:focus, QDialog QComboBox:focus, QDialog QSpinBox:focus {{
+        border-color: {t.accent};
+    }}
+    QDialog QLineEdit:disabled, QDialog QComboBox:disabled, QDialog QSpinBox:disabled {{
+        color: {t.text_tertiary};
+        background-color: #1A1A1C;
+    }}
+    QTableWidget {{
+        background-color: {t.canvas_bg};
+        alternate-background-color: #202023;
+        color: {t.text_primary};
+        gridline-color: {t.border};
+        border: 1px solid {t.border};
+        border-radius: 8px;
+        selection-background-color: {t.accent_surface};
+    }}
+    QHeaderView::section {{
+        background-color: {t.surface_elevated};
+        color: {t.text_secondary};
+        border: none;
+        border-bottom: 1px solid {t.border};
+        padding: 5px 8px;
+        font-size: 11.5px;
+        font-weight: 600;
+    }}
+    QCheckBox {{
+        color: {t.text_body};
+        spacing: 6px;
+    }}
+    QPushButton[variant="primary"] {{
+        background-color: {t.accent};
+        color: #FFFFFF;
+        border: none;
+        border-radius: 7px;
+        padding: 5px 13px;
+        font-size: 12.5px;
+        font-weight: 600;
+    }}
+    QPushButton[variant="primary"]:hover:enabled {{
+        background-color: {t.accent_hover};
+    }}
+    QPushButton[variant="primary"]:disabled {{
+        background-color: #2E3440;
+        color: {t.text_tertiary};
+    }}
+
+    /* 上下文用量浮层 */
+    #UsagePopup {{
+        background-color: {t.surface_elevated};
+        border: 1px solid {t.border_strong};
+        border-radius: 10px;
+    }}
+    #UsagePopup QProgressBar {{
+        background-color: {t.canvas_bg};
+        border: 1px solid {t.border};
+        border-radius: 4px;
+        height: 7px;
+        text-align: center;
+    }}
+    #UsagePopup QProgressBar::chunk {{
+        background-color: {t.accent};
+        border-radius: 3px;
     }}
     """

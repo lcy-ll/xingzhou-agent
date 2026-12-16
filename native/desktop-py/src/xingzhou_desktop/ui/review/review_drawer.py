@@ -114,6 +114,13 @@ class ReviewDrawer(QWidget):
         self._highlighter = DiffSyntaxHighlighter(self._diff_editor.document())
         layout.addWidget(self._diff_editor, 1)
 
+        self._command_output = QPlainTextEdit(self)
+        self._command_output.setReadOnly(True)
+        self._command_output.setPlaceholderText("命令输出")
+        self._command_output.setMaximumHeight(220)
+        self._command_output.setVisible(False)
+        layout.addWidget(self._command_output)
+
         # 来源区域
         self._sources_title = QLabel("网页来源", self)
         self._sources_title.setObjectName("SidebarSectionTitle")
@@ -129,6 +136,18 @@ class ReviewDrawer(QWidget):
 
     def set_result(self, result: TaskResult | None, focus_path: str | None = None) -> None:
         self._result = result
+        commands = result.commands if result else ()
+        self._command_output.setVisible(bool(commands))
+        command_text = []
+        for cmd in commands:
+            status = "超时" if cmd.timed_out else "已取消" if cmd.cancelled else f"退出码 {cmd.exit_code}"
+            header = f"{cmd.command}  ·  {cmd.cwd}  ·  {status}"
+            if cmd.purpose:
+                header += "\n" + cmd.purpose
+            if cmd.truncated:
+                header += "\n（输出已裁剪）"
+            command_text.append("\n".join(part for part in (header, cmd.stdout, cmd.stderr) if part))
+        self._command_output.setPlainText("\n\n".join(command_text))
         while self._file_row.count():
             item = self._file_row.takeAt(0)
             if item.widget():

@@ -188,6 +188,7 @@ class SidebarPanel(QWidget):
 
     new_chat_requested = Signal()
     chat_selected = Signal(str)  # chat_id
+    settings_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -246,6 +247,22 @@ class SidebarPanel(QWidget):
         self.list_view.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.list_view.clicked.connect(self._on_clicked)
         layout.addWidget(self.list_view, 1)
+
+        # 左下角独立设置入口（原生 macOS 极简底部栏）
+        footer = QWidget(self)
+        footer.setObjectName("SidebarFooter")
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(0, 4, 0, 0)
+        footer_layout.setSpacing(6)
+
+        self.settings_btn = QPushButton(" 设置", footer)
+        self.settings_btn.setObjectName("SidebarSettingsBtn")
+        self.settings_btn.setIcon(svg_icon("settings", TOKENS.text_secondary, 15))
+        self.settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_btn.setToolTip("打开设置（⌘,）")
+        self.settings_btn.clicked.connect(self.settings_requested.emit)
+        footer_layout.addWidget(self.settings_btn, 1)
+        layout.addWidget(footer)
 
         self.search_input.textChanged.connect(self.model.set_filter)
 

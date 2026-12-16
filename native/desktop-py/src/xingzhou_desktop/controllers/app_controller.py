@@ -7,13 +7,15 @@ from dataclasses import replace
 from typing import Any, Callable
 import uuid
 
-from PySide6.QtCore import QObject, QSize
+from PySide6.QtCore import QObject, QSize, Signal
 from PySide6.QtGui import QPixmap
 
 from ..engine.client import EngineClient
 from ..engine.image_loader import AsyncImageCache
 from ..engine.protocol import (
     ChatRecord,
+    CommandOutput,
+    ContextUsage,
     EngineError,
     FileDiff,
     HelloResult,
@@ -21,6 +23,7 @@ from ..engine.protocol import (
     MessageRecord,
     ModelInfo,
     ProjectRecord,
+    PROTOCOL_VERSION,
     TaskEvent,
     TaskInfo,
     TaskResult,
@@ -32,6 +35,9 @@ from .store import AppStore
 
 class AppController(QObject):
     """把界面信号翻译为协议请求，并按序写回 AppStore。"""
+
+    settings_received = Signal(str, object)
+    settings_failed = Signal(str)
 
     def __init__(
         self,
@@ -48,6 +54,8 @@ class AppController(QObject):
         # 防止快速切换会话时，先发起、后返回的异步分页覆盖新选中的会话。
         self._chat_load_generation = 0
         self._subscribed_tasks: set[str] = set()
+        # 持久化模式（core）重启引擎后，优先重新打开上次所在会话。
+        self._preferred_chat_id: str | None = None
 
         self.client.connected.connect(self._on_connected)
         self.client.disconnected.connect(self._on_disconnected)
@@ -58,8 +66,11 @@ class AppController(QObject):
         self.client.start()
 
     def restart_engine(self) -> None:
+        if self.store.active_chat_id:
+            self._preferred_chat_id = self.store.active_chat_id
         self._subscribed_tasks.clear()
         self.image_cache.clear()
+        self.store.set_disconnected("正在重启引擎…")
         self.client.restart()
 
     def shutdown(self) -> None:
@@ -108,6 +119,28 @@ class AppController(QObject):
         if isinstance(raw, list):
             self.store.set_models([ModelInfo.from_dict(item) for item in raw])
 
+    def request_settings(self, method: str, payload: dict) -> None:
+        def received(raw: Any) -> None:
+            self.settings_received.emit(method, raw)
+            if method in ("provider.save", "provider.remove", "search.settings.set"):
+                self.client.request(
+                    "hello", {"protocolVersion": PROTOCOL_VERSION},
+                    on_success=self._refresh_configured_models, on_error=self._report_error,
+                )
+
+        self.client.request(method, payload, on_success=received, on_error=lambda err: self.settings_failed.emit(err.message))
+
+    def _refresh_configured_models(self, raw: Any) -> None:
+        if not isinstance(raw, dict):
+            return
+        self.store.set_connected(HelloResult.from_dict(raw))
+        self.client.request("model.list", on_success=self._on_models_loaded, on_error=self._report_error)
+        self.client.request(
+            "model.settings.get",
+            on_success=lambda value: self.store.set_active_model(value.get("modelId")),
+            on_error=self._report_error,
+        )
+
     def _load_all_chats(self, select_default: bool = False) -> None:
         collected: list[ChatRecord] = []
 
@@ -128,8 +161,17 @@ class AppController(QObject):
                 self.store.set_chats(collected)
                 if select_default and collected:
                     ordered = self.store.ordered_chats()
-                    target = ordered[0].id
+                    if (
+                        self.store.capabilities.persistence
+                        and self._preferred_chat_id
+                        and self._preferred_chat_id in self.store.chats
+                    ):
+                        target = self._preferred_chat_id
+                    else:
+                        target = ordered[0].id
                     self.select_chat(target)
+                elif select_default and not collected:
+                    self.store.set_active_chat(None)
 
             self.client.request("chat.list", params, on_success=on_page, on_error=self._report_error)
 
@@ -139,6 +181,7 @@ class AppController(QObject):
         """选中会话并加载消息历史、产物与活跃任务快照。"""
         if chat_id not in self.store.chats:
             return
+        self._preferred_chat_id = chat_id
         self.store.set_active_chat(chat_id)
         self._chat_load_generation += 1
         generation = self._chat_load_generation
@@ -169,15 +212,17 @@ class AppController(QObject):
         fetch_messages(None)
 
     def _sync_chat_tasks(self, chat_id: str, messages: list[MessageRecord]) -> None:
-        """同步正在运行任务的快照与订阅，并拉取末次已完成任务的产物。"""
+        """同步正在运行任务的快照与订阅，并恢复末次任务状态（含 interrupted）与产物。"""
         chat = self.store.chats.get(chat_id)
-        if chat and chat.active_task_id:
-            self._recover_task_snapshot(chat_id, chat.active_task_id, subscribe_if_active=True)
+        active_id = chat.active_task_id if chat else None
+        if active_id:
+            self._recover_task_snapshot(chat_id, active_id, subscribe_if_active=True)
 
-        # 为历史里最后一条带 task_id 的助手消息拉取结果（文件改动/搜索来源/撤销状态）。
+        # 为历史里最后一条带 task_id 的助手消息拉取状态快照与产物（文件/来源/用量/命令/中断态）。
         for msg in reversed(messages):
             if msg.role == "assistant" and msg.task_id:
-                self.fetch_task_result(chat_id, msg.task_id)
+                if msg.task_id != active_id:
+                    self._recover_task_snapshot(chat_id, msg.task_id, subscribe_if_active=False)
                 break
 
     def create_new_chat(self) -> None:
@@ -189,6 +234,7 @@ class AppController(QObject):
             if not isinstance(raw, dict):
                 return
             chat = ChatRecord.from_dict(raw)
+            self._preferred_chat_id = chat.id
             self.store.upsert_chat(chat)
             self.store.set_messages(chat.id, [])
             self.store.set_active_chat(chat.id)
@@ -248,10 +294,8 @@ class AppController(QObject):
         )
 
     def add_draft_image(self, attachment: ImageAttachment) -> bool:
-        """将校验通过的图片加入当前会话的待发附件列表。"""
+        """将校验通过的图片加入当前会话（或新建空白态）的待发附件列表。"""
         chat_id = self.store.active_chat_id
-        if not chat_id:
-            return False
         current = self.store.draft_images(chat_id)
         max_count = self.store.limits.max_images_per_message
         if len(current) >= max_count:
@@ -267,22 +311,17 @@ class AppController(QObject):
 
     def remove_draft_image(self, local_id: str) -> None:
         chat_id = self.store.active_chat_id
-        if not chat_id:
-            return
         remaining = [img for img in self.store.draft_images(chat_id) if img.local_id != local_id]
         self.store.set_draft_images(chat_id, remaining)
 
     def send_message(self, text: str, scenario: str | None = None) -> None:
-        """发送文字或图文消息，成功后同步消息占位并按 lastSeq 订阅流式事件。"""
-        chat_id = self.store.active_chat_id
-        if not chat_id:
-            self.store.raise_notice("warn", "请先新建或选择一个聊天。")
-            return
+        """发送文字或图文消息；空白档案首次发送时自动创建聊天后再发。"""
         if not self.store.capabilities.chat_send:
-            self.store.raise_notice("warn", "当前引擎模式暂不支持发送消息。")
+            self.store.raise_notice("warn", "尚未配置可用模型，请点击左下角「设置」配置提供商与模型。")
             return
 
         cleaned = text.strip()
+        chat_id = self.store.active_chat_id
         images = self.store.draft_images(chat_id)
         if not cleaned and not images:
             return
@@ -290,6 +329,32 @@ class AppController(QObject):
             self.store.raise_notice("warn", "消息文字超过 64 KiB 上限，请精简后再发送。")
             return
 
+        if not chat_id:
+            def on_created(raw: Any) -> None:
+                if not isinstance(raw, dict):
+                    return
+                chat = ChatRecord.from_dict(raw)
+                self._preferred_chat_id = chat.id
+                self.store.upsert_chat(chat)
+                self.store.set_messages(chat.id, [])
+                if images:
+                    self.store.set_draft_images(chat.id, images)
+                self.store.clear_draft(None)
+                self.store.set_active_chat(chat.id)
+                self._dispatch_send(chat.id, cleaned, images, scenario)
+
+            self.client.request("chat.create", {"projectId": None}, on_success=on_created, on_error=self._report_error)
+            return
+
+        self._dispatch_send(chat_id, cleaned, images, scenario)
+
+    def _dispatch_send(
+        self,
+        chat_id: str,
+        cleaned: str,
+        images: list[ImageAttachment],
+        scenario: str | None,
+    ) -> None:
         params: dict[str, Any] = {
             "chatId": chat_id,
             "clientMessageId": f"msg-{uuid.uuid4().hex}",
@@ -348,7 +413,8 @@ class AppController(QObject):
         self.client.request("task.cancel", {"taskId": task.id}, on_success=on_cancelled, on_error=self._report_error)
 
     def fetch_task_result(self, chat_id: str, task_id: str) -> None:
-        if not self.store.capabilities.file_results and not self.store.capabilities.search:
+        caps = self.store.capabilities
+        if not (caps.file_results or caps.search or caps.token_usage or caps.command_execution):
             return
 
         def on_result(raw: Any) -> None:
@@ -477,6 +543,15 @@ class AppController(QObject):
                 self.store.merge_preview_file(chat_id, event.task_id, file_diff)
             return
 
+        if event.type in ("task.usage", "command.result"):
+            result = self.store.results_by_task.get(event.task_id) or TaskResult(event.task_id)
+            if event.type == "task.usage":
+                result = replace(result, usage=ContextUsage.from_dict(event.data))
+            else:
+                result = replace(result, commands=(*result.commands[-15:], CommandOutput.from_dict(event.data)))
+            self.store.set_task_result(chat_id, result)
+            return
+
         if event.type == "task.finished":
             self.store.flush_deltas()
             self._subscribed_tasks.discard(event.task_id)
@@ -508,5 +583,6 @@ class AppController(QObject):
         self._report_error(error)
 
     def _report_error(self, error: EngineError) -> None:
-        level = "warn" if error.code in ("busy", "model_image_unsupported", "project_required") else "error"
+        warn_codes = ("busy", "model_image_unsupported", "project_required", "undo_conflict", "model_not_configured")
+        level = "warn" if error.code in warn_codes else "error"
         self.store.raise_notice(level, error.message)

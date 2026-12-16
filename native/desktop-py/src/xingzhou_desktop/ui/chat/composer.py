@@ -224,10 +224,11 @@ class ComposerWidget(QWidget):
         outer.setContentsMargins(24, 6, 28, 16)
         outer.addStretch(1)
 
-        card = QFrame(self)
-        card.setObjectName("ComposerCard")
-        card.setMaximumWidth(760)
-        card.setMinimumWidth(360)
+        self._card = QFrame(self)
+        self._card.setObjectName("ComposerCard")
+        self._card.setMaximumWidth(760)
+        self._card.setMinimumWidth(360)
+        card = self._card
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(12, 9, 12, 9)
         card_layout.setSpacing(6)
@@ -317,6 +318,9 @@ class ComposerWidget(QWidget):
 
     def set_mock_mode(self, enabled: bool) -> None:
         self._scenario_box.setVisible(enabled)
+
+    def set_content_width(self, width: int) -> None:
+        self._card.setMaximumWidth(max(620, min(1080, width)))
 
     def set_limits(self, max_image_bytes: int) -> None:
         self._max_image_bytes = max_image_bytes

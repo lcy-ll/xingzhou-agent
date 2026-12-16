@@ -106,6 +106,9 @@ class ThreadView(QWidget):
     def set_empty_subtitle(self, text: str) -> None:
         self._empty_subtitle.setText(text)
 
+    def set_content_width(self, width: int) -> None:
+        self._column.setMaximumWidth(max(620, min(1080, width)))
+
     def set_messages(
         self,
         chat_id: str,

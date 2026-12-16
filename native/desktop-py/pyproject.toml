@@ -16,6 +16,9 @@ dependencies = [
 dev = [
   "pytest>=8.0",
 ]
+packaging = [
+  "pyinstaller>=6.10",
+]
 
 [project.scripts]
 xingzhou-desktop = "xingzhou_desktop.app:main"

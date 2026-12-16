@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import json
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QProcess, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
 from .protocol import (
     PROTOCOL_VERSION,
@@ -44,13 +44,17 @@ class EngineClient(QObject):
     def __init__(
         self,
         binary_path: str,
-        mode: str = "mock",
+        mode: str = "core",
+        data_dir: str | None = None,
+        extra_env: dict[str, str | None] | None = None,
         request_timeout_ms: int = 15_000,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._binary_path = binary_path
-        self._mode = mode
+        self._mode = "core" if mode == "live" else mode
+        self._data_dir = data_dir
+        self._extra_env: dict[str, str | None] = dict(extra_env or {})
         self._request_timeout_ms = request_timeout_ms
 
         self._process: QProcess | None = None
@@ -69,6 +73,14 @@ class EngineClient(QObject):
     @property
     def mode(self) -> str:
         return self._mode
+
+    @property
+    def data_dir(self) -> str | None:
+        return self._data_dir
+
+    def set_extra_env(self, extra_env: dict[str, str | None]) -> None:
+        """更新子进程附加环境变量（下次 start/restart 生效）。"""
+        self._extra_env = dict(extra_env)
 
     @property
     def hello_result(self) -> HelloResult | None:
@@ -98,14 +110,26 @@ class EngineClient(QObject):
 
         proc = QProcess(self)
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+        if self._extra_env:
+            env = QProcessEnvironment.systemEnvironment()
+            for key, value in self._extra_env.items():
+                if value is None or value == "":
+                    env.remove(key)
+                else:
+                    env.insert(key, value)
+            proc.setProcessEnvironment(env)
         proc.started.connect(self._on_started)
         proc.readyReadStandardOutput.connect(self._on_stdout_ready)
         proc.readyReadStandardError.connect(self._on_stderr_ready)
         proc.finished.connect(self._on_finished)
         proc.errorOccurred.connect(self._on_process_error)
 
+        args = ["--mode", self._mode]
+        if self._data_dir:
+            args.extend(["--data-dir", self._data_dir])
+
         self._process = proc
-        proc.start(self._binary_path, ["--mode", self._mode])
+        proc.start(self._binary_path, args)
 
     def restart(self) -> None:
         """停止旧进程后拉起新进程。"""

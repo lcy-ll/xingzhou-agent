@@ -24,6 +24,9 @@ from ..engine.protocol import (
 )
 
 
+NEW_CHAT_DRAFT_KEY = "__new_chat__"
+
+
 class AppStore(QObject):
     """单向数据流状态仓库。"""
 
@@ -130,6 +133,13 @@ class AppStore(QObject):
         if not hello.capabilities.persistence:
             # 模拟或无持久化模式重启后，旧进程的 ID 和事件游标全部废弃。
             self.reset_ephemeral_state()
+        else:
+            # 持久化模式重启后清空旧进程内存里的事件游标与运行态缓存，保留 active_chat_id 供重载。
+            self._flush_timer.stop()
+            self._dirty_messages.clear()
+            self.tasks_by_id.clear()
+            self.tool_status_by_chat.clear()
+            self.last_seq_by_task.clear()
         self.connection_changed.emit(True, "")
 
     def set_disconnected(self, reason: str) -> None:
@@ -290,23 +300,28 @@ class AppStore(QObject):
         self.active_model_id = model_id
         self.active_model_changed.emit(model_id or "")
 
-    def draft_text(self, chat_id: str) -> str:
-        return self.draft_text_by_chat.get(chat_id, "")
+    def draft_key(self, chat_id: str | None) -> str:
+        return chat_id if chat_id else NEW_CHAT_DRAFT_KEY
 
-    def set_draft_text(self, chat_id: str, text: str) -> None:
-        self.draft_text_by_chat[chat_id] = text
+    def draft_text(self, chat_id: str | None) -> str:
+        return self.draft_text_by_chat.get(self.draft_key(chat_id), "")
 
-    def draft_images(self, chat_id: str) -> list[ImageAttachment]:
-        return list(self.draft_images_by_chat.get(chat_id, []))
+    def set_draft_text(self, chat_id: str | None, text: str) -> None:
+        self.draft_text_by_chat[self.draft_key(chat_id)] = text
 
-    def set_draft_images(self, chat_id: str, images: list[ImageAttachment]) -> None:
-        self.draft_images_by_chat[chat_id] = list(images)
-        self.draft_changed.emit(chat_id)
+    def draft_images(self, chat_id: str | None) -> list[ImageAttachment]:
+        return list(self.draft_images_by_chat.get(self.draft_key(chat_id), []))
 
-    def clear_draft(self, chat_id: str) -> None:
-        self.draft_text_by_chat.pop(chat_id, None)
-        self.draft_images_by_chat.pop(chat_id, None)
-        self.draft_changed.emit(chat_id)
+    def set_draft_images(self, chat_id: str | None, images: list[ImageAttachment]) -> None:
+        key = self.draft_key(chat_id)
+        self.draft_images_by_chat[key] = list(images)
+        self.draft_changed.emit(chat_id or "")
+
+    def clear_draft(self, chat_id: str | None) -> None:
+        key = self.draft_key(chat_id)
+        self.draft_text_by_chat.pop(key, None)
+        self.draft_images_by_chat.pop(key, None)
+        self.draft_changed.emit(chat_id or "")
 
     def raise_notice(self, level: str, message: str) -> None:
         self.notice_raised.emit(level, message)

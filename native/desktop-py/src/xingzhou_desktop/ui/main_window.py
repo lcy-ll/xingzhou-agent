@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -17,9 +18,11 @@ from PySide6.QtWidgets import (
 from ..controllers.app_controller import AppController
 from ..controllers.store import AppStore
 from ..engine.protocol import MessageRecord, TaskInfo, TaskResult
-from ..theme import TOKENS, svg_icon
+from ..theme import TOKENS, build_stylesheet, svg_icon
 from .chat.composer import ComposerWidget
 from .chat.thread_view import ThreadView
+from .chat.usage_popup import UsageButton
+from .provider_settings import SettingsDialog
 from .review.review_drawer import ReviewDrawer
 from .sidebar.sidebar_panel import SidebarPanel
 
@@ -29,6 +32,7 @@ _STATUS_TEXT = {
     "completed": "已完成",
     "failed": "失败",
     "cancelled": "已停止",
+    "interrupted": "运行已中断",
 }
 
 
@@ -39,6 +43,9 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self.store = store
         self.controller = controller
+        self._settings_dialog: SettingsDialog | None = None
+        self._ui_font_size = 13
+        self._content_width = 740
         self.setWindowTitle("行舟")
         self.resize(1180, 760)
         self.setMinimumSize(860, 560)
@@ -140,6 +147,14 @@ class MainWindow(QMainWindow):
         self._status_pill.setVisible(False)
         layout.addWidget(self._status_pill)
 
+        self.usage_button = UsageButton(header)
+        layout.addWidget(self.usage_button)
+        self.settings_button = QPushButton("设置", header)
+        self.settings_button.setProperty("variant", "ghost")
+        self.settings_button.setVisible(False)
+        self.settings_button.clicked.connect(self._open_settings)
+        layout.addWidget(self.settings_button)
+
         self.review_toggle_btn = QPushButton(header)
         self.review_toggle_btn.setProperty("variant", "ghost")
         self.review_toggle_btn.setIcon(svg_icon("review", TOKENS.text_secondary, 15))
@@ -150,10 +165,46 @@ class MainWindow(QMainWindow):
 
         return header
 
+    def _open_settings(self) -> None:
+        if self._settings_dialog is not None:
+            self._settings_dialog.raise_()
+            return
+        can_provider_settings = self.store.connected and self.store.capabilities.provider_settings
+        dialog = SettingsDialog(
+            self,
+            ui_font_size=self._ui_font_size,
+            content_width=self._content_width,
+            provider_settings_enabled=can_provider_settings,
+        )
+        self._settings_dialog = dialog
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.appearance_changed.connect(self.apply_appearance)
+        dialog.requested.connect(self.controller.request_settings)
+        self.controller.settings_received.connect(dialog.receive)
+        self.controller.settings_failed.connect(dialog.show_error)
+        dialog.finished.connect(self._close_settings)
+        dialog.open()
+        if can_provider_settings:
+            dialog.request("config.get", {})
+
+    def apply_appearance(self, ui_font_size: int, content_width: int) -> None:
+        """实时更新字号与阅读列宽，不中断当前任务。"""
+        self._ui_font_size = ui_font_size
+        self._content_width = content_width
+        self.thread_view.set_content_width(content_width)
+        self.composer.set_content_width(content_width)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(build_stylesheet(ui_font_size))
+
+    def _close_settings(self, _result: int) -> None:
+        self._settings_dialog = None
+
     def _bind_signals(self) -> None:
         # UI -> Controller
         self.sidebar.new_chat_requested.connect(self.controller.create_new_chat)
         self.sidebar.chat_selected.connect(self.controller.select_chat)
+        self.sidebar.settings_requested.connect(self._open_settings)
 
         self.composer.send_requested.connect(self.controller.send_message)
         self.composer.cancel_requested.connect(self.controller.cancel_active_task)
@@ -190,6 +241,7 @@ class MainWindow(QMainWindow):
     def _setup_shortcuts(self) -> None:
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self.controller.create_new_chat)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self.sidebar.focus_search)
+        QShortcut(QKeySequence("Ctrl+,"), self, activated=self._open_settings)
 
     def toggle_review_drawer(self) -> None:
         next_visible = not self.review_drawer.isVisible()
@@ -207,6 +259,7 @@ class MainWindow(QMainWindow):
             self.controller.undo_task(self.store.active_chat_id, task_id)
 
     def _on_connection_changed(self, connected: bool, reason: str) -> None:
+        self.settings_button.setVisible(connected and self.store.capabilities.provider_settings)
         if connected and self.store.hello:
             mode_text = "模拟" if self.store.hello.mode == "mock" else "本地"
             self.sidebar.set_mode_label(mode_text)
@@ -231,6 +284,8 @@ class MainWindow(QMainWindow):
         self._sync_active_header_and_composer()
 
     def _on_active_chat_changed(self, chat_id: str) -> None:
+        result = self.store.latest_result_for_chat(chat_id) if chat_id else None
+        self.usage_button.set_usage(result.usage if result else None)
         if chat_id:
             self.sidebar.select_chat_id(chat_id)
             self.thread_view.set_messages(
@@ -307,7 +362,13 @@ class MainWindow(QMainWindow):
             return
         self.composer.set_running(task.is_active)
         self._set_status_pill(task.status)
-        self.thread_view.update_task_error(task.id, task.error.message if task.error else None)
+        if task.error:
+            err_msg: str | None = task.error.message
+        elif task.status == "interrupted":
+            err_msg = "上次任务因进程退出而中断，已保留已生成的部分回复。"
+        else:
+            err_msg = None
+        self.thread_view.update_task_error(task.id, err_msg)
 
     def _on_tool_status_changed(self, chat_id: str, tool_name: str, status: str) -> None:
         if chat_id == self.store.active_chat_id:
@@ -317,6 +378,8 @@ class MainWindow(QMainWindow):
         if chat_id != self.store.active_chat_id:
             return
         self.thread_view.update_task_result(result)
+        latest = self.store.latest_result_for_chat(chat_id)
+        self.usage_button.set_usage(latest.usage if latest else None)
         if self.review_drawer.isVisible():
             self.review_drawer.set_result(result)
 
@@ -324,12 +387,12 @@ class MainWindow(QMainWindow):
         self.composer.set_models(self.store.models, self.store.active_model_id)
 
     def _on_draft_text_edited(self, text: str) -> None:
-        if self.store.active_chat_id:
-            self.store.set_draft_text(self.store.active_chat_id, text)
+        self.store.set_draft_text(self.store.active_chat_id, text)
 
     def _on_draft_changed(self, chat_id: str) -> None:
-        if chat_id == self.store.active_chat_id:
-            self.composer.set_draft(self.store.draft_text(chat_id), self.store.draft_images(chat_id))
+        current = self.store.active_chat_id or ""
+        if chat_id == current:
+            self.composer.set_draft(self.store.draft_text(self.store.active_chat_id), self.store.draft_images(self.store.active_chat_id))
 
     def _show_notice(self, level: str, text: str, persistent: bool = False) -> None:
         self._notice_text.setText(text)

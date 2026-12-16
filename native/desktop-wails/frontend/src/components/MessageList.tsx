@@ -1,6 +1,6 @@
 /** 居中对话流视图：智能吸底滚动、左侧轮次导航、折叠工具过程、失败重试、HTML/文档一键本地打开与异步图片预览。 */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openExternalUrl } from '../bridge';
 import { formatBytes } from '../format';
 import type { ImageMeta, MessageRecord, ProjectRecord, TaskActivity, TaskInfo, TaskResult, ToolStepRecord } from '../types';
@@ -164,7 +164,7 @@ interface MessageListProps {
   onCopiedSelection: () => void;
 }
 
-export function MessageList({
+export const MessageList = memo(function MessageList({
   chatId,
   project,
   messages,
@@ -549,4 +549,4 @@ export function MessageList({
       )}
     </div>
   );
-}
+});

@@ -175,10 +175,7 @@ type change struct {
 	value any
 }
 
-func (s *Service) save(changes ...change) error {
-	if s.db == nil || s.storageFailure != nil {
-		return s.storageFailure
-	}
+func (s *Service) encodeChanges(changes []change) ([]storage.Entry, error) {
 	entries := make([]storage.Entry, 0, len(changes))
 	for _, item := range changes {
 		var encoded []byte
@@ -190,14 +187,56 @@ func (s *Service) save(changes ...change) error {
 		}
 		if err != nil {
 			s.storageFailure = &Error{Code: "storage_error", Message: "资料编码失败，已停止引擎写入。"}
-			return s.storageFailure
+			return nil, s.storageFailure
 		}
 		entries = append(entries, storage.Entry{Kind: item.kind, Key: item.key, Value: encoded})
+	}
+	return entries, nil
+}
+
+func (s *Service) save(changes ...change) error {
+	if s.db == nil || s.storageFailure != nil {
+		return s.storageFailure
+	}
+	entries, err := s.encodeChanges(changes)
+	if err != nil {
+		return err
 	}
 	if err := s.db.Save(entries...); err != nil {
 		s.storageFailure = &Error{Code: "storage_error", Message: "SQLite 写入失败，已停止引擎写入。"}
 	}
 	return s.storageFailure
+}
+
+func (s *Service) saveAsync(changes ...change) error {
+	if s.db == nil || s.storageFailure != nil {
+		return s.storageFailure
+	}
+	entries, err := s.encodeChanges(changes)
+	if err != nil {
+		return err
+	}
+	if err := s.db.SaveAsync(entries...); err != nil {
+		s.storageFailure = &Error{Code: "storage_error", Message: "SQLite 写入失败，已停止引擎写入。"}
+	}
+	return s.storageFailure
+}
+
+// FlushPersistence 在不持有服务内存锁的情况下等待异步写队列提交到 WAL。
+func (s *Service) FlushPersistence() error {
+	if s.db == nil {
+		return nil
+	}
+	if err := s.db.Flush(); err != nil {
+		s.mu.Lock()
+		if s.storageFailure == nil {
+			s.storageFailure = &Error{Code: "storage_error", Message: "SQLite 写入失败，已停止引擎写入。"}
+		}
+		failure := s.storageFailure
+		s.mu.Unlock()
+		return failure
+	}
+	return nil
 }
 
 func (s *Service) remove(keys ...storage.Key) error {
@@ -226,6 +265,13 @@ func (s *Service) persistEvent(run *runState, event Event, extra []change) error
 	switch event.Type {
 	case "message.delta":
 		changes = append(changes, change{"message", run.assistant.ID, *run.assistant})
+		if len(extra) == 0 {
+			return s.saveAsync(changes...)
+		}
+	case "task.activity":
+		if len(extra) == 0 {
+			return s.saveAsync(changes...)
+		}
 	case "task.finished":
 		changes = append(changes, change{"message", run.assistant.ID, *run.assistant},
 			change{"chat", run.chat.chat.ID, run.chat.chat}, change{"result", run.record.ID, run.result})
@@ -241,4 +287,9 @@ func (s *Service) StorageError() error {
 	return s.storageFailure
 }
 
-func (s *Service) Wait() { s.workers.Wait() }
+func (s *Service) Wait() {
+	s.workers.Wait()
+	if s.db != nil {
+		_ = s.db.Flush()
+	}
+}

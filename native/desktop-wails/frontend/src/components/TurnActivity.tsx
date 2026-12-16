@@ -1,6 +1,6 @@
 /** 可折叠执行步骤时间线：顶行「已完成 29s ⌄ / 执行中 12s ⌄」，展开后按时间顺序展示深度思考、已读取、编辑（+N -M）与运行命令，每步可点开查看详情。 */
 
-import { useEffect, useId, useState } from 'react';
+import { memo, useEffect, useId, useState } from 'react';
 import { formatElapsedTime } from '../format';
 import type { TaskInfo, TaskResult, ToolStepRecord } from '../types';
 import {
@@ -50,7 +50,7 @@ interface TurnActivityProps {
   onOpenProjectFile?: (taskId: string, filePath: string) => void;
 }
 
-export function TurnActivity({
+export const TurnActivity = memo(function TurnActivity({
   taskId,
   status,
   startedAt,
@@ -322,4 +322,4 @@ export function TurnActivity({
       )}
     </section>
   );
-}
+});

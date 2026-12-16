@@ -19,7 +19,11 @@ const (
 	maxSubagentRounds      = 8
 	subagentTimeout        = 90 * time.Second
 	maxSubagentResultRunes = 10000
+	maxConcurrentSubagents = 3
 )
+
+// 全局只读探索子 Agent 并发信号量，防止模型单轮派发过多子 Agent 触发上游 429 限流。
+var subagentSem = make(chan struct{}, maxConcurrentSubagents)
 
 func exploreCodebaseTool() model.Tool {
 	return model.Tool{
@@ -79,6 +83,16 @@ func runExploreSubagent(
 
 	subCtx, cancel := context.WithTimeout(ctx, subagentTimeout)
 	defer cancel()
+
+	select {
+	case subagentSem <- struct{}{}:
+		defer func() { <-subagentSem }()
+	case <-subCtx.Done():
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("等待并发探索子 Agent 槽位超时")
+	}
 
 	subTools := []model.Tool{
 		findFilesTool(),

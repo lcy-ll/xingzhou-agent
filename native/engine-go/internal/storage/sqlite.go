@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 
 	_ "modernc.org/sqlite"
@@ -23,10 +24,22 @@ type Key struct {
 	Key  string
 }
 
+type writeOp struct {
+	save        []Entry
+	deleteKeys  []Key
+	deleteKinds []string
+	done        chan error
+}
+
 type DB struct {
-	db   *sql.DB
-	lock *os.File
-	dir  string
+	db         *sql.DB
+	lock       *os.File
+	dir        string
+	writeCh    chan writeOp
+	writerDone chan struct{}
+	closeOnce  sync.Once
+	errMu      sync.Mutex
+	asyncErr   error
 }
 
 func Open(dir string) (*DB, error) {
@@ -59,11 +72,19 @@ func Open(dir string) (*DB, error) {
 		return nil, err
 	}
 	handle.SetMaxOpenConns(1)
-	store := &DB{db: handle, lock: lock, dir: dir}
+	store := &DB{
+		db:         handle,
+		lock:       lock,
+		dir:        dir,
+		writeCh:    make(chan writeOp, 256),
+		writerDone: make(chan struct{}),
+	}
 	if err := store.initialize(); err != nil {
-		store.Close()
+		handle.Close()
+		lock.Close()
 		return nil, err
 	}
+	go store.runWriter()
 	return store, nil
 }
 
@@ -77,10 +98,11 @@ func (db *DB) initialize() error {
 	if version != 0 && version != 1 {
 		return fmt.Errorf("不支持的资料版本 %d", version)
 	}
+	// WAL 模式下 synchronous=NORMAL 兼顾崩溃一致性与高吞吐，避免流式输出时每批都触发同步 fsync 阻塞。
 	for _, statement := range []string{
 		"PRAGMA busy_timeout = 3000",
 		"PRAGMA journal_mode = WAL",
-		"PRAGMA synchronous = FULL",
+		"PRAGMA synchronous = NORMAL",
 	} {
 		if _, err := db.db.Exec(statement); err != nil {
 			return err
@@ -108,26 +130,161 @@ func (db *DB) initialize() error {
 	return tx.Commit()
 }
 
-func (db *DB) Close() error {
-	return errors.Join(db.db.Close(), db.lock.Close())
+func (db *DB) runWriter() {
+	defer close(db.writerDone)
+	for first := range db.writeCh {
+		batch := []writeOp{first}
+		// 贪婪合并当前队列里已就绪的连续写入，将多次高频更新合并为单个 SQLite 事务提交。
+	drain:
+		for len(batch) < 64 {
+			select {
+			case next, ok := <-db.writeCh:
+				if !ok {
+					break drain
+				}
+				batch = append(batch, next)
+			default:
+				break drain
+			}
+		}
+		err := db.commitBatch(batch)
+		if err != nil {
+			db.errMu.Lock()
+			if db.asyncErr == nil {
+				db.asyncErr = err
+			}
+			db.errMu.Unlock()
+		}
+		for _, op := range batch {
+			if op.done != nil {
+				op.done <- err
+			}
+		}
+	}
 }
 
-func (db *DB) Save(entries ...Entry) error {
+func (db *DB) commitBatch(batch []writeOp) error {
+	// 若本批全部是纯 save（最常见的流式场景），按 (kind, key) 去重只保留最新值，消除 O(n^2) 重复写盘。
+	hasDelete := false
+	hasSave := false
+	for _, op := range batch {
+		if len(op.deleteKeys) > 0 || len(op.deleteKinds) > 0 {
+			hasDelete = true
+		}
+		if len(op.save) > 0 {
+			hasSave = true
+		}
+	}
+	if !hasSave && !hasDelete {
+		return nil
+	}
+
 	tx, err := db.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, entry := range entries {
-		if _, err := tx.Exec(`INSERT INTO state(kind,key,value) VALUES(?,?,?)
-			ON CONFLICT(kind,key) DO UPDATE SET value=excluded.value`, entry.Kind, entry.Key, entry.Value); err != nil {
-			return err
+
+	if !hasDelete {
+		dedup := make(map[Key]int, 16)
+		ordered := make([]Entry, 0, 16)
+		for _, op := range batch {
+			for _, e := range op.save {
+				k := Key{Kind: e.Kind, Key: e.Key}
+				if idx, ok := dedup[k]; ok {
+					ordered[idx] = e
+				} else {
+					dedup[k] = len(ordered)
+					ordered = append(ordered, e)
+				}
+			}
+		}
+		for _, entry := range ordered {
+			if _, err := tx.Exec(`INSERT INTO state(kind,key,value) VALUES(?,?,?)
+				ON CONFLICT(kind,key) DO UPDATE SET value=excluded.value`, entry.Kind, entry.Key, entry.Value); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	}
+
+	// 含删除操作时严格按入队顺序执行，确保先写后删或先删后写语义准确。
+	for _, op := range batch {
+		for _, entry := range op.save {
+			if _, err := tx.Exec(`INSERT INTO state(kind,key,value) VALUES(?,?,?)
+				ON CONFLICT(kind,key) DO UPDATE SET value=excluded.value`, entry.Kind, entry.Key, entry.Value); err != nil {
+				return err
+			}
+		}
+		for _, item := range op.deleteKeys {
+			if _, err := tx.Exec("DELETE FROM state WHERE kind=? AND key=?", item.Kind, item.Key); err != nil {
+				return err
+			}
+		}
+		for _, kind := range op.deleteKinds {
+			if _, err := tx.Exec("DELETE FROM state WHERE kind=?", kind); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
 }
 
+func (db *DB) lastError() error {
+	db.errMu.Lock()
+	defer db.errMu.Unlock()
+	return db.asyncErr
+}
+
+func (db *DB) Close() error {
+	var closeErr error
+	db.closeOnce.Do(func() {
+		close(db.writeCh)
+		<-db.writerDone
+		closeErr = errors.Join(db.db.Close(), db.lock.Close())
+	})
+	return closeErr
+}
+
+// Save 同步按序提交变更（先刷完此前所有异步写入），适用于关键状态落盘与持久化校验。
+func (db *DB) Save(entries ...Entry) error {
+	if err := db.lastError(); err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	done := make(chan error, 1)
+	db.writeCh <- writeOp{save: entries, done: done}
+	return <-done
+}
+
+// SaveAsync 将高频增量变更（如流式 message.delta）交由单写者协程异步合并落盘，不阻塞调用方内存锁。
+func (db *DB) SaveAsync(entries ...Entry) error {
+	if err := db.lastError(); err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	db.writeCh <- writeOp{save: entries}
+	return nil
+}
+
+// Flush 等待此前所有异步写入全部提交至 SQLite WAL，确保读操作或外部可见事件具备严格一致性。
+func (db *DB) Flush() error {
+	if err := db.lastError(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	db.writeCh <- writeOp{done: done}
+	return <-done
+}
+
 func (db *DB) Load(kind string) ([]Entry, error) {
+	if err := db.Flush(); err != nil {
+		return nil, err
+	}
 	rows, err := db.db.Query("SELECT key,value FROM state WHERE kind=? ORDER BY rowid", kind)
 	if err != nil {
 		return nil, err
@@ -145,6 +302,9 @@ func (db *DB) Load(kind string) ([]Entry, error) {
 }
 
 func (db *DB) Read(kind, key string) ([]byte, error) {
+	if err := db.Flush(); err != nil {
+		return nil, err
+	}
 	var data []byte
 	err := db.db.QueryRow("SELECT value FROM state WHERE kind=? AND key=?", kind, key).Scan(&data)
 	return data, err
@@ -155,23 +315,13 @@ func (db *DB) Delete(keys ...Key) error {
 }
 
 func (db *DB) DeleteRecords(keys []Key, collections []string) error {
+	if err := db.lastError(); err != nil {
+		return err
+	}
 	if len(keys) == 0 && len(collections) == 0 {
 		return nil
 	}
-	tx, err := db.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, item := range keys {
-		if _, err := tx.Exec("DELETE FROM state WHERE kind=? AND key=?", item.Kind, item.Key); err != nil {
-			return err
-		}
-	}
-	for _, kind := range collections {
-		if _, err := tx.Exec("DELETE FROM state WHERE kind=?", kind); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	done := make(chan error, 1)
+	db.writeCh <- writeOp{deleteKeys: keys, deleteKinds: collections, done: done}
+	return <-done
 }

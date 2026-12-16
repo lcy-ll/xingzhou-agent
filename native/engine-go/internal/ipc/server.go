@@ -79,10 +79,16 @@ func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) e
 	writer := bufio.NewWriter(output)
 	encoder := json.NewEncoder(writer)
 	encoder.SetEscapeHTML(false)
+	encode := func(value any) error {
+		return encoder.Encode(value)
+	}
 	write := func(value any) error {
-		if err := encoder.Encode(value); err != nil {
+		if err := encode(value); err != nil {
 			return err
 		}
+		return writer.Flush()
+	}
+	flushOut := func() error {
 		return writer.Flush()
 	}
 
@@ -105,7 +111,7 @@ func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) e
 				}
 			}
 			if pump {
-				if err := s.publish(write); err != nil {
+				if err := s.publish(encode, flushOut); err != nil {
 					return err
 				}
 			}
@@ -114,7 +120,7 @@ func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) e
 				return err
 			}
 		case <-s.service.Changed():
-			if err := s.publish(write); err != nil {
+			if err := s.publish(encode, flushOut); err != nil {
 				return err
 			}
 		}
@@ -195,7 +201,7 @@ func (s *Server) handle(ctx context.Context, line []byte) (response, bool) {
 	return reply, req.Method == "task.subscribe"
 }
 
-func (s *Server) publish(write func(any) error) error {
+func (s *Server) publish(encode func(any) error, flush func() error) error {
 	if err := s.service.StorageError(); err != nil {
 		return err
 	}
@@ -204,20 +210,23 @@ func (s *Server) publish(write func(any) error) error {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	buffered := false
 	for _, id := range ids {
 		for {
 			page, err := s.service.Events(id, s.subscriptions[id], task.MaxPageSize)
 			if err != nil {
 				delete(s.subscriptions, id)
-				if err := write(subscriptionError{Type: "subscription_error", TaskID: id, Error: task.ProtocolError(err)}); err != nil {
+				if err := encode(subscriptionError{Type: "subscription_error", TaskID: id, Error: task.ProtocolError(err)}); err != nil {
 					return err
 				}
+				buffered = true
 				break
 			}
 			for _, event := range page.Events {
-				if err := write(eventFrame{Type: "event", Event: event}); err != nil {
+				if err := encode(eventFrame{Type: "event", Event: event}); err != nil {
 					return err
 				}
+				buffered = true
 			}
 			s.subscriptions[id] = page.NextSeq
 			if !page.HasMore {
@@ -225,7 +234,14 @@ func (s *Server) publish(write func(any) error) error {
 			}
 		}
 	}
-	return nil
+	if !buffered {
+		return nil
+	}
+	// 在无锁环境下等待本批异步事件落盘至 WAL，再一次性 flush 整批 IPC 帧到 stdout。
+	if err := s.service.FlushPersistence(); err != nil {
+		return err
+	}
+	return flush()
 }
 
 func utf8Object(raw []byte) bool {

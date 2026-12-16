@@ -238,17 +238,12 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		}
 		outcomes := make([]callOutcome, len(calls))
 
-		// 当本轮全部为互不依赖且无需审批的只读工具时并行执行，显著缩短定位与读代码耗时。
-		canParallel := len(calls) > 1
-		for _, call := range calls {
+		isParallelCandidate := func(call model.Call) bool {
 			if !isParallelSafeReadTool(call.Function.Name) || !exposed(call.Function.Name, tools) {
-				canParallel = false
-				break
+				return false
 			}
-			if _, need := needsApproval(input, call.Function); need {
-				canParallel = false
-				break
-			}
+			_, need := needsApproval(input, call.Function)
+			return !need
 		}
 
 		execOne := func(idx int, call model.Call) {
@@ -392,46 +387,62 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 			}
 		}
 
-		if canParallel {
-			var wg sync.WaitGroup
-			for i, call := range calls {
-				wg.Add(1)
-				go func(idx int, c model.Call) {
-					defer wg.Done()
-					execOne(idx, c)
-				}(i, call)
-			}
-			wg.Wait()
+		// 按依赖分段调度：连续的免审批只读工具子段自动并发执行，写操作/命令/审批项保持严格原顺序（避免读写混合轮次全部退化为串行，同时保证读-写-读顺序安全）。
+		for i := 0; i < len(calls); {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			lastCallSig = ""
-			repeatCount = 0
-		} else {
-			for i, call := range calls {
-				if err := ctx.Err(); err != nil {
-					return err
+			if isParallelCandidate(calls[i]) {
+				end := i + 1
+				for end < len(calls) && isParallelCandidate(calls[end]) {
+					end++
 				}
-				sig := call.Function.Name + "\x00" + call.Function.Arguments
-				if sig == lastCallSig {
-					repeatCount++
-				} else {
-					lastCallSig = sig
-					repeatCount = 1
-				}
-				execOne(i, call)
-				if outcomes[i].err != nil {
-					return outcomes[i].err
-				}
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if repeatCount >= 3 {
-					if content, ok := outcomes[i].msg.Content.(string); ok {
-						outcomes[i].msg.Content = content + "\n（提示：你已连续多次执行完全相同的工具调用，建议基于已有结果继续下一步或直接回复用户。）"
+				if end-i >= 2 {
+					var wg sync.WaitGroup
+					for idx := i; idx < end; idx++ {
+						wg.Add(1)
+						go func(pos int, c model.Call) {
+							defer wg.Done()
+							execOne(pos, c)
+						}(idx, calls[idx])
 					}
+					wg.Wait()
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					for idx := i; idx < end; idx++ {
+						if outcomes[idx].err != nil {
+							return outcomes[idx].err
+						}
+					}
+					lastCallSig = ""
+					repeatCount = 0
+					i = end
+					continue
 				}
 			}
+
+			call := calls[i]
+			sig := call.Function.Name + "\x00" + call.Function.Arguments
+			if sig == lastCallSig {
+				repeatCount++
+			} else {
+				lastCallSig = sig
+				repeatCount = 1
+			}
+			execOne(i, call)
+			if outcomes[i].err != nil {
+				return outcomes[i].err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if repeatCount >= 3 {
+				if content, ok := outcomes[i].msg.Content.(string); ok {
+					outcomes[i].msg.Content = content + "\n（提示：你已连续多次执行完全相同的工具调用，建议基于已有结果继续下一步或直接回复用户。）"
+				}
+			}
+			i++
 		}
 
 		var visualParts []model.Part

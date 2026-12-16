@@ -283,7 +283,7 @@ func readResponsesStream(reader io.Reader, emit func(string), usage func(Usage),
 		if s != "" {
 			text.WriteString(s)
 			pending.WriteString(s)
-			if pending.Len() >= 1024 || time.Since(lastFlush) >= 35*time.Millisecond {
+			if pending.Len() >= 1024 || time.Since(lastFlush) >= 60*time.Millisecond {
 				flush()
 			}
 		}

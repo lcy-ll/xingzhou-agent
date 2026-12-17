@@ -93,12 +93,12 @@ export function Header({
             type="button"
             className={`header-team-btn ${teamActive ? 'is-active' : ''} ${teamWaiting ? 'is-waiting' : ''}`}
             onClick={onOpenProjectBots}
-            title={`打开「${project.name}」多 Bot 协作指挥台`}
+            title={`打开「${project.name}」多 Bot 协作指挥台（${botCount} 个 Bot）`}
           >
             {teamActive && <i className={`step-dot ${teamWaiting ? 'st-waiting' : 'st-running'}`} />}
             <IconBot className="ico sm" />
             <span>{teamWaiting ? '待审批' : teamActive ? '协作中' : '多 Bot'}</span>
-            {botCount > 0 && <span className="header-team-count">{botCount}</span>}
+            {!teamActive && botCount > 0 && <span className="header-team-count">{botCount}</span>}
           </button>
         )}
         {project && <GitPanel key={project.id} project={project} onWorktree={onWorktree}/>}

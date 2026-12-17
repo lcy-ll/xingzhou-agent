@@ -274,6 +274,8 @@ async function test() {
   assert.deepEqual([order.projectId, order.leadId, order.helperIds, order.goal, order.requireApproval, order.maxRework],
     ['p', 'bot0', ['bot1'], '修复分页重复加载', true, 3]);
   assert(q('.bot-run summary')?.textContent.includes('并行调查'));
+  assert(q('.bot-run summary .bot-run-chevron'));
+  assert(q('.bot-run summary .team-status-tag'));
   console.log('project bots + teamwork order OK');
 
   await press('.project-bots .project-bots-row button', '新建 Bot');

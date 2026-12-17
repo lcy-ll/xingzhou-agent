@@ -77,7 +77,11 @@ export const TeamLiveBar = memo(function TeamLiveBar({
             {isDeliberate ? '独立评议' : '工程协作'}
           </span>
           <strong className="team-live-status">{TEAM_STATUS_LABELS[featured.status] || featured.status}</strong>
-          {!!featured.reworkRound && <span className="team-round-pill">返工 #{featured.reworkRound}</span>}
+          {!!featured.reworkRound && (
+            <span className="team-round-pill">
+              返工第 {featured.reworkRound}{featured.maxRework != null ? `/${featured.maxRework}` : ''} 轮
+            </span>
+          )}
           {featured.worktreeBranch && featured.worktreeStatus === 'active' && (
             <span className="team-wt-pill wt-active">Worktree 隔离</span>
           )}
@@ -191,7 +195,9 @@ export const TeamLiveBar = memo(function TeamLiveBar({
                         ? '正在执行中，产出将自动同步…'
                         : step.status === 'waiting'
                           ? `等待审批：${step.waitingApproval || '工具权限确认'}`
-                          : '暂无输出'}
+                          : step.status === 'queued'
+                            ? '排队等待中…'
+                            : '暂无输出'}
                     </p>
                   )}
                 </div>

@@ -131,7 +131,7 @@ export function ProjectBotsDialog({
         <header>
           <div>
             <h2>Bot 指挥台</h2>
-            <small title={project.path}>{project.name} · 支持工程协作流水线、自动复核返工、独立评议并排对比与 Worktree 隔离</small>
+            <small title={project.path}>{project.name} · Bot 管理与协作指挥台</small>
           </div>
           <button className="btn-ghost sm" disabled={busy} onClick={close}>关闭</button>
         </header>
@@ -159,11 +159,13 @@ export function ProjectBotsDialog({
           {bots.length > 0 && (
             <ul className="bot-roster">
               {bots.map((bot) => {
-                const locked = Boolean(bot.activeTaskId) || isBotReserved(bot.id);
+                const running = Boolean(bot.activeTaskId);
+                const reserved = !running && isBotReserved(bot.id);
+                const locked = running || reserved;
                 return (
                   <li key={bot.id}>
                     <span className="bot-roster-name" title={bot.title}>
-                      <i className={`step-dot ${locked ? 'st-running' : 'st-completed'}`} />
+                      <i className={`step-dot ${running ? 'st-running' : locked ? 'st-waiting' : 'st-completed'}`} />
                       <span>{bot.title}</span>
                     </span>
                     <select
@@ -180,7 +182,8 @@ export function ProjectBotsDialog({
                         <option key={m.id} value={m.id}>{m.name}</option>
                       ))}
                     </select>
-                    {locked && <small className="bot-working">执行中</small>}
+                    {running && <small className="bot-working">执行中</small>}
+                    {reserved && <small className="bot-reserved">协作中</small>}
                     <button type="button" className="btn-ghost sm" onClick={() => openBot(bot.id)}>打开</button>
                     <button
                       type="button"
@@ -227,6 +230,9 @@ export function ProjectBotsDialog({
                   </div>
                 )}
               </div>
+              {activeTeams.length > 0 && (
+                <p className="team-busy-note">有协作正在执行；等它结束或在实时横幅里停止后，才能发起新指令。</p>
+              )}
 
               <label>{mode === 'deliberate' ? '发起 Bot（参与评议）' : '主 Bot（负责开发与修复）'}
                 <select value={lead.id} onChange={(e) => {

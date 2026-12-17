@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import type { ModelInfo } from '../../types';
+import { IconChevronRight } from '../../components/Icons';
 import { isActiveTeam, type TeamRun, type TeamStep } from './useProjectTeams';
 
 /** 协作整体状态的中文展示文案映射。 */
@@ -79,6 +80,7 @@ export function TeamHistory({
         return (
           <details className={`bot-run status-${team.status}`} key={team.id} open={active || teamIdx === 0 || undefined}>
             <summary>
+              <span className="bot-run-chevron"><IconChevronRight className="ico sm" /></span>
               <span className="bot-run-summary-title">
                 <i className={`team-mode-pill mode-${team.mode || 'pipeline'}`}>
                   {isDeliberate ? '独立评议' : '工程协作'}
@@ -124,7 +126,11 @@ export function TeamHistory({
                         <p>{step.excerpt}</p>
                       ) : (
                         <p className="team-compare-placeholder">
-                          {step.status === 'running' ? '正在独立分析项目代码…' : '等待输出…'}
+                          {step.status === 'running'
+                            ? '正在独立分析项目代码…'
+                            : step.status === 'queued'
+                              ? '等待输出…'
+                              : '暂无输出'}
                         </p>
                       )}
                     </div>

@@ -20,6 +20,7 @@
   --accent-surface: #183e76;
   --green: #6ee787;
   --amber: #f5b952;
+  --purple: #b18cf5;
   --red: #ff6b63;
   --mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
   font: var(--ui-font-size)/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
@@ -4201,6 +4202,7 @@ h1, h2, h3, p {
   --accent-text: #ffffff;
   --green: #1a7f37;
   --amber: #b26a00;
+  --purple: #6b3fd4;
   --red: #d93025;
   --red-text: #b42318;
   --shadow-dialog: 0 18px 50px rgba(15, 23, 42, 0.16);

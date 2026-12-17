@@ -116,8 +116,8 @@
   box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.22);
   animation: teamPulse 1.5s infinite ease-in-out;
 }
-.team-live-dot.st-completed { background: #3fb950; }
-.team-live-dot.st-needs_decision { background: #d29922; }
+.team-live-dot.st-completed { background: var(--green); }
+.team-live-dot.st-needs_decision { background: var(--amber); }
 .team-live-dot.st-failed { background: var(--red); }
 
 @keyframes teamPulse {
@@ -150,8 +150,8 @@
 .team-step-pill .pill-role { color: var(--dim); font-size: 10.5px; }
 .team-step-pill .pill-name { font-weight: 500; }
 .team-step-pill small { color: var(--dim); font-size: 10.5px; }
-.pill-verdict.pass { color: #3fb950; font-weight: 700; }
-.pill-verdict.rework { color: #d29922; font-weight: 700; }
+.pill-verdict.pass { color: var(--green); font-weight: 700; }
+.pill-verdict.rework { color: var(--amber); font-weight: 700; }
 .pill-files {
   padding: 0 5px;
   border-radius: 99px;
@@ -321,6 +321,19 @@
   color: var(--accent) !important;
   font-weight: 500;
 }
+.bot-reserved {
+  color: var(--amber) !important;
+  font-weight: 500;
+}
+.team-busy-note {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(210, 153, 34, 0.12);
+  color: var(--amber);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
 
 /* 协作记录 & 卡片 */
 .bot-run summary {
@@ -330,7 +343,18 @@
   gap: 8px;
   min-height: 28px;
   cursor: pointer;
+  list-style: none;
 }
+.bot-run summary::-webkit-details-marker { display: none; }
+.bot-run-chevron {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--dimmer);
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+.bot-run[open] > summary .bot-run-chevron { transform: rotate(90deg); }
+.bot-run > summary:hover .bot-run-chevron { color: var(--text); }
 .bot-run-summary-title {
   display: inline-flex;
   align-items: center;
@@ -338,6 +362,24 @@
   flex: 1;
   min-width: 0;
 }
+.team-status-tag {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  line-height: 17px;
+  background: var(--raised);
+  color: var(--dim);
+}
+.team-status-tag.st-investigating,
+.team-status-tag.st-implementing,
+.team-status-tag.st-reviewing { background: rgba(88, 166, 255, 0.14); color: var(--accent); }
+.team-status-tag.st-deliberating { background: rgba(163, 113, 247, 0.16); color: var(--purple); }
+.team-status-tag.st-needs_decision { background: rgba(210, 153, 34, 0.16); color: var(--amber); }
+.team-status-tag.st-completed { background: rgba(63, 185, 80, 0.15); color: var(--green); }
+.team-status-tag.st-failed,
+.team-status-tag.st-interrupted { background: rgba(255, 107, 99, 0.14); color: var(--red); }
+.team-status-tag.st-cancelled { background: var(--raised); color: var(--dim); }
 .bot-run-goal {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -354,13 +396,13 @@
   line-height: 17px;
 }
 .team-mode-pill.mode-pipeline { background: rgba(88, 166, 255, 0.14); color: var(--accent); }
-.team-mode-pill.mode-deliberate { background: rgba(163, 113, 247, 0.16); color: #a371f7; }
-.team-round-pill { background: rgba(210, 153, 34, 0.16); color: #d29922; }
-.team-wt-pill.wt-active { background: rgba(63, 185, 80, 0.15); color: #3fb950; }
+.team-mode-pill.mode-deliberate { background: rgba(163, 113, 247, 0.16); color: var(--purple); }
+.team-round-pill { background: rgba(210, 153, 34, 0.16); color: var(--amber); }
+.team-wt-pill.wt-active { background: rgba(63, 185, 80, 0.15); color: var(--green); }
 .team-wt-pill.wt-merged { background: rgba(63, 185, 80, 0.1); color: var(--dim); }
 .team-wt-pill.wt-discarded { background: var(--raised); color: var(--dim); }
-.verdict-pill.pass { background: rgba(63, 185, 80, 0.15); color: #3fb950; }
-.verdict-pill.rework { background: rgba(210, 153, 34, 0.16); color: #d29922; }
+.verdict-pill.pass { background: rgba(63, 185, 80, 0.15); color: var(--green); }
+.verdict-pill.rework { background: rgba(210, 153, 34, 0.16); color: var(--amber); }
 .files-pill { background: var(--raised); border: 1px solid var(--line); color: var(--dim); }
 
 .step-dot {
@@ -371,8 +413,8 @@
   background: var(--dim);
 }
 .step-dot.st-running { background: var(--accent); animation: teamPulse 1.5s infinite ease-in-out; }
-.step-dot.st-waiting { background: #d29922; animation: teamPulse 1.2s infinite ease-in-out; }
-.step-dot.st-completed { background: #3fb950; }
+.step-dot.st-waiting { background: var(--amber); animation: teamPulse 1.2s infinite ease-in-out; }
+.step-dot.st-completed { background: var(--green); }
 .step-dot.st-failed { background: var(--red); }
 
 .step-badge {
@@ -380,8 +422,8 @@
   color: var(--dim);
 }
 .step-badge.st-running { color: var(--accent); }
-.step-badge.st-waiting { color: #d29922; font-weight: 600; }
-.step-badge.st-completed { color: #3fb950; }
+.step-badge.st-waiting { color: var(--amber); font-weight: 600; }
+.step-badge.st-completed { color: var(--green); }
 .step-badge.st-failed { color: var(--red); }
 
 .team-step-cards {
@@ -424,7 +466,7 @@
 }
 .team-step-waiting {
   font-size: 11.5px;
-  color: #d29922;
+  color: var(--amber);
 }
 .team-step-excerpt {
   margin: 0;

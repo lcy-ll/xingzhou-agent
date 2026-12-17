@@ -260,11 +260,13 @@ type DelegateResult struct {
 
 // RunInput 是任务服务向底层 Runner 传递的单次执行上下文与全部交互回调函数集合。
 type RunInput struct {
-	Title           func(string)
-	ID              string
-	BotName         string
-	TeamRole        string
-	Scenario        string
+	Title    func(string)
+	ID       string
+	BotName  string
+	TeamRole string
+	Scenario string
+	// DisableTools 为纯聊天群聊开启：不加载工具定义也不连接外部 MCP，避免每次请求重复携带工具开销与工具循环。
+	DisableTools    bool
 	ModelID         string
 	ReasoningEffort string
 	PlanOnly        bool

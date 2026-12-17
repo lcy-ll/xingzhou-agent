@@ -770,7 +770,7 @@ func TestGroupPromptBudgetCompactsLongHistory(t *testing.T) {
 		t.Fatal("期望历史中不再包含完整的超长用户消息原文")
 	}
 	runes := []rune(prompt)
-	if len(runes) > groupHistoryMax+2500 {
+	if len(runes) > groupRecentBudget+groupAnchorBudget+3000 {
 		t.Fatalf("期望提示词总长度受预算约束，实际 %d 字", len(runes))
 	}
 }
@@ -1122,5 +1122,122 @@ func TestGroupDiscussionUpdateValidationAndMemberSync(t *testing.T) {
 	}
 	if strings.Join(updated.Discussion.Order, ",") != strings.Join([]string{botA.ID, botC.ID}, ",") {
 		t.Fatalf("期望移除成员后顺序同步，实际 %+v", updated.Discussion)
+	}
+}
+
+func TestGroupContextRecentWindowAndVerbatimAnchors(t *testing.T) {
+	var mu sync.Mutex
+	lastPrompt := ""
+	calls := 0
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			mu.Lock()
+			lastPrompt = input.Turns[0].Text
+			index := calls
+			calls++
+			mu.Unlock()
+			emit(Update{Text: fmt.Sprintf("成员回复%02d", index)})
+			return nil
+		},
+	}
+	svc := New(context.Background(), runner)
+	botA, _ := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	botB, _ := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	group, err := svc.CreateGroup(GroupInput{Name: "窗口群", MemberIDs: []string{botA.ID, botB.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 11; i++ {
+		msg, err := svc.SendGroupMessage(GroupSendInput{
+			GroupID: group.ID, ClientMessageID: fmt.Sprintf("win-%d", i),
+			Text: fmt.Sprintf("@甲 用户指令%02d：保持原话不要改写", i),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitGroupMessage(t, svc, group.ID, msg.ID, allTurnsDone)
+	}
+	final, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "win-final", Text: "@甲 最新问题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitGroupMessage(t, svc, group.ID, final.ID, allTurnsDone)
+	mu.Lock()
+	prompt := lastPrompt
+	mu.Unlock()
+	// 最近 8 条消息保留原文：第 3~10 条用户消息都在窗口内。
+	for i := 3; i < 11; i++ {
+		want := fmt.Sprintf("用户指令%02d：保持原话不要改写", i)
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("最近窗口应保留第 %d 条用户原话 %q，实际:\n%s", i, want, prompt)
+		}
+	}
+	// 更早的 3 条消息不写入普通历史，但用户原话必须逐字锚定保留。
+	if !strings.Contains(prompt, "<earlier_user_messages>") || !strings.Contains(prompt, "更早的 3 条群聊消息已省略") {
+		t.Fatalf("超过窗口的更早消息应提示已省略并输出现用户原话区块，实际:\n%s", prompt)
+	}
+	for i := 0; i < 3; i++ {
+		want := fmt.Sprintf("用户指令%02d：保持原话不要改写", i)
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("更早消息中的用户原话 %q 应逐字保留", want)
+		}
+		oldReply := fmt.Sprintf("成员回复%02d", i)
+		if strings.Contains(prompt, oldReply) {
+			t.Fatalf("超出窗口的旧成员回复 %q 不应继续塞进上下文", oldReply)
+		}
+	}
+	if !strings.Contains(prompt, "逐字保留，不得改写") {
+		t.Fatalf("锚定区块应明确要求逐字保留不得改写，实际:\n%s", prompt)
+	}
+}
+
+func TestGroupPureChatDisablesTools(t *testing.T) {
+	var mu sync.Mutex
+	flags := map[string]bool{}
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			mu.Lock()
+			flags[input.BotName] = input.DisableTools
+			mu.Unlock()
+			emit(Update{Text: "收到"})
+			return nil
+		},
+	}
+	svc := New(context.Background(), runner)
+	project, err := svc.AddProject(t.TempDir(), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pureA, _ := svc.CreateBot(BotInput{Name: "纯聊甲", ModelID: "m1"})
+	pureB, _ := svc.CreateBot(BotInput{Name: "纯聊乙", ModelID: "m1"})
+	pureGroup, err := svc.CreateGroup(GroupInput{Name: "纯聊群", MemberIDs: []string{pureA.ID, pureB.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pureMsg, err := svc.SendGroupMessage(GroupSendInput{GroupID: pureGroup.ID, ClientMessageID: "pure-1", Text: "随便聊聊"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitGroupMessage(t, svc, pureGroup.ID, pureMsg.ID, allTurnsDone)
+	projA, _ := svc.CreateBot(BotInput{Name: "项目甲", ProjectID: project.ID, ModelID: "m1"})
+	projB, _ := svc.CreateBot(BotInput{Name: "项目乙", ProjectID: project.ID, ModelID: "m1"})
+	projGroup, err := svc.CreateGroup(GroupInput{ProjectID: project.ID, Name: "项目群", MemberIDs: []string{projA.ID, projB.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projMsg, err := svc.SendGroupMessage(GroupSendInput{GroupID: projGroup.ID, ClientMessageID: "proj-1", Text: "看看项目"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitGroupMessage(t, svc, projGroup.ID, projMsg.ID, allTurnsDone)
+	mu.Lock()
+	defer mu.Unlock()
+	if !flags["纯聊甲"] || !flags["纯聊乙"] {
+		t.Fatalf("未绑定项目的纯聊天群聊应禁用工具，实际 %+v", flags)
+	}
+	if flags["项目甲"] || flags["项目乙"] {
+		t.Fatalf("绑定项目的群聊应保留工具，实际 %+v", flags)
 	}
 }

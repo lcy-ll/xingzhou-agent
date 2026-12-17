@@ -17,6 +17,14 @@ func exposed(name string, tools []model.Tool) bool {
 	return false
 }
 
+// toolsFor 按运行场景返回工具定义：纯聊天群聊（DisableTools）不加载任何工具，省去每次请求的工具定义开销。
+func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage bool) []model.Tool {
+	if input.DisableTools {
+		return nil
+	}
+	return r.tools(input, canSearch, supportsImage)
+}
+
 // tools 根据搜索开关、视觉能力、只读计划模式与协作 Bot 配置组装本轮可用工具声明。
 func (r *Runner) tools(input task.RunInput, canSearch, supportsImage bool) []model.Tool {
 	var tools []model.Tool

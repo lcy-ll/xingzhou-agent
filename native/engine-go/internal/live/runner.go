@@ -154,22 +154,24 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		}
 		messages = append(messages, model.Message{Role: turn.Role, Content: content})
 	}
-	tools := r.tools(input, searcher != nil, selected.SupportsImage)
+	tools := r.toolsFor(input, searcher != nil, selected.SupportsImage)
 	cfg, err := r.settings.Agent()
 	if err != nil {
 		return err
 	}
 	var external mcp.Session
 	defer external.Close()
-	for _, srv := range cfg.Servers {
-		if !srv.Enabled || input.PlanOnly {
-			continue
+	if !input.DisableTools {
+		for _, srv := range cfg.Servers {
+			if !srv.Enabled || input.PlanOnly {
+				continue
+			}
+			if err := external.Connect(ctx, srv, input.Project.Path); err != nil {
+				emit(task.Update{ToolName: "mcp_" + srv.Name, ToolStatus: "failed", ToolOutput: err.Error()})
+			}
 		}
-		if err := external.Connect(ctx, srv, input.Project.Path); err != nil {
-			emit(task.Update{ToolName: "mcp_" + srv.Name, ToolStatus: "failed", ToolOutput: err.Error()})
-		}
+		tools = append(tools, external.Tools...)
 	}
-	tools = append(tools, external.Tools...)
 
 	options := model.StreamOptions{ReasoningEffort: selected.ReasoningEffort, MaxOutputTokens: selected.MaxOutputTokens}
 	if input.ReasoningEffort != "" {
@@ -298,7 +300,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 				emit(task.Update{Activity: &task.Activity{Phase: "waiting", Label: "切换备用模型 " + backup.selected.Name}})
 				client, selected, options = backup.client, backup.selected, backup.options
 				rt.client, rt.selected, rt.options = client, selected, options
-				tools = append(r.tools(input, searcher != nil, selected.SupportsImage), external.Tools...)
+				tools = append(r.toolsFor(input, searcher != nil, selected.SupportsImage), external.Tools...)
 				usage.value.ContextWindow = selected.ContextWindow
 				messages, turnStart = compactConversation(messages, tools, selected.ContextWindow, turnStart, mem)
 				text, calls, reasoning, err = backup.stream(ctx, messages, tools, onDelta, onUsage, onProgress)

@@ -194,3 +194,26 @@ func TestOpenLocalWorkspaceAllowsConfiguredRoot(t *testing.T) {
 		t.Fatalf("内置工作区路径应保持可用: %+v %v", legacy, err)
 	}
 }
+
+func TestDisableToolsSkipsToolDefinitionsAndEngineeringPrompt(t *testing.T) {
+	runner := &Runner{}
+	input := task.RunInput{DisableTools: true}
+	if tools := runner.toolsFor(input, true, true); len(tools) != 0 {
+		t.Fatalf("纯聊天群聊禁用工具后不应再返回工具定义，实际 %d 个", len(tools))
+	}
+	normal := task.RunInput{}
+	if tools := runner.toolsFor(normal, true, true); len(tools) == 0 {
+		t.Fatal("普通项目/会话仍应返回工具定义")
+	}
+	prompt := buildSystemPrompt(context.Background(), input, true)
+	if strings.Contains(prompt, "## 工程任务") || strings.Contains(prompt, "grep_search") || strings.Contains(prompt, "edit_file") {
+		t.Fatalf("纯聊天群聊系统提示不应包含工程工具指引，实际: %s", prompt)
+	}
+	if !strings.Contains(prompt, "群聊纯讨论场景") || !strings.Contains(prompt, "不需要也无法读写文件") {
+		t.Fatalf("纯聊天群聊系统提示应说明纯文字讨论，实际: %s", prompt)
+	}
+	normalPrompt := buildSystemPrompt(context.Background(), normal, true)
+	if !strings.Contains(normalPrompt, "## 工程任务") || !strings.Contains(normalPrompt, "grep_search") {
+		t.Fatalf("普通会话系统提示仍应包含工程任务指引，实际: %s", normalPrompt)
+	}
+}

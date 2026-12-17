@@ -406,6 +406,10 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 	var err error
 	if run.chat.chat.GroupID != "" {
 		// 群聊轮次的提示词已包含共享上下文，只发送本轮用户提示，避免隐藏会话历史重复膨胀上下文；同时附带用户图片。
+		// 未绑定项目的纯聊天群聊不需要文件/命令工具，禁用工具可省下每次请求约 3.2k 的工具定义并避免工具循环。
+		if run.chat.chat.ProjectID == nil {
+			input.DisableTools = true
+		}
 		turn := Turn{Role: "user", Text: run.user.Text}
 		for _, image := range run.user.Images {
 			if data, imgErr := s.imageData(s.images[image.ID]); imgErr == nil {

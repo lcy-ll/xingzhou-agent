@@ -429,6 +429,10 @@ async function test() {
   assert(briefSummary.includes('补充：按复核意见修复剩余问题'));
   assert(briefSummary.includes('给 Bot 的内部指令'));
   assert(briefCard.querySelector('.team-brief-body')?.textContent.includes('协作分工（第 1 轮返工修复）'));
+  const briefTitles = Array.from(briefCard.querySelectorAll('.team-brief-section-title')).map((el) => el.textContent);
+  assert.deepEqual(briefTitles, ['用户指令', '协作分工（第 1 轮返工修复）', '用户补充指令']);
+  assert.equal(briefCard.querySelectorAll('.team-brief-section-body').length, 3);
+  assert(briefCard.querySelectorAll('.team-brief-section-body')[1].textContent.includes('根据以下复核/人工返工意见'));
   assert.equal(w.document.querySelector('.user-bubble'), null);
   console.log('team brief folded card OK');
 }

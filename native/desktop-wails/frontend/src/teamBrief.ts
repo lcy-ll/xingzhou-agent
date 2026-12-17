@@ -34,3 +34,34 @@ export function parseTeamBrief(text: string): TeamBriefMeta {
   const supplement = source.match(/\n用户补充指令\n([\s\S]*)$/);
   return { label, goal, supplement: supplement ? supplement[1].trim() : '' };
 }
+
+/** 协作简报中的一个分节：标题与对应正文。 */
+export interface TeamBriefSection {
+  title: string;
+  body: string;
+}
+
+// 引擎 teamBrief 生成的固定分节标题：用户指令 / 隔离工作区 / 人工返工意见 / 用户补充指令 / 协作分工 / 各类报告与上轮复核意见。
+const SECTION_TITLE = /^(?:用户指令|隔离工作区|人工返工意见|用户补充指令|协作分工(?:（[^）]*）)?|(?:调查|实现|复核)报告\s*·\s*.+|上轮复核意见\s*·\s*.+)$/;
+
+/** 按固定分节标题把协作简报拆成多个「标题 + 正文」段落，供界面用清晰的层级展示。 */
+export function splitTeamBrief(text: string): TeamBriefSection[] {
+  const lines = (text || '').replace(/\r\n/g, '\n').split('\n');
+  const sections: TeamBriefSection[] = [];
+  let current: { title: string; lines: string[] } | null = null;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (SECTION_TITLE.test(trimmed)) {
+      if (current) sections.push({ title: current.title, body: current.lines.join('\n').trim() });
+      current = { title: trimmed, lines: [] };
+      continue;
+    }
+    if (!current) {
+      if (!trimmed) continue;
+      current = { title: '', lines: [] };
+    }
+    current.lines.push(line);
+  }
+  if (current) sections.push({ title: current.title, body: current.lines.join('\n').trim() });
+  return sections.filter((section) => section.title || section.body);
+}

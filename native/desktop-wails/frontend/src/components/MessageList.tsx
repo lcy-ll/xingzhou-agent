@@ -19,7 +19,7 @@ import {
   IconSideAsk,
   IconUndo,
 } from './Icons';
-import { isTeamBriefMessage, parseTeamBrief } from '../teamBrief';
+import { isTeamBriefMessage, parseTeamBrief, splitTeamBrief } from '../teamBrief';
 import { MarkdownView } from './MarkdownView';
 import { ChangeSummary } from './ChangeSummary';
 import { TurnActivity } from './TurnActivity';
@@ -341,6 +341,7 @@ export const MessageList = memo(function MessageList({
               // 协作步骤的内部简报默认收为一行摘要，点开才看完整指令，不再以大段用户气泡展示。
               if (isTeamBriefMessage(msg)) {
                 const brief = parseTeamBrief(msg.text || '');
+                const briefSections = splitTeamBrief(msg.text || '');
                 return (
                   <VirtualRow key={msg.id} role="team-brief" id={msg.id} pinned={pinned}>
                     <details className="team-brief-card">
@@ -355,7 +356,18 @@ export const MessageList = memo(function MessageList({
                         )}
                         <span className="team-brief-hint">给 Bot 的内部指令 · 点击查看</span>
                       </summary>
-                      <pre className="team-brief-body">{msg.text}</pre>
+                      <div className="team-brief-body">
+                        {briefSections.length > 0 ? (
+                          briefSections.map((section, sectionIndex) => (
+                            <div className="team-brief-section" key={`${section.title}-${sectionIndex}`}>
+                              {section.title && <div className="team-brief-section-title">{section.title}</div>}
+                              {section.body && <pre className="team-brief-section-body">{section.body}</pre>}
+                            </div>
+                          ))
+                        ) : (
+                          <pre className="team-brief-section-body">{msg.text}</pre>
+                        )}
+                      </div>
                     </details>
                   </VirtualRow>
                 );

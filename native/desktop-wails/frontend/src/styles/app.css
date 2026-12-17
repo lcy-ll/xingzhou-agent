@@ -1033,11 +1033,44 @@ h1, h2, h3, p {
 }
 
 .team-brief-body {
-  margin: 0;
-  padding: 8px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
   border-top: 1px solid var(--line);
   max-height: 320px;
   overflow: auto;
+}
+
+.team-brief-section + .team-brief-section {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+/* 分节标题：比正文更亮、加粗并带左侧色条，避免与正文混在一起 */
+.team-brief-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--text);
+  letter-spacing: 0.2px;
+}
+
+.team-brief-section-title::before {
+  content: '';
+  flex: none;
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.team-brief-section-body {
+  margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
   font-family: var(--mono);

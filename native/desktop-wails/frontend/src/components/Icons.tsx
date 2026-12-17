@@ -313,3 +313,12 @@ export const IconSidebar = (p: IconProps) => (
     <path d="M8.2 4v12" />
   </BaseIcon>
 );
+
+export const IconBot = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <rect x="3.6" y="6.4" width="12.8" height="9.4" rx="3.2" />
+    <path d="M10 6.4V3.6" />
+    <circle cx="10" cy="3.2" r="0.8" fill="currentColor" stroke="none" />
+    <path d="M7.6 10.4v1.4M12.4 10.4v1.4" />
+  </BaseIcon>
+);

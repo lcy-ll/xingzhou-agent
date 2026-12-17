@@ -17,6 +17,7 @@ import { SideAskDrawer } from './components/SideAskDrawer';
 import { Sidebar } from './components/Sidebar';
 import { useEngine } from './hooks/useEngine';
 import { ProjectBotsDialog } from './features/project-bots/ProjectBotsDialog';
+import { NewBotDialog } from './features/project-bots/NewBotDialog';
 import { useProjectTeams } from './features/project-bots/useProjectTeams';
 import type { EditorTarget } from './types';
 import './styles/file-review.css';
@@ -68,11 +69,14 @@ export function App() {
   const [editor, setEditor] = useState<EditorTarget | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [botsProjectId, setBotsProjectId] = useState<string | null>(null);
+  const [newBotOpen, setNewBotOpen] = useState(false);
   const botsProject = engine.projects.find((project) => project.id === botsProjectId);
   const botsEnabled = Boolean(engine.connected && engine.hello?.capabilities.projectBots);
   const observedProjectId = botsEnabled ? botsProjectId || (engine.activeChat?.botModelId ? engine.activeChat.projectId : null) : null;
   const teamHistory = useProjectTeams(observedProjectId, engine.watchBotTask);
   const closeBots = useCallback(() => setBotsProjectId(null), []);
+  const openNewBot = useCallback(() => setNewBotOpen(true), []);
+  const closeNewBot = useCallback(() => setNewBotOpen(false), []);
 
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [sidebarWidth, setSidebarWidth] = useState(() => readStoredWidth(SIDEBAR_WIDTH_KEY, DEFAULT_SIDEBAR_WIDTH));
@@ -223,6 +227,7 @@ export function App() {
             reviewOpen={reviewOpen}
             searchInputRef={searchInputRef}
             onNewChat={engine.createNewChat}
+            onNewBot={botsEnabled ? openNewBot : undefined}
             onToggleReview={actions.review}
             onSelectChat={actions.selectChat}
             onPickAddProject={actions.addProject}
@@ -439,6 +444,19 @@ export function App() {
           openSettings={actions.openSettings}
           reload={teamHistory.reload}
           close={closeBots}
+        />
+      )}
+      {botsEnabled && newBotOpen && (
+        <NewBotDialog
+          projects={engine.projects}
+          models={engine.models}
+          defaultProjectId={engine.activeProject?.id || engine.activeChat?.projectId || null}
+          defaultModelId={engine.activeModelId}
+          createBot={engine.createProjectBot}
+          openBot={(chatId) => { setNewBotOpen(false); actions.selectChat(chatId); }}
+          openSettings={actions.openSettings}
+          addProject={actions.addProject}
+          close={closeNewBot}
         />
       )}
       {settingsOpen && (

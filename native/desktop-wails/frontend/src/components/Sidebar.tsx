@@ -8,6 +8,7 @@ import type { ChatRecord, ProjectRecord } from '../types';
 import {
   IconArchive,
   IconBoat,
+  IconBot,
   IconBranch,
   IconChevronRight,
   IconCopy,
@@ -34,6 +35,7 @@ interface SidebarProps {
   reviewOpen: boolean;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   onNewChat: (projectId?: string | null) => void;
+  onNewBot?: () => void;
   onToggleReview: () => void;
   onSelectChat: (chatId: string) => void;
   onPickAddProject: () => void;
@@ -73,6 +75,7 @@ function SidebarView({
   reviewOpen,
   searchInputRef,
   onNewChat,
+  onNewBot,
   onToggleReview,
   onSelectChat,
   onPickAddProject,
@@ -100,11 +103,21 @@ function SidebarView({
   const [copySubOpen, setCopySubOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const lastExpandedChatRef = useRef<string | null>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
     return () => window.clearInterval(id);
   }, []);
+
+  // 切换到某个项目会话（如刚创建的 Bot）时自动展开其所属项目。
+  useEffect(() => {
+    if (!activeChatId || lastExpandedChatRef.current === activeChatId) return;
+    const projectId = chats.find((chat) => chat.id === activeChatId)?.projectId;
+    if (!projectId) return;
+    lastExpandedChatRef.current = activeChatId;
+    setCollapsedProjects((prev) => (prev[projectId] ? { ...prev, [projectId]: false } : prev));
+  }, [activeChatId, chats]);
 
   useEffect(() => {
     if (!menu) {
@@ -235,6 +248,18 @@ function SidebarView({
           <span>新聊天</span>
           <kbd>⌘N</kbd>
         </button>
+
+        {onNewBot && (
+          <button
+            type="button"
+            className="nav-entry-btn"
+            onClick={onNewBot}
+            title="新建 Bot 并自动加入项目"
+          >
+            <IconBot />
+            <span>新建 Bot</span>
+          </button>
+        )}
 
         <button
           type="button"

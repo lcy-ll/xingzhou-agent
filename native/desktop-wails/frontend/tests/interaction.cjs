@@ -251,6 +251,20 @@ async function test() {
   await press('.bot-new button', '创建');
   assert.deepEqual(botRequests[3], { projectId: 'p', name: '本地 CLI Bot', modelId: picked });
   console.log('local CLI registration + product model selection OK');
+
+  q('.project-bots > header .btn-ghost').click();
+  await wait();
+  await press('.sidebar-actions button', '新建 Bot');
+  assert(q('.new-bot-dialog'));
+  assert.equal(q('.new-bot-dialog .bot-new select').value, 'p');
+  assert.equal(q('.new-bot-dialog .bot-new input').value, '新 Bot');
+  assert.equal(q('.new-bot-dialog .bot-model-row select').value, 'local:custom');
+  await press('.new-bot-dialog button', '创建并打开');
+  assert.deepEqual(botRequests[4], { projectId: 'p', name: '新 Bot', modelId: 'local:custom' });
+  assert.equal(q('.new-bot-dialog'), null);
+  await wait(150);
+  assert(q('.session-item.selected')?.textContent.includes('新 Bot'));
+  console.log('sidebar new bot shortcut OK');
 }
 test()
   .then(() => process.exit(0))

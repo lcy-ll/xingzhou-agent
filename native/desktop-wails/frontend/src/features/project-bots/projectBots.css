@@ -11,33 +11,37 @@
   color: var(--accent);
   font-size: 10px;
 }
-.project-bots {
+.project-bots, .new-bot-dialog {
   display: flex;
   flex-direction: column;
-  width: min(670px, 92vw);
   max-height: 88vh;
   background: var(--bg);
   border: 1px solid var(--line-strong);
   border-radius: 14px;
   box-shadow: 0 24px 64px rgba(0, 0, 0, .55);
 }
-.project-bots > header {
+.project-bots { width: min(670px, 92vw); }
+.new-bot-dialog { width: min(460px, 92vw); }
+.project-bots > header, .new-bot-dialog > header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding: 15px 20px;
   border-bottom: 1px solid var(--line);
 }
-.project-bots h2 { margin: 0 0 3px; font-size: 17px; }
+.project-bots h2, .new-bot-dialog h2 { margin: 0 0 3px; font-size: 17px; }
 .project-bots h3 { margin: 0; font-size: 13px; }
-.project-bots small { color: var(--dim); }
-.project-bots-body {
+.project-bots small, .new-bot-dialog small { color: var(--dim); }
+.project-bots-body, .new-bot-dialog-body {
   overflow: auto;
   padding: 16px 20px 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
+.new-bot-empty { display: flex; flex-direction: column; gap: 12px; }
+.new-bot-empty p { margin: 0; color: var(--dim); font-size: 13px; line-height: 1.6; }
+.new-bot-empty button { align-self: flex-start; }
 .project-bots-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .bot-new, .bot-command, .bot-run {
   padding: 12px;
@@ -46,7 +50,8 @@
 }
 .bot-new, .bot-command, .bot-run-list { display: flex; flex-direction: column; gap: 9px; }
 .bot-new label, .bot-command > label { display: grid; gap: 4px; font-size: 12px; }
-.project-bots :is(input:not([type=checkbox]), select, textarea) {
+.project-bots :is(input:not([type=checkbox]), select, textarea),
+.new-bot-dialog :is(input:not([type=checkbox]), select, textarea) {
   color: var(--text);
   background: var(--raised);
   border: 1px solid var(--line);
@@ -54,7 +59,7 @@
   padding: 7px 8px;
   min-width: 0;
 }
-.project-bots textarea { resize: vertical; }
+.project-bots textarea, .new-bot-dialog textarea { resize: vertical; }
 .bot-command fieldset { margin: 0; padding: 3px 0; border: 0; }
 .bot-command legend { font-size: 12px; }
 .bot-check { display: inline-flex; gap: 5px; align-items: center; margin-right: 12px; font-size: 12px; }

@@ -487,6 +487,44 @@ async function test() {
   assert.deepEqual(providerSaves[1].models.map((m) => m.id), ['m1', 'm2', 'm3']);
   assert(w.document.querySelector('.settings-status')?.textContent.includes('已自动保存'));
   console.log('provider model auto-save OK');
+
+  // 添加模型弹窗：上下文窗口与最大输出改为常用档位下拉，并保留「自定义…」输入。
+  await press('.models-card-actions button', '手动添加');
+  await wait();
+  assert(q('.model-editor-modal'));
+  await setText(q('.model-editor-modal input[type="text"]'), 'm4');
+  const limitSelects = w.document.querySelectorAll('.field-two-col select');
+  assert.equal(limitSelects.length, 2);
+  const contextOptions = Array.from(limitSelects[0].options).map((o) => o.textContent);
+  ['16K', '32K', '64K', '128K', '200K', '256K', '512K', '1M', '2M', '自定义…'].forEach((label) => {
+    assert(contextOptions.includes(label), `missing context option ${label}`);
+  });
+  const outputOptions = Array.from(limitSelects[1].options).map((o) => o.textContent);
+  ['未设置（跟随模型）', '4K', '8K', '16K', '32K', '64K', '128K', '256K', '自定义…'].forEach((label) => {
+    assert(outputOptions.includes(label), `missing output option ${label}`);
+  });
+  const selectValue = (el, value) => {
+    el.value = value;
+    el.dispatchEvent(new w.Event('change', { bubbles: true }));
+  };
+  selectValue(limitSelects[0], '256000');
+  selectValue(limitSelects[1], '64000');
+  await wait();
+  assert.equal(limitSelects[0].value, '256000');
+  assert.equal(limitSelects[1].value, '64000');
+  assert.equal(q('.field-two-col input[type="text"]'), null);
+  selectValue(limitSelects[1], '__custom__');
+  await wait();
+  const customInput = q('.field-two-col input[type="text"]');
+  assert(customInput, '最大输出切换到自定义后应出现输入框');
+  await setText(customInput, '96K');
+  await press('.submodal-foot button', '保存');
+  await wait(700);
+  const savedModel = providerSaves[2]?.models.find((m) => m.id === 'm4');
+  assert(savedModel, '新添加的模型应自动保存');
+  assert.equal(savedModel.contextWindow, 256000);
+  assert.equal(savedModel.maxOutputTokens, 96000);
+  console.log('model editor token limit dropdown OK');
 }
 test()
   .then(() => process.exit(0))

@@ -8,6 +8,10 @@ const SELECTABLE_REASONING_LEVELS = REASONING_TIERS.filter((tier) => tier.value 
 
 const DEFAULT_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh'];
 
+// 上下文窗口与最大输出的常用档位（单位 token）；需要其它数值时选「自定义…」手动输入
+const CONTEXT_WINDOW_PRESETS = [16_000, 32_000, 64_000, 128_000, 200_000, 256_000, 512_000, 1_000_000, 2_000_000];
+const MAX_OUTPUT_PRESETS = [0, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000];
+
 /** 解析 128K / 200K / 1M / 1000000 等 token 数简写 */
 function parseTokenLimit(raw: string): number {
   const s = raw.trim().toUpperCase().replaceAll(',', '');
@@ -74,6 +78,13 @@ export function ModelEditorDialog({ initial, isNew, existingIds, onSave, onClose
   );
   const [contextInput, setContextInput] = useState(formatTokenLimit(initial.contextWindow));
   const [outputInput, setOutputInput] = useState(formatTokenLimit(initial.maxOutputTokens));
+  const [contextCustom, setContextCustom] = useState(
+    !CONTEXT_WINDOW_PRESETS.includes(parseTokenLimit(formatTokenLimit(initial.contextWindow))),
+  );
+  const [outputCustom, setOutputCustom] = useState(
+    parseTokenLimit(formatTokenLimit(initial.maxOutputTokens)) > 0 &&
+      !MAX_OUTPUT_PRESETS.includes(parseTokenLimit(formatTokenLimit(initial.maxOutputTokens))),
+  );
   const [useResponsesApi, setUseResponsesApi] = useState(Boolean(initial.useResponsesApi));
   const [error, setError] = useState('');
 
@@ -232,21 +243,65 @@ export function ModelEditorDialog({ initial, isNew, existingIds, onSave, onClose
           <div className="field-two-col">
             <div className="field-block">
               <label>输入（上下文窗口）</label>
-              <input
-                type="text"
-                value={contextInput}
-                onChange={(e) => setContextInput(e.target.value)}
-                placeholder="例如 128K、200K、1M"
-              />
+              <select
+                aria-label="输入上下文窗口"
+                value={contextCustom ? '__custom__' : String(parseTokenLimit(contextInput))}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  if (value === '__custom__') {
+                    setContextCustom(true);
+                    if (!contextInput) setContextInput('128K');
+                    return;
+                  }
+                  setContextCustom(false);
+                  setContextInput(formatTokenLimit(Number(value)));
+                }}
+              >
+                {CONTEXT_WINDOW_PRESETS.map((value) => (
+                  <option key={value} value={String(value)}>{formatTokenLimit(value)}</option>
+                ))}
+                <option value="__custom__">自定义…</option>
+              </select>
+              {contextCustom && (
+                <input
+                  type="text"
+                  value={contextInput}
+                  onChange={(e) => setContextInput(e.target.value)}
+                  placeholder="例如 128K、200K、1M"
+                />
+              )}
             </div>
             <div className="field-block">
               <label>输出（最大输出）</label>
-              <input
-                type="text"
-                value={outputInput}
-                onChange={(e) => setOutputInput(e.target.value)}
-                placeholder="例如 16K、64K、128K"
-              />
+              <select
+                aria-label="最大输出"
+                value={outputCustom ? '__custom__' : String(parseTokenLimit(outputInput))}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  if (value === '__custom__') {
+                    setOutputCustom(true);
+                    if (!outputInput) setOutputInput('16K');
+                    return;
+                  }
+                  setOutputCustom(false);
+                  setOutputInput(Number(value) ? formatTokenLimit(Number(value)) : '');
+                }}
+              >
+                {MAX_OUTPUT_PRESETS.map((value) => (
+                  <option key={value} value={String(value)}>
+                    {value === 0 ? '未设置（跟随模型）' : formatTokenLimit(value)}
+                  </option>
+                ))}
+                <option value="__custom__">自定义…</option>
+              </select>
+              {outputCustom && (
+                <input
+                  type="text"
+                  value={outputInput}
+                  onChange={(e) => setOutputInput(e.target.value)}
+                  placeholder="例如 16K、64K、128K"
+                />
+              )}
             </div>
           </div>
 

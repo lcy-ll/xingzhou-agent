@@ -286,7 +286,7 @@ function SidebarView({
             type="button"
             className="nav-entry-btn"
             onClick={onNewBot}
-            title="新建 Bot 并自动加入项目"
+            title="新建 Bot：可绑定项目协作，也可不绑定项目纯聊天"
           >
             <IconBot />
             <span>新建 Bot</span>

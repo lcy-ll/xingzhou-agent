@@ -7,14 +7,15 @@ import (
 	"unicode/utf8"
 )
 
-// BotInput 描述创建项目 Bot 所需的名称、目标项目 ID 与绑定模型 ID。
+// BotInput 描述创建 Bot 所需的名称、可选绑定项目 ID 与绑定模型 ID。
 type BotInput struct {
 	Name      string `json:"name"`
 	ProjectID string `json:"projectId"`
 	ModelID   string `json:"modelId"`
 }
 
-// CreateBot 加锁校验名称、项目与模型有效性后，创建一个带独立 BotModelID 的会话。
+// CreateBot 加锁校验名称、模型与可选项目有效性后，创建一个带独立 BotModelID 的会话。
+// ProjectID 为空表示不绑定项目、仅用于普通聊天的通用 Bot。
 func (s *Service) CreateBot(input BotInput) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -22,13 +23,17 @@ func (s *Service) CreateBot(input BotInput) (ChatSummary, error) {
 	if name == "" || utf8.RuneCountInString(name) > 80 || strings.ContainsAny(name, "\r\n\x00") {
 		return ChatSummary{}, fail("invalid_params", "请输入 1 至 80 字的 Bot 名称。")
 	}
-	if s.project(&input.ProjectID) == nil {
-		return ChatSummary{}, fail("not_found", "请先选择已绑定的项目。")
-	}
 	if s.modelByID(input.ModelID) == nil {
 		return ChatSummary{}, fail("model_not_configured", "请选择已配置的模型。")
 	}
-	return s.createChatLocked(&input.ProjectID, false, name, input.ModelID)
+	var projectID *string
+	if raw := strings.TrimSpace(input.ProjectID); raw != "" {
+		if s.project(&raw) == nil {
+			return ChatSummary{}, fail("not_found", "所选项目已不存在，请重新选择项目或改为不绑定项目。")
+		}
+		projectID = &raw
+	}
+	return s.createChatLocked(projectID, false, name, input.ModelID)
 }
 
 // SetBotModel 加锁在 Bot 空闲且未参与团队协作时更新其绑定模型并持久化。

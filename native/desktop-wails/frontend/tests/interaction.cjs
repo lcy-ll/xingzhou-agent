@@ -350,12 +350,35 @@ async function test() {
   assert.equal(q('.new-bot-dialog .bot-new select').value, 'p');
   assert.equal(q('.new-bot-dialog .bot-new input').value, '新 Bot');
   assert.equal(q('.new-bot-dialog .bot-model-row select').value, 'local:custom');
+  const projectSelect = q('.new-bot-dialog .bot-new select');
+  assert.equal(projectSelect.options[0].value, '');
+  assert(projectSelect.options[0].textContent.includes('不绑定项目'));
   await press('.new-bot-dialog button', '创建并打开');
   assert.deepEqual(botRequests[4], { projectId: 'p', name: '新 Bot', modelId: 'local:custom' });
   assert.equal(q('.new-bot-dialog'), null);
   await wait(150);
   assert(q('.session-item.selected')?.textContent.includes('新 Bot'));
   console.log('sidebar new bot shortcut OK');
+
+  // 新建 Bot 支持不绑定项目（纯聊天）：选择「不绑定项目」后创建，会话出现在最近会话并标记 Bot。
+  await press('.sidebar-actions button', '新建 Bot');
+  assert(q('.new-bot-dialog'));
+  const pureSelect = q('.new-bot-dialog .bot-new select');
+  pureSelect.value = '';
+  pureSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait();
+  await setText(q('.new-bot-dialog .bot-new input'), '闲聊助手');
+  assert(q('.new-bot-dialog .bot-command-foot').textContent.includes('不绑定项目'));
+  await press('.new-bot-dialog button', '创建并打开');
+  assert.deepEqual(botRequests[5], { projectId: '', name: '闲聊助手', modelId: 'local:custom' });
+  assert.equal(q('.new-bot-dialog'), null);
+  await wait(150);
+  assert(q('.session-item.selected')?.textContent.includes('闲聊助手'));
+  assert(q('.session-item.selected')?.textContent.includes('Bot'));
+  console.log('create bot without project OK');
+  // 切回项目内 Bot 会话，供后续项目协作界面断言使用
+  Array.from(w.document.querySelectorAll('.session-item')).find((el) => el.textContent.includes('新 Bot'))?.click();
+  await wait(200);
 
   // 验证顶栏「多 Bot」按钮与主屏实时协作横幅可见，且可切换独立评议并排对比。
   assert(q('.header-team-btn'));

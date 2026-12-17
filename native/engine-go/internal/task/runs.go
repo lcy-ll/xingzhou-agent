@@ -159,8 +159,9 @@ func (s *Service) sendLockedWithOptions(input SendInput, team *TeamRun, stepInde
 	modelID := input.ModelID
 	botName := chat.chat.Title
 	if chat.chat.BotModelID != "" {
-		if s.project(chat.chat.ProjectID) == nil {
-			return SendResult{}, fail("not_found", "请为 Bot 重新选择项目。")
+		// 未绑定项目的 Bot 作为通用聊天 Bot 运行；绑定过项目但项目已被移除时提示重新选择。
+		if chat.chat.ProjectID != nil && s.project(chat.chat.ProjectID) == nil {
+			return SendResult{}, fail("not_found", "原绑定项目已不存在，请为 Bot 重新选择项目后再聊天。")
 		}
 		modelID = chat.chat.BotModelID
 	}

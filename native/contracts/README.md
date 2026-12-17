@@ -99,7 +99,7 @@
 
 | 方法 | 参数 | 返回 |
 | --- | --- | --- |
-| `bot.create` | `{projectId, name, modelId}` | 带 `botModelId` 的 `Chat` |
+| `bot.create` | `{projectId?, name, modelId}` | 带 `botModelId` 的 `Chat`；`projectId` 省略或为空表示不绑定项目的纯聊天 Bot，任务不带项目上下文 |
 | `bot.setModel` | `{chatId, modelId}` | 更新后的 `Chat`，任务或协作中返回 `busy` |
 | `bot.team.start` | `{requestId, projectId, leadId, helperIds, goal, requireApproval?, mode?, maxRework?, useWorktree?}` | 协作状态。`leadId` 是指挥官（下发任务并审查验收），`helperIds` 是协作人员（并行只读调查，第一位负责开发与返工修复）。`mode` 支持 `pipeline`（默认：调查→开发→审查与自动返工）和 `deliberate`（多 Bot 并行只读独立评议）；`useWorktree:true` 在独立 Git Worktree 中执行开发与审查 |
 | `bot.team.list` | `{projectId}` | 从新到旧的未归档协作记录（每步附带实时摘录 `excerpt`、改动文件 `files`、审查结论 `verdict` 与待审批目标）。参与 Bot 被删除的协作自动归档，不再出现在此列表 |

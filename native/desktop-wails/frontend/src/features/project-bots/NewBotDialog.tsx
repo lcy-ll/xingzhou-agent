@@ -1,4 +1,4 @@
-/** 新建 Bot 独立弹窗，用于从侧栏快速选择项目、名称与模型并打开新 Bot 会话。 */
+/** 新建 Bot 独立弹窗，可选择是否绑定项目、填写名称与模型并打开新 Bot 会话；不绑定项目时仅用于聊天。 */
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { IconBot, IconClose } from '../../components/Icons';
@@ -19,11 +19,11 @@ interface Props {
   close: () => void;
 }
 
-/** 侧栏左上角「新建 Bot」入口：选好项目、名称与模型后一步创建，自动加入项目并打开会话。 */
+/** 侧栏左上角「新建 Bot」入口：选好项目（或选择不绑定项目仅聊天）、名称与模型后一步创建并打开会话。 */
 export function NewBotDialog({
   projects, models, defaultProjectId, defaultModelId, createBot, openBot, openSettings, addProject, close,
 }: Props) {
-  const initialProject = projects.find((project) => project.id === defaultProjectId)?.id || projects[0]?.id || '';
+  const initialProject = projects.some((project) => project.id === defaultProjectId) ? defaultProjectId || '' : '';
   const initialModel = defaultModelId && models.some((model) => model.id === defaultModelId && !model.cliEngineId)
     ? defaultModelId
     : '';
@@ -34,7 +34,7 @@ export function NewBotDialog({
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!projects.some((project) => project.id === projectId)) setProjectId(projects[0]?.id || '');
+    if (projectId && !projects.some((project) => project.id === projectId)) setProjectId('');
   }, [projects, projectId]);
 
   useEffect(() => {
@@ -48,7 +48,7 @@ export function NewBotDialog({
   // 提交表单创建 Bot 会话并在成功后立即跳转打开
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !projectId || !modelId) return;
+    if (busy || !modelId) return;
     setBusy(true);
     setError('');
     try {
@@ -79,7 +79,7 @@ export function NewBotDialog({
             </span>
             <div>
               <h2>新建 Bot</h2>
-              <small>创建后自动加入项目并打开会话</small>
+              <small>可绑定项目一起做开发协作，也可不绑定项目只用来聊天</small>
             </div>
           </div>
           <button type="button" className="icon-btn" disabled={busy} onClick={close} title="关闭" aria-label="关闭">
@@ -87,52 +87,53 @@ export function NewBotDialog({
           </button>
         </header>
         <div className="new-bot-dialog-body">
-          {projects.length === 0 ? (
-            <div className="new-bot-empty">
-              <p>Bot 需要加入一个本地项目才能开始工作，请先添加项目文件夹。</p>
-              <button type="button" className="btn-primary sm" onClick={addProject}>添加项目文件夹…</button>
-            </div>
-          ) : (
-            <>
-              <div className="bot-new">
-                <label>所属项目
-                  <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-                    {projects.map((item) => (
-                      <option key={item.id} value={item.id}>{item.name}</option>
-                    ))}
-                  </select>
-                </label>
-                <label>名称
-                  <input
-                    autoFocus
-                    value={name}
-                    maxLength={80}
-                    placeholder="例如 代码审查"
-                    onChange={(event) => setName(event.target.value)}
-                  />
-                </label>
-                <BotModelFields
-                  projectId={projectId}
-                  models={models}
-                  modelId={modelId}
-                  selectModel={setModelId}
-                  openSettings={openSettings}
-                />
-              </div>
-              {error && <p className="bot-error" role="alert">{error}</p>}
-              <div className="project-bots-row bot-command-foot">
-                <small title={project?.path}>创建后显示在「{project?.name}」下并标记 Bot</small>
-                <button
-                  type="submit"
-                  className="btn-primary"
-                  disabled={busy || !projectId || !modelId || !name.trim()}
-                >
-                  {busy ? '正在创建…' : '创建并打开'}
-                </button>
-              </div>
-            </>
-          )}
-          {projects.length === 0 && error && <p className="bot-error" role="alert">{error}</p>}
+          <div className="bot-new">
+            <label>所属项目（可选）
+              <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
+                <option value="">不绑定项目（纯聊天）</option>
+                {projects.map((item) => (
+                  <option key={item.id} value={item.id}>{item.name}</option>
+                ))}
+              </select>
+            </label>
+            <label>名称
+              <input
+                autoFocus
+                value={name}
+                maxLength={80}
+                placeholder="例如 代码审查"
+                onChange={(event) => setName(event.target.value)}
+              />
+            </label>
+            <BotModelFields
+              projectId={projectId}
+              models={models}
+              modelId={modelId}
+              selectModel={setModelId}
+              openSettings={openSettings}
+            />
+            {projects.length === 0 && (
+              <small className="bot-new-noproject-hint">
+                还没有本地项目。现在创建的是纯聊天 Bot，之后可在指挥台或设置里添加项目文件夹。
+                <button type="button" className="btn-ghost sm" onClick={addProject}>添加项目文件夹…</button>
+              </small>
+            )}
+          </div>
+          {error && <p className="bot-error" role="alert">{error}</p>}
+          <div className="project-bots-row bot-command-foot">
+            <small title={project?.path}>
+              {project
+                ? `创建后显示在「${project.name}」下并标记 Bot`
+                : '不绑定项目，显示在「最近会话」并标记 Bot，仅用于聊天'}
+            </small>
+            <button
+              type="submit"
+              className="btn-primary"
+              disabled={busy || !modelId || !name.trim()}
+            >
+              {busy ? '正在创建…' : '创建并打开'}
+            </button>
+          </div>
         </div>
       </form>
     </div>

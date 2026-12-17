@@ -374,6 +374,21 @@
 }
 .new-bot-empty button { align-self: flex-start; }
 
+.new-bot-dialog .bot-command-foot button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.bot-new-noproject-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dim);
+  line-height: 1.5;
+}
+
 .project-bots-row {
   display: flex;
   justify-content: space-between;

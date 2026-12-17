@@ -1,6 +1,6 @@
 /** 原生 macOS 双栏设置弹窗：提供商管理、可视化可搜索拉取模型多选列表、图 3 风格独立「编辑模型」弹窗、联网搜索与常规外观。 */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ProtocolError, engineCall, pickDirectory } from '../bridge';
 import { DEFAULT_UI_PREFS } from '../hooks/useEngine';
 import { REASONING_TIERS } from '../types';
@@ -40,6 +40,23 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
 ];
 
 import { createDefaultModel, formatTokenLimit, ModelEditorDialog } from './ModelEditorDialog';
+
+// 规范化模型行：统一字段与顺序，用于保存载荷以及自动保存前的等值比较
+function normalizeModelRows(rows: ProviderModelConfig[]) {
+  return rows
+    .map((m) => ({
+      id: m.id.trim(),
+      name: m.name.trim(),
+      supportsImage: Boolean(m.supportsImage),
+      supportsReasoning: Boolean(m.supportsReasoning),
+      reasoningEffort: m.reasoningEffort || '',
+      reasoningLevels: m.reasoningLevels || [],
+      contextWindow: Number(m.contextWindow) || 0,
+      maxOutputTokens: Number(m.maxOutputTokens) || 0,
+      useResponsesApi: Boolean(m.useResponsesApi),
+    }))
+    .filter((m) => m.id.length > 0);
+}
 
 /** 设置弹窗属性。 */
 interface SettingsModalProps {
@@ -168,6 +185,48 @@ export function SettingsModal({
   const activeProvider = config?.providers.find((p) => p.id === selectedId) || null;
   const configuredIds = useMemo(() => new Set(models.map((m) => m.id)), [models]);
 
+  // 当前表单对应的已保存提供商（新建时为 null）
+  const savedProvider = useMemo(
+    () => config?.providers.find((p) => p.id === draftId) || null,
+    [config, draftId],
+  );
+  const autoSaveTimer = useRef<number | undefined>(undefined);
+  const autoSaveQueue = useRef<Promise<void>>(Promise.resolve());
+  const onConfigChangedRef = useRef(onEngineConfigChanged);
+
+  useEffect(() => {
+    onConfigChangedRef.current = onEngineConfigChanged;
+  }, [onEngineConfigChanged]);
+
+  // 模型列表增删改后自动保存到当前已保存的提供商（连接信息未改动时），
+  // 避免忘记点「保存提供商」时因关闭设置或重启应用导致模型配置丢失。
+  useEffect(() => {
+    if (!providerSettingsEnabled || busy || !savedProvider) return;
+    if (name.trim() !== savedProvider.name || baseUrl.trim() !== savedProvider.baseUrl || apiKey.trim() !== '' || clearKey) return;
+    const snapshot = normalizeModelRows(models);
+    if (JSON.stringify(snapshot) === JSON.stringify(normalizeModelRows(savedProvider.models))) return;
+    window.clearTimeout(autoSaveTimer.current);
+    autoSaveTimer.current = window.setTimeout(() => {
+      autoSaveQueue.current = autoSaveQueue.current.then(async () => {
+        try {
+          const updated = await engineCall<EngineConfig>('provider.save', {
+            id: savedProvider.id,
+            name: savedProvider.name,
+            baseUrl: savedProvider.baseUrl,
+            models: snapshot,
+            clearApiKey: false,
+          });
+          setConfig(updated);
+          await onConfigChangedRef.current();
+          setStatus('ok', `已自动保存「${savedProvider.name}」的模型列表（共 ${snapshot.length} 个模型）。`);
+        } catch (err) {
+          setStatus('err', err instanceof Error ? err.message : '模型列表自动保存失败');
+        }
+      });
+    }, 350);
+    return () => window.clearTimeout(autoSaveTimer.current);
+  }, [models, name, baseUrl, apiKey, clearKey, busy, savedProvider, providerSettingsEnabled]);
+
   const filteredRemoteModels = useMemo(() => {
     const kw = remoteSearch.trim().toLowerCase();
     if (!kw) return remoteModels;
@@ -246,19 +305,7 @@ export function SettingsModal({
       setStatus('err', '请先填写 Base URL。');
       return;
     }
-    const cleanModels = models
-      .map((m) => ({
-        id: m.id.trim(),
-        name: m.name.trim(),
-        supportsImage: Boolean(m.supportsImage),
-        supportsReasoning: Boolean(m.supportsReasoning),
-        reasoningEffort: m.reasoningEffort || '',
-        reasoningLevels: m.reasoningLevels || [],
-        contextWindow: Number(m.contextWindow) || 0,
-        maxOutputTokens: Number(m.maxOutputTokens) || 0,
-        useResponsesApi: Boolean(m.useResponsesApi),
-      }))
-      .filter((m) => m.id.length > 0);
+    const cleanModels = normalizeModelRows(models);
 
     setBusy(true);
     setStatus('info', '正在保存提供商配置…');
@@ -522,6 +569,7 @@ export function SettingsModal({
                     <div className="models-card-title">
                       <strong>模型列表</strong>
                       <span>已选 {models.length} 个</span>
+                      {savedProvider && <em className="model-autosave-hint">模型改动自动保存</em>}
                     </div>
                     <div className="models-card-actions">
                       <button

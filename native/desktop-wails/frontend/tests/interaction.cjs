@@ -435,6 +435,58 @@ async function test() {
   assert(briefCard.querySelectorAll('.team-brief-section-body')[1].textContent.includes('根据以下复核/人工返工意见'));
   assert.equal(w.document.querySelector('.user-bubble'), null);
   console.log('team brief folded card OK');
+
+  // 模型列表自动保存：给已保存的提供商添加模型后自动落盘，不再依赖点击「保存提供商」，也不丢已有模型。
+  w.document.getElementById('root').innerHTML = '';
+  const providerConfig = (models) => ({
+    providers: [{ id: 'prov1', name: 'lcy 本机', baseUrl: 'http://127.0.0.1:7864/v1', hasApiKey: true, models }],
+    search: { enabled: false, provider: 'bing' },
+    credentialStorage: 'file',
+    environmentModel: false,
+    workspaceRoot: '',
+  });
+  const providerSaves = [];
+  w.go.main.App.EngineHello = async () => reply({
+    mode: 'core',
+    engineVersion: '0.4.0-beta.1',
+    capabilities: { chatSend: true, chats: true, projects: true, persistence: true, modelSettings: true, projectBots: true, providerSettings: true },
+    limits: {},
+  });
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'config.get') return reply(providerConfig([{ id: 'm1', name: 'm1', supportsImage: false }]));
+    if (name === 'provider.models') return reply({ modelIds: ['m1', 'm2', 'm3'] });
+    if (name === 'provider.save') {
+      providerSaves.push(params);
+      return reply(providerConfig(params.models));
+    }
+    if (name === 'chat.list') return reply({ items: [chat] });
+    if (name === 'chat.messages') return reply({ items: [] });
+    if (name === 'project.list') return reply([p]);
+    if (name === 'model.list') return reply([{ id: 'prov1:m1', name: 'm1', supportsImage: false }]);
+    return baseCall(name, raw);
+  };
+  w.eval(bundle);
+  await wait(350);
+  q('.settings-entry-btn').click();
+  await wait(350);
+  assert(q('.settings-modal'));
+  assert(q('.model-autosave-hint')?.textContent.includes('自动保存'));
+  await press('.models-card-actions button', '拉取模型列表');
+  await wait(150);
+  const pickRow = (id) => Array.from(w.document.querySelectorAll('.remote-model-row')).find((row) => row.textContent.includes(id));
+  assert(pickRow('m2') && pickRow('m3'));
+  pickRow('m2').click();
+  await wait(650);
+  assert.equal(providerSaves.length, 1);
+  assert.deepEqual(providerSaves[0].models.map((m) => m.id), ['m1', 'm2']);
+  assert.deepEqual([providerSaves[0].id, providerSaves[0].name, providerSaves[0].baseUrl], ['prov1', 'lcy 本机', 'http://127.0.0.1:7864/v1']);
+  pickRow('m3').click();
+  await wait(650);
+  assert.equal(providerSaves.length, 2);
+  assert.deepEqual(providerSaves[1].models.map((m) => m.id), ['m1', 'm2', 'm3']);
+  assert(w.document.querySelector('.settings-status')?.textContent.includes('已自动保存'));
+  console.log('provider model auto-save OK');
 }
 test()
   .then(() => process.exit(0))

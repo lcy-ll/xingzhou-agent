@@ -3292,6 +3292,13 @@ h1, h2, h3, p {
   color: var(--dimmer);
 }
 
+.model-autosave-hint {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--dimmer);
+  opacity: 0.85;
+}
+
 .models-card-actions {
   display: flex;
   align-items: center;

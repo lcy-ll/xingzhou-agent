@@ -10,7 +10,7 @@ const DEFAULT_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh'];
 
 // 上下文窗口与最大输出的常用档位（单位 token）；需要其它数值时选「自定义…」手动输入
 const CONTEXT_WINDOW_PRESETS = [16_000, 32_000, 64_000, 128_000, 200_000, 256_000, 512_000, 1_000_000, 2_000_000];
-const MAX_OUTPUT_PRESETS = [0, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000];
+const MAX_OUTPUT_PRESETS = [0, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000, 1_000_000];
 
 /** 解析 128K / 200K / 1M / 1000000 等 token 数简写 */
 function parseTokenLimit(raw: string): number {

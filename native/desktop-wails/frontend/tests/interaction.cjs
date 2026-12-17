@@ -500,7 +500,7 @@ async function test() {
     assert(contextOptions.includes(label), `missing context option ${label}`);
   });
   const outputOptions = Array.from(limitSelects[1].options).map((o) => o.textContent);
-  ['未设置（跟随模型）', '4K', '8K', '16K', '32K', '64K', '128K', '256K', '自定义…'].forEach((label) => {
+  ['未设置（跟随模型）', '4K', '8K', '16K', '32K', '64K', '128K', '256K', '1M', '自定义…'].forEach((label) => {
     assert(outputOptions.includes(label), `missing output option ${label}`);
   });
   const selectValue = (el, value) => {

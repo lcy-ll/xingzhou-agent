@@ -825,7 +825,8 @@ async function test() {
   await wait();
   assert.equal(q('.group-dialog'), null);
   // 新建群聊弹窗：填写名称并勾选两个 Bot 后创建
-  await press('.sidebar-actions button', '新建群聊');
+  q('.sidebar-group-section .section-icon-btn').click();
+  await wait();
   assert(q('.group-dialog'));
   await setText(q('.group-dialog input[type="text"]'), '讨论组');
   const gChecks = w.document.querySelectorAll('.group-member-option input');
@@ -840,7 +841,8 @@ async function test() {
   console.log('group chat mentions reply mode and create OK');
 
   // 新建纯聊天群聊：所属项目选「不绑定项目（纯聊天）」，仍列出全部 Bot 并可不绑定项目创建。
-  await press('.sidebar-actions button', '新建群聊');
+  q('.sidebar-group-section .section-icon-btn').click();
+  await wait();
   assert(q('.group-dialog'));
   const groupSelect = q('.group-dialog select');
   assert.equal(groupSelect.options[0].value, '');

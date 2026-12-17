@@ -18,7 +18,6 @@ import {
   IconEdit,
   IconFolder,
   IconFolderOpen,
-  IconGroup,
   IconNewChat,
   IconPin,
   IconPlus,
@@ -290,18 +289,6 @@ function SidebarView({
           >
             <IconBot />
             <span>新建 Bot</span>
-          </button>
-        )}
-
-        {onNewGroup && (
-          <button
-            type="button"
-            className="nav-entry-btn"
-            onClick={onNewGroup}
-            title="新建多 Bot 群聊，共享上下文讨论"
-          >
-            <IconGroup />
-            <span>新建群聊</span>
           </button>
         )}
 

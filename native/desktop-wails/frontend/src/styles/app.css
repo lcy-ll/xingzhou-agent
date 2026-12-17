@@ -4329,8 +4329,8 @@ h1, h2, h3, p {
   --line: rgba(0, 0, 0, 0.08);
   --line-strong: rgba(0, 0, 0, 0.14);
   --text: #1d1d1f;
-  --dim: #3c3c43;
-  --dimmer: #6e6e73;
+  --dim: #3f3f46;
+  --dimmer: #666672;
   --accent: #007aff;
   --accent-strong: #0066d6;
   --accent-surface: #007aff;
@@ -4356,6 +4356,27 @@ h1, h2, h3, p {
 
 :root[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
   background: rgba(0, 0, 0, 0.3);
+}
+
+/* 浅色模式：小号次级文字不再叠加透明度，保证侧栏预览、时间、占位提示等清晰可读 */
+:root[data-theme="light"] .sidebar-search input::placeholder,
+:root[data-theme="light"] .sidebar-section-label,
+:root[data-theme="light"] .sidebar-empty,
+:root[data-theme="light"] .session-time,
+:root[data-theme="light"] .mode-chip,
+:root[data-theme="light"] .model-autosave-hint,
+:root[data-theme="light"] .group-row-sub {
+  opacity: 1;
+}
+:root[data-theme="light"] .group-quote-btn {
+  opacity: 0.9;
+}
+:root[data-theme="light"] .composer-textarea::placeholder,
+:root[data-theme="light"] .sidebar-search input::placeholder,
+:root[data-theme="light"] .group-composer-input::placeholder,
+:root[data-theme="light"] .side-ask-composer textarea::placeholder {
+  color: #6b6b76;
+  opacity: 1;
 }
 
 /* 浅色模式下为珠光白行舟图标增加柔和轮廓阴影，确保高对比辨识度 */

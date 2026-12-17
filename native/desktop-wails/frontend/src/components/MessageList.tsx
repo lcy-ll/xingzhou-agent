@@ -24,6 +24,7 @@ import { MarkdownView } from './MarkdownView';
 import { ChangeSummary } from './ChangeSummary';
 import { TurnActivity } from './TurnActivity';
 import { TurnNav, extractTurnMarkers } from './TurnNav';
+import { ReactionBar } from './ReactionBar';
 
 /** 远程消息图片缩略图属性。 */
 interface RemoteImageThumbProps {
@@ -173,6 +174,7 @@ interface MessageListProps {
   onQuoteSelection: (selectedText: string) => void;
   onSideAskSelection: (selectedText: string, sourceText?: string) => void;
   onCopiedSelection: () => void;
+  onReactMessage?: (messageId: string, reaction: string) => void;
 }
 
 /** 主对话流列表，负责虚拟化消息渲染、吸底滚动、划词工具条、分叉重试与图片灯箱。 */
@@ -198,6 +200,7 @@ export const MessageList = memo(function MessageList({
   onQuoteSelection,
   onSideAskSelection,
   onCopiedSelection,
+  onReactMessage,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -500,6 +503,14 @@ export const MessageList = memo(function MessageList({
                         </div>
                       )}
                     </>
+                  )}
+                  {msg.text && !running && onReactMessage && (
+                    <div className={`msg-reaction-row ${msg.reaction ? 'has-feedback' : ''}`}>
+                      <ReactionBar
+                        reaction={msg.reaction || ''}
+                        onChange={(reaction) => onReactMessage(msg.id, reaction)}
+                      />
+                    </div>
                   )}
                 </VirtualRow>
               );

@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { engineCall } from '../../bridge';
 import { MarkdownView } from '../../components/MarkdownView';
+import { ReactionBar } from '../../components/ReactionBar';
 import { IconChevronDown, IconChevronRight, IconClose, IconCopy, IconPlus, IconQuote, IconSend, IconSidebar, IconStop } from '../../components/Icons';
 import { filesToDraftImages } from '../../draftImages';
 import type { DraftImage, ImageMeta } from '../../types';
@@ -22,6 +23,7 @@ interface Props {
   onUpdateReplyMode: (mode: GroupReplyMode) => Promise<unknown>;
   onResolveApproval: (turn: GroupTurn, decision: 'allow_once' | 'deny') => Promise<void>;
   onRetryTurn?: (messageId: string, turnId: string) => void;
+  onReactTurn?: (messageId: string, turnId: string, reaction: string) => void;
   onManageMembers: () => void;
 }
 
@@ -177,7 +179,7 @@ function plainExcerpt(text: string, limit: number): string {
 /** 渲染群聊消息流与底部输入区。 */
 export function GroupChatView({
   detail, loading, error, projectName, sidebarCollapsed, onToggleSidebar,
-  onSend, onStop, onUpdateReplyMode, onResolveApproval, onRetryTurn, onManageMembers,
+  onSend, onStop, onUpdateReplyMode, onResolveApproval, onRetryTurn, onReactTurn, onManageMembers,
 }: Props) {
   const { group, messages } = detail;
   const members = group.members || [];
@@ -630,6 +632,14 @@ export function GroupChatView({
                                 <span className="group-turn-time">{formatClock(turn.updatedAt)}</span>
                               )}
                             </div>
+                            {onReactTurn && turn.text && (
+                              <div className={`group-turn-reactions ${turn.reaction ? 'has-feedback' : ''}`}>
+                                <ReactionBar
+                                  reaction={turn.reaction || ''}
+                                  onChange={(reaction) => onReactTurn(message.id, turn.id, reaction)}
+                                />
+                              </div>
+                            )}
                           </div>
                         </article>
                       </Fragment>

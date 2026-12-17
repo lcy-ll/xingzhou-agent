@@ -325,6 +325,7 @@ export function App() {
             onUpdateReplyMode={(mode) => groups.updateGroup(activeGroup.id, { replyMode: mode })}
             onResolveApproval={groups.resolveApproval}
             onRetryTurn={(messageId, turnId) => { void groups.retryTurn(messageId, turnId, !engine.uiPrefs.fullAccess); }}
+            onReactTurn={(messageId, turnId, reaction) => { void groups.reactTurn(activeGroup.id, messageId, turnId, reaction); }}
             onManageMembers={() => setGroupDialog({ mode: 'edit', group: activeGroup })}
           />
         ) : (
@@ -411,6 +412,9 @@ export function App() {
             setSideFocusSeq((n) => n + 1);
           }}
           onCopiedSelection={() => engine.raiseNotice('info', '已复制选中文本。')}
+          onReactMessage={(messageId, reaction) => {
+            if (engine.activeChatId) void engine.reactMessage(engine.activeChatId, messageId, reaction);
+          }}
         />
 
         <MessageContext.Provider value={engine.activeMessages}>

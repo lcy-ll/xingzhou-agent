@@ -61,6 +61,8 @@ export interface GroupTurn {
   /** 本轮是阅读哪位成员回复后的跟进发言（界面显示「某 已读 某 的回复」）。 */
   readFrom?: string;
   readFromTurnId?: string;
+  /** 用户对这一轮回复的表情反馈（单个 emoji，空表示未反馈）。 */
+  reaction?: string;
   files?: string[];
   pendingApproval?: ApprovalRequest | null;
   createdAt?: string;

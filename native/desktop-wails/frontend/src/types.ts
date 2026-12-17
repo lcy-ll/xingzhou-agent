@@ -160,6 +160,8 @@ export interface MessageRecord {
   createdAt: string;
   durationMs?: number;
   toolStepCount?: number;
+  /** 用户对这条消息的表情反馈（单个 emoji，空表示未反馈）。 */
+  reaction?: string;
 }
 
 /** 可选模型描述信息，包含视觉、推理强度、上下文窗口与 CLI 能力标记。 */

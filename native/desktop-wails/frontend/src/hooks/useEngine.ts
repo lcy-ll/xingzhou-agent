@@ -1151,6 +1151,20 @@ export function useEngine() {
   }, [restorePreviousDraft]);
 
   /** 向正在执行的任务“插话”注入补充要求，将在下一轮推理生效。 */
+  // 为消息保存或清除表情反馈（空字符串表示取消），并同步界面状态
+  const reactMessage = useCallback(async (chatId: string, messageId: string, reaction: string) => {
+    try {
+      const updated = await engineCall<MessageRecord>('chat.react', { chatId, messageId, reaction });
+      setMessagesByChat((prev) => ({
+        ...prev,
+        // 引擎在反应为空时省略 reaction 字段，这里显式覆盖以清除旧反馈。
+        [chatId]: (prev[chatId] || []).map((msg) => (msg.id === updated.id ? { ...msg, ...updated, reaction: updated.reaction || '' } : msg)),
+      }));
+    } catch (err) {
+      raiseNotice('error', err instanceof Error ? err.message : String(err));
+    }
+  }, [raiseNotice]);
+
   const steer = useCallback(async () => {
     const key = activeChatRef.current;
     const taskId = chats.find((chat) => chat.id === key)?.activeTaskId;
@@ -1549,6 +1563,7 @@ export function useEngine() {
     deleteChat,
     selectModel,
     steer,
+    reactMessage,
     sendMessage,
     retryMessage,
     retryReady,

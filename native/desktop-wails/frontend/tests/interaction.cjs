@@ -28,6 +28,7 @@ const reply = (x) => ({ result: JSON.stringify(x) });
 const botChats = [];
 const botRequests = [];
 const renameRequests = [];
+const reactRequests = [];
 const teams = [];
 const localCLIs = [];
 const detectedCLI = { kind: 'codex', name: 'Codex CLI', executable: '/fixture/bin/codex' };
@@ -88,6 +89,12 @@ w.go = {
           const target = botChats.find((bot) => bot.id === params.chatId);
           if (target) target.title = params.title;
           renameRequests.push(params);
+          return reply(target);
+        }
+        if (name === 'chat.react') {
+          reactRequests.push(params);
+          const target = messages.find((msg) => msg.id === params.messageId);
+          if (target) target.reaction = params.reaction || undefined;
           return reply(target);
         }
         if (name === 'bot.team.start') {
@@ -217,6 +224,28 @@ async function test() {
   assert.equal(w.document.querySelectorAll('.msg-row:not(:empty)').length, 16);
   assert.equal(w.renders.Composer, 0);
   assert.equal(w.renders.Sidebar, 0);
+  // 消息表情反馈：快捷表情条、更多表情面板与已选反馈胶囊
+  const reactionRow = q('[data-message-id="m99"] .msg-reaction-row');
+  assert(reactionRow, '完成的助手消息应显示表情反馈条');
+  reactionRow.querySelector('.reaction-btn[aria-label="满意"]').click();
+  await wait(120);
+  assert.deepEqual(reactRequests[0], { chatId: 'a', messageId: 'm99', reaction: '👍' });
+  assert(q('[data-message-id="m99"] .reaction-pill')?.textContent.includes('满意'));
+  // 更多表情面板中选择「不认可」
+  q('[data-message-id="m99"] .reaction-btn[aria-label="更多表情"]').click();
+  await wait();
+  assert(q('[data-message-id="m99"] .reaction-palette'), '点击加号应展开更多表情面板');
+  Array.from(w.document.querySelectorAll('[data-message-id="m99"] .reaction-palette .reaction-btn'))
+    .find((btn) => btn.title === '不认可').click();
+  await wait(120);
+  assert.deepEqual(reactRequests[1], { chatId: 'a', messageId: 'm99', reaction: '👎' });
+  assert(q('[data-message-id="m99"] .reaction-pill')?.textContent.includes('不认可'));
+  // 点击反馈胶囊移除反馈
+  q('[data-message-id="m99"] .reaction-pill').click();
+  await wait(120);
+  assert.deepEqual(reactRequests[2], { chatId: 'a', messageId: 'm99', reaction: '' });
+  assert.equal(q('[data-message-id="m99"] .reaction-pill'), null);
+  console.log('message reactions OK');
   const type = async (text) => {
     area.focus();
     Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(area, text);
@@ -787,6 +816,13 @@ async function test() {
       }
       return reply(target);
     }
+    if (name === 'bot.group.react') {
+      groupRequests.push({ method: 'bot.group.react', ...params });
+      const target = gMessages.find((m) => m.id === params.messageId);
+      const turn = target && target.turns.find((t) => t.id === params.turnId);
+      if (turn) turn.reaction = params.reaction || undefined;
+      return reply(target);
+    }
     if (name === 'bot.group.create') {
       groupRequests.push({ method: 'bot.group.create', ...params });
       return reply({ ...gGroup, id: 'gg2', projectId: params.projectId || null, name: params.name, memberIds: params.memberIds });
@@ -816,6 +852,18 @@ async function test() {
   const handoffLines = Array.from(w.document.querySelectorAll('.group-handoff-line')).map((el) => el.textContent);
   assert(handoffLines.includes('大肥鱼 向 c 提问'), `应显示提问分隔线，实际 ${handoffLines.join(' | ')}`);
   assert(handoffLines.includes('大肥鱼 已读 c 的回复'), `应显示已读回复分隔线，实际 ${handoffLines.join(' | ')}`);
+  // 群聊轮次表情反馈：点击表情发送 bot.group.react 并展示反馈胶囊
+  const groupReactBtn = gTurns[0].querySelector('.reaction-bar .reaction-btn[aria-label="满意"]');
+  assert(groupReactBtn, '群聊回复应有表情反馈条');
+  groupReactBtn.click();
+  await wait(250);
+  const groupReact = groupRequests.find((r) => r.method === 'bot.group.react');
+  assert.deepEqual(
+    groupReact && [groupReact.groupId, groupReact.messageId, groupReact.turnId, groupReact.reaction],
+    ['gg1', 'gm1', 'gt1', '👍'],
+  );
+  assert(q('.group-turn .reaction-pill')?.textContent.includes('满意'));
+  assert(w.document.querySelector('.group-turn').classList.contains('st-completed'));
   // 轮次底部操作栏：复制 / 引用 / 回到顶部 / 时间；点击耗时旁的箭头可折叠正文
   const firstTurnActions = gTurns[0].querySelectorAll('.group-turn-action');
   assert(firstTurnActions.length >= 3, '每条回复底部应有复制、引用、回到顶部操作');

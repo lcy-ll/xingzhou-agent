@@ -105,6 +105,8 @@ type Message struct {
 	CreatedAt     time.Time `json:"createdAt"`
 	DurationMS    *int64    `json:"durationMs,omitempty"`
 	ToolStepCount int       `json:"toolStepCount,omitempty"`
+	// Reaction 为用户对这条消息的表情反馈（单个 emoji，空字符串表示未反馈）。
+	Reaction string `json:"reaction,omitempty"`
 }
 
 // Model 描述一个可选的大模型或本地 CLI 引擎的能力元数据与上下文窗口配置。

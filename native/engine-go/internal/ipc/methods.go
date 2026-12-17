@@ -215,6 +215,22 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.RetryGroupMessage(p)
+	case "bot.group.react":
+		p, err := params[task.GroupReactInput](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.ReactGroupTurn(p)
+	case "chat.react":
+		p, err := params[struct {
+			ChatID    string `json:"chatId"`
+			MessageID string `json:"messageId"`
+			Reaction  string `json:"reaction"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.ReactMessage(p.ChatID, p.MessageID, p.Reaction)
 	case "chat.create":
 		p, err := params[struct {
 			ProjectID *string `json:"projectId"`

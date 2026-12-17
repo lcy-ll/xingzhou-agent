@@ -81,6 +81,8 @@ type GroupTurn struct {
 	ReadFromTurnID  string           `json:"readFromTurnId,omitempty"`
 	Files           []string         `json:"files,omitempty"`
 	PendingApproval *ApprovalRequest `json:"pendingApproval,omitempty"`
+	// Reaction 为用户对该轮回复的表情反馈（单个 emoji，空字符串表示未反馈）。
+	Reaction string `json:"reaction,omitempty"`
 	// RequireApproval 记录该轮次的审批设置，排队中的轮次在真正派发时沿用。
 	RequireApproval bool      `json:"requireApproval,omitempty"`
 	CreatedAt       time.Time `json:"createdAt"`
@@ -672,6 +674,7 @@ func (s *Service) RetryGroupMessage(input GroupRetryInput) (GroupMessage, error)
 		turn.DurationMS = nil
 		turn.PendingApproval = nil
 		turn.Files = nil
+		turn.Reaction = ""
 		turn.RequireApproval = input.RequireApproval
 		turn.UpdatedAt = now
 		if err := s.startGroupTurnLocked(gs, msg, turn, input.RequireApproval); err != nil {

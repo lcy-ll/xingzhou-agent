@@ -1018,6 +1018,17 @@
   color: var(--text);
 }
 
+.group-turn-reactions {
+  margin-top: 4px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.group-turn:hover .group-turn-reactions,
+.group-turn-reactions.has-feedback,
+.group-turn-reactions:focus-within {
+  opacity: 1;
+}
+
 /* ---------- 浅色模式适配 ---------- */
 :root[data-theme="light"] .group-composer {
   box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);

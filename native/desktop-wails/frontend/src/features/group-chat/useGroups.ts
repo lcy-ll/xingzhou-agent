@@ -2,11 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { engineCall } from '../../bridge';
+import type { DraftImage } from '../../types';
 import type {
   GroupCreateInput,
   GroupDetailData,
   GroupInfo,
   GroupMessage,
+  GroupReplyTo,
   GroupTurn,
   GroupUpdatePatch,
 } from './types';
@@ -169,17 +171,27 @@ export function useGroups(enabled: boolean) {
   );
 
   const sendMessage = useCallback(
-    async (text: string, requireApproval: boolean): Promise<GroupMessage | null> => {
+    async (
+      text: string,
+      images: DraftImage[],
+      replyTo: GroupReplyTo | null,
+      requireApproval: boolean,
+    ): Promise<GroupMessage | null> => {
       const groupId = activeRef.current;
       const trimmed = text.trim();
-      if (!groupId || !trimmed) return null;
+      if (!groupId || (!trimmed && images.length === 0)) return null;
       try {
-        const message = await engineCall<GroupMessage>('bot.group.send', {
+        const payload: Record<string, unknown> = {
           groupId,
           clientMessageId: newClientMessageId(),
           text: trimmed,
           requireApproval,
-        });
+        };
+        if (images.length > 0) {
+          payload.images = images.map((img) => ({ mediaType: img.mediaType, dataBase64: img.dataBase64 }));
+        }
+        if (replyTo) payload.replyTo = replyTo;
+        const message = await engineCall<GroupMessage>('bot.group.send', payload);
         await fetchDetail(groupId, true);
         void reloadList();
         return message;

@@ -405,8 +405,14 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 	}
 	var err error
 	if run.chat.chat.GroupID != "" {
-		// 群聊轮次的提示词已包含共享上下文，只发送本轮用户提示，避免隐藏会话历史重复膨胀上下文。
-		input.Turns = []Turn{{Role: "user", Text: run.user.Text}}
+		// 群聊轮次的提示词已包含共享上下文，只发送本轮用户提示，避免隐藏会话历史重复膨胀上下文；同时附带用户图片。
+		turn := Turn{Role: "user", Text: run.user.Text}
+		for _, image := range run.user.Images {
+			if data, imgErr := s.imageData(s.images[image.ID]); imgErr == nil {
+				turn.Images = append(turn.Images, data)
+			}
+		}
+		input.Turns = []Turn{turn}
 	} else if s.db != nil {
 		input.Turns, err = s.contextTurns(run)
 	}

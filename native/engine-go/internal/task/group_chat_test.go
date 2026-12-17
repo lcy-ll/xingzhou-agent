@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -517,5 +518,331 @@ func TestRetryFailedGroupTurn(t *testing.T) {
 	}
 	if _, err := svc.RetryGroupMessage(GroupRetryInput{GroupID: group.ID, MessageID: "gmsg_missing"}); err == nil {
 		t.Fatal("期望消息不存在时重试被拒绝")
+	}
+}
+
+const samplePNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+func TestGroupSendImagesAndQuote(t *testing.T) {
+	var mu sync.Mutex
+	prompts := map[string][]string{}
+	var firstTurnImages int
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1", SupportsImage: true}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			prompt := ""
+			if len(input.Turns) > 0 {
+				prompt = input.Turns[0].Text
+				if input.BotName == "甲" && len(input.Turns[0].Images) > 0 {
+					mu.Lock()
+					firstTurnImages = len(input.Turns[0].Images)
+					mu.Unlock()
+				}
+			}
+			mu.Lock()
+			prompts[input.BotName] = append(prompts[input.BotName], prompt)
+			mu.Unlock()
+			if input.BotName == "甲" {
+				emit(Update{Text: "我看到了图片并给出方案"})
+			} else {
+				emit(Update{Text: "补充看法"})
+			}
+			return nil
+		},
+	}
+	svc := New(context.Background(), runner)
+	botA, _ := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	botB, _ := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	group, err := svc.CreateGroup(GroupInput{Name: "图文群", MemberIDs: []string{botA.ID, botB.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 只发图片（不填文字）也应可发送，并分发到每个成员的群内任务。
+	withImage, err := svc.SendGroupMessage(GroupSendInput{
+		GroupID: group.ID, ClientMessageID: "img-1", Text: "看看这张图",
+		Images: []ImageInput{{MediaType: "image/png", DataBase64: samplePNGBase64}},
+	})
+	if err != nil {
+		t.Fatalf("期望带图片的群聊消息发送成功，实际 %v", err)
+	}
+	if len(withImage.Images) != 1 || withImage.Images[0].ID == "" {
+		t.Fatalf("期望群聊消息保存图片元数据，实际 %+v", withImage.Images)
+	}
+	if data, err := svc.Image(group.ID, withImage.Images[0].ID); err != nil || data.DataBase64 != samplePNGBase64 {
+		t.Fatalf("期望可按群聊 ID 读取图片，实际 %v", err)
+	}
+	withImage = waitGroupMessage(t, svc, group.ID, withImage.ID, allTurnsDone)
+	mu.Lock()
+	seenImages := firstTurnImages
+	mu.Unlock()
+	if seenImages != 1 {
+		t.Fatalf("期望成员任务收到 1 张图片，实际 %d", seenImages)
+	}
+	var firstTurnID, firstTurnText string
+	for _, turn := range withImage.Turns {
+		if turn.BotName == "甲" {
+			firstTurnID, firstTurnText = turn.ID, turn.Text
+		}
+	}
+
+	// 引用某个 Bot 的回复再发送消息：保存引用摘要并把引用说明写进提示词。
+	followUp, err := svc.SendGroupMessage(GroupSendInput{
+		GroupID: group.ID, ClientMessageID: "quote-1", Text: "展开说说第一点",
+		ReplyTo: &GroupReplyTo{MessageID: withImage.ID, TurnID: firstTurnID},
+	})
+	if err != nil {
+		t.Fatalf("期望引用回复发送成功，实际 %v", err)
+	}
+	if followUp.Quote == nil || followUp.Quote.Speaker != "甲" || !strings.Contains(followUp.Quote.Text, "方案") {
+		t.Fatalf("期望保存引用摘要，实际 %+v", followUp.Quote)
+	}
+	waitGroupMessage(t, svc, group.ID, followUp.ID, allTurnsDone)
+	mu.Lock()
+	lastPrompt := prompts["甲"][len(prompts["甲"])-1]
+	mu.Unlock()
+	for _, want := range []string{"用户引用了「甲」", "展开说说第一点"} {
+		if !strings.Contains(lastPrompt, want) {
+			t.Fatalf("期望引用提示词包含 %q，实际:\n%s", want, lastPrompt)
+		}
+	}
+	if strings.TrimSpace(firstTurnText) == "" {
+		t.Fatal("期望引用目标回复有内容")
+	}
+
+	// 不存在的引用目标应被拒绝，且不留下消息。
+	if _, err := svc.SendGroupMessage(GroupSendInput{
+		GroupID: group.ID, ClientMessageID: "quote-bad", Text: "x",
+		ReplyTo: &GroupReplyTo{MessageID: "gmsg_missing"},
+	}); err == nil {
+		t.Fatal("期望引用不存在的消息被拒绝")
+	}
+	// 超过 4 张图片应被拒绝。
+	many := make([]ImageInput, 5)
+	for i := range many {
+		many[i] = ImageInput{MediaType: "image/png", DataBase64: samplePNGBase64}
+	}
+	if _, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "img-many", Text: "太多图", Images: many}); err == nil {
+		t.Fatal("期望超过 4 张图片被拒绝")
+	}
+}
+
+func TestGroupConsecutiveMessagesQueuePerBot(t *testing.T) {
+	started := make(chan string, 4)
+	release := make(chan struct{})
+	var mu sync.Mutex
+	type call struct{ name, prompt string }
+	order := []call{}
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(ctx context.Context, input RunInput, emit func(Update)) error {
+			prompt := ""
+			if len(input.Turns) > 0 {
+				prompt = input.Turns[0].Text
+			}
+			mu.Lock()
+			order = append(order, call{input.BotName, prompt})
+			mu.Unlock()
+			if strings.Contains(strings.TrimSpace(prompt), "第一条消息") {
+				started <- input.BotName
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			if strings.HasSuffix(strings.TrimSpace(prompt), "第二条消息") {
+				emit(Update{Text: "完成第二条"})
+			} else {
+				emit(Update{Text: "完成第一条"})
+			}
+			return nil
+		},
+	}
+	svc := New(context.Background(), runner)
+	botA, _ := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	botB, _ := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	group, err := svc.CreateGroup(GroupInput{Name: "连发群", MemberIDs: []string{botA.ID, botB.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "q-1", Text: "第一条消息"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("等待第一条消息开始处理超时")
+		}
+	}
+	// 上一条仍在回复时继续发送第二条：不应报忙，第二条轮次进入排队。
+	second, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "q-2", Text: "第二条消息"})
+	if err != nil {
+		t.Fatalf("期望回复进行中仍可连发下一条消息，实际 %v", err)
+	}
+	for _, turn := range second.Turns {
+		if turn.Status != "queued" || turn.TaskID != "" {
+			t.Fatalf("期望第二条消息的轮次排队等待，实际 %+v", turn)
+		}
+	}
+	close(release)
+	waitGroupMessage(t, svc, group.ID, first.ID, allTurnsDone)
+	done := waitGroupMessage(t, svc, group.ID, second.ID, allTurnsDone)
+	for _, turn := range done.Turns {
+		if turn.Status != "completed" || !strings.Contains(turn.Text, "完成第二条") {
+			t.Fatalf("期望排队的第二条消息回复完成，实际 %+v", turn)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) != 4 {
+		t.Fatalf("期望两位成员各回复两条消息共 4 次，实际 %d 次", len(order))
+	}
+	// 每个 Bot 必须先回复完第一条再回复第二条。
+	seen := map[string]int{}
+	for _, item := range order {
+		seen[item.name]++
+		want := "第一条消息"
+		if seen[item.name] == 2 {
+			want = "第二条消息"
+		}
+		if !strings.HasSuffix(strings.TrimSpace(item.prompt), want) {
+			t.Fatalf("期望 %s 按顺序回复 %q，实际提示词末尾 %q", item.name, want, tailRunes(item.prompt, 40))
+		}
+	}
+}
+
+func tailRunes(text string, n int) string {
+	runes := []rune(text)
+	if len(runes) <= n {
+		return text
+	}
+	return string(runes[len(runes)-n:])
+}
+
+func TestGroupPromptBudgetCompactsLongHistory(t *testing.T) {
+	var mu sync.Mutex
+	lastPrompt := ""
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			mu.Lock()
+			lastPrompt = input.Turns[0].Text
+			mu.Unlock()
+			emit(Update{Text: strings.Repeat("答复内容", 400)})
+			return nil
+		},
+	}
+	svc := New(context.Background(), runner)
+	botA, _ := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	botB, _ := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	group, err := svc.CreateGroup(GroupInput{Name: "长历史群", MemberIDs: []string{botA.ID, botB.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	huge := strings.Repeat("很长的用户消息", 300)
+	for i := 0; i < 8; i++ {
+		msg, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: fmt.Sprintf("long-%d", i), Text: huge + fmt.Sprintf("第%d条", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitGroupMessage(t, svc, group.ID, msg.ID, allTurnsDone)
+	}
+	final, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "long-final", Text: "最后的问题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitGroupMessage(t, svc, group.ID, final.ID, allTurnsDone)
+	mu.Lock()
+	prompt := lastPrompt
+	mu.Unlock()
+	if !strings.Contains(prompt, "最后的问题") {
+		t.Fatal("期望提示词包含当前用户消息")
+	}
+	if !strings.Contains(prompt, "已截断") || !strings.Contains(prompt, "已省略") {
+		t.Fatalf("期望长历史被按条截断并省略更早记录，实际长度 %d", len([]rune(prompt)))
+	}
+	if strings.Contains(prompt, huge+fullSuffix(0)) {
+		t.Fatal("期望历史中不再包含完整的超长用户消息原文")
+	}
+	runes := []rune(prompt)
+	if len(runes) > groupHistoryMax+2500 {
+		t.Fatalf("期望提示词总长度受预算约束，实际 %d 字", len(runes))
+	}
+}
+
+func fullSuffix(i int) string {
+	return fmt.Sprintf("第%d条", i)
+}
+
+func TestGroupImagePersistsAcrossRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+	db, err := storage.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1", SupportsImage: true}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			emit(Update{Text: "收到图片"})
+			return nil
+		},
+	}
+	svc, err := NewPersistent(ctx, runner, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	botA, _ := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	botB, _ := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	group, err := svc.CreateGroup(GroupInput{Name: "图片持久化群", MemberIDs: []string{botA.ID, botB.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := svc.SendGroupMessage(GroupSendInput{
+		GroupID: group.ID, ClientMessageID: "persist-img", Text: "存图",
+		Images: []ImageInput{{MediaType: "image/png", DataBase64: samplePNGBase64}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitGroupMessage(t, svc, group.ID, sent.ID, allTurnsDone)
+	imgID := sent.Images[0].ID
+	if _, err := svc.Image(group.ID, imgID); err != nil {
+		t.Fatalf("重启前应按群聊 ID 读取图片，实际 %v", err)
+	}
+	// 模拟重启：等待旧服务收尾、关闭数据库后基于同一目录重建。
+	svc.Wait()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db2, err := storage.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	svc2, err := NewPersistent(ctx, runner, db2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc2.Wait()
+	data, err := svc2.Image(group.ID, imgID)
+	if err != nil || data.DataBase64 != samplePNGBase64 {
+		t.Fatalf("重启后应仍可读取群聊消息图片，实际 err=%v", err)
+	}
+	detail, err := svc2.GroupDetail(group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, msg := range detail.Messages {
+		if msg.ID == sent.ID && len(msg.Images) == 1 && msg.Images[0].ID == imgID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("重启后群聊消息应保留图片元数据")
 	}
 }

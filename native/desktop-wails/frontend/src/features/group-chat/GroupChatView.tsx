@@ -1,9 +1,12 @@
 /** 多 Bot 群聊主视图：共享上下文消息流、流式回复展示、@ 提及自动补全与回复对象切换。 */
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { engineCall } from '../../bridge';
 import { MarkdownView } from '../../components/MarkdownView';
-import { IconChevronDown, IconSend, IconSidebar, IconStop } from '../../components/Icons';
-import type { GroupDetailData, GroupMember, GroupReplyMode, GroupTurn } from './types';
+import { IconChevronDown, IconClose, IconSend, IconSidebar, IconStop } from '../../components/Icons';
+import { filesToDraftImages } from '../../draftImages';
+import type { DraftImage, ImageMeta } from '../../types';
+import type { GroupDetailData, GroupMember, GroupReplyMode, GroupReplyTo, GroupTurn } from './types';
 import './groupChat.css';
 
 /** 群聊主视图属性。 */
@@ -14,7 +17,7 @@ interface Props {
   projectName?: string;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
-  onSend: (text: string) => Promise<unknown>;
+  onSend: (text: string, images: DraftImage[], replyTo: GroupReplyTo | null) => Promise<unknown>;
   onStop: () => Promise<void>;
   onUpdateReplyMode: (mode: GroupReplyMode) => Promise<unknown>;
   onResolveApproval: (turn: GroupTurn, decision: 'allow_once' | 'deny') => Promise<void>;
@@ -94,6 +97,65 @@ function turnStatusLabel(turn: GroupTurn): string {
   }
 }
 
+const MAX_GROUP_IMAGES = 4;
+const groupImageCache = new Map<string, string>();
+
+/** 按需加载群聊消息图片（存储归属群聊 ID），返回 data URL。 */
+async function loadGroupImage(groupId: string, imageId: string): Promise<string | null> {
+  const key = `${groupId}:${imageId}`;
+  const cached = groupImageCache.get(key);
+  if (cached) return cached;
+  try {
+    const res = await engineCall<{ mediaType: string; dataBase64: string }>('image.get', { chatId: groupId, imageId });
+    if (!res?.dataBase64) return null;
+    const url = `data:${res.mediaType || 'image/png'};base64,${res.dataBase64}`;
+    if (groupImageCache.size > 60) {
+      const oldest = groupImageCache.keys().next().value;
+      if (oldest) groupImageCache.delete(oldest);
+    }
+    groupImageCache.set(key, url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+/** 群聊历史消息中的图片缩略图，点击可放大查看。 */
+function GroupImageThumb({ groupId, meta }: { groupId: string; meta: ImageMeta }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [zoom, setZoom] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void loadGroupImage(groupId, meta.id).then((url) => {
+      if (!alive) return;
+      if (url) setSrc(url);
+      else setFailed(true);
+    });
+    return () => { alive = false; };
+  }, [groupId, meta.id]);
+  if (failed) return <span className="group-image-failed">图片不可用</span>;
+  if (!src) return <span className="group-image-loading" aria-hidden="true" />;
+  return (
+    <>
+      <button type="button" className="group-image-thumb" onClick={() => setZoom(true)} title="点击放大">
+        <img src={src} alt="图片附件" />
+      </button>
+      {zoom && (
+        <div className="group-image-lightbox" role="dialog" aria-label="查看图片" onClick={() => setZoom(false)}>
+          <img src={src} alt="图片附件" />
+        </div>
+      )}
+    </>
+  );
+}
+
+/** 将引用或摘要文本压缩为单行短文本。 */
+function plainExcerpt(text: string, limit: number): string {
+  const clean = (text || '').replace(/\s+/g, ' ').trim();
+  return clean.length > limit ? `${clean.slice(0, limit)}…` : clean;
+}
+
 /** 渲染群聊消息流与底部输入区。 */
 export function GroupChatView({
   detail, loading, error, projectName, sidebarCollapsed, onToggleSidebar,
@@ -102,6 +164,8 @@ export function GroupChatView({
   const { group, messages } = detail;
   const members = group.members || [];
   const [draft, setDraft] = useState('');
+  const [draftImages, setDraftImages] = useState<DraftImage[]>([]);
+  const [quoteTarget, setQuoteTarget] = useState<{ messageId: string; turnId?: string; speaker: string; excerpt: string } | null>(null);
   const [sending, setSending] = useState(false);
   const [localError, setLocalError] = useState('');
   const [mention, setMention] = useState<MentionState | null>(null);
@@ -163,6 +227,8 @@ export function GroupChatView({
   // 切换群聊时重置草稿与弹层
   useEffect(() => {
     setDraft('');
+    setDraftImages([]);
+    setQuoteTarget(null);
     setLocalError('');
     setMention(null);
     setReplyMenuOpen(false);
@@ -204,14 +270,49 @@ export function GroupChatView({
     });
   }
 
+  // 粘贴剪贴板图片转为待发图片草稿，最多 4 张
+  async function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = Array.from(event.clipboardData?.items || []);
+    const files: File[] = [];
+    for (const item of items) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length === 0) return;
+    event.preventDefault();
+    const remaining = MAX_GROUP_IMAGES - draftImages.length;
+    if (remaining <= 0) {
+      setLocalError('一条群聊消息最多发送 4 张图片。');
+      return;
+    }
+    const { valid, error } = await filesToDraftImages(files.slice(0, remaining));
+    if (files.length > remaining) setLocalError('一条群聊消息最多发送 4 张图片，已保留前 4 张。');
+    else if (error) setLocalError(error);
+    if (valid.length > 0) setDraftImages((prev) => [...prev, ...valid].slice(0, MAX_GROUP_IMAGES));
+  }
+
+  // 选择引用某条消息或某个 Bot 回复，在输入区上方展示引用条
+  function pickQuote(messageId: string, speaker: string, text: string, turnId?: string) {
+    setQuoteTarget({ messageId, turnId, speaker, excerpt: plainExcerpt(text, 90) || '（暂无内容）' });
+    setLocalError('');
+    textareaRef.current?.focus();
+  }
+
   async function submit() {
     const text = draft.trim();
-    if (!text || sending || running || members.length === 0) return;
+    if ((!text && draftImages.length === 0) || sending || members.length === 0) return;
+    const replyTo: GroupReplyTo | null = quoteTarget
+      ? { messageId: quoteTarget.messageId, ...(quoteTarget.turnId ? { turnId: quoteTarget.turnId } : {}) }
+      : null;
     setSending(true);
     setLocalError('');
     try {
-      await onSend(text);
+      await onSend(text, draftImages, replyTo);
       setDraft('');
+      setDraftImages([]);
+      setQuoteTarget(null);
       setMention(null);
       requestAnimationFrame(() => {
         const host = scrollRef.current;
@@ -302,7 +403,33 @@ export function GroupChatView({
           {messages.map((message) => (
             <div className="group-msg" key={message.id}>
               <div className="group-user-row">
-                <div className="group-user-bubble">{message.text}</div>
+                <div className="group-user-stack">
+                  {message.quote && (
+                    <div className="group-msg-quote">
+                      <span>引用 {message.quote.speaker}</span>
+                      <p>{message.quote.text}</p>
+                    </div>
+                  )}
+                  {Array.isArray(message.images) && message.images.length > 0 && (
+                    <div className="group-user-images">
+                      {message.images.map((meta) => (
+                        <GroupImageThumb key={meta.id} groupId={group.id} meta={meta} />
+                      ))}
+                    </div>
+                  )}
+                  {message.text && <div className="group-user-bubble">{message.text}</div>}
+                  <button
+                    type="button"
+                    className="group-quote-btn user"
+                    onClick={() => pickQuote(
+                      message.id,
+                      '你',
+                      message.text || (message.images?.length ? `（图片消息 ${message.images.length} 张）` : ''),
+                    )}
+                  >
+                    引用
+                  </button>
+                </div>
               </div>
               {Array.isArray(message.turns) && message.turns.length > 0 && (
                 <div className="group-turns">
@@ -317,6 +444,15 @@ export function GroupChatView({
                           <span className="group-turn-meta">{turnStatusLabel(turn)}</span>
                           {turn.mentionedBy && (
                             <small className="group-mention-by">由 {turn.mentionedBy} @ 接话</small>
+                          )}
+                          {turn.text && (
+                            <button
+                              type="button"
+                              className="group-quote-btn"
+                              onClick={() => pickQuote(message.id, turn.botName, turn.text, turn.id)}
+                            >
+                              引用
+                            </button>
                           )}
                         </div>
                         {turn.text ? (
@@ -385,6 +521,38 @@ export function GroupChatView({
 
       <div className="group-composer-wrap">
         <div className="group-composer">
+          {quoteTarget && (
+            <div className="group-quote-strip">
+              <span className="group-quote-strip-label">引用 {quoteTarget.speaker}</span>
+              <span className="group-quote-strip-text">{quoteTarget.excerpt}</span>
+              <button
+                type="button"
+                className="group-quote-remove"
+                onClick={() => setQuoteTarget(null)}
+                title="取消引用"
+                aria-label="取消引用"
+              >
+                <IconClose className="ico sm" />
+              </button>
+            </div>
+          )}
+          {draftImages.length > 0 && (
+            <div className="group-composer-images">
+              {draftImages.map((img) => (
+                <div key={img.localId} className="group-composer-image">
+                  <img src={img.previewUrl} alt={img.filename} />
+                  <button
+                    type="button"
+                    onClick={() => setDraftImages((prev) => prev.filter((item) => item.localId !== img.localId))}
+                    title="移除图片"
+                    aria-label="移除图片"
+                  >
+                    <IconClose className="ico sm" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           {mention && mentionItems.length > 0 && (
             <div className="group-mention-popup" role="listbox" aria-label="提及群成员">
               {mentionItems.map((item, idx) => (
@@ -417,11 +585,12 @@ export function GroupChatView({
               members.length === 0
                 ? '群聊暂无可用 Bot，请先点右上角「管理成员」添加'
                 : running
-                  ? '群成员正在回复，可点击停止或先输入下一条消息…'
-                  : '给群聊发消息，@ 提及 bot'
+                  ? '群成员正在回复，仍可继续发消息或粘贴图片（Enter 发送，Shift+Enter 换行）…'
+                  : '给群聊发消息，@ 提及 bot，可粘贴图片（Enter 发送，Shift+Enter 换行）'
             }
             onChange={(event) => handleDraftChange(event.target.value, event.target.selectionStart ?? event.target.value.length)}
             onKeyDown={handleKeyDown}
+            onPaste={(event) => void handlePaste(event)}
           />
           <div className="group-composer-foot">
             <div className="group-reply-anchor" ref={replyAnchorRef}>
@@ -485,10 +654,10 @@ export function GroupChatView({
               <button
                 type="button"
                 className="send-btn group-send-btn"
-                disabled={!draft.trim() || running || sending || members.length === 0}
+                disabled={(!draft.trim() && draftImages.length === 0) || sending || members.length === 0}
                 onClick={() => void submit()}
                 aria-label="发送"
-                title="发送（Enter）"
+                title="发送（Enter；可粘贴图片）"
               >
                 <IconSend />
               </button>

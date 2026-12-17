@@ -1,6 +1,6 @@
 /** 多 Bot 群聊的数据结构与接口类型定义。 */
 
-import type { ApprovalRequest } from '../../types';
+import type { ApprovalRequest, ImageMeta } from '../../types';
 
 /** 未 @ 任何成员时的回复策略：所有成员、仅在被提及时，或指定成员。 */
 export interface GroupReplyMode {
@@ -14,6 +14,20 @@ export interface GroupMember {
   name: string;
   modelId?: string;
   modelName?: string;
+}
+
+/** 用户消息引用的原消息或 Bot 回复摘要。 */
+export interface GroupQuote {
+  messageId?: string;
+  turnId?: string;
+  speaker: string;
+  text: string;
+}
+
+/** 发送群聊消息时引用的目标消息与可选回复轮次。 */
+export interface GroupReplyTo {
+  messageId: string;
+  turnId?: string;
 }
 
 /** 群聊摘要（侧栏列表与群聊头部展示）。 */
@@ -56,6 +70,8 @@ export interface GroupMessage {
   clientMessageId?: string;
   author: 'user' | 'bot' | string;
   text: string;
+  images?: ImageMeta[];
+  quote?: GroupQuote | null;
   createdAt: string;
   turns: GroupTurn[];
 }

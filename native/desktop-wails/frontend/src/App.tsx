@@ -320,7 +320,7 @@ export function App() {
             projectName={engine.projects.find((project) => project.id === activeGroup.projectId)?.name}
             sidebarCollapsed={sidebarCollapsed}
             onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
-            onSend={(text) => groups.sendMessage(text, !engine.uiPrefs.fullAccess)}
+            onSend={(text, images, replyTo) => groups.sendMessage(text, images, replyTo, !engine.uiPrefs.fullAccess)}
             onStop={groups.stopGroup}
             onUpdateReplyMode={(mode) => groups.updateGroup(activeGroup.id, { replyMode: mode })}
             onResolveApproval={groups.resolveApproval}

@@ -740,6 +740,12 @@ async function test() {
         { id: 'gt-fail', botId: 'gb2', botName: 'c', modelId: 'gm', status: 'cancelled', text: '', error: '已取消' },
       ],
     },
+    {
+      id: 'gm1c', groupId: 'gg1', author: 'user', text: '正在回复的问题', createdAt: '2026-12-17T14:19:30Z',
+      turns: [
+        { id: 'gt-run', botId: 'gb1', botName: '大肥鱼', modelId: 'gm', status: 'running', text: '' },
+      ],
+    },
   ];
   const groupRequests = [];
   w.go.main.App.EngineCall = async (name, raw) => {
@@ -762,6 +768,7 @@ async function test() {
       groupRequests.push({ method: 'bot.group.send', ...params });
       const msg = {
         id: 'gm2', groupId: 'gg1', author: 'user', text: params.text, createdAt: '2026-12-17T14:25:00Z',
+        quote: params.replyTo ? { messageId: params.replyTo.messageId, turnId: params.replyTo.turnId, speaker: '大肥鱼', text: '这个群就是多 bot 群聊，现在成员是我和大肥鱼和 c。' } : null,
         turns: [{ id: 'gt3', botId: 'gb2', botName: 'c', status: 'completed', text: `c 收到：${params.text}`, durationMs: 3000 }],
       };
       gMessages.push(msg);
@@ -797,11 +804,12 @@ async function test() {
   assert(q('.group-chat-head').textContent.includes('大肥鱼'));
   assert(q('.group-chat').textContent.includes('这个群可以干什么？'));
   const gTurns = w.document.querySelectorAll('.group-turn');
-  assert.equal(gTurns.length, 3);
+  assert.equal(gTurns.length, 4);
   assert(gTurns[0].textContent.includes('大肥鱼'));
   assert(gTurns[0].textContent.includes('工作了 7s'));
   assert(gTurns[1].textContent.includes('共享上下文的讨论空间'));
   assert(gTurns[2].textContent.includes('已取消'));
+  assert(gTurns[3].textContent.includes('正在思考'));
   // 回复对象菜单：列出成员、所有 bots 与仅在被提及时，选择后调用更新接口
   q('.group-reply-btn').click();
   await wait();
@@ -827,13 +835,53 @@ async function test() {
   cMention.click();
   await wait();
   assert.equal(gArea.value, '@c ');
+  // 引用某个 Bot 回复：点击「引用」显示引用条，发送时带上 replyTo，气泡上方展示引用摘要
+  const replyQuoteBtn = gTurns[0].querySelector('.group-quote-btn');
+  assert(replyQuoteBtn, 'Bot 回复旁应有引用按钮');
+  replyQuoteBtn.click();
+  await wait();
+  assert(q('.group-quote-strip'), '选择引用后输入区上方应显示引用条');
+  assert(q('.group-quote-strip').textContent.includes('大肥鱼'));
   await gSetText(gArea, '@c 帮我看下方案');
+  // 群成员正在回复时仍可发送下一条消息，发送按钮不应被禁用
+  assert.equal(q('.group-send-btn').disabled, false, '群成员回复期间仍可连发消息');
   q('.group-send-btn').click();
   await wait(200);
   const sendReq = groupRequests.find((r) => r.method === 'bot.group.send');
   assert.deepEqual([sendReq?.groupId, sendReq?.text, sendReq?.requireApproval], ['gg1', '@c 帮我看下方案', true]);
+  assert.deepEqual(sendReq?.replyTo, { messageId: 'gm1', turnId: 'gt1' });
+  assert.equal(q('.group-quote-strip'), null, '发送后应清空引用条');
   assert.equal(gArea.value, '');
   assert(w.document.querySelector('.group-chat').textContent.includes('c 收到：@c 帮我看下方案'));
+  assert(w.document.querySelector('.group-msg-quote')?.textContent.includes('引用 大肥鱼'));
+  // 粘贴图片：输入区显示缩略图，发送请求带上图片数据
+  const imgPaste = new w.Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(imgPaste, 'clipboardData', {
+    value: {
+      items: [{
+        kind: 'file',
+        type: 'image/png',
+        getAsFile: () => ({
+          type: 'image/png',
+          name: 'shot.png',
+          arrayBuffer: async () => new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]).buffer,
+        }),
+      }],
+    },
+  });
+  gArea.dispatchEvent(imgPaste);
+  await wait(200);
+  assert(q('.group-composer-images .group-composer-image img'), '粘贴图片后应显示待发送缩略图');
+  await gSetText(gArea, '看这张图');
+  q('.group-send-btn').click();
+  await wait(200);
+  const imgSend = groupRequests.filter((r) => r.method === 'bot.group.send').pop();
+  assert.equal(imgSend?.text, '看这张图');
+  assert.equal(imgSend?.images?.length, 1);
+  assert.equal(imgSend?.images?.[0]?.mediaType, 'image/png');
+  assert(imgSend?.images?.[0]?.dataBase64?.length > 0);
+  assert.equal(imgSend?.replyTo, undefined, '未选择引用时不应带 replyTo');
+  assert.equal(q('.group-composer-images'), null, '发送后应清空待发图片');
   // 失败或已取消的回复轮次可点击「重试」重新触发
   const failedTurn = q('.group-turn.st-cancelled');
   assert(failedTurn, '应显示已取消的回复轮次');

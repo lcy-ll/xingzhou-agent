@@ -43,6 +43,9 @@ type runState struct {
 	scenario        string
 	effectsTracked  bool
 	delegated       bool
+	groupID         string
+	groupMessageID  string
+	groupTurnID     string
 }
 
 type statusData struct {
@@ -400,7 +403,10 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 		input.WorkspacePath = s.localWorkspace(run.chat.chat)
 	}
 	var err error
-	if s.db != nil {
+	if run.chat.chat.GroupID != "" {
+		// 群聊轮次的提示词已包含共享上下文，只发送本轮用户提示，避免隐藏会话历史重复膨胀上下文。
+		input.Turns = []Turn{{Role: "user", Text: run.user.Text}}
+	} else if s.db != nil {
 		input.Turns, err = s.contextTurns(run)
 	}
 	s.mu.Unlock()
@@ -529,6 +535,9 @@ func (s *Service) finish(run *runState, status string, problem *Error) {
 	if run.record.TeamID != "" {
 		s.advanceTeam(s.teams[run.record.TeamID])
 	}
+	if run.groupTurnID != "" {
+		s.finishGroupTurnLocked(run, status, problem)
+	}
 }
 
 // Cancel 加锁取消运行中的任务（持久化模式触发 ctx 取消由执行协程收尾，内存模式立即结算）。
@@ -560,6 +569,7 @@ func (s *Service) requestApproval(ctx context.Context, run *runState, req Approv
 	decision, err := s.awaitChoice(ctx, run, req)
 	return decision == "allow_once" || decision == "allow_category" || decision == "allow_all", err
 }
+
 // awaitChoice 推送 approval.required 事件并阻塞等待用户审批/问答结果或上下文取消，随后记录 resolved 事件。
 func (s *Service) awaitChoice(ctx context.Context, run *runState, req ApprovalRequest) (string, error) {
 	s.mu.Lock()

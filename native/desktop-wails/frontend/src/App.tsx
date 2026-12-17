@@ -20,6 +20,10 @@ import { ProjectBotsDialog } from './features/project-bots/ProjectBotsDialog';
 import { NewBotDialog } from './features/project-bots/NewBotDialog';
 import { TeamLiveBar } from './features/project-bots/TeamLiveBar';
 import { hasWaitingStep, isActiveTeam, useProjectTeams } from './features/project-bots/useProjectTeams';
+import { GroupChatView } from './features/group-chat/GroupChatView';
+import { GroupDialog } from './features/group-chat/GroupDialog';
+import { useGroups } from './features/group-chat/useGroups';
+import type { GroupInfo } from './features/group-chat/types';
 import type { EditorTarget } from './types';
 import './styles/file-review.css';
 
@@ -75,8 +79,16 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [botsProjectId, setBotsProjectId] = useState<string | null>(null);
   const [newBotOpen, setNewBotOpen] = useState(false);
+  const [groupDialog, setGroupDialog] = useState<{ mode: 'create' } | { mode: 'edit'; group: GroupInfo } | null>(null);
   const botsProject = engine.projects.find((project) => project.id === botsProjectId);
   const botsEnabled = Boolean(engine.connected && engine.hello?.capabilities.projectBots);
+  const groups = useGroups(botsEnabled);
+  const activeGroup = groups.activeGroupId
+    ? groups.detail?.group.id === groups.activeGroupId
+      ? groups.detail.group
+      : groups.groups.find((group) => group.id === groups.activeGroupId) || null
+    : null;
+  const groupActive = Boolean(botsEnabled && groups.activeGroupId && activeGroup);
   const activeProjectId = engine.activeProject?.id || engine.activeChat?.projectId || null;
   const observedProjectId = botsEnabled ? botsProjectId || activeProjectId : null;
   const teamHistory = useProjectTeams(observedProjectId, engine.watchBotTask);
@@ -133,6 +145,23 @@ export function App() {
   const actions = useShellActions(engine, () => setSettingsOpen(true), () => setRightDrawer('insights'),
     () => setRightDrawer(d => d === 'review' ? 'none' : 'review'), () => setSidebarCollapsed(true),
     () => setReviewSelection(null));
+  const clearActiveGroup = groups.clearActiveGroup;
+  const selectGroup = groups.selectGroup;
+  const selectChatFromSidebar = useCallback((chatId: string) => {
+    clearActiveGroup();
+    actions.selectChat(chatId);
+  }, [clearActiveGroup, actions]);
+  const handleSelectGroup = useCallback((groupId: string) => {
+    setGroupDialog(null);
+    selectGroup(groupId);
+  }, [selectGroup]);
+  const openNewGroup = useCallback(() => setGroupDialog({ mode: 'create' }), []);
+  const engineRef = useRef(engine);
+  engineRef.current = engine;
+  const startNewChat = useCallback((projectId?: string | null) => {
+    clearActiveGroup();
+    void engineRef.current.createNewChat(projectId);
+  }, [clearActiveGroup]);
   const reviewFocus = reviewSelection?.chatId === engine.activeChatId ? reviewSelection : null;
   const activeReviewTaskId = reviewFocus?.taskId || engine.activeTask?.id || engine.latestResult?.taskId || null;
   const activeReviewResult =
@@ -244,10 +273,14 @@ export function App() {
             activeChatId={engine.activeChatId}
             reviewOpen={reviewOpen}
             searchInputRef={searchInputRef}
-            onNewChat={engine.createNewChat}
+            onNewChat={startNewChat}
             onNewBot={botsEnabled ? openNewBot : undefined}
             onToggleReview={actions.review}
-            onSelectChat={actions.selectChat}
+            onSelectChat={selectChatFromSidebar}
+            groups={groups.groups}
+            activeGroupId={groups.activeGroupId}
+            onSelectGroup={handleSelectGroup}
+            onNewGroup={botsEnabled ? openNewGroup : undefined}
             onPickAddProject={actions.addProject}
             onRenameProject={engine.renameProject}
             onRemoveProject={engine.removeProject}
@@ -278,6 +311,23 @@ export function App() {
       )}
 
       <main className="center-pane">
+        {groupActive && activeGroup ? (
+          <GroupChatView
+            key={activeGroup.id}
+            detail={groups.detail && groups.detail.group.id === activeGroup.id ? groups.detail : { group: activeGroup, messages: [] }}
+            loading={groups.loading}
+            error={groups.error}
+            projectName={engine.projects.find((project) => project.id === activeGroup.projectId)?.name}
+            sidebarCollapsed={sidebarCollapsed}
+            onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+            onSend={(text) => groups.sendMessage(text, !engine.uiPrefs.fullAccess)}
+            onStop={groups.stopGroup}
+            onUpdateReplyMode={(mode) => groups.updateGroup(activeGroup.id, { replyMode: mode })}
+            onResolveApproval={groups.resolveApproval}
+            onManageMembers={() => setGroupDialog({ mode: 'edit', group: activeGroup })}
+          />
+        ) : (
+        <>
         <Header
           onWorktree={actions.worktree}
           chat={engine.activeChat}
@@ -324,7 +374,7 @@ export function App() {
             teams={activeProjectTeams}
             models={engine.models}
             activeChatId={engine.activeChatId}
-            openBot={actions.selectChat}
+            openBot={selectChatFromSidebar}
             openConsole={openActiveProjectBots}
             reload={teamHistory.reload}
             onNotice={engine.raiseNotice}
@@ -403,6 +453,8 @@ export function App() {
           onCancelRetry={engine.cancelRetry}
         />
         </MessageContext.Provider>
+        </>
+        )}
       </main>
 
       {hasRightDrawer && (
@@ -477,7 +529,7 @@ export function App() {
           renameBot={engine.renameChat}
           deleteBot={engine.deleteChat}
           sendBotCommand={engine.sendBotCommand}
-          openBot={(chatId) => { closeBots(); actions.selectChat(chatId); }}
+          openBot={(chatId) => { closeBots(); selectChatFromSidebar(chatId); }}
           openSettings={actions.openSettings}
           onRefreshModels={() => { void engine.refreshModelsAndHello(); }}
           reload={teamHistory.reload}
@@ -491,10 +543,30 @@ export function App() {
           defaultProjectId={engine.activeProject?.id || engine.activeChat?.projectId || null}
           defaultModelId={engine.activeModelId}
           createBot={engine.createProjectBot}
-          openBot={(chatId) => { setNewBotOpen(false); actions.selectChat(chatId); }}
+          openBot={(chatId) => { setNewBotOpen(false); selectChatFromSidebar(chatId); }}
           openSettings={actions.openSettings}
           addProject={actions.addProject}
           close={closeNewBot}
+        />
+      )}
+      {botsEnabled && groupDialog && (
+        <GroupDialog
+          mode={groupDialog.mode}
+          projects={engine.projects}
+          bots={engine.chats.filter((chat) => Boolean(chat.botModelId) && !chat.archived)}
+          models={engine.models}
+          initial={groupDialog.mode === 'edit' ? groupDialog.group : null}
+          defaultProjectId={activeProjectId}
+          onSave={async ({ groupId, projectId, name, memberIds }) => {
+            if (groupDialog.mode === 'edit' && groupId) {
+              await groups.updateGroup(groupId, { name, memberIds });
+            } else {
+              const created = await groups.createGroup({ projectId, name, memberIds });
+              groups.selectGroup(created.id);
+            }
+          }}
+          onDelete={groupDialog.mode === 'edit' ? () => groups.deleteGroup(groupDialog.group.id) : undefined}
+          onClose={() => setGroupDialog(null)}
         />
       )}
       {settingsOpen && (

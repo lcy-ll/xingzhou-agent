@@ -58,6 +58,8 @@ type Chat struct {
 	Title        string    `json:"title"`
 	ProjectID    *string   `json:"projectId"`
 	BotModelID   string    `json:"botModelId,omitempty"`
+	GroupID      string    `json:"groupId,omitempty"`
+	GroupBotID   string    `json:"groupBotId,omitempty"`
 	Pinned       bool      `json:"pinned,omitempty"`
 	Archived     bool      `json:"archived,omitempty"`
 	Unread       bool      `json:"unread,omitempty"`

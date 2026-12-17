@@ -12,7 +12,7 @@ import (
 func (s *Service) projectBotsLocked(projectID, excludeChatID string) []BotBrief {
 	var bots []BotBrief
 	for _, state := range s.chatOrder {
-		if state.chat.ID == excludeChatID || state.chat.Archived || state.chat.BotModelID == "" {
+		if state.chat.ID == excludeChatID || state.chat.Archived || state.chat.BotModelID == "" || state.chat.Hidden || state.chat.GroupID != "" {
 			continue
 		}
 		if state.chat.ProjectID == nil || *state.chat.ProjectID != projectID {

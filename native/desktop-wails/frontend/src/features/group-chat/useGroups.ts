@@ -1,0 +1,240 @@
+/** 多 Bot 群聊状态 Hook：加载群聊列表与详情、轮询运行中回复、发送消息、管理成员与回复模式。 */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { engineCall } from '../../bridge';
+import type {
+  GroupCreateInput,
+  GroupDetailData,
+  GroupInfo,
+  GroupMessage,
+  GroupTurn,
+  GroupUpdatePatch,
+} from './types';
+
+const LAST_GROUP_KEY = 'xingzhou.ui.lastGroupId';
+
+/** 读取上次打开的群聊 ID（仅浏览器本地偏好，群聊不存在时忽略）。 */
+function readLastGroupId(): string {
+  try {
+    return window.localStorage.getItem(LAST_GROUP_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeLastGroupId(id: string | null) {
+  try {
+    if (id) window.localStorage.setItem(LAST_GROUP_KEY, id);
+    else window.localStorage.removeItem(LAST_GROUP_KEY);
+  } catch {
+    // 忽略受限存储错误
+  }
+}
+
+function newClientMessageId(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  return uuid || `g-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** 群聊状态管理 Hook。 */
+export function useGroups(enabled: boolean) {
+  const [groups, setGroups] = useState<GroupInfo[]>([]);
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<GroupDetailData | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const activeRef = useRef<string | null>(null);
+  activeRef.current = activeGroupId;
+  const detailRef = useRef<GroupDetailData | null>(null);
+  detailRef.current = detail;
+  const restoredRef = useRef(false);
+  const detailSeqRef = useRef(0);
+
+  const reloadList = useCallback(async () => {
+    if (!enabled) return;
+    try {
+      const list = await engineCall<GroupInfo[]>('bot.group.list');
+      setGroups(Array.isArray(list) ? list : []);
+    } catch {
+      // 列表轮询失败保持已有数据，避免打断当前群聊界面
+    }
+  }, [enabled]);
+
+  const fetchDetail = useCallback(async (groupId: string, silent = false): Promise<GroupDetailData | null> => {
+    const seq = ++detailSeqRef.current;
+    if (!silent) setLoading(true);
+    try {
+      const res = await engineCall<GroupDetailData>('bot.group.get', { groupId });
+      if (seq !== detailSeqRef.current || activeRef.current !== groupId) return null;
+      if (res && res.group) {
+        const next = { group: res.group, messages: Array.isArray(res.messages) ? res.messages : [] };
+        setDetail(next);
+        setError('');
+        return next;
+      }
+      return null;
+    } catch (err) {
+      if (seq !== detailSeqRef.current || activeRef.current !== groupId) return null;
+      if (!silent) setError(err instanceof Error ? err.message : String(err));
+      return null;
+    } finally {
+      if (seq === detailSeqRef.current && !silent) setLoading(false);
+    }
+  }, []);
+
+  const selectGroup = useCallback((groupId: string) => {
+    detailSeqRef.current++;
+    setActiveGroupId(groupId);
+    activeRef.current = groupId;
+    setDetail(null);
+    setError('');
+    setLoading(true);
+    writeLastGroupId(groupId);
+    void fetchDetail(groupId);
+  }, [fetchDetail]);
+
+  const clearActiveGroup = useCallback(() => {
+    detailSeqRef.current++;
+    setActiveGroupId(null);
+    activeRef.current = null;
+    setDetail(null);
+    setError('');
+    setLoading(false);
+    writeLastGroupId(null);
+  }, []);
+
+  // 启动时拉取群聊列表并定时刷新侧栏预览
+  useEffect(() => {
+    if (!enabled) return;
+    void reloadList();
+    const timer = window.setInterval(() => void reloadList(), 3000);
+    return () => window.clearInterval(timer);
+  }, [enabled, reloadList]);
+
+  // 首次拿到列表后恢复上次打开的群聊
+  useEffect(() => {
+    if (!enabled || restoredRef.current || groups.length === 0) return;
+    restoredRef.current = true;
+    const saved = readLastGroupId();
+    if (saved && groups.some((group) => group.id === saved) && !activeRef.current) {
+      selectGroup(saved);
+    }
+  }, [enabled, groups, selectGroup]);
+
+  // 当前群聊详情轮询：有 Bot 正在回复时加快刷新，以便展示流式文本与完成状态
+  useEffect(() => {
+    if (!enabled || !activeGroupId) return;
+    let live = true;
+    let timer: number | undefined;
+    const tick = async () => {
+      if (!live) return;
+      const res = await fetchDetail(activeGroupId, true);
+      if (!live) return;
+      timer = window.setTimeout(() => void tick(), res?.group?.running ? 420 : 1500);
+    };
+    void tick();
+    return () => {
+      live = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [enabled, activeGroupId, fetchDetail]);
+
+  const createGroup = useCallback(
+    async (input: GroupCreateInput): Promise<GroupInfo> => {
+      const created = await engineCall<GroupInfo>('bot.group.create', { ...input });
+      await reloadList();
+      return created;
+    },
+    [reloadList],
+  );
+
+  const updateGroup = useCallback(
+    async (groupId: string, patch: GroupUpdatePatch): Promise<GroupInfo> => {
+      const updated = await engineCall<GroupInfo>('bot.group.update', { groupId, ...patch });
+      setGroups((prev) => prev.map((group) => (group.id === updated.id ? updated : group)));
+      setDetail((prev) => (prev && prev.group.id === updated.id ? { ...prev, group: updated } : prev));
+      void reloadList();
+      return updated;
+    },
+    [reloadList],
+  );
+
+  const deleteGroup = useCallback(
+    async (groupId: string) => {
+      await engineCall('bot.group.delete', { groupId });
+      if (activeRef.current === groupId) clearActiveGroup();
+      await reloadList();
+    },
+    [clearActiveGroup, reloadList],
+  );
+
+  const sendMessage = useCallback(
+    async (text: string, requireApproval: boolean): Promise<GroupMessage | null> => {
+      const groupId = activeRef.current;
+      const trimmed = text.trim();
+      if (!groupId || !trimmed) return null;
+      try {
+        const message = await engineCall<GroupMessage>('bot.group.send', {
+          groupId,
+          clientMessageId: newClientMessageId(),
+          text: trimmed,
+          requireApproval,
+        });
+        await fetchDetail(groupId, true);
+        void reloadList();
+        return message;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    },
+    [fetchDetail, reloadList],
+  );
+
+  const stopGroup = useCallback(async () => {
+    const groupId = activeRef.current;
+    const current = detailRef.current;
+    if (!groupId || !current) return;
+    const taskIds: string[] = [];
+    for (const message of current.messages) {
+      for (const turn of message.turns || []) {
+        if (turn.taskId && ['queued', 'running', 'waiting'].includes(turn.status)) {
+          taskIds.push(turn.taskId);
+        }
+      }
+    }
+    await Promise.all(taskIds.map((taskId) => engineCall('task.cancel', { taskId }).catch(() => undefined)));
+    await fetchDetail(groupId, true);
+    void reloadList();
+  }, [fetchDetail, reloadList]);
+
+  const resolveApproval = useCallback(
+    async (turn: GroupTurn, decision: 'allow_once' | 'deny') => {
+      const groupId = activeRef.current;
+      if (!groupId || !turn.taskId || !turn.pendingApproval?.id) return;
+      await engineCall('task.approve', { taskId: turn.taskId, approvalId: turn.pendingApproval.id, decision });
+      await fetchDetail(groupId, true);
+    },
+    [fetchDetail],
+  );
+
+  return {
+    groups,
+    activeGroupId,
+    detail,
+    error,
+    loading,
+    selectGroup,
+    clearActiveGroup,
+    createGroup,
+    updateGroup,
+    deleteGroup,
+    sendMessage,
+    stopGroup,
+    resolveApproval,
+    refresh: () => {
+      void reloadList();
+      if (activeRef.current) void fetchDetail(activeRef.current, true);
+    },
+  };
+}

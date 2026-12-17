@@ -5,6 +5,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { handleTitlebarDoubleClick } from '../bridge';
 import { formatRelativeTime } from '../format';
 import type { ChatRecord, ProjectRecord } from '../types';
+import { GroupAvatarStack } from '../features/group-chat/GroupChatView';
+import type { GroupInfo } from '../features/group-chat/types';
 import {
   IconArchive,
   IconBoat,
@@ -16,6 +18,7 @@ import {
   IconEdit,
   IconFolder,
   IconFolderOpen,
+  IconGroup,
   IconNewChat,
   IconPin,
   IconPlus,
@@ -56,6 +59,10 @@ interface SidebarProps {
   onToggleCollapse: () => void;
   onOpenSettings: () => void;
   onOpenProjectBots?: (projectId: string) => void;
+  groups?: GroupInfo[];
+  activeGroupId?: string | null;
+  onSelectGroup?: (groupId: string) => void;
+  onNewGroup?: () => void;
 }
 
 /** 侧栏右键菜单当前激活项状态。 */
@@ -100,6 +107,10 @@ function SidebarView({
   onToggleCollapse,
   onOpenSettings,
   onOpenProjectBots,
+  groups = [],
+  activeGroupId = null,
+  onSelectGroup,
+  onNewGroup,
 }: SidebarProps) {
   const [query, setQuery] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -165,6 +176,16 @@ function SidebarView({
     [chats, projectMap, q], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const archivedChats = useMemo(() => chats.filter((c) => Boolean(c.archived) && matchesQuery(c)), [chats, projectMap, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  const filteredGroups = useMemo(() => {
+    if (!q) return groups;
+    return groups.filter((group) => {
+      if ((group.name || '').toLowerCase().includes(q)) return true;
+      if ((group.latestPreview || '').toLowerCase().includes(q)) return true;
+      if (group.members.some((member) => (member.name || '').toLowerCase().includes(q))) return true;
+      const proj = group.projectId ? projectMap.get(group.projectId) : null;
+      return Boolean(proj && proj.name.toLowerCase().includes(q));
+    });
+  }, [groups, projectMap, q]);
 
   const chatsByProject = useMemo(() => {
     const grouped = new Map<string, ChatRecord[]>();
@@ -202,7 +223,7 @@ function SidebarView({
 
   // 渲染单条会话列表项（含未读点、Bot 标签、运行态及相对时间）
   const renderChatRow = (chat: ChatRecord, showProjectSub: boolean) => {
-    const selected = chat.id === activeChatId;
+    const selected = !activeGroupId && chat.id === activeChatId;
     const proj = showProjectSub && chat.projectId ? projectMap.get(chat.projectId) : null;
     const rel = formatRelativeTime(chat.updatedAt || chat.createdAt, nowTick);
     return (
@@ -272,6 +293,18 @@ function SidebarView({
           </button>
         )}
 
+        {onNewGroup && (
+          <button
+            type="button"
+            className="nav-entry-btn"
+            onClick={onNewGroup}
+            title="新建多 Bot 群聊，共享上下文讨论"
+          >
+            <IconGroup />
+            <span>新建群聊</span>
+          </button>
+        )}
+
         <button
           type="button"
           className={`nav-entry-btn ${reviewOpen ? 'active' : ''}`}
@@ -298,6 +331,53 @@ function SidebarView({
       </div>
 
       <div className="sidebar-list-wrap">
+        {/* 群聊：多个 Bot 共享上下文的讨论室 */}
+        {(onNewGroup || groups.length > 0) && (
+          <div className="sidebar-group-section">
+            <div className="sidebar-section-head">
+              <span className="sidebar-section-label">群聊</span>
+              {onNewGroup && (
+                <button type="button" className="section-icon-btn" onClick={onNewGroup} title="新建群聊">
+                  <IconPlus />
+                </button>
+              )}
+            </div>
+            {filteredGroups.length === 0 ? (
+              <div className="sidebar-group-empty">
+                {q ? '没有匹配的群聊' : '还没有群聊，点击 ＋ 让多个 Bot 在共享上下文里讨论'}
+              </div>
+            ) : (
+              <div className="group-list">
+                {filteredGroups.map((group) => {
+                  const selected = group.id === activeGroupId;
+                  const rel = formatRelativeTime(group.latestAt || group.updatedAt, nowTick);
+                  const proj = group.projectId ? projectMap.get(group.projectId) : null;
+                  return (
+                    <button
+                      key={group.id}
+                      type="button"
+                      className={`group-row ${selected ? 'selected' : ''}`}
+                      onClick={() => onSelectGroup?.(group.id)}
+                      title={group.name}
+                    >
+                      <GroupAvatarStack members={group.members} />
+                      <span className="group-row-main">
+                        <span className="group-row-top">
+                          <span className="group-row-name">{group.name}</span>
+                          {group.running && <i className="running-dot" />}
+                          <span className="group-row-time">{rel}</span>
+                        </span>
+                        <span className="group-row-preview">{group.latestPreview || '还没有消息'}</span>
+                        {proj && <span className="group-row-sub">{proj.name}</span>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* 项目目录树 */}
         <div className="sidebar-section-head">
           <span className="sidebar-section-label">项目</span>

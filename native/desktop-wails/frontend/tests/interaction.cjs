@@ -683,6 +683,138 @@ async function test() {
   assert(q('.bot-archive summary')?.textContent.includes('已删除 Bot 2'));
   assert.equal(w.document.querySelectorAll('.bot-deleted-list li').length, 2);
   console.log('deleted bot archive history OK');
+
+  // 多 Bot 群聊：侧栏群聊入口、共享上下文消息流、@ 提及补全、回复对象切换与新建群聊弹窗。
+  w.document.getElementById('root').innerHTML = '';
+  w.go.main.App.LoadUiPrefs = async () => ({ theme: 'dark', fontSize: 13, codeFontSize: 12, readingWidth: 780, sendKey: 'enter', expandToolSteps: false, fullAccess: false, reasoningEffort: '' });
+  w.go.main.App.SaveUiPrefs = async () => {};
+  const gProject = { id: 'gp', name: 'test', path: '/Users/lcy/code/test' };
+  const gModel = { id: 'gm', name: '群聊模型' };
+  const gBots = [
+    { ...chat, id: 'gb1', title: '大肥鱼', projectId: 'gp', botModelId: 'gm', updatedAt: '2026-01-01T00:00:00Z', activeTaskId: null },
+    { ...chat, id: 'gb2', title: 'c', projectId: 'gp', botModelId: 'gm', updatedAt: '2026-01-01T00:00:00Z', activeTaskId: null },
+  ];
+  const gMembers = [
+    { botId: 'gb1', name: '大肥鱼', modelId: 'gm', modelName: '群聊模型' },
+    { botId: 'gb2', name: 'c', modelId: 'gm', modelName: '群聊模型' },
+  ];
+  const gGroup = {
+    id: 'gg1', projectId: 'gp', name: 'test', memberIds: ['gb1', 'gb2'], replyMode: { kind: 'all' },
+    members: gMembers, latestPreview: 'c: 这个群可以当作共享上下文的讨论空间', latestAt: '2026-12-17T14:20:00Z',
+    running: false, createdAt: '2026-12-17T14:00:00Z', updatedAt: '2026-12-17T14:20:00Z',
+  };
+  const gMessages = [
+    {
+      id: 'gm1', groupId: 'gg1', author: 'user', text: '这个群可以干什么？', createdAt: '2026-12-17T14:18:00Z',
+      turns: [
+        { id: 'gt1', botId: 'gb1', botName: '大肥鱼', modelId: 'gm', status: 'completed', text: '这个群就是多 bot 群聊，现在成员是我和大肥鱼和 c。', durationMs: 7000 },
+        { id: 'gt2', botId: 'gb2', botName: 'c', modelId: 'gm', status: 'completed', text: '这个群可以当作共享上下文的讨论空间。', durationMs: 16000 },
+      ],
+    },
+  ];
+  const groupRequests = [];
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'project.list') return reply([gProject]);
+    if (name === 'chat.list') return reply({ items: gBots, nextCursor: null });
+    if (name === 'chat.get') return reply(gBots.find((b) => b.id === params.chatId) || gBots[0]);
+    if (name === 'chat.messages') return reply({ items: [], nextCursor: null });
+    if (name === 'model.list') return reply([gModel]);
+    if (name === 'model.settings.get') return reply({ modelId: 'gm' });
+    if (name === 'bot.team.list') return reply([]);
+    if (name === 'bot.group.list') return reply([gGroup]);
+    if (name === 'bot.group.get') return reply({ group: gGroup, messages: gMessages });
+    if (name === 'bot.group.update') {
+      groupRequests.push({ method: 'bot.group.update', ...params });
+      gGroup.replyMode = params.replyMode;
+      return reply(gGroup);
+    }
+    if (name === 'bot.group.send') {
+      groupRequests.push({ method: 'bot.group.send', ...params });
+      const msg = {
+        id: 'gm2', groupId: 'gg1', author: 'user', text: params.text, createdAt: '2026-12-17T14:25:00Z',
+        turns: [{ id: 'gt3', botId: 'gb2', botName: 'c', status: 'completed', text: `c 收到：${params.text}`, durationMs: 3000 }],
+      };
+      gMessages.push(msg);
+      gGroup.latestPreview = `c: c 收到：${params.text}`;
+      return reply(msg);
+    }
+    if (name === 'bot.group.create') {
+      groupRequests.push({ method: 'bot.group.create', ...params });
+      return reply({ ...gGroup, id: 'gg2', name: params.name, memberIds: params.memberIds });
+    }
+    return reply(fixtures[name]);
+  };
+  w.eval(bundle);
+  await wait(400);
+  assert(q('.group-row'), '侧栏应显示群聊入口');
+  assert(q('.group-row').textContent.includes('test'));
+  assert(q('.group-row').textContent.includes('共享上下文的讨论空间'));
+  q('.group-row').click();
+  await wait(300);
+  assert(q('.group-chat'));
+  assert(q('.group-chat-head').textContent.includes('test'));
+  assert(q('.group-chat-head').textContent.includes('大肥鱼'));
+  assert(q('.group-chat').textContent.includes('这个群可以干什么？'));
+  const gTurns = w.document.querySelectorAll('.group-turn');
+  assert.equal(gTurns.length, 2);
+  assert(gTurns[0].textContent.includes('大肥鱼'));
+  assert(gTurns[0].textContent.includes('工作了 7s'));
+  assert(gTurns[1].textContent.includes('共享上下文的讨论空间'));
+  // 回复对象菜单：列出成员、所有 bots 与仅在被提及时，选择后调用更新接口
+  q('.group-reply-btn').click();
+  await wait();
+  assert(q('.group-reply-menu'));
+  const replyMenuText = q('.group-reply-menu').textContent;
+  ['大肥鱼', 'c', '所有 bots', '仅在被提及时'].forEach((label) => assert(replyMenuText.includes(label)));
+  await press('.group-reply-option', '仅在被提及时');
+  const modeReq = groupRequests.find((r) => r.method === 'bot.group.update');
+  assert.deepEqual(modeReq && [modeReq.groupId, modeReq.replyMode], ['gg1', { kind: 'mentions' }]);
+  assert(q('.group-reply-btn').textContent.includes('仅在被提及时'));
+  // 输入 @ 弹出成员补全，点击插入成员后发送
+  const gArea = q('textarea.group-composer-input');
+  const gSetText = async (el, value) => {
+    Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(el, value);
+    el.setSelectionRange(value.length, value.length);
+    el.dispatchEvent(new w.Event('input', { bubbles: true }));
+    await wait();
+  };
+  await gSetText(gArea, '@c');
+  assert(q('.group-mention-popup'), '输入 @ 应弹出成员补全');
+  const cMention = Array.from(w.document.querySelectorAll('.group-mention-item')).find((el) => el.querySelector('.group-mention-name')?.textContent === 'c');
+  assert(cMention);
+  cMention.click();
+  await wait();
+  assert.equal(gArea.value, '@c ');
+  await gSetText(gArea, '@c 帮我看下方案');
+  q('.group-send-btn').click();
+  await wait(200);
+  const sendReq = groupRequests.find((r) => r.method === 'bot.group.send');
+  assert.deepEqual([sendReq?.groupId, sendReq?.text, sendReq?.requireApproval], ['gg1', '@c 帮我看下方案', true]);
+  assert.equal(gArea.value, '');
+  assert(w.document.querySelector('.group-chat').textContent.includes('c 收到：@c 帮我看下方案'));
+  // 管理成员打开编辑弹窗
+  await press('.group-head-actions button', '管理成员');
+  assert(q('.group-dialog'));
+  assert.equal(q('.group-dialog input[type="text"]').value, 'test');
+  assert.equal(w.document.querySelectorAll('.group-member-option input:checked').length, 2);
+  q('.group-dialog-head .icon-btn').click();
+  await wait();
+  assert.equal(q('.group-dialog'), null);
+  // 新建群聊弹窗：填写名称并勾选两个 Bot 后创建
+  await press('.sidebar-actions button', '新建群聊');
+  assert(q('.group-dialog'));
+  await setText(q('.group-dialog input[type="text"]'), '讨论组');
+  const gChecks = w.document.querySelectorAll('.group-member-option input');
+  assert.equal(gChecks.length, 2);
+  gChecks[0].click();
+  gChecks[1].click();
+  await wait();
+  await press('.group-dialog button', '创建群聊');
+  const createReq = groupRequests.find((r) => r.method === 'bot.group.create');
+  assert.deepEqual(createReq && [createReq.projectId, createReq.name, createReq.memberIds], ['gp', '讨论组', ['gb1', 'gb2']]);
+  assert.equal(q('.group-dialog'), null);
+  console.log('group chat mentions reply mode and create OK');
 }
 test()
   .then(() => process.exit(0))

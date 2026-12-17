@@ -44,6 +44,8 @@ type Service struct {
 	projects       []Project
 	teams          map[string]*TeamRun
 	deletedChats   []DeletedChat
+	groups         map[string]*groupState
+	groupChats     map[string]*chatState
 	runs           map[string]*runState
 	images         map[string]storedImage
 	imageBytes     int
@@ -60,6 +62,7 @@ func New(ctx context.Context, runner Runner) *Service {
 		ctx: ctx, runner: runner, changed: make(chan struct{}, 1),
 		chats: make(map[string]*chatState), runs: make(map[string]*runState),
 		images: make(map[string]storedImage), teams: make(map[string]*TeamRun),
+		groups: make(map[string]*groupState), groupChats: make(map[string]*chatState),
 	}
 	if models := service.Models(); len(models) > 0 {
 		service.model = &models[0].ID
@@ -229,6 +232,25 @@ func (s *Service) RemoveProject(projectID string) (map[string]any, error) {
 		for _, state := range s.chatOrder {
 			if state.chat.ProjectID != nil && *state.chat.ProjectID == projectID {
 				state.chat.ProjectID = nil
+			}
+		}
+	}
+	var updatedGroups []change
+	for _, gs := range s.groups {
+		if gs.group.ProjectID != nil && *gs.group.ProjectID == projectID {
+			updated := gs.group
+			updated.ProjectID = nil
+			updated.UpdatedAt = time.Now().UTC()
+			updatedGroups = append(updatedGroups, change{"group", updated.ID, updated})
+		}
+	}
+	if len(updatedGroups) > 0 {
+		if err := s.save(updatedGroups...); err != nil {
+			return nil, err
+		}
+		for _, gs := range s.groups {
+			if gs.group.ProjectID != nil && *gs.group.ProjectID == projectID {
+				gs.group.ProjectID = nil
 			}
 		}
 	}
@@ -621,11 +643,23 @@ func (s *Service) DeleteChat(chatID string) (map[string]any, error) {
 		s.deletedChats = append(s.deletedChats, item)
 		archiveChanges = append(archiveChanges, change{"deleted_chat", chatID, item})
 	}
+	if state.chat.BotModelID != "" && state.chat.GroupID == "" {
+		archiveChanges = append(archiveChanges, s.detachBotFromGroupsLocked(chatID, now)...)
+	}
 	if len(archiveChanges) > 0 {
 		if err := s.save(archiveChanges...); err != nil {
 			return nil, err
 		}
 	}
+	if err := s.removeChatStateLocked(state); err != nil {
+		return nil, err
+	}
+	return map[string]any{"deleted": true, "chatId": chatID}, nil
+}
+
+// removeChatStateLocked 在持有 s.mu 下删除指定会话的持久化记录、任务、图片与内存索引（不处理协作归档等业务副作用）。
+func (s *Service) removeChatStateLocked(state *chatState) error {
+	chatID := state.chat.ID
 	keys := []storage.Key{{Kind: "chat", Key: chatID}}
 	var collections []string
 	runIDs := make([]string, 0)
@@ -648,7 +682,7 @@ func (s *Service) DeleteChat(chatID string) (map[string]any, error) {
 		}
 	}
 	if err := s.removeRecords(keys, collections); err != nil {
-		return nil, err
+		return err
 	}
 	delete(s.chats, chatID)
 	for i, item := range s.chatOrder {
@@ -660,13 +694,18 @@ func (s *Service) DeleteChat(chatID string) (map[string]any, error) {
 	for _, id := range runIDs {
 		delete(s.runs, id)
 	}
+	for key, hidden := range s.groupChats {
+		if hidden == state {
+			delete(s.groupChats, key)
+		}
+	}
 	for _, id := range imageIDs {
 		if img, ok := s.images[id]; ok {
 			s.imageBytes = max(0, s.imageBytes-len(img.bytes))
 			delete(s.images, id)
 		}
 	}
-	return map[string]any{"deleted": true, "chatId": chatID}, nil
+	return nil
 }
 
 func (c *chatState) summary() ChatSummary {

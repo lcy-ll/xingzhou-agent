@@ -328,3 +328,12 @@ export const IconBot = (p: IconProps) => (
     <path d="M7.6 10.4v1.4M12.4 10.4v1.4" />
   </BaseIcon>
 );
+
+export const IconGroup = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <circle cx="7.2" cy="7" r="2.2" />
+    <circle cx="13.4" cy="7.8" r="1.8" />
+    <path d="M3.2 15.4c.4-2.3 1.9-3.6 4-3.6s3.6 1.3 4 3.6" />
+    <path d="M12.2 11.9c1.8.1 3.1 1.2 3.5 3.2" />
+  </BaseIcon>
+);

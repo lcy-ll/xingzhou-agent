@@ -109,11 +109,19 @@
 | `bot.team.rework` | `{teamId, feedback}` | 在 `completed` 或 `needs_decision` 状态下附带人工意见追加新一轮「开发→审查」 |
 | `bot.team.accept` | `{teamId}` | 在 `needs_decision` 状态下接受当前结果，将协作标记为 `completed` 并清空决策提示 |
 | `bot.team.worktree` | `{teamId, action:"merge"\|"discard"}` | 将隔离 Worktree 改动合并回主分支或丢弃清理 |
+| `bot.group.list` | 空 | 群聊摘要列表（成员、最近消息预览、运行状态），按最近活动倒序 |
+| `bot.group.create` | `{projectId, name, memberIds, replyMode?}` | 创建群聊：2–8 个同项目 Bot 成员；`replyMode` 为 `{kind:"all"\|"mentions"}` 或 `{kind:"bot", botId}`，默认 `all` |
+| `bot.group.update` | `{groupId, name?, memberIds?, replyMode?}` | 更新群聊名称、成员或回复模式；移除指定回复 Bot 时自动回退为 `mentions` |
+| `bot.group.delete` | `{groupId}` | 删除空闲群聊及其消息与群内隐藏会话 |
+| `bot.group.get` | `{groupId}` | `{group, messages}`：群聊详情与消息快照，回复轮次实时叠加任务状态、流式文本与待审批请求 |
+| `bot.group.send` | `{groupId, clientMessageId, text, requireApproval?}` | 发送群聊消息并按 @ 提及 / 回复模式触发成员回复，返回带 `turns` 的消息 |
 | `cli.list` | 空 | `{engines, detected}`，已配置目录与检测到的候选路径 |
 | `cli.save` | `{projectId, engine:{id, kind, name, executable, args?}}` | 配置和动态探测出的 `models:[{id,name,reasoningLevels?}]`。相同引擎 ID 刷新目录 |
 | `cli.remove` | `{id}` | 移除已保存的本地 CLI，返回剩余引擎列表 |
 
 协作状态为 `investigating`、`implementing`、`reviewing`、`deliberating`、`needs_decision`、`completed`、`failed`、`cancelled` 或 `interrupted`。每条记录包含 `steps`，其中已派发步骤有 `taskId`。指挥官（审查者）在回复末尾输出「结论：需返工」时会在 `maxRework`（默认 2，可设为 0–10 轮，0 表示不自动返工）内自动进入返工闭环，达上限后进入 `needs_decision` 由用户决策（填写意见继续返工，或接受当前结果收尾）。协作因中断、失败或停止而停留在未完成步骤时，直接给该步骤负责的 Bot 发消息会自动接回该步骤继续执行并推进后续阶段（消息文本并入步骤简报）。普通项目会话存在可用 Bot 时，引擎自动暴露 `delegate_bot` 工具供动态委派。进入 Bot 会话后用既有任务接口订阅或审批。允许一个项目同时执行一条协作指令。删除 Bot（`chat.delete`）时，引用它的协作自动归档（`archived:true`、`archivedAt`）并从主屏实时协作条与 `bot.team.list` 移除，归档前会保存各步骤最终摘要；已删除会话记入 `deletedChats`。归档协作只读，不可返工、重试或接受结果，仍可合并或丢弃尚未处理的隔离 Worktree。
+
+多 Bot 群聊（`bot.group.*`）中，多个 Bot 共用一个聊天室并共享上下文。每条用户消息会按 `@成员名` / `@everyone` 显式提及优先路由；未提及时按群聊 `replyMode` 决定所有成员、指定成员或无人回复。每个成员在群内使用独立隐藏会话执行任务，提示词包含群名、成员、此前的用户消息与 Bot 回复（`<quoted_room_history>`）以及最新用户消息；Bot 回复中 @ 其他成员会自动触发对方接话（同一用户消息内每个 Bot 至多回复一次，最多 3 次接话）。删除 Bot 会将其移出群聊并归档其群内隐藏会话。
 
 `cli.save` 在项目工作目录启动程序，读取目录后才保存配置。支持 `codex`（自动追加 `app-server`）、`pi`（自动追加 `--mode rpc --no-session`）和 `acp`（例如 `executable:"opencode", args:["acp"]`）。普通会话仍使用 API 模型。CLI 模型由 `model.list` 返回，ID 形如 `cli:<引擎 ID>:<产品模型 ID>`，并带 `cliEngineId`。只有支持只读权限的目录项带 `cliCanReview:true`，可用于协作中的指挥官（审查）与协作人员（调查）。
 

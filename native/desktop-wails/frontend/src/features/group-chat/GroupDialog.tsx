@@ -1,0 +1,210 @@
+/** 新建 / 编辑群聊弹窗：选择所属项目、群名与至少两个 Bot 成员，支持删除群聊。 */
+
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
+import { IconClose, IconTrash } from '../../components/Icons';
+import { avatarTone } from './GroupChatView';
+import type { GroupInfo } from './types';
+import './groupChat.css';
+
+/** 群聊弹窗属性。 */
+interface Props {
+  mode: 'create' | 'edit';
+  projects: ProjectRecord[];
+  bots: ChatRecord[];
+  models: ModelInfo[];
+  initial?: GroupInfo | null;
+  defaultProjectId?: string | null;
+  onSave: (input: { groupId?: string; projectId: string; name: string; memberIds: string[] }) => Promise<void>;
+  onDelete?: () => Promise<void>;
+  onClose: () => void;
+}
+
+/** 渲染新建或编辑群聊弹窗。 */
+export function GroupDialog({ mode, projects, bots, models, initial, defaultProjectId, onSave, onDelete, onClose }: Props) {
+  const availableBots = useMemo(
+    () => bots.filter((bot) => Boolean(bot.botModelId) && !bot.archived),
+    [bots],
+  );
+  const pickDefaultProject = () => {
+    if (defaultProjectId) {
+      const count = availableBots.filter((bot) => bot.projectId === defaultProjectId).length;
+      if (count >= 2) return defaultProjectId;
+    }
+    const withTwo = projects.find((p) => availableBots.filter((bot) => bot.projectId === p.id).length >= 2);
+    if (withTwo) return withTwo.id;
+    return projects.find((p) => availableBots.some((bot) => bot.projectId === p.id))?.id || projects[0]?.id || '';
+  };
+  const [projectId, setProjectId] = useState(() => initial?.projectId || pickDefaultProject());
+  const [name, setName] = useState(initial?.name || '');
+  const [selected, setSelected] = useState<string[]>(() => initial?.memberIds || []);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const projectBots = useMemo(
+    () => availableBots.filter((bot) => bot.projectId === projectId),
+    [availableBots, projectId],
+  );
+  const project = projects.find((p) => p.id === projectId);
+  const modelName = (id?: string) => (id ? models.find((m) => m.id === id)?.name || id : '');
+
+  // 切换项目时移除不属于该项目的已选成员
+  useEffect(() => {
+    if (mode === 'edit') return;
+    setSelected((ids) => ids.filter((id) => projectBots.some((bot) => bot.id === id)));
+  }, [mode, projectBots]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, onClose]);
+
+  function toggleMember(botId: string) {
+    setSelected((ids) => (ids.includes(botId) ? ids.filter((id) => id !== botId) : [...ids, botId]));
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const clean = name.trim();
+    if (!clean) {
+      setError('请填写群聊名称。');
+      return;
+    }
+    if (!projectId) {
+      setError('请选择所属项目。');
+      return;
+    }
+    if (selected.length < 2) {
+      setError('请至少选择 2 个 Bot 加入群聊。');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await onSave({ groupId: initial?.id, projectId, name: clean, memberIds: selected });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeGroup() {
+    if (!onDelete || busy) return;
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await onDelete();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={() => { if (!busy) onClose(); }}>
+      <section
+        className="group-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={mode === 'edit' ? '编辑群聊' : '新建群聊'}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header className="group-dialog-head">
+          <div>
+            <h2>{mode === 'edit' ? '编辑群聊' : '新建群聊'}</h2>
+            <small>群聊中的 Bot 共用一个聊天室，共享上下文；@成员名可指定成员回复</small>
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose} disabled={busy} aria-label="关闭">
+            <IconClose />
+          </button>
+        </header>
+        <form className="group-dialog-body" onSubmit={submit}>
+          {mode === 'create' ? (
+            <label className="group-field">
+              <span>所属项目</span>
+              <select value={projectId} onChange={(event) => { setProjectId(event.target.value); setSelected([]); }}>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <div className="group-field-static">
+              <span>所属项目</span>
+              <strong>{project?.name || '未绑定项目'}</strong>
+            </div>
+          )}
+          <label className="group-field">
+            <span>名称</span>
+            <input
+              type="text"
+              autoFocus
+              maxLength={60}
+              value={name}
+              placeholder="为你的群聊命名"
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          <fieldset className="group-members-field">
+            <legend>成员（已选择 {selected.length} 个，至少 2 个 Bot）</legend>
+            {projectBots.length < 2 ? (
+              <p className="group-dialog-hint">该项目下至少需要 2 个可用 Bot 才能创建群聊，请先在 Bot 指挥台创建 Bot。</p>
+            ) : (
+              <div className="group-member-options">
+                {projectBots.map((bot) => {
+                  const checked = selected.includes(bot.id);
+                  return (
+                    <label key={bot.id} className={`group-member-option ${checked ? 'checked' : ''}`}>
+                      <input type="checkbox" checked={checked} onChange={() => toggleMember(bot.id)} />
+                      <span className={`group-avatar sm av-${avatarTone(bot.id)}`}>{Array.from(bot.title || '?')[0]?.toUpperCase()}</span>
+                      <span className="group-member-option-main">
+                        <strong>{bot.title}</strong>
+                        <small>{modelName(bot.botModelId)}</small>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </fieldset>
+          {error && <p className="bot-error" role="alert">{error}</p>}
+          <footer className="group-dialog-foot">
+            {mode === 'edit' && onDelete && (
+              <button
+                type="button"
+                className={`btn-ghost sm ${confirmDelete ? 'danger-text' : 'danger-text'}`}
+                disabled={busy}
+                onClick={() => void removeGroup()}
+              >
+                <IconTrash className="ico sm" />
+                <span>{confirmDelete ? '再次点击确认删除群聊' : '删除群聊'}</span>
+              </button>
+            )}
+            <div className="group-dialog-foot-right">
+              <button type="button" className="btn-outline sm" disabled={busy} onClick={onClose}>取消</button>
+              <button
+                type="submit"
+                className="btn-primary sm"
+                disabled={busy || !name.trim() || !projectId || selected.length < 2}
+              >
+                {mode === 'edit' ? '保存' : '创建群聊'}
+              </button>
+            </div>
+          </footer>
+        </form>
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,709 @@
+/* 多 Bot 群聊：侧栏群聊列表、群聊消息流、@ 提及与回复对象菜单、成员管理弹窗 */
+
+/* ---------- 侧栏群聊区 ---------- */
+.sidebar-group-section {
+  margin-bottom: 6px;
+}
+.group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 6px;
+}
+.group-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 9px;
+  text-align: left;
+  color: var(--text);
+  transition: background 0.12s ease;
+}
+.group-row:hover {
+  background: var(--hover);
+}
+.group-row.selected {
+  background: var(--active);
+}
+.group-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.group-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.group-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.group-row-time {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--dimmer);
+}
+.group-row-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--dimmer);
+}
+.group-row-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--dimmer);
+  opacity: 0.8;
+}
+.sidebar-group-empty {
+  padding: 4px 14px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--dimmer);
+}
+
+/* ---------- 头像 ---------- */
+.group-avatar-stack {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.group-avatar-stack .group-avatar + .group-avatar {
+  margin-left: -7px;
+}
+.group-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: #fff;
+  border: 1.5px solid var(--bg);
+  user-select: none;
+}
+.group-avatar.sm {
+  width: 19px;
+  height: 19px;
+  font-size: 9.5px;
+  border-width: 1px;
+}
+.group-avatar-stack.sm .group-avatar + .group-avatar {
+  margin-left: -6px;
+}
+.group-avatar.av-0 { background: #3b82f6; }
+.group-avatar.av-1 { background: #8b5cf6; }
+.group-avatar.av-2 { background: #10b981; }
+.group-avatar.av-3 { background: #f59e0b; }
+.group-avatar.av-4 { background: #ec4899; }
+.group-avatar.av-5 { background: #06b6d4; }
+
+/* ---------- 群聊主视图 ---------- */
+.group-chat {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg);
+}
+.group-chat-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 46px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+.group-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.group-head-title {
+  min-width: 0;
+}
+.group-head-title h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-head-title small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--dimmer);
+}
+.group-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.group-member-count {
+  font-size: 11px;
+  color: var(--dimmer);
+}
+
+.group-chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.group-chat-inner {
+  max-width: 840px;
+  margin: 0 auto;
+  padding: 22px 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.group-empty {
+  margin: 8vh auto 0;
+  max-width: 460px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--dim);
+}
+.group-empty .group-avatar {
+  width: 34px;
+  height: 34px;
+  font-size: 14px;
+}
+.group-empty h3 {
+  margin: 2px 0 0;
+  font-size: 15px;
+  color: var(--text);
+}
+.group-empty p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--dimmer);
+}
+.group-empty code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.group-loading {
+  padding: 24px 0;
+  text-align: center;
+  color: var(--dimmer);
+  font-size: 12px;
+}
+.group-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.group-user-row {
+  display: flex;
+  justify-content: flex-end;
+}
+.group-user-bubble {
+  max-width: 78%;
+  padding: 9px 14px;
+  border-radius: 16px;
+  border-bottom-right-radius: 5px;
+  background: var(--accent-strong);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.group-turn-hint {
+  font-size: 11px;
+  color: var(--dimmer);
+  padding-left: 36px;
+}
+.group-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.group-turn {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 10px;
+  align-items: flex-start;
+}
+.group-turn .group-avatar {
+  width: 26px;
+  height: 26px;
+  margin-top: 1px;
+}
+.group-turn-main {
+  min-width: 0;
+}
+.group-turn-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 22px;
+}
+.group-turn-head strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.group-turn-meta {
+  font-size: 11px;
+  color: var(--dimmer);
+}
+.group-turn.st-running .group-turn-meta,
+.group-turn.st-queued .group-turn-meta {
+  color: var(--accent);
+}
+.group-turn.st-waiting .group-turn-meta {
+  color: var(--amber);
+}
+.group-turn.st-failed .group-turn-meta {
+  color: var(--red);
+}
+.group-mention-by {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(177, 140, 245, 0.14);
+  color: var(--purple);
+  font-size: 10px;
+}
+.group-turn-body {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.68;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.group-turn-body .markdown-body > :first-child { margin-top: 0; }
+.group-turn-body .markdown-body > :last-child { margin-bottom: 0; }
+.group-turn-pending {
+  margin-top: 5px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--dimmer);
+}
+.group-typing-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+.group-typing-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: groupTyping 1.1s infinite ease-in-out;
+}
+.group-typing-dots i:nth-child(2) { animation-delay: 0.16s; }
+.group-typing-dots i:nth-child(3) { animation-delay: 0.32s; }
+@keyframes groupTyping {
+  0%, 60%, 100% { opacity: 0.25; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-2px); }
+}
+.group-turn-error {
+  margin: 5px 0 0;
+  font-size: 11.5px;
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+.group-turn-files {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.group-approval-card {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(245, 185, 82, 0.3);
+  background: rgba(245, 185, 82, 0.09);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--amber);
+}
+.group-approval-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+.group-chat-error {
+  flex: none;
+  margin: 0 20px 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(255, 107, 99, 0.1);
+  border: 1px solid rgba(255, 107, 99, 0.25);
+  color: var(--red);
+  font-size: 12px;
+}
+
+/* ---------- 群聊输入区 ---------- */
+.group-composer-wrap {
+  flex: none;
+  padding: 0 20px 16px;
+}
+.group-composer {
+  position: relative;
+  max-width: 840px;
+  margin: 0 auto;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.18);
+}
+.group-composer:focus-within {
+  border-color: rgba(51, 156, 255, 0.45);
+}
+.group-composer-input {
+  width: 100%;
+  min-height: 42px;
+  max-height: 160px;
+  resize: vertical;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 2px 2px 4px;
+}
+.group-composer-input::placeholder {
+  color: var(--dimmer);
+}
+.group-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+.group-composer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.group-reply-anchor {
+  position: relative;
+}
+.group-reply-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--dim);
+  font-size: 11.5px;
+}
+.group-reply-btn:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.group-reply-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 40;
+  min-width: 220px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.group-reply-head {
+  padding: 4px 8px 5px;
+  font-size: 10.5px;
+  color: var(--dimmer);
+}
+.group-reply-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text);
+}
+.group-reply-option:hover {
+  background: var(--hover);
+}
+.group-reply-option.chosen {
+  background: var(--active);
+  font-weight: 550;
+}
+.group-check {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 12px;
+}
+.group-reply-menu .menu-divider {
+  height: 1px;
+  margin: 4px 4px;
+  background: var(--line);
+}
+.group-mention-popup {
+  position: absolute;
+  left: 10px;
+  bottom: calc(100% + 6px);
+  z-index: 45;
+  min-width: 230px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.group-mention-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 7px;
+  border-radius: 7px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text);
+}
+.group-mention-item:hover,
+.group-mention-item.active {
+  background: var(--active);
+}
+.group-mention-name {
+  font-weight: 550;
+}
+.group-mention-item small {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--dimmer);
+}
+.group-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--accent-strong);
+  color: #fff;
+}
+.group-send-btn:disabled {
+  background: var(--raised);
+  color: var(--dimmer);
+  opacity: 1;
+}
+
+/* ---------- 群聊管理弹窗 ---------- */
+.group-dialog {
+  width: min(460px, calc(100vw - 48px));
+  max-height: calc(100vh - 80px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+.group-dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.group-dialog-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.group-dialog-head small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--dimmer);
+}
+.group-dialog-body {
+  padding: 14px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+.group-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.group-field input,
+.group-field select {
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.group-field-static {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--dim);
+}
+.group-field-static strong {
+  color: var(--text);
+  font-weight: 550;
+}
+.group-members-field {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.group-members-field legend {
+  margin-bottom: 7px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--dim);
+}
+.group-member-options {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.group-member-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  cursor: pointer;
+}
+.group-member-option:hover {
+  border-color: var(--line-strong);
+}
+.group-member-option.checked {
+  border-color: rgba(51, 156, 255, 0.45);
+  background: rgba(51, 156, 255, 0.09);
+}
+.group-member-option input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.group-member-option-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.group-member-option-main strong {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-member-option-main small {
+  font-size: 10.5px;
+  color: var(--dimmer);
+}
+.group-dialog-hint {
+  margin: 0;
+  padding: 10px;
+  border-radius: 9px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--dimmer);
+}
+.group-dialog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+.group-dialog-foot-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.group-dialog-foot button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* ---------- 浅色模式适配 ---------- */
+:root[data-theme="light"] .group-composer {
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+}
+:root[data-theme="light"] .group-reply-menu,
+:root[data-theme="light"] .group-mention-popup {
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.16);
+}
+:root[data-theme="light"] .group-dialog {
+  box-shadow: 0 22px 58px rgba(15, 23, 42, 0.18);
+}

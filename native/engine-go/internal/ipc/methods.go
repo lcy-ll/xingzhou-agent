@@ -170,6 +170,45 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.AcceptTeam(p.TeamID)
+	case "bot.group.list":
+		if _, err := params[struct{}](req); err != nil {
+			return nil, err
+		}
+		return s.service.Groups(), nil
+	case "bot.group.create":
+		p, err := params[task.GroupInput](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.CreateGroup(p)
+	case "bot.group.update":
+		p, err := params[task.GroupUpdateInput](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.UpdateGroup(p)
+	case "bot.group.delete":
+		p, err := params[struct {
+			GroupID string `json:"groupId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.DeleteGroup(p.GroupID)
+	case "bot.group.get":
+		p, err := params[struct {
+			GroupID string `json:"groupId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.GroupDetail(p.GroupID)
+	case "bot.group.send":
+		p, err := params[task.GroupSendInput](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.SendGroupMessage(p)
 	case "chat.create":
 		p, err := params[struct {
 			ProjectID *string `json:"projectId"`

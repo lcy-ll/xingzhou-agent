@@ -1,4 +1,4 @@
-// subagent.go 实现上下文隔离的只读代码探索子 Agent（explore_codebase），控制并发槽位、轮次与超时。
+// 只读代码探索子 Agent：在上下文隔离、并发限流与心跳卡死检测下多轮检索代码并汇总结论回传主 Agent。
 package live
 
 import (
@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"xingzhou-agent/native/engine-go/internal/model"
@@ -18,9 +19,16 @@ import (
 
 const (
 	maxSubagentRounds      = 8
-	subagentTimeout        = 90 * time.Second
 	maxSubagentResultRunes = 10000
 	maxConcurrentSubagents = 3
+)
+
+// 卡死检测参数（包级变量便于单测缩短验证时间）：
+// 不设硬性总时长上限，只要模型流持续输出或工具在推进就不会误杀；仅在连续无活动时判定卡死。
+var (
+	subagentIdleTimeout  = 90 * time.Second
+	subagentToolTimeout  = 30 * time.Second
+	subagentWatchdogTick = 2 * time.Second
 )
 
 // 全局只读探索子 Agent 并发信号量，防止模型单轮派发过多子 Agent 触发上游 429 限流。
@@ -62,7 +70,48 @@ func chooseSubagentOptions(selected settings.Model, parent model.StreamOptions) 
 	return opts
 }
 
-// runExploreSubagent 在独立上下文与并发限流下运行多轮只读检索子 Agent，汇总精炼结论回传主模型。
+// startStallWatchdog 监听子 Agent 活动心跳；仅当连续 idleTimeout 无任何流输出或工具进展时判定卡死并取消子上下文。
+func startStallWatchdog(parent context.Context, idleTimeout, tick time.Duration) (context.Context, func(), *atomic.Bool, func()) {
+	subCtx, cancel := context.WithCancel(parent)
+	var lastActive atomic.Int64
+	lastActive.Store(time.Now().UnixNano())
+	var stalled atomic.Bool
+	touch := func() {
+		lastActive.Store(time.Now().UnixNano())
+	}
+	if idleTimeout <= 0 {
+		return subCtx, touch, &stalled, cancel
+	}
+	if tick <= 0 || tick > idleTimeout/2 {
+		tick = max(10*time.Millisecond, idleTimeout/4)
+	}
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(tick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-subCtx.Done():
+				return
+			case <-ticker.C:
+				if time.Since(time.Unix(0, lastActive.Load())) >= idleTimeout {
+					stalled.Store(true)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	stop := func() {
+		close(done)
+		cancel()
+	}
+	return subCtx, touch, &stalled, stop
+}
+
+// runExploreSubagent 在独立上下文、并发限流与心跳卡死检测下运行多轮只读检索子 Agent，汇总精炼结论回传主模型。
 func runExploreSubagent(
 	ctx context.Context,
 	client *model.Client,
@@ -85,18 +134,16 @@ func runExploreSubagent(
 	}
 	subProject := &task.Project{Path: rootDir}
 
-	subCtx, cancel := context.WithTimeout(ctx, subagentTimeout)
-	defer cancel()
-
+	// 排队等待并发槽位时不扣活动计时，仅响应用户手动停止（父 ctx 取消）。
 	select {
 	case subagentSem <- struct{}{}:
 		defer func() { <-subagentSem }()
-	case <-subCtx.Done():
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("等待并发探索子 Agent 槽位超时")
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
+
+	subCtx, touch, stalled, stopWatchdog := startStallWatchdog(ctx, subagentIdleTimeout, subagentWatchdogTick)
+	defer stopWatchdog()
 
 	subTools := []model.Tool{
 		findFilesTool(),
@@ -140,6 +187,9 @@ func runExploreSubagent(
 
 	var finalAnswer string
 	roundsUsed := 0
+	onDelta := func(string) { touch() }
+	onUsage := func(model.Usage) { touch() }
+	onProgress := func(model.StreamProgress) { touch() }
 
 	for round := 0; round < maxSubagentRounds; round++ {
 		if err := subCtx.Err(); err != nil {
@@ -148,6 +198,7 @@ func runExploreSubagent(
 			}
 			break
 		}
+		touch()
 		roundsUsed = round + 1
 		emit(task.Update{Activity: &task.Activity{
 			Phase:  "tool",
@@ -158,12 +209,10 @@ func runExploreSubagent(
 
 		var text, reasoning string
 		var calls []model.Call
-		noopDelta := func(string) {}
-		noopUsage := func(model.Usage) {}
 		if selected.UseResponsesAPI {
-			text, calls, reasoning, err = client.StreamResponsesWithProgress(subCtx, selected.ID, subOpts, messages, subTools, noopDelta, noopUsage, nil)
+			text, calls, reasoning, err = client.StreamResponsesWithProgress(subCtx, selected.ID, subOpts, messages, subTools, onDelta, onUsage, onProgress)
 		} else {
-			text, calls, reasoning, err = client.StreamWithProgress(subCtx, selected.ID, subOpts, messages, subTools, noopDelta, noopUsage, nil)
+			text, calls, reasoning, err = client.StreamWithProgress(subCtx, selected.ID, subOpts, messages, subTools, onDelta, onUsage, onProgress)
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -172,8 +221,17 @@ func runExploreSubagent(
 			if finalAnswer != "" {
 				break
 			}
+			if stalled.Load() {
+				if len(filesRead) > 0 {
+					finalAnswer = fmt.Sprintf("探索子 Agent 连续无响应（判定为卡死已自动中止），此前已查阅 %d 个文件：%s。请基于以上路径直接核实。",
+						len(filesRead), strings.Join(filesRead, ", "))
+					break
+				}
+				return nil, errors.New("探索子 Agent 连续无响应，判定为卡死已中止")
+			}
 			return nil, fmt.Errorf("探索子 Agent 执行失败: %w", err)
 		}
+		touch()
 		if strings.TrimSpace(text) != "" {
 			finalAnswer = strings.TrimSpace(text)
 		}
@@ -197,7 +255,11 @@ func runExploreSubagent(
 			wg.Add(1)
 			go func(idx int, call model.Call) {
 				defer wg.Done()
-				resVal, execErr := invokeReadOnlySubagentTool(subCtx, subProject, call.Function, recordRead)
+				touch()
+				toolCtx, cancelTool := context.WithTimeout(subCtx, subagentToolTimeout)
+				resVal, execErr := invokeReadOnlySubagentTool(toolCtx, subProject, call.Function, recordRead)
+				cancelTool()
+				touch()
 				if execErr != nil {
 					resVal = map[string]string{"error": execErr.Error()}
 				}
@@ -209,6 +271,7 @@ func runExploreSubagent(
 			}(i, c)
 		}
 		wg.Wait()
+		touch()
 		messages = append(messages, results...)
 
 		// 临近上限前提醒子 Agent 收敛汇报
@@ -221,7 +284,12 @@ func runExploreSubagent(
 	}
 
 	if finalAnswer == "" {
-		finalAnswer = "探索子 Agent 已达到探索轮次上限，尚未产出文字结论，请改用 grep_search / read_file 直接查阅。"
+		if stalled.Load() && len(filesRead) > 0 {
+			finalAnswer = fmt.Sprintf("探索子 Agent 连续无响应（判定为卡死已自动中止），此前已查阅 %d 个文件：%s。",
+				len(filesRead), strings.Join(filesRead, ", "))
+		} else {
+			finalAnswer = "探索子 Agent 已达到探索轮次上限，尚未产出文字结论，请改用 grep_search / read_file 直接查阅。"
+		}
 	}
 	return map[string]any{
 		"summary":   clipRunes(finalAnswer, maxSubagentResultRunes),

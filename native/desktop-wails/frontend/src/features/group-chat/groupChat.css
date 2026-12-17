@@ -1210,6 +1210,14 @@
   border-color: rgba(38, 132, 255, 0.35);
 }
 
+/* 群聊删除确认说明 */
+.mini-dialog-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--dim);
+}
+
 /* ---------- 浅色模式适配 ---------- */
 :root[data-theme="light"] .group-composer {
   box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);

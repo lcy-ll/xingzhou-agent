@@ -156,6 +156,11 @@ export function App() {
     selectGroup(groupId);
   }, [selectGroup]);
   const openNewGroup = useCallback(() => setGroupDialog({ mode: 'create' }), []);
+  const renameGroupFromSidebar = useCallback((groupId: string, name: string) => {
+    void groups.updateGroup(groupId, { name });
+  }, [groups.updateGroup]);
+  const manageGroupFromSidebar = useCallback((group: GroupInfo) => setGroupDialog({ mode: 'edit', group }), []);
+  const deleteGroupFromSidebar = useCallback((group: GroupInfo) => groups.deleteGroup(group.id), [groups.deleteGroup]);
   const engineRef = useRef(engine);
   engineRef.current = engine;
   const startNewChat = useCallback((projectId?: string | null) => {
@@ -281,6 +286,9 @@ export function App() {
             activeGroupId={groups.activeGroupId}
             onSelectGroup={handleSelectGroup}
             onNewGroup={botsEnabled ? openNewGroup : undefined}
+            onRenameGroup={renameGroupFromSidebar}
+            onManageGroup={manageGroupFromSidebar}
+            onDeleteGroup={deleteGroupFromSidebar}
             onPickAddProject={actions.addProject}
             onRenameProject={engine.renameProject}
             onRemoveProject={engine.removeProject}

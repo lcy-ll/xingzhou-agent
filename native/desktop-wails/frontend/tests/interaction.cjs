@@ -795,6 +795,7 @@ async function test() {
       groupRequests.push({ method: 'bot.group.update', ...params });
       if (params.replyMode) gGroup.replyMode = params.replyMode;
       if (params.discussion) gGroup.discussion = params.discussion;
+      if (params.name) gGroup.name = params.name;
       return reply(gGroup);
     }
     if (name === 'bot.group.send') {
@@ -1059,6 +1060,45 @@ async function test() {
   assert(orderChips.includes('第 1 轮 · 2/2 位'));
   const pendingTexts = Array.from(w.document.querySelectorAll('.group-turn-pending')).map((el) => el.textContent);
   assert(pendingTexts.some((text) => text.includes('等待轮到发言')), `后续发言者应显示等待轮到发言，实际 ${pendingTexts.join(' | ')}`);
+  // 侧栏群聊右键菜单：重命名、管理成员与带确认的删除群聊
+  const openGroupContextMenu = async () => {
+    q('.group-row').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 90, clientY: 180 }));
+    await wait();
+    assert(q('.context-menu'), '群聊右键应弹出菜单');
+  };
+  const clickGroupMenu = async (label) => {
+    const btn = Array.from(w.document.querySelectorAll('.context-menu button')).find((item) => item.textContent.includes(label));
+    assert(btn, `群聊右键菜单应包含「${label}」`);
+    btn.click();
+    await wait();
+  };
+  await openGroupContextMenu();
+  const groupMenuText = q('.context-menu').textContent;
+  ['重命名', '管理成员', '删除群聊'].forEach((label) => assert(groupMenuText.includes(label), `群聊右键菜单应包含「${label}」`));
+  await clickGroupMenu('重命名');
+  assert(q('.mini-dialog'), '点击重命名应打开重命名弹窗');
+  assert.equal(q('.mini-dialog h3').textContent.trim(), '重命名群聊');
+  await setText(q('.mini-dialog input'), '改名后的群');
+  await press('.mini-dialog button', '保存');
+  await wait(250);
+  const renameReq = groupRequests.filter((r) => r.method === 'bot.group.update').pop();
+  assert.deepEqual([renameReq?.groupId, renameReq?.name], ['gg1', '改名后的群']);
+  assert(q('.group-chat-head').textContent.includes('改名后的群'), '重命名后群聊头部应更新名称');
+  await openGroupContextMenu();
+  await press('.context-menu button', '管理成员');
+  await wait();
+  assert(q('.group-dialog'), '点击管理成员应打开编辑群聊弹窗');
+  assert.equal(q('.group-dialog input[type="text"]').value, '改名后的群');
+  q('.group-dialog-head .icon-btn').click();
+  await wait();
+  assert.equal(q('.group-dialog'), null);
+  await openGroupContextMenu();
+  await clickGroupMenu('删除群聊');
+  assert(q('.mini-dialog')?.textContent.includes('删除群聊'));
+  assert(q('.mini-dialog')?.textContent.includes('改名后的群'));
+  await press('.mini-dialog button', '取消');
+  await wait();
+  assert.equal(q('.mini-dialog'), null, '取消删除应关闭确认框');
   // 新建群聊弹窗：填写名称并勾选两个 Bot 后创建
   q('.sidebar-group-section .section-icon-btn').click();
   await wait();
@@ -1108,6 +1148,7 @@ async function test() {
     { ...chat, id: 'eb4', title: '闲聊助手', projectId: null, botModelId: 'em', updatedAt: '2026-01-01T00:00:00Z', activeTaskId: null },
   ];
   const eMembers = eBots.map((bot) => ({ botId: bot.id, name: bot.title, modelId: 'em', modelName: '群聊模型' }));
+  const eGroupDeletes = [];
   const eGroup = {
     id: 'eg1', projectId: null, name: '瞎扯淡群', memberIds: ['eb1', 'eb2', 'eb3', 'eb4'], replyMode: { kind: 'all' },
     members: eMembers, latestPreview: '开发者: 大家好', latestAt: '2026-12-17T14:20:00Z',
@@ -1124,6 +1165,10 @@ async function test() {
     if (name === 'bot.team.list') return reply([]);
     if (name === 'bot.group.list') return reply([eGroup]);
     if (name === 'bot.group.get') return reply({ group: eGroup, messages: [] });
+    if (name === 'bot.group.delete') {
+      eGroupDeletes.push(params.groupId);
+      return reply({ deleted: true, groupId: params.groupId });
+    }
     return reply(fixtures[name]);
   };
   w.eval(bundle);
@@ -1140,6 +1185,20 @@ async function test() {
   q('.group-dialog-head .icon-btn').click();
   await wait();
   assert.equal(q('.group-dialog'), null);
+  // 纯聊天群聊右键删除：先确认再调用删除接口
+  q('.group-row').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 90, clientY: 180 }));
+  await wait();
+  const eDeleteMenuBtn = Array.from(w.document.querySelectorAll('.context-menu button')).find((item) => item.textContent.trim() === '删除群聊');
+  assert(eDeleteMenuBtn, '群聊右键菜单应有删除群聊');
+  eDeleteMenuBtn.click();
+  await wait();
+  assert(q('.mini-dialog')?.textContent.includes('瞎扯淡群'));
+  const eConfirmDelete = Array.from(w.document.querySelectorAll('.mini-dialog button')).find((item) => item.textContent.trim() === '删除群聊');
+  assert(eConfirmDelete, '删除确认弹窗应有删除群聊按钮');
+  eConfirmDelete.click();
+  await wait(200);
+  assert.deepEqual(eGroupDeletes, ['eg1']);
+  assert.equal(q('.mini-dialog'), null);
   console.log('edit pure group keeps all members visible OK');
 }
 test()

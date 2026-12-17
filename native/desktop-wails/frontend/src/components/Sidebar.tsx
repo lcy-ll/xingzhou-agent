@@ -62,18 +62,23 @@ interface SidebarProps {
   activeGroupId?: string | null;
   onSelectGroup?: (groupId: string) => void;
   onNewGroup?: () => void;
+  onRenameGroup?: (groupId: string, name: string) => void | Promise<unknown>;
+  onManageGroup?: (group: GroupInfo) => void;
+  onDeleteGroup?: (group: GroupInfo) => void | Promise<unknown>;
 }
 
 /** 侧栏右键菜单当前激活项状态。 */
 type ContextMenuState =
   | { kind: 'chat'; x: number; y: number; chat: ChatRecord }
   | { kind: 'project'; x: number; y: number; project: ProjectRecord }
+  | { kind: 'group'; x: number; y: number; group: GroupInfo }
   | null;
 
 /** 轻量重命名弹窗的目标对象。 */
 type RenameTarget =
   | { kind: 'chat'; id: string; value: string }
   | { kind: 'project'; id: string; value: string }
+  | { kind: 'group'; id: string; value: string }
   | null;
 
 // 左侧栏主视图实现（通过底部 memo 导出）
@@ -110,6 +115,9 @@ function SidebarView({
   activeGroupId = null,
   onSelectGroup,
   onNewGroup,
+  onRenameGroup,
+  onManageGroup,
+  onDeleteGroup,
 }: SidebarProps) {
   const [query, setQuery] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -118,6 +126,9 @@ function SidebarView({
   const [menu, setMenu] = useState<ContextMenuState>(null);
   const [copySubOpen, setCopySubOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget>(null);
+  const [groupDeleteTarget, setGroupDeleteTarget] = useState<GroupInfo | null>(null);
+  const [groupDeleteError, setGroupDeleteError] = useState('');
+  const [groupDeleteBusy, setGroupDeleteBusy] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const lastExpandedChatRef = useRef<string | null>(null);
 
@@ -217,6 +228,19 @@ function SidebarView({
       x: Math.min(e.clientX, window.innerWidth - 210),
       y: Math.min(e.clientY, window.innerHeight - 200),
       project,
+    });
+  };
+
+  // 打开群聊条目右键菜单并防止溢出视口边界
+  const openGroupMenu = (e: React.MouseEvent, group: GroupInfo) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCopySubOpen(false);
+    setMenu({
+      kind: 'group',
+      x: Math.min(e.clientX, window.innerWidth - 210),
+      y: Math.min(e.clientY, window.innerHeight - 190),
+      group,
     });
   };
 
@@ -345,6 +369,7 @@ function SidebarView({
                       type="button"
                       className={`group-row ${selected ? 'selected' : ''}`}
                       onClick={() => onSelectGroup?.(group.id)}
+                      onContextMenu={(e) => openGroupMenu(e, group)}
                       title={group.name}
                     >
                       <GroupAvatarStack members={group.members} />
@@ -591,6 +616,51 @@ function SidebarView({
         </div>
       )}
 
+      {/* 群聊右键菜单 */}
+      {menu?.kind === 'group' && (
+        <div
+          ref={menuRef}
+          className="context-menu"
+          role="menu"
+          aria-label={`群聊 ${menu.group.name} 操作`}
+          style={{ left: `${menu.x}px`, top: `${menu.y}px` }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setRenameTarget({ kind: 'group', id: menu.group.id, value: menu.group.name });
+              setMenu(null);
+            }}
+          >
+            <IconEdit />
+            <span>重命名…</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onManageGroup?.(menu.group);
+              setMenu(null);
+            }}
+          >
+            <IconBot />
+            <span>管理成员</span>
+          </button>
+          <div className="context-menu-sep" />
+          <button
+            type="button"
+            className="danger"
+            onClick={() => {
+              setGroupDeleteError('');
+              setGroupDeleteTarget(menu.group);
+              setMenu(null);
+            }}
+          >
+            <IconTrash />
+            <span>删除群聊</span>
+          </button>
+        </div>
+      )}
+
       {/* 项目右键菜单 */}
       {menu?.kind === 'project' && (
         <div
@@ -654,12 +724,13 @@ function SidebarView({
               const next = renameTarget.value.trim();
               if (next) {
                 if (renameTarget.kind === 'chat') onRenameChat(renameTarget.id, next);
-                else onRenameProject(renameTarget.id, next);
+                else if (renameTarget.kind === 'project') onRenameProject(renameTarget.id, next);
+                else onRenameGroup?.(renameTarget.id, next);
               }
               setRenameTarget(null);
             }}
           >
-            <h3>{renameTarget.kind === 'chat' ? '重命名聊天' : '重命名项目'}</h3>
+            <h3>{renameTarget.kind === 'chat' ? '重命名聊天' : renameTarget.kind === 'project' ? '重命名项目' : '重命名群聊'}</h3>
             <input
               type="text"
               autoFocus
@@ -673,6 +744,57 @@ function SidebarView({
               </button>
               <button type="submit" className="btn-primary">
                 保存
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 删除群聊确认弹窗 */}
+      {groupDeleteTarget && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={() => {
+            if (!groupDeleteBusy) setGroupDeleteTarget(null);
+          }}
+        >
+          <form
+            className="mini-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="删除群聊"
+            onMouseDown={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!onDeleteGroup || groupDeleteBusy) return;
+              setGroupDeleteBusy(true);
+              setGroupDeleteError('');
+              try {
+                await onDeleteGroup(groupDeleteTarget);
+                setGroupDeleteTarget(null);
+              } catch (err) {
+                setGroupDeleteError(err instanceof Error ? err.message : String(err));
+              } finally {
+                setGroupDeleteBusy(false);
+              }
+            }}
+          >
+            <h3>删除群聊</h3>
+            <p className="mini-dialog-desc">
+              确定删除「{groupDeleteTarget.name}」吗？群聊消息与成员 Bot 的群内会话记录会被一并清除，无法恢复。
+            </p>
+            {groupDeleteError && <p className="bot-error" role="alert">{groupDeleteError}</p>}
+            <div className="mini-dialog-actions">
+              <button
+                type="button"
+                className="btn-outline"
+                disabled={groupDeleteBusy}
+                onClick={() => setGroupDeleteTarget(null)}
+              >
+                取消
+              </button>
+              <button type="submit" className="btn-danger" disabled={groupDeleteBusy}>
+                {groupDeleteBusy ? '删除中…' : '删除群聊'}
               </button>
             </div>
           </form>

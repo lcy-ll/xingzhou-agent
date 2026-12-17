@@ -7,6 +7,7 @@ import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { openExternalUrl } from '../../bridge';
+import { getCurrentResolvedTheme, subscribeResolvedTheme } from '../../theme';
 import {
   decodeBase64,
   onTerminalEvent,
@@ -32,7 +33,7 @@ interface TerminalPaneProps {
   onHistoryChanged: () => void;
 }
 
-const THEME = {
+const DARK_THEME = {
   background: '#0d1015',
   foreground: '#d7dde8',
   cursor: '#7aa2f7',
@@ -54,6 +55,30 @@ const THEME = {
   brightMagenta: '#c9a6ff',
   brightCyan: '#9ad8ff',
   brightWhite: '#e6edf7',
+};
+
+const LIGHT_THEME = {
+  background: '#f8f9fb',
+  foreground: '#1f2328',
+  cursor: '#007aff',
+  cursorAccent: '#ffffff',
+  selectionBackground: 'rgba(0, 122, 255, 0.22)',
+  black: '#24292f',
+  red: '#cf222e',
+  green: '#1a7f37',
+  yellow: '#9a6700',
+  blue: '#0969da',
+  magenta: '#8250df',
+  cyan: '#1b7c83',
+  white: '#6e7781',
+  brightBlack: '#57606a',
+  brightRed: '#a40e26',
+  brightGreen: '#2da44e',
+  brightYellow: '#bf8700',
+  brightBlue: '#218bff',
+  brightMagenta: '#a475f9',
+  brightCyan: '#3192aa',
+  brightWhite: '#8c959f',
 };
 
 export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function TerminalPane(
@@ -111,7 +136,10 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
       cursorStyle: 'bar',
       scrollback: 12000,
       macOptionIsMeta: true,
-      theme: THEME,
+      theme: getCurrentResolvedTheme() === 'light' ? LIGHT_THEME : DARK_THEME,
+    });
+    const unsubTheme = subscribeResolvedTheme((resolved) => {
+      term.options.theme = resolved === 'light' ? LIGHT_THEME : DARK_THEME;
     });
     const fit = new FitAddon();
     const search = new SearchAddon();
@@ -301,6 +329,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
     return () => {
       cancelAnimationFrame(raf);
       observer.disconnect();
+      unsubTheme();
       unsubscribe();
       dataSub.dispose();
       resizeSub.dispose();

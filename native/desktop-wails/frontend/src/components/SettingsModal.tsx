@@ -664,7 +664,7 @@ export function SettingsModal({
 
             {tab === 'general' && (
               <div className="settings-pane">
-                <p className="settings-sub">调节界面与代码字号、阅读宽度、发送快捷键及工具过程默认展开状态，立即生效并自动保存。</p>
+                <p className="settings-sub">调节外观主题、界面与代码字号、阅读宽度、发送快捷键及工具过程默认展开状态，立即生效并自动保存。</p>
                 {providerSettingsEnabled && (
                   <div className="settings-card">
                     <div className="models-card-head">
@@ -696,6 +696,24 @@ export function SettingsModal({
                 )}
                 <div className="settings-card">
                   <div className="form-grid">
+                    <label>外观主题</label>
+                    <div className="segmented-group">
+                      {[
+                        { label: '跟随系统', value: 'system' as const },
+                        { label: '浅色', value: 'light' as const },
+                        { label: '深色', value: 'dark' as const },
+                      ].map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          className={uiPrefs.theme === opt.value ? 'active' : ''}
+                          onClick={() => onUpdateUiPrefs({ ...uiPrefs, theme: opt.value })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
                     <label>界面字号</label>
                     <div className="segmented-group">
                       {[

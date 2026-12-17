@@ -29,6 +29,7 @@ type CallResponse struct {
 
 // UiPrefs 界面外观偏好（仅保存非敏感界面配置）。
 type UiPrefs struct {
+	Theme           string `json:"theme"`
 	FontSize        int    `json:"fontSize"`
 	CodeFontSize    int    `json:"codeFontSize"`
 	ReadingWidth    int    `json:"readingWidth"`
@@ -294,6 +295,7 @@ func (a *App) prefsPath() string {
 // LoadUiPrefs 读取本地界面外观与操作偏好。
 func (a *App) LoadUiPrefs() UiPrefs {
 	defaults := UiPrefs{
+		Theme:           "system",
 		FontSize:        13,
 		CodeFontSize:    12,
 		ReadingWidth:    780,
@@ -306,6 +308,7 @@ func (a *App) LoadUiPrefs() UiPrefs {
 		return defaults
 	}
 	var parsed struct {
+		Theme           string `json:"theme"`
 		FontSize        int    `json:"fontSize"`
 		CodeFontSize    int    `json:"codeFontSize"`
 		ReadingWidth    int    `json:"readingWidth"`
@@ -318,6 +321,9 @@ func (a *App) LoadUiPrefs() UiPrefs {
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return defaults
+	}
+	if parsed.Theme == "system" || parsed.Theme == "light" || parsed.Theme == "dark" {
+		defaults.Theme = parsed.Theme
 	}
 	fs := parsed.FontSize
 	if fs == 0 {
@@ -350,6 +356,9 @@ func (a *App) LoadUiPrefs() UiPrefs {
 
 // SaveUiPrefs 保存界面外观与操作偏好到本地资料目录。
 func (a *App) SaveUiPrefs(prefs UiPrefs) error {
+	if prefs.Theme != "system" && prefs.Theme != "light" && prefs.Theme != "dark" {
+		prefs.Theme = "system"
+	}
 	if prefs.FontSize < 12 || prefs.FontSize > 15 {
 		prefs.FontSize = 13
 	}

@@ -1,6 +1,7 @@
 /** 统一 1.6px 细线 SVG 图标集，与 macOS SF Symbols 视觉密度对齐。 */
 
 import type { SVGProps } from 'react';
+import brandIconUrl from '../assets/brand-icon.png';
 
 type IconProps = SVGProps<SVGSVGElement>;
 
@@ -32,6 +33,13 @@ export const IconNewChat = (p: IconProps) => (
 export const IconFolder = (p: IconProps) => (
   <BaseIcon {...p}>
     <path d="M2.8 6.2a1.8 1.8 0 0 1 1.8-1.8h3.4l1.5 1.8h5.9a1.8 1.8 0 0 1 1.8 1.8v6.2a1.8 1.8 0 0 1-1.8 1.8H4.6a1.8 1.8 0 0 1-1.8-1.8V6.2z" />
+  </BaseIcon>
+);
+
+export const IconFolderOpen = (p: IconProps) => (
+  <BaseIcon {...p}>
+    <path d="M2.8 14.4V6.2a1.8 1.8 0 0 1 1.8-1.8h3.3l1.5 1.8h5.2a1.6 1.6 0 0 1 1.6 1.6v.9" />
+    <path d="M2.9 14.5l1.4-4.7a1.5 1.5 0 0 1 1.4-1.1h10.5a1.3 1.3 0 0 1 1.2 1.7l-1.3 4.3a1.6 1.6 0 0 1-1.5 1.1H4.4a1.5 1.5 0 0 1-1.5-1.3z" />
   </BaseIcon>
 );
 
@@ -186,13 +194,14 @@ export const IconTrash = (p: IconProps) => (
   </BaseIcon>
 );
 
-export const IconBoat = (p: IconProps) => (
-  <BaseIcon {...p}>
-    <path d="M10.2 3.2c2.8 2.1 4.2 5 4.2 8.1H10.2V3.2z" />
-    <path d="M8.8 5.2c-1.7 1.8-2.6 3.9-2.8 6.1h2.8V5.2z" />
-    <path d="M3.4 12.8h13.2c-.8 1.5-2.1 2.2-3.8 2.2H7.2c-1.7 0-3-.7-3.8-2.2z" />
-    <path d="M3.2 16.9c2.2-.8 4.4-.8 6.8 0s4.6.8 6.8 0" stroke="#339cff" />
-  </BaseIcon>
+export const IconBoat = ({ className = 'ico' }: { className?: string }) => (
+  <img
+    src={brandIconUrl}
+    alt=""
+    draggable={false}
+    aria-hidden="true"
+    className={`brand-icon-img ${className}`}
+  />
 );
 
 export const IconPlus = (p: IconProps) => (
@@ -289,6 +298,7 @@ export const IconQuote = (p: IconProps) => (
     <path d="M4.2 6.8h4.2v4.4L6.2 14M11.6 6.8h4.2v4.4L13.6 14" />
   </BaseIcon>
 );
+
 
 export const IconSideAsk = (p: IconProps) => (
   <BaseIcon {...p}>

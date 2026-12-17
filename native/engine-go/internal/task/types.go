@@ -49,6 +49,7 @@ type Chat struct {
 	ID           string    `json:"id"`
 	Title        string    `json:"title"`
 	ProjectID    *string   `json:"projectId"`
+	BotModelID   string    `json:"botModelId,omitempty"`
 	Pinned       bool      `json:"pinned,omitempty"`
 	Archived     bool      `json:"archived,omitempty"`
 	Unread       bool      `json:"unread,omitempty"`
@@ -91,6 +92,8 @@ type Message struct {
 }
 
 type Model struct {
+	CLIEngineID       string   `json:"cliEngineId,omitempty"`
+	CLICanReview      bool     `json:"cliCanReview,omitempty"`
 	ID                string   `json:"id"`
 	Name              string   `json:"name"`
 	SupportsImage     bool     `json:"supportsImage"`
@@ -118,6 +121,8 @@ type ModelSettings struct {
 type Record struct {
 	ID                 string    `json:"id"`
 	ChatID             string    `json:"chatId"`
+	TeamID             string    `json:"teamId,omitempty"`
+	TeamRole           string    `json:"teamRole,omitempty"`
 	ProjectID          *string   `json:"projectId"`
 	UserMessageID      string    `json:"userMessageId"`
 	AssistantMessageID string    `json:"assistantMessageId"`
@@ -205,6 +210,8 @@ type ApprovalRequest struct {
 type RunInput struct {
 	Title           func(string)
 	ID              string
+	BotName         string
+	TeamRole        string
 	Scenario        string
 	ModelID         string
 	ReasoningEffort string

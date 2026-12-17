@@ -35,11 +35,12 @@ func TestUiPrefsPersistence(t *testing.T) {
 	dir := t.TempDir()
 	app := NewApp("", "core", dir)
 	def := app.LoadUiPrefs()
-	if def.FontSize != 13 || def.CodeFontSize != 12 || def.ReadingWidth != 780 || def.SendKey != "enter" || def.ExpandToolSteps || def.FullAccess {
+	if def.Theme != "system" || def.FontSize != 13 || def.CodeFontSize != 12 || def.ReadingWidth != 780 || def.SendKey != "enter" || def.ExpandToolSteps || def.FullAccess {
 		t.Fatalf("默认外观偏好异常: %+v", def)
 	}
 
 	want := UiPrefs{
+		Theme:           "light",
 		FontSize:        14,
 		CodeFontSize:    13,
 		ReadingWidth:    980,

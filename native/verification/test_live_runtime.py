@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
@@ -68,6 +69,14 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         try:
+            if text.startswith("用户指令\nBot 协作验收\n"):
+                self.bot_team_turn(data, text)
+                return
+            if text.startswith("用户指令\n停止协作测试\n"):
+                self.server.unblock.wait(timeout=6)
+                self.delta({"content": "等待结束"}, "stop")
+                self.usage()
+                return
             if text == "诊断修复":
                 steps = [m for m in messages if m["role"] == "tool"]
                 if not steps:
@@ -174,6 +183,31 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.usage()
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def bot_team_turn(self, data, text):
+        messages = data["messages"]
+        tools = {tool["function"]["name"] for tool in data["tools"]}
+        if "只读调查" in text:
+            assert data["model"] == "fixture-model" and "write_file" not in tools
+            self.server.bot_helpers.wait(timeout=6)
+            finding = "入口证据" if "入口、调用链" in text else "测试证据"
+            self.delta({"content": finding}, "stop")
+        elif "根据用户指令负责开发" in text:
+            assert data["model"] == "second-model" and "write_file" in tools
+            assert "入口证据" in text and "测试证据" in text
+            if messages[-1]["role"] != "tool":
+                self.calls([("write_file", {"path": "team-result.txt", "text": "由主 Bot 实现"})])
+                return
+            self.delta({"content": "完成项目文件"}, "stop")
+        else:
+            assert "独立只读复核" in text and "team-result.txt" in text
+            assert data["model"] == "fixture-model" and "write_file" not in tools
+            if messages[-1]["role"] != "tool":
+                self.calls([("read_file", {"path": "team-result.txt"})])
+                return
+            assert "由主 Bot 实现" in messages[-1]["content"]
+            self.delta({"content": "已复核项目文件"}, "stop")
+        self.usage()
 
     def coding_turn(self, data):
         assert data["max_tokens"] == 12000 and data["reasoning_effort"] == "max"
@@ -681,6 +715,118 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(len(self.fixture.received), 3)
         for msg in self.fixture.received[2]["messages"][-2:]:
             self.assertEqual(json.loads(msg["content"])["diagnostics"], "当前文件未发现错误")
+
+    def test_project_bots_take_commands_and_share_work(self):
+        engine = self.start()
+        self.fixture.bot_helpers = threading.Barrier(2)
+        engine.call("provider.save", {"id": "local", "name": "自定义", "baseUrl": self.env["XINGZHOU_MODEL_BASE_URL"],
+                    "apiKey": "fixture-model-token", "models": [{"id": "second-model"}]})
+        project = engine.call("project.add", {"path": str(self.project)})["id"]
+        lead = engine.call("bot.create", {"name": "开发 Bot", "projectId": project, "modelId": "local:second-model"})
+        helpers = [engine.call("bot.create", {"name": name, "projectId": project, "modelId": "fixture-model"})
+                   for name in ("入口 Bot", "测试 Bot")]
+        self.assertEqual(lead["botModelId"], "local:second-model")
+        self.assertEqual(lead["projectId"], project)
+        check, result, _ = self.send(engine, lead["id"], "固定模型", modelId="fixture-model")
+        self.assertEqual(result["task"]["modelId"], "local:second-model")
+        self.assertEqual(engine.until_finished(check)["data"]["status"], "completed")
+        self.assertEqual(self.fixture.received[-1]["model"], "second-model")
+        self.assertEqual(engine.call("chat.get", {"chatId": lead["id"]})["title"], "开发 Bot")
+
+        req = {"projectId": project, "requestId": "team-one", "goal": "Bot 协作验收",
+               "leadId": lead["id"], "helperIds": [bot["id"] for bot in helpers], "requireApproval": True}
+        team = engine.call("bot.team.start", req)
+        self.assertEqual(engine.call("bot.team.start", req)["id"], team["id"])
+        self.assert_error(engine, "bot.team.start", "conflict", {**req, "goal": "不同目标"})
+
+        def await_team(predicate):
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                current = next(row for row in engine.call("bot.team.list", {"projectId": project}) if row["id"] == team["id"])
+                if predicate(current):
+                    return current
+                self.assertNotEqual(current["status"], "failed", current)
+                time.sleep(0.05)
+            self.fail("协作状态未按时推进")
+
+        waiting = await_team(lambda t: any(step["status"] == "waiting" for step in t["steps"]))
+        self.assertEqual(waiting["status"], "implementing")
+        self.assertFalse((self.project / "team-result.txt").exists())
+        implement = next(step for step in waiting["steps"] if step["role"] == "implementer")
+        task_id = implement["taskId"]
+        prompt = engine.call("task.get", {"taskId": task_id})["pendingApproval"]
+        self.assertEqual(prompt["tool"], "write_file")
+        engine.call("task.approve", {"taskId": task_id, "approvalId": prompt["id"], "decision": "allow_once"})
+        done = await_team(lambda t: t["status"] == "completed")
+        self.assertEqual([step["status"] for step in done["steps"]], ["completed"] * 4)
+        self.assertEqual((self.project / "team-result.txt").read_text(), "由主 Bot 实现")
+        self.assertEqual(sum("只读调查" in str(x["messages"][-1]["content"]) for x in self.fixture.received), 2)
+        self.assertEqual(done["steps"][-1]["chatId"], helpers[0]["id"])
+
+        other = engine.call("bot.team.start", {**req, "requestId": "team-two", "goal": "停止协作测试"})
+        self.assertEqual(engine.call("bot.team.cancel", {"teamId": other["id"]})["status"], "cancelled")
+        engine.close()
+        recovered = self.start()
+        self.assertEqual(recovered.call("chat.get", {"chatId": lead["id"]})["botModelId"], "local:second-model")
+        states = {row["id"]: row["status"] for row in recovered.call("bot.team.list", {"projectId": project})}
+        self.assertEqual(states, {team["id"]: "completed", other["id"]: "cancelled"})
+
+        interrupted = recovered.call("bot.team.start", {**req, "requestId": "team-three", "goal": "停止协作测试"})
+        recovered.process.kill()
+        recovered.process.wait(timeout=5)
+        recovered.close()
+        after_interrupt = self.start()
+        states = {row["id"]: row for row in after_interrupt.call("bot.team.list", {"projectId": project})}
+        pending = states[interrupted["id"]]
+        self.assertEqual(pending["status"], "interrupted")
+        self.assertEqual([step["status"] for step in pending["steps"]], ["interrupted", "interrupted", "skipped", "skipped"])
+
+    def test_local_cli_bots_use_product_model_catalog_and_project_directory(self):
+        engine = self.start()
+        project = engine.call("project.add", {"path": str(self.project)})["id"]
+        script = Path(__file__).with_name("fixture_bot_cli.py")
+        bots = {}
+        expected = {"codex": "fixture-codex-b", "pi": "local/b", "acp": "local/acp-b"}
+
+        for kind, native_model in expected.items():
+            with self.subTest(kind=kind):
+                config = {"id": kind, "kind": kind, "name": f"{kind} 测试", "executable": sys.executable,
+                          "args": [str(script), kind]}
+                result = engine.call("cli.save", {"projectId": project, "engine": config})
+                self.assertEqual(len(result["models"]), 2)
+                self.assertEqual(result["models"][1]["id"], native_model)
+                models = engine.call("model.list")
+                model_id = f"cli:{kind}:{native_model}"
+                self.assertTrue(any(m["id"] == model_id and m["cliEngineId"] == kind for m in models))
+                bot = engine.call("bot.create", {"name": f"{kind} Bot", "projectId": project, "modelId": model_id})
+                bots[kind] = bot
+                run, _, _ = self.send(engine, bot["id"], "写项目文件", requireApproval=kind != "acp", reasoningEffort="high")
+                output = self.project / f"{kind}-result.txt"
+                if kind != "acp":
+                    approval = self.wait_question(engine, run)
+                    self.assertFalse(output.exists())
+                    self.assertEqual(approval["tool"], "write_file" if kind == "codex" else "local_cli")
+                    engine.call("task.approve", {"taskId": run, "approvalId": approval["id"], "decision": "allow_once"})
+                finished = engine.until_finished(run)["data"]
+                self.assertEqual(finished["status"], "completed", finished)
+                self.assertEqual(output.read_text(), native_model)
+                messages = engine.call("chat.messages", {"chatId": bot["id"]})["items"]
+                self.assertTrue(any(native_model in msg["text"] and msg["role"] == "assistant" for msg in messages))
+        self.assertFalse(self.fixture.received)
+        self.assert_error(engine, "bot.team.start", "invalid_params", {
+            "projectId": project, "requestId": "cli-helper", "goal": "只读调查",
+            "leadId": bots["codex"]["id"], "helperIds": [bots["acp"]["id"]],
+        })
+        readonly, _, _ = self.send(engine, bots["codex"]["id"], "只读验证", planOnly=True)
+        self.assertEqual(engine.until_finished(readonly)["data"]["status"], "completed")
+        cancelled, _, _ = self.send(engine, bots["codex"]["id"], "等待取消", requireApproval=True, reasoningEffort="high")
+        engine.call("task.cancel", {"taskId": cancelled})
+        self.assertEqual(engine.until_finished(cancelled)["data"]["status"], "cancelled")
+        engine.close()
+
+        reopened = self.start()
+        self.assertEqual({e["id"] for e in reopened.call("cli.list")["engines"]}, set(expected))
+        self.assertEqual(reopened.call("chat.get", {"chatId": bots["pi"]["id"]})["botModelId"], "cli:pi:local/b")
 
     def test_mcp_approval(self):
         engine = self.start()

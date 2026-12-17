@@ -22,6 +22,7 @@ type chatState struct {
 	active             *runState
 	sent               map[string]*runState
 	approvedCategories map[string]bool
+	teamID             string
 }
 
 type storedImage struct {
@@ -39,6 +40,7 @@ type Service struct {
 	chats          map[string]*chatState
 	chatOrder      []*chatState
 	projects       []Project
+	teams          map[string]*TeamRun
 	runs           map[string]*runState
 	images         map[string]storedImage
 	imageBytes     int
@@ -53,7 +55,7 @@ func New(ctx context.Context, runner Runner) *Service {
 	service := &Service{
 		ctx: ctx, runner: runner, changed: make(chan struct{}, 1),
 		chats: make(map[string]*chatState), runs: make(map[string]*runState),
-		images: make(map[string]storedImage),
+		images: make(map[string]storedImage), teams: make(map[string]*TeamRun),
 	}
 	if models := service.Models(); len(models) > 0 {
 		service.model = &models[0].ID
@@ -87,16 +89,19 @@ func (s *Service) Settings() ModelSettings {
 }
 
 func (s *Service) activeModel() *string {
-	models := s.Models()
-	for _, model := range models {
+	var first *string
+	for _, model := range s.Models() {
+		if model.CLIEngineID != "" {
+			continue
+		}
 		if s.model != nil && model.ID == *s.model {
 			return s.model
 		}
+		if first == nil {
+			first = &model.ID
+		}
 	}
-	if len(models) > 0 {
-		return &models[0].ID
-	}
-	return nil
+	return first
 }
 
 func (s *Service) SetModel(modelID string) (ModelSettings, error) {
@@ -106,7 +111,7 @@ func (s *Service) SetModel(modelID string) (ModelSettings, error) {
 		return ModelSettings{}, fail("unsupported", "当前引擎未启用模型。")
 	}
 	for _, model := range s.Models() {
-		if model.ID == modelID {
+		if model.ID == modelID && model.CLIEngineID == "" {
 			if err := s.save(change{"setting", "model", modelID}); err != nil {
 				return ModelSettings{}, err
 			}
@@ -194,7 +199,7 @@ func (s *Service) RemoveProject(projectID string) (map[string]any, error) {
 	var updatedChats []change
 	for _, state := range s.chatOrder {
 		if state.chat.ProjectID != nil && *state.chat.ProjectID == projectID {
-			if state.active != nil {
+			if state.active != nil || state.teamID != "" {
 				return nil, fail("busy", "该项目下仍有正在运行的任务，请先停止后再移除。")
 			}
 			updated := state.chat
@@ -294,17 +299,21 @@ func (s *Service) CreateChatWithOptions(projectID *string, hidden bool) (ChatSum
 	if !s.hasProject(projectID) {
 		return ChatSummary{}, fail("not_found", "未找到指定项目。")
 	}
-	if s.db == nil && len(s.chats) >= MaxStoredChats {
-		return ChatSummary{}, fail("capacity_exceeded", "当前会话进程的聊天数量已达上限。")
-	}
-	now := time.Now().UTC()
 	chatTitle := "新聊天"
 	if hidden {
 		chatTitle = "侧边提问"
 	}
+	return s.createChatLocked(projectID, hidden, chatTitle, "")
+}
+
+func (s *Service) createChatLocked(projectID *string, hidden bool, title, modelID string) (ChatSummary, error) {
+	if s.db == nil && len(s.chats) >= MaxStoredChats {
+		return ChatSummary{}, fail("capacity_exceeded", "当前会话进程的聊天数量已达上限。")
+	}
+	now := time.Now().UTC()
 	id := s.id("chat")
 	state := &chatState{
-		chat: Chat{ID: id, Title: chatTitle, ProjectID: projectID, Hidden: hidden,
+		chat: Chat{ID: id, Title: title, ProjectID: projectID, Hidden: hidden, BotModelID: modelID,
 			WorkspaceDir: s.newWorkspaceDir(now, id), CreatedAt: now, UpdatedAt: now},
 		sent: make(map[string]*runState),
 	}
@@ -333,7 +342,7 @@ func (s *Service) SetProject(chatID string, projectID *string) (ChatSummary, err
 	if state == nil || !s.hasProject(projectID) {
 		return ChatSummary{}, fail("not_found", "未找到指定聊天或项目。")
 	}
-	if state.active != nil {
+	if state.active != nil || state.teamID != "" {
 		return ChatSummary{}, fail("busy", "请结束当前任务后再切换项目。")
 	}
 	chat := state.chat
@@ -559,7 +568,7 @@ func (s *Service) DeleteChat(chatID string) (map[string]any, error) {
 	if state == nil {
 		return nil, fail("not_found", "未找到指定聊天。")
 	}
-	if state.active != nil {
+	if state.active != nil || state.teamID != "" {
 		return nil, fail("busy", "请先停止当前运行中的任务再删除聊天。")
 	}
 	keys := []storage.Key{{Kind: "chat", Key: chatID}}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"xingzhou-agent/native/engine-go/internal/agentcli"
 	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/task"
 	"xingzhou-agent/native/engine-go/internal/workspace"
@@ -11,7 +12,7 @@ import (
 
 func configMethod(name string) bool {
 	switch name {
-	case "schedule.list", "schedule.save", "schedule.due", "git.workspace", "storage.info", "storage.clean", "project.paths", "agent.get", "agent.set", "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set", "workspace.root.set":
+	case "cli.list", "cli.save", "schedule.list", "schedule.save", "schedule.due", "git.workspace", "storage.info", "storage.clean", "project.paths", "agent.get", "agent.set", "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set", "workspace.root.set":
 		return true
 	default:
 		return false
@@ -35,6 +36,28 @@ func (s *Server) respondConfig(ctx context.Context, req request, reply response)
 
 func (s *Server) requestConfig(ctx context.Context, req request) (any, error) {
 	switch req.Method {
+	case "cli.list":
+		return map[string]any{"engines": s.config.CLIEngines(), "detected": agentcli.Detect(ctx)}, nil
+	case "cli.save":
+		input, err := params[struct {
+			ProjectID string          `json:"projectId"`
+			Engine    agentcli.Config `json:"engine"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		for _, project := range s.service.Projects() {
+			if project.ID == input.ProjectID {
+				probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				cfg, err := agentcli.Probe(probeCtx, input.Engine, project.Path)
+				if err != nil {
+					return nil, &task.Error{Code: "cli_error", Message: err.Error()}
+				}
+				return s.config.SaveCLI(cfg)
+			}
+		}
+		return nil, &task.Error{Code: "not_found", Message: "未找到用于检测 CLI 的项目。"}
 	case "schedule.list", "schedule.save", "schedule.due":
 		input, err := params[struct{ Jobs []settings.Schedule }](req)
 		if err != nil {

@@ -6,6 +6,7 @@ import { openExternalUrl } from '../bridge';
 import { formatBytes } from '../format';
 import type { ImageMeta, MessageRecord, ProjectRecord, TaskActivity, TaskInfo, TaskResult, ToolStepRecord } from '../types';
 import {
+  IconBoat,
   IconClose,
   IconCopy,
   IconExternal,
@@ -14,7 +15,6 @@ import {
   IconQuote,
   IconRefresh,
   IconSideAsk,
-  IconSparkle,
   IconUndo,
 } from './Icons';
 import { MarkdownView } from './MarkdownView';
@@ -313,7 +313,7 @@ export const MessageList = memo(function MessageList({
           {messages.length === 0 ? (
             <div className="empty-hero">
               <div className="empty-hero-mark">
-                <IconSparkle />
+                <IconBoat />
               </div>
               <h2>新聊天</h2>
               <p>

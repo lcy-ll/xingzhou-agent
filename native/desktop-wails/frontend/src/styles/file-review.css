@@ -25,7 +25,7 @@
   height: 32px;
   border-radius: 8px;
   background: var(--accent-surface);
-  color: #a9d5ff;
+  color: var(--accent-text, #a9d5ff);
 }
 
 .change-summary-title {
@@ -174,11 +174,11 @@
   background: var(--panel);
   border: 1px solid var(--line-strong);
   border-radius: 14px;
-  box-shadow: 0 18px 65px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-dialog, 0 18px 65px rgba(0, 0, 0, 0.5));
 }
 
 .file-editor-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.55);
+  background: var(--backdrop, rgba(0, 0, 0, 0.55));
 }
 
 .file-editor-layout,
@@ -263,7 +263,7 @@
 
 .file-editor-error {
   padding: 8px 14px;
-  color: #ffa098;
+  color: var(--red-text, #ffa098);
 }
 
 .file-browser-content {
@@ -277,8 +277,8 @@
   border-radius: 6px;
 }
 
-.checkpoint {font-size:12px;color:var(--text-muted);margin-top:6px}
+.checkpoint {font-size:12px;color:var(--dimmer);margin-top:6px}
 .checkpoint summary,.diff-line[title]{cursor:pointer}
 .diff-line[title]:hover {outline:1px solid #529ced80;outline-offset:-1px}
 .diff-note {display:flex;gap:6px;padding:5px;grid-column:1/-1;position:sticky;left:0}
-.diff-note input {flex:1;min-width:120px;color:inherit;background:transparent;border:1px solid #8886;border-radius:6px;padding:6px}
+.diff-note input {flex:1;min-width:120px;color:inherit;background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;padding:6px}

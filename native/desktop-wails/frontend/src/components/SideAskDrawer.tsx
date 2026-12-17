@@ -42,6 +42,8 @@ export function SideAskDrawer({
   const [draft, setDraft] = useState('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const isComposingRef = useRef(false);
+  const compositionEndedAtRef = useRef(0);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -185,8 +187,20 @@ export function SideAskDrawer({
           value={draft}
           placeholder="针对选中内容继续追问…"
           onChange={(e) => setDraft(e.target.value)}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
+            compositionEndedAtRef.current = performance.now();
+          }}
           onKeyDown={(e) => {
-            if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+            const isImeEvent =
+              e.nativeEvent.isComposing ||
+              e.nativeEvent.keyCode === 229 ||
+              isComposingRef.current ||
+              performance.now() - compositionEndedAtRef.current < 80;
+            if (e.key !== 'Enter' || isImeEvent) return;
             const wantsSend =
               uiPrefs.sendKey === 'mod-enter' ? e.metaKey || e.ctrlKey : !e.shiftKey && !e.metaKey && !e.ctrlKey;
             if (wantsSend) {

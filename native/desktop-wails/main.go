@@ -66,7 +66,7 @@ func main() {
 				FullSizeContent:            true,
 				UseToolbar:                 false,
 			},
-			Appearance:           mac.NSAppearanceNameDarkAqua,
+			Appearance:           mac.DefaultAppearance,
 			WebviewIsTransparent: false,
 			WindowIsTranslucent:  false,
 			About: &mac.AboutInfo{

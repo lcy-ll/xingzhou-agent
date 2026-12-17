@@ -30,9 +30,9 @@
 }
 .git-controls input {
   color: inherit;
-  background: transparent;
+  background: var(--surface);
   padding: 8px;
-  border: 1px solid #8886;
+  border: 1px solid var(--line-strong);
   border-radius: 7px;
 }
 .git-files {
@@ -51,6 +51,6 @@
   font: 12px/1.6 monospace;
 }
 .git-error {
-  color: #e67168;
+  color: var(--red);
   overflow-wrap: anywhere;
 }

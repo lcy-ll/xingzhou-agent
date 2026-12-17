@@ -9,12 +9,12 @@ import {
   IconArchive,
   IconBoat,
   IconBranch,
-  IconChevronDown,
   IconChevronRight,
   IconCopy,
   IconDownload,
   IconEdit,
   IconFolder,
+  IconFolderOpen,
   IconNewChat,
   IconPin,
   IconPlus,
@@ -51,6 +51,7 @@ interface SidebarProps {
   onDeleteChat: (chatId: string) => void;
   onToggleCollapse: () => void;
   onOpenSettings: () => void;
+  onOpenProjectBots?: (projectId: string) => void;
 }
 
 type ContextMenuState =
@@ -89,6 +90,7 @@ function SidebarView({
   onDeleteChat,
   onToggleCollapse,
   onOpenSettings,
+  onOpenProjectBots,
 }: SidebarProps) {
   const [query, setQuery] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -192,6 +194,7 @@ function SidebarView({
           <span className="session-title-wrap">
             {chat.unread && <i className="unread-dot" aria-label="未读" />}
             <span className="session-title">{chat.title || '新聊天'}</span>
+            {chat.botModelId && <small className="bot-session-tag" title={chat.botModelId}>Bot</small>}
           </span>
           <span className="session-meta">
             {chat.activeTaskId && <i className="running-dot" />}
@@ -294,10 +297,19 @@ function SidebarView({
                         setCollapsed((prev) => ({ ...prev, [proj.id]: !prev[proj.id] }))
                       }
                     >
-                      {collapsed ? <IconChevronRight className="ico sm" /> : <IconChevronDown className="ico sm" />}
-                      <IconFolder className="ico sm" />
+                      {collapsed ? <IconFolder className="ico" /> : <IconFolderOpen className="ico" />}
                       <span className="project-name">{proj.name}</span>
                     </button>
+                    {onOpenProjectBots && (
+                      <button
+                        type="button"
+                        className="project-bots-entry"
+                        title={`打开「${proj.name}」的 Bot 指挥台`}
+                        onClick={() => onOpenProjectBots(proj.id)}
+                      >
+                        Bot
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="project-add-chat"

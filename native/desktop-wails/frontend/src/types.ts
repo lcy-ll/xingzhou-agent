@@ -17,6 +17,7 @@ export interface EngineCapabilities {
   commandExecution: boolean;
   fileEditor?: boolean;
   contextInsights?: boolean;
+  projectBots?: boolean;
 }
 
 export interface EngineLimits {
@@ -50,6 +51,7 @@ export interface ChatRecord {
   archived?: boolean;
   unread?: boolean;
   hidden?: boolean;
+  botModelId?: string;
   createdAt: string;
   updatedAt: string;
   activeTaskId: string | null;
@@ -143,6 +145,8 @@ export interface MessageRecord {
 }
 
 export interface ModelInfo {
+  cliEngineId?: string;
+  cliCanReview?: boolean;
   id: string;
   name: string;
   supportsImage: boolean;
@@ -161,6 +165,7 @@ export interface EngineError {
 
 export interface TaskInfo {
   id: string;
+  teamId?: string;
   chatId: string;
   projectId: string | null;
   userMessageId: string;
@@ -329,7 +334,10 @@ export interface ApprovalRequest {
 
 export type ApprovalDecision = 'allow_once' | 'allow_category' | 'allow_all' | 'deny';
 
+export type ThemeMode = 'system' | 'light' | 'dark';
+
 export interface UiPrefs {
+  theme: ThemeMode;
   fontSize: number;
   codeFontSize: number;
   readingWidth: number;

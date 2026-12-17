@@ -93,6 +93,24 @@
 
 错误码可用于 UI 提示。请求阶段包括 `invalid_request`、`invalid_params`、`handshake_required`、`version_mismatch`、`unknown_method`、`unsupported`。数据和执行阶段包括 `not_found`、`invalid_cursor`、`event_gap`、`conflict`、`busy`、`capacity_exceeded`、`invalid_image`、`image_too_large`、`model_image_unsupported`、`model_not_configured`、`project_required`、`workspace_error`、`storage_error`、`model_error`、`tool_limit`、`interrupted`、`undo_unavailable`、`undo_conflict`、`internal_error`。
 
+## 项目 Bot 与本地 CLI
+
+真实模式在 `hello.capabilities.projectBots` 报告项目 Bot 支持。Bot 复用 `Chat`，用 `botModelId` 保存选定模型。成员任务复用任务事件、审批和结果接口，并带 `teamId`、`teamRole`。Bot 本身不改变全局默认模型。
+
+| 方法 | 参数 | 返回 |
+| --- | --- | --- |
+| `bot.create` | `{projectId, name, modelId}` | 带 `botModelId` 的 `Chat` |
+| `bot.setModel` | `{chatId, modelId}` | 更新后的 `Chat`，任务或协作中返回 `busy` |
+| `bot.team.start` | `{requestId, projectId, leadId, helperIds, goal, requireApproval?}` | 协作状态。相同请求 ID 和参数复用同一协作 |
+| `bot.team.list` | `{projectId}` | 从新到旧的协作记录 |
+| `bot.team.cancel` | `{teamId}` | 停止后状态 |
+| `cli.list` | 空 | `{engines, detected}`，已配置目录与检测到的候选路径 |
+| `cli.save` | `{projectId, engine:{id, kind, name, executable, args?}}` | 配置和动态探测出的 `models:[{id,name,reasoningLevels?}]`。相同引擎 ID 刷新目录 |
+
+协作状态为 `investigating`、`implementing`、`reviewing`、`completed`、`failed`、`cancelled` 或 `interrupted`。每条记录包含 `steps`，其中已派发步骤有 `taskId`。进入 Bot 会话后用既有任务接口订阅或审批。前一阶段失败会停止后续阶段。允许一个项目同时执行一条协作指令。
+
+`cli.save` 在项目工作目录启动程序，读取目录后才保存配置。支持 `codex`（自动追加 `app-server`）、`pi`（自动追加 `--mode rpc --no-session`）和 `acp`（例如 `executable:"opencode", args:["acp"]`）。普通会话仍使用 API 模型。CLI 模型由 `model.list` 返回，ID 形如 `cli:<引擎 ID>:<产品模型 ID>`，并带 `cliEngineId`。只有支持只读权限的目录项带 `cliCanReview:true`，可作为调查和复核助手。
+
 ## 从失败任务继续
 
 `chat.send.draft` 是编辑器的原稿 `{text, context:{references, goal, quote, planOnly}}`。原稿独立于发给模型的 `text` 保存。文件引用项为 `{name, path, kind}`，`kind` 为 `file` 或 `directory`。客户端调用 `task.retryDraft` 获取原稿和图片 ID，再用 `image.get` 装回输入框。旧记录缺少结构化原稿时，客户端从原消息末尾恢复可识别的文件引用。

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"xingzhou-agent/native/engine-go/internal/agentcli"
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/search"
 	"xingzhou-agent/native/engine-go/internal/storage"
@@ -78,6 +79,7 @@ type Store struct {
 	mu            sync.RWMutex
 	db            *storage.DB
 	providers     []savedProvider
+	clis          []agentcli.Config
 	search        *Search
 	env           Model
 	envBase       string
@@ -116,6 +118,9 @@ func New(db *storage.DB) (*Store, error) {
 		}
 	}
 	if err := s.loadProfile(); err != nil {
+		return nil, err
+	}
+	if err := s.loadCLI(); err != nil {
 		return nil, err
 	}
 	if err := s.loadWorkspaceRoot(); err != nil {
@@ -325,7 +330,7 @@ func (s *Store) Models() []task.Model {
 	if s.env.ID != "" {
 		models = append(models, task.Model{ID: s.env.ID, Name: s.env.Name, SupportsImage: s.env.SupportsImage})
 	}
-	return models
+	return append(models, cliModels(s.clis)...)
 }
 
 func (s *Store) ModelClient(id string) (*model.Client, Model, error) {

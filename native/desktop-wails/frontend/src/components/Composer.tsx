@@ -136,6 +136,8 @@ function ComposerView({
   const suggestions = useCompletions(textareaRef, draftText, onDraftTextChange, composerContext, onComposerContextChange, activeProject);
 
   const menuWrapRef = useRef<HTMLDivElement>(null);
+  const isComposingRef = useRef(false);
+  const compositionEndedAtRef = useRef(0);
 
   const [openMenu, setOpenMenu] = useState<'project' | 'tools' | 'permission' | 'model' | 'reasoning' | null>(null);
   const [modelSearch, setModelSearch] = useState('');
@@ -204,7 +206,7 @@ function ComposerView({
 
   const openReferencePicker = useCallback(() => {
     if (!activeProject) {
-      onWarn('请先在输入框左上角选择一个本地项目目录，再添加文件或文件夹引用。');
+      onWarn('请先在输入框左下角选择一个本地项目目录，再添加文件或文件夹引用。');
       return;
     }
     setOpenMenu(null);
@@ -277,66 +279,9 @@ function ComposerView({
     <div className="composer-dock" ref={menuWrapRef}>
       <PendingActions pendingApproval={pendingApproval} activeTaskId={activeTaskId} onWarn={onWarn} onResolveApproval={onResolveApproval} pendingInstructions={pendingInstructions} onUpdatePending={onUpdatePending}/>
       <div className="composer-card">
-        {/* 顶行：项目切换胶囊 + mock 场景选择 */}
-        <div className="composer-top">
-          <div className="dropdown-anchor">
-            <button
-              type="button"
-              className={`composer-pill ${activeProject ? 'bound' : ''}`}
-              onClick={() => setOpenMenu((m) => (m === 'project' ? null : 'project'))}
-              title={activeProject?.path || '使用行舟本地工作区，点击切换项目'}
-            >
-              {activeProject ? <IconFolder /> : <IconChat />}
-              <span>{activeProject?.name ?? (mode === 'mock' ? '选择项目' : '本地工作区')}</span>
-              <IconChevronDown className="ico chevron" />
-            </button>
-
-            {openMenu === 'project' && (
-              <div className="popover-card menu-popover up-left">
-                <button
-                  type="button"
-                  className={`menu-row ${!activeProject ? 'chosen' : ''}`}
-                  onClick={() => {
-                    onSelectProject(null);
-                    setOpenMenu(null);
-                  }}
-                >
-                  <span>使用本地工作区（无项目）</span>
-                </button>
-                {projects.length > 0 && <div className="menu-divider" />}
-                {projects.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`menu-row ${activeProject?.id === p.id ? 'chosen' : ''}`}
-                    onClick={() => {
-                      onSelectProject(p.id);
-                      setOpenMenu(null);
-                    }}
-                  >
-                    <div className="menu-row-main">
-                      <span>{p.name}</span>
-                      <small>{p.path}</small>
-                    </div>
-                  </button>
-                ))}
-                <div className="menu-divider" />
-                <button
-                  type="button"
-                  className="menu-row accent"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onPickNewProject();
-                  }}
-                >
-                  <IconFolder />
-                  <span>选择本地项目文件夹…</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {mode === 'mock' && (
+        {/* mock 模式下保留顶部场景选择 */}
+        {mode === 'mock' && (
+          <div className="composer-top">
             <select
               className="mock-scenario-select"
               value={scenario}
@@ -349,8 +294,8 @@ function ComposerView({
                 </option>
               ))}
             </select>
-          )}
-        </div>
+          </div>
+        )}
 
         {/* 附加上下文芯片行：计划模式 / 任务目标 / 项目文件引用 */}
         {hasContextChips && (
@@ -473,9 +418,20 @@ function ComposerView({
           onSelect={(e) => suggestions.update(e.currentTarget)}
           onBlur={suggestions.close}
           onPaste={(e) => void handlePaste(e)}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
+            compositionEndedAtRef.current = performance.now();
+          }}
           onKeyDown={(e) => {
-            if (suggestions.handleKey(e)) return;
-            if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+            const isImeEvent =
+              e.nativeEvent.isComposing ||
+              e.nativeEvent.keyCode === 229 ||
+              isComposingRef.current ||
+              performance.now() - compositionEndedAtRef.current < 80;
+            if (isImeEvent || suggestions.handleKey(e) || e.key !== 'Enter') return;
             const wantsSend =
               uiPrefs.sendKey === 'mod-enter' ? e.metaKey || e.ctrlKey : !e.shiftKey && !e.metaKey && !e.ctrlKey;
             if (wantsSend) {
@@ -538,6 +494,66 @@ function ComposerView({
                       <span>计划模式（只读）</span>
                       <small>{composerContext.planOnly ? '已开启：仅分析不修改文件' : '先出方案，禁止写入和跑命令'}</small>
                     </div>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 项目目录切换（底栏轻量样式） */}
+            <div className="dropdown-anchor composer-project-anchor">
+              <button
+                type="button"
+                className={`composer-ghost-btn composer-project-btn ${activeProject ? 'bound' : ''}`}
+                onClick={() => setOpenMenu((m) => (m === 'project' ? null : 'project'))}
+                title={activeProject?.path || '使用行舟本地工作区，点击切换项目'}
+              >
+                {activeProject ? <IconFolder className="ico sm" /> : <IconChat className="ico sm" />}
+                <span className="project-label">
+                  {activeProject?.name ?? (mode === 'mock' ? '选择项目' : '本地工作区')}
+                </span>
+                <IconChevronDown className="ico chevron" />
+              </button>
+
+              {openMenu === 'project' && (
+                <div className="popover-card menu-popover up-left">
+                  <button
+                    type="button"
+                    className={`menu-row ${!activeProject ? 'chosen' : ''}`}
+                    onClick={() => {
+                      onSelectProject(null);
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span>使用本地工作区（无项目）</span>
+                  </button>
+                  {projects.length > 0 && <div className="menu-divider" />}
+                  {projects.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`menu-row ${activeProject?.id === p.id ? 'chosen' : ''}`}
+                      onClick={() => {
+                        onSelectProject(p.id);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <div className="menu-row-main">
+                        <span>{p.name}</span>
+                        <small>{p.path}</small>
+                      </div>
+                    </button>
+                  ))}
+                  <div className="menu-divider" />
+                  <button
+                    type="button"
+                    className="menu-row accent"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onPickNewProject();
+                    }}
+                  >
+                    <IconFolder />
+                    <span>选择本地项目文件夹…</span>
                   </button>
                 </div>
               )}

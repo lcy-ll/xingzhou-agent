@@ -53,7 +53,7 @@ func (s *Server) dispatch(req request) (any, error) {
 				"modelSettings": canSend, "search": mock || s.service.SearchEnabled(), "fileResults": true, "undo": true,
 				"persistence": !mock, "realExecution": !mock,
 				"providerSettings": s.config != nil, "tokenUsage": !mock, "commandExecution": !mock,
-				"fileEditor": !mock, "contextInsights": true,
+				"fileEditor": !mock, "contextInsights": true, "projectBots": !mock,
 			},
 			"limits": map[string]int{
 				"maxFrameBytes": MaxFrameBytes, "maxImagesPerMessage": task.MaxImages,
@@ -106,6 +106,36 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.EditFile(req.Method, p)
+	case "bot.create":
+		p, err := params[task.BotInput](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.CreateBot(p)
+	case "bot.setModel":
+		p, err := params[struct{ ChatID, ModelID string }](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.SetBotModel(p.ChatID, p.ModelID)
+	case "bot.team.start":
+		p, err := params[task.TeamInput](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.StartTeam(p)
+	case "bot.team.list":
+		p, err := params[struct{ ProjectID string }](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Teams(p.ProjectID), nil
+	case "bot.team.cancel":
+		p, err := params[struct{ TeamID string }](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.CancelTeam(p.TeamID)
 	case "chat.create":
 		p, err := params[struct {
 			ProjectID *string `json:"projectId"`

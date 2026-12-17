@@ -2,8 +2,8 @@
   position: fixed;
   inset: 0;
   z-index: 10000;
-  background: #13151a;
-  color: #eee;
+  background: var(--bg);
+  color: var(--text);
   display: grid;
   place-items: center;
   padding: 32px 18px 14px;
@@ -30,8 +30,8 @@
   padding: 12px;
   resize: none;
   color: inherit;
-  background: #ffffff0a;
-  border: 1px solid #fff2;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
   border-radius: 10px;
   font: inherit;
 }
@@ -42,5 +42,5 @@
   border-radius: 6px;
 }
 .quick-card small {
-  color: #ee9388;
+  color: var(--red);
 }

@@ -73,6 +73,12 @@ type TaskSnapshot struct {
 }
 
 func (s *Service) Send(input SendInput) (SendResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sendLocked(input, nil, 0)
+}
+
+func (s *Service) sendLocked(input SendInput, team *TeamRun, stepIndex int) (SendResult, error) {
 	if s.runner == nil {
 		return SendResult{}, fail("unsupported", "当前引擎未启用任务执行。")
 	}
@@ -99,8 +105,6 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 		return SendResult{}, err
 	}
 	fingerprint := sha256.Sum256(raw)
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	chat := s.chats[input.ChatID]
 	if chat == nil {
 		return SendResult{}, fail("not_found", "未找到指定聊天。")
@@ -110,6 +114,9 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 			return SendResult{}, fail("conflict", "该消息 ID 已用于另一条消息。")
 		}
 		return prior.sendResult(), nil
+	}
+	if chat.teamID != "" && (team == nil || chat.teamID != team.ID) {
+		return SendResult{}, fail("busy", "该 Bot 正参与项目协作，可打开指挥台查看进度或停止协作。")
 	}
 	if chat.active != nil || s.active >= MaxActiveTasks {
 		return SendResult{}, fail("busy", "当前任务正在运行，请稍后重试。")
@@ -133,20 +140,32 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	}
 
 	modelID := input.ModelID
+	botName := chat.chat.Title
+	if chat.chat.BotModelID != "" {
+		if s.project(chat.chat.ProjectID) == nil {
+			return SendResult{}, fail("not_found", "请为 Bot 重新选择项目。")
+		}
+		modelID = chat.chat.BotModelID
+	}
 	if modelID == "" {
 		if active := s.activeModel(); active != nil {
 			modelID = *active
 		}
 	}
-	var chosen *Model
-	for _, model := range s.Models() {
-		if model.ID == modelID {
-			chosen = &model
-			break
-		}
-	}
+	chosen := s.modelByID(modelID)
 	if chosen == nil {
-		return SendResult{}, fail("not_found", "未找到指定模型。")
+		return SendResult{}, fail("model_not_configured", "该模型已移除或尚未配置。")
+	}
+	if chosen.CLIEngineID != "" {
+		if chat.chat.BotModelID == "" {
+			return SendResult{}, fail("invalid_params", "请在项目指挥台创建本地 CLI Bot。")
+		}
+		if input.PlanOnly && !chosen.CLICanReview {
+			return SendResult{}, fail("unsupported", "此 CLI 未提供可验证的只读模式。")
+		}
+		if input.RetryTaskID != "" {
+			return SendResult{}, fail("unsupported", "本地 CLI 请发送新指令，按项目当前状态继续。")
+		}
 	}
 	if len(input.Images) > 0 && !chosen.SupportsImage {
 		return SendResult{}, fail("model_image_unsupported", "当前模型不支持图片。")
@@ -177,7 +196,7 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	if s.db == nil {
 		s.imageBytes += bytes
 	}
-	if len(chat.messages) == 0 {
+	if len(chat.messages) == 0 && chat.chat.BotModelID == "" {
 		chat.chat.Title = title(input.Text)
 	}
 	chat.chat.UpdatedAt = now
@@ -192,6 +211,13 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 		draft:           input.Draft, retryTaskID: retryTaskID, planOnly: input.PlanOnly,
 		scenario: input.Scenario, effectsTracked: s.db != nil,
 	}
+	if team != nil {
+		run.record.TeamID = team.ID
+		run.record.TeamRole = team.Steps[stepIndex].Role
+		team.Steps[stepIndex].TaskID = taskID
+		team.UpdatedAt = now
+		changes = append(changes, change{"team", team.ID, *team})
+	}
 	s.runs[taskID] = run
 	chat.sent[input.ClientMessageID] = run
 	chat.active = run
@@ -205,7 +231,7 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 	s.workers.Add(1)
 	go func() {
 		defer s.workers.Done()
-		s.execute(ctx, run, input.Scenario, input.ReasoningEffort, input.PlanOnly, input.RequireApproval)
+		s.execute(ctx, run, input.Scenario, input.ReasoningEffort, input.PlanOnly, input.RequireApproval, botName)
 	}()
 	return run.sendResult(), nil
 }
@@ -255,7 +281,7 @@ func (r *runState) sendResult() SendResult {
 	return SendResult{Task: r.record, UserMessage: *r.user, AssistantMessage: *r.assistant, LastSeq: r.lastSeq}
 }
 
-func (s *Service) execute(ctx context.Context, run *runState, scenario, reasoningEffort string, planOnly, requireApproval bool) {
+func (s *Service) execute(ctx context.Context, run *runState, scenario, reasoningEffort string, planOnly, requireApproval bool, botName string) {
 	s.mu.Lock()
 	if run.chat.active != run {
 		s.mu.Unlock()
@@ -292,8 +318,13 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 			return s.requestApproval(reqCtx, run, req)
 		},
 	}
-	// 侧边提问没有交互卡片，不能挂起等待选择。
-	if run.chat.chat.Hidden {
+	if run.chat.chat.BotModelID != "" {
+		input.BotName = botName
+		input.Title = nil
+	}
+	input.TeamRole = run.record.TeamRole
+	// 调查和复核将疑问交回主 Bot，侧边提问也不显示选择卡片。
+	if run.chat.chat.Hidden || input.TeamRole == teamInvestigator || input.TeamRole == teamReviewer {
 		input.Ask = nil
 	}
 	input.Recovery = s.retryHistory(run)
@@ -424,6 +455,9 @@ func (s *Service) finish(run *runState, status string, problem *Error) {
 	run.settleToolSteps(status)
 	s.appendEvent(run, "task.finished", statusData{Status: status, Error: problem,
 		DurationMS: run.assistant.DurationMS, ToolStepCount: run.assistant.ToolStepCount})
+	if run.record.TeamID != "" {
+		s.advanceTeam(s.teams[run.record.TeamID])
+	}
 }
 
 func (s *Service) Cancel(id string) (Record, error) {

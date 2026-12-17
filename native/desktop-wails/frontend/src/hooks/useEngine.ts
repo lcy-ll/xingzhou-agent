@@ -44,6 +44,7 @@ import { useSettings } from './useSettings';
 import { useTasks } from './useTasks';
 import { useChats } from './useChats';
 import { restoreRetryContent } from '../retryDraft';
+import { applyThemeMode } from '../theme';
 
 const EMPTY_IMAGES: DraftImage[] = [];
 const EMPTY_PENDING: PendingInstructionItem[] = [];
@@ -63,6 +64,7 @@ export const EMPTY_COMPOSER_CONTEXT: ComposerContext = {
 };
 
 export const DEFAULT_UI_PREFS: UiPrefs = {
+  theme: 'system',
   fontSize: 13,
   codeFontSize: 12,
   readingWidth: 780,
@@ -105,6 +107,7 @@ function applyPrefsToDocument(prefs: UiPrefs): void {
   root.style.setProperty('--ui-font-size', `${prefs.fontSize}px`);
   root.style.setProperty('--code-font-size', `${prefs.codeFontSize}px`);
   root.style.setProperty('--reading-width-pref', `${prefs.readingWidth}px`);
+  applyThemeMode(prefs.theme);
 }
 
 export function useEngine() {
@@ -113,6 +116,9 @@ export function useEngine() {
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [chats, setChats] = useState<ChatRecord[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const chatListRef = useRef(chats);
+  chatListRef.current = chats;
+
   const [messagesByChat, setMessagesByChat] = useState<Record<string, MessageRecord[]>>({});
   const { activityByTask, setActivityByTask, flushDeltas, scheduleDelta } = useTasks(setMessagesByChat);
   const [tasksById, setTasksById] = useState<Record<string, TaskInfo>>({});
@@ -152,7 +158,7 @@ export function useEngine() {
   const noticeTimerRef = useRef<number | null>(null);
   const imageCacheRef = useRef<Map<string, string>>(new Map());
   const retryRequestRef = useRef(0);
-  const sendingRetryRef = useRef(new Set<string>());
+  const sendingDraftRef = useRef(new Set<string>());
   const composerStateRef = useRef({ draftTextByChat, draftImagesByChat, contextByChat, retryByChat });
   const dispatchDirectRef = useRef<
     ((chatId: string, text: string, images: DraftImage[], ctx: ComposerContext, scenario?: string, retryTaskId?: string) => Promise<boolean>) | null
@@ -258,6 +264,7 @@ export function useEngine() {
         }>('task.get', { taskId });
         if (!snap?.task) return;
 
+        tasksRef.current = { ...tasksRef.current, [snap.task.id]: snap.task };
         setTasksById((prev) => ({ ...prev, [snap.task.id]: snap.task }));
         setPendingApprovalByTask((prev) => ({ ...prev, [snap.task.id]: snap.pendingApproval || null }));
         lastSeqRef.current[taskId] = Math.max(lastSeqRef.current[taskId] || 0, snap.lastSeq || 0);
@@ -423,6 +430,22 @@ export function useEngine() {
     },
     [dismissNotice, reportError, selectChat],
   );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleSystemThemeChange = () => {
+      if (uiPrefsRef.current.theme === 'system') {
+        applyThemeMode('system');
+      }
+    };
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handleSystemThemeChange);
+      return () => mql.removeEventListener('change', handleSystemThemeChange);
+    }
+    mql.addListener(handleSystemThemeChange);
+    return () => mql.removeListener(handleSystemThemeChange);
+  }, []);
 
   useEffect(() => {
     void loadUiPrefs().then((prefs) => {
@@ -603,7 +626,7 @@ export function useEngine() {
             void refreshChat(chatId);
 
             // 若当前会话有排队的补充指令且任务正常结束，自动取出下一条发送。
-            if (status === 'completed') {
+            if (status === 'completed' && !task?.teamId) {
               const queued = pendingRef.current[chatId] || [];
               if (queued.length > 0) {
                 const [nextItem, ...rest] = queued;
@@ -750,9 +773,28 @@ export function useEngine() {
     [reportError, selectChat],
   );
 
+  const createProjectBot = useCallback(async (input: { projectId: string; name: string; modelId: string }) => {
+    const bot = await engineCall<ChatRecord>('bot.create', input);
+    setChats((prev) => [bot, ...prev]);
+    if (input.modelId.startsWith('cli:')) await refreshModelsAndHello();
+    return bot;
+  }, [refreshModelsAndHello]);
+
+  const watchBotTask = useCallback(async (chatId: string, taskId: string) => {
+    await refreshChat(chatId);
+    if (activeChatRef.current === chatId) await selectChat(chatId);
+    else await recoverTaskSnapshot(chatId, taskId, true);
+  }, [refreshChat, selectChat, recoverTaskSnapshot]);
+
   const selectModel = useCallback(
     async (modelId: string) => {
       try {
+        const bot = chatListRef.current.find((chat) => chat.id === activeChatRef.current && chat.botModelId);
+        if (bot) {
+          const updated = await engineCall<ChatRecord>('bot.setModel', { chatId: bot.id, modelId });
+          setChats(prev => prev.map(chat => chat.id === updated.id ? updated : chat));
+          return;
+        }
         const res = await engineCall<{ modelId: string | null }>('model.settings.set', { modelId });
         setActiveModelId(res?.modelId ?? modelId);
       } catch (err) {
@@ -968,8 +1010,11 @@ export function useEngine() {
       if (images.length > 0) {
         params.images = images.map((img) => ({ mediaType: img.mediaType, dataBase64: img.dataBase64 }));
       }
-      if (activeModelId) params.modelId = activeModelId;
-      if (reasoningOverride) params.reasoningEffort = reasoningOverride;
+      const botModelId = chatListRef.current.find((chat) => chat.id === chatId)?.botModelId;
+      const modelId = botModelId || activeModelId;
+      if (modelId) params.modelId = modelId;
+      const model = models.find((item) => item.id === modelId);
+      if (savedReasoning && supportsReasoningTier(model, savedReasoning)) params.reasoningEffort = savedReasoning;
       if (ctx.planOnly) params.planOnly = true;
       if (scheduled || !uiPrefsRef.current.fullAccess) params.requireApproval = true;
       if (scenario && helloRef.current?.mode === 'mock') params.scenario = scenario;
@@ -1008,10 +1053,17 @@ export function useEngine() {
         return false;
       }
     },
-    [activeModelId, fetchTaskResult, reasoningOverride, refreshChat, reportError, subscribeTask],
+    [activeModelId, fetchTaskResult, models, refreshChat, reportError, savedReasoning, subscribeTask],
   );
 
   dispatchDirectRef.current = dispatchDirect;
+
+  const sendBotCommand = useCallback(async (chatId: string, goal: string) => {
+    const sent = await dispatchDirect(chatId, goal, [], EMPTY_COMPOSER_CONTEXT);
+    if (sent) await selectChat(chatId);
+    return sent;
+  }, [dispatchDirect, selectChat]);
+
   const startFresh = useCallback(async (text: string, images: DraftImage[], scheduledProject?: string) => {
     const scheduled = scheduledProject !== undefined;
     const chat = await engineCall<ChatRecord>('chat.create',{projectId: scheduledProject || null});
@@ -1033,7 +1085,7 @@ export function useEngine() {
 
   const cancelRetry = useCallback(() => {
     const chatId = activeChatRef.current;
-    if (!chatId || sendingRetryRef.current.has(chatId)) return;
+    if (!chatId || sendingDraftRef.current.has(chatId)) return;
     const retry = composerStateRef.current.retryByChat[chatId];
     if (retry) restorePreviousDraft(chatId, retry);
   }, [restorePreviousDraft]);
@@ -1073,14 +1125,19 @@ export function useEngine() {
       let chatId = activeChatRef.current;
       // 若当前对话正在执行任务，将本条补充指令加入排队队列，当前任务结束后自动执行。
       const currentChat = chatId ? chats.find((c) => c.id === chatId) : null;
-      const runningNow = Boolean(currentChat?.activeTaskId && isTaskActive(tasksRef.current[currentChat.activeTaskId]?.status));
+      const runningTask = currentChat?.activeTaskId ? tasksRef.current[currentChat.activeTaskId] : undefined;
+      const runningNow = Boolean(runningTask && isTaskActive(runningTask.status));
+      if (runningNow && runningTask?.teamId) {
+        raiseNotice('info', '此 Bot 正在协作，可用「插话」补充指令，或在指挥台查看进度。');
+        return;
+      }
+      if (sendingDraftRef.current.has(key)) return;
       if (chatId && retry) {
-        if (sendingRetryRef.current.has(chatId)) return;
         if (runningNow) {
           raiseNotice('warn', '此聊天还有任务正在运行，结束后可发送继续草稿。');
           return;
         }
-        sendingRetryRef.current.add(chatId);
+        sendingDraftRef.current.add(chatId);
         try {
           const sent = await dispatchDirect(chatId, text, images, ctx, scenario || retry.scenario, retry.taskId);
           if (!sent) return;
@@ -1093,7 +1150,7 @@ export function useEngine() {
             restorePreviousDraft(chatId, retry);
           }
         } finally {
-          sendingRetryRef.current.delete(chatId);
+          sendingDraftRef.current.delete(chatId);
         }
         return;
       }
@@ -1113,6 +1170,7 @@ export function useEngine() {
         return;
       }
 
+      sendingDraftRef.current.add(key);
       try {
         if (!chatId) {
           const created = await engineCall<ChatRecord>('chat.create', { projectId: null });
@@ -1122,12 +1180,21 @@ export function useEngine() {
           setMessagesByChat((prev) => ({ ...prev, [created.id]: [] }));
           setActiveChatId(chatId);
         }
-        setDraftTextByChat((prev) => ({ ...prev, [key]: '', [chatId!]: '' }));
-        setDraftImagesByChat((prev) => ({ ...prev, [key]: [], [chatId!]: [] }));
-        setContextByChat((prev) => ({ ...prev, [key]: { ...EMPTY_COMPOSER_CONTEXT, planOnly: ctx.planOnly } }));
-        await dispatchDirect(chatId, text, images, ctx, scenario);
+        if (!await dispatchDirect(chatId, text, images, ctx, scenario)) return;
+        const latest = composerStateRef.current;
+        if (
+          (latest.draftTextByChat[key] || '') === rawText &&
+          latest.draftImagesByChat[key] === current.draftImagesByChat[key] &&
+          latest.contextByChat[key] === current.contextByChat[key]
+        ) {
+          setDraftTextByChat((prev) => ({ ...prev, [key]: '', [chatId!]: '' }));
+          setDraftImagesByChat((prev) => ({ ...prev, [key]: [], [chatId!]: [] }));
+          setContextByChat((prev) => ({ ...prev, [key]: { ...EMPTY_COMPOSER_CONTEXT, planOnly: ctx.planOnly } }));
+        }
       } catch (err) {
         reportError(err);
+      } finally {
+        sendingDraftRef.current.delete(key);
       }
     },
     [chats, dispatchDirect, raiseNotice, reportError, restorePreviousDraft],
@@ -1148,7 +1215,7 @@ export function useEngine() {
   const retryMessage = useCallback(
     async (taskId: string) => {
       const chatId = activeChatRef.current;
-      if (!chatId || sendingRetryRef.current.has(chatId)) return;
+      if (!chatId || sendingDraftRef.current.has(chatId)) return;
       if (composerStateRef.current.retryByChat[chatId]) {
         raiseNotice('info', '已有继续草稿，可以编辑后发送，也可以先取消继续。');
         setComposerFocusSeq((n) => n + 1);
@@ -1284,6 +1351,13 @@ export function useEngine() {
   );
 
   const activeChat = useMemo(() => chats.find((c) => c.id === activeChatId) || null, [chats, activeChatId]);
+  const composerModelId = activeChat?.botModelId || activeModelId;
+  const composerModels = useMemo(
+    () => activeChat?.botModelId ? models : models.filter((model) => !model.cliEngineId),
+    [models, activeChat?.botModelId],
+  );
+  const composerModel = models.find((model) => model.id === composerModelId);
+  const composerReasoning = supportsReasoningTier(composerModel, savedReasoning) ? savedReasoning : '';
   const activeProject = useMemo(
     () => (activeChat?.projectId ? projects.find((p) => p.id === activeChat.projectId) || null : null),
     [activeChat, projects],
@@ -1333,8 +1407,9 @@ export function useEngine() {
     resultsByTask,
     latestResult,
     models,
-    activeModelId,
-    reasoningOverride,
+    composerModels,
+    activeModelId: composerModelId,
+    reasoningOverride: composerReasoning,
     setReasoningOverride: selectReasoningOverride,
     draftText,
     setDraftText,
@@ -1364,6 +1439,9 @@ export function useEngine() {
     resolveApproval,
     selectChat,
     createNewChat,
+    createProjectBot,
+    watchBotTask,
+    sendBotCommand,
     setActiveChatProject,
     startFresh,
     openWorktree: (project: ProjectRecord) => {

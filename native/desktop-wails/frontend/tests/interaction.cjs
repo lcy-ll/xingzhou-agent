@@ -25,12 +25,20 @@ const messages = Array.from({ length: 100 }, (_, i) => ({
   images: [],
 }));
 const reply = (x) => ({ result: JSON.stringify(x) });
+const botChats = [];
+const botRequests = [];
+const teams = [];
+const localCLIs = [];
+const detectedCLI = { kind: 'codex', name: 'Codex CLI', executable: '/fixture/bin/codex' };
+const customModel = { id: 'local:custom', name: '自定义模型' };
 const fixtures = {
   'chat.list': { items: [chat] },
   'chat.get': chat,
   'chat.messages': { items: messages },
   'project.list': [p],
   'project.paths': ['test/main.ts', 'src/main.go'],
+  'model.list': [customModel],
+  'model.settings.get': { modelId: customModel.id },
 };
 w.go = {
   main: {
@@ -38,10 +46,47 @@ w.go = {
       EngineHello: async () =>
         reply({
           mode: 'core',
-          capabilities: { chatSend: true, chats: true, projects: true, persistence: true },
+          capabilities: { chatSend: true, chats: true, projects: true, persistence: true, modelSettings: true, projectBots: true },
           limits: {},
         }),
-      EngineCall: async (name) => reply(fixtures[name]),
+      EngineCall: async (name, raw) => {
+        const params = raw ? JSON.parse(raw) : {};
+        if (name === 'cli.list') return reply({ engines: localCLIs, detected: [detectedCLI] });
+        if (name === 'cli.save') {
+          const engine = { ...params.engine, models: [{ id: 'real-a', name: 'Model A' }, { id: 'real-b', name: 'Model B' }] };
+          assert.equal(params.projectId, 'p');
+          assert.equal(engine.executable, detectedCLI.executable);
+          localCLIs.push(engine);
+          return reply(engine);
+        }
+        if (name === 'model.list') return reply([customModel, ...localCLIs.flatMap((engine) => engine.models.map((model) => ({
+          ...model, id: `cli:${engine.id}:${model.id}`, cliEngineId: engine.id, cliCanReview: true,
+        })))]);
+        if (name === 'bot.create') {
+          botRequests.push(params);
+          const bot = {
+            ...chat, botModelId: params.modelId, title: params.name,
+            projectId: params.projectId, id: 'bot' + botChats.length,
+          };
+          botChats.push(bot);
+          return reply(bot);
+        }
+        if (name === 'bot.team.start') {
+          botRequests.push(params);
+          const team = {
+            id: 'team-1', projectId: params.projectId, goal: params.goal, status: 'investigating',
+            steps: params.helperIds.map((id) => ({
+              chatId: id, name: botChats.find((bot) => bot.id === id).title,
+              role: 'investigator', status: 'running',
+            })),
+          };
+          teams.push(team);
+          return reply(team);
+        }
+        if (name === 'bot.team.list') return reply(teams);
+        if (name === 'chat.get' && params.chatId !== chat.id) return reply(botChats.find((bot) => bot.id === params.chatId));
+        return reply(fixtures[name]);
+      },
       LoadUiPrefs: async () => ({}),
       CloseQuick: async () => {},
     },
@@ -152,6 +197,60 @@ async function test() {
   await wait();
   assert(q('.quick-card img'));
   console.log('completion + quick paste OK');
+  q('.quick-card .btn-ghost').click();
+  await wait();
+
+  const setText = async (element, value) => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, value);
+    element.dispatchEvent(new w.Event('input', { bubbles: true }));
+    await wait();
+  };
+  const press = async (selector, label) => {
+    const button = Array.from(w.document.querySelectorAll(selector)).find((item) => item.textContent.trim() === label);
+    assert(button && !button.disabled, label);
+    button.click();
+    await wait();
+  };
+  q('.project-bots-entry').click();
+  await wait();
+  assert(q('.project-bots'));
+  await setText(q('.bot-new input'), '开发 Bot');
+  await press('.bot-new button', '创建');
+  await press('.project-bots .project-bots-row button', '新建 Bot');
+  await setText(q('.bot-new input'), '审查 Bot');
+  await press('.bot-new button', '创建');
+  assert.deepEqual(botRequests.slice(0, 2), [
+    { projectId: 'p', name: '开发 Bot', modelId: 'local:custom' },
+    { projectId: 'p', name: '审查 Bot', modelId: 'local:custom' },
+  ]);
+  const leadSelect = q('.bot-command select');
+  leadSelect.value = 'bot0';
+  leadSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait();
+  q('.bot-command fieldset input').click();
+  await setText(q('.bot-command textarea'), '修复分页重复加载');
+  await press('.bot-command button', '发令并开始协作');
+  const order = botRequests[2];
+  assert.deepEqual([order.projectId, order.leadId, order.helperIds, order.goal, order.requireApproval],
+    ['p', 'bot0', ['bot1'], '修复分页重复加载', true]);
+  assert(q('.bot-run summary')?.textContent.includes('并行调查'));
+  console.log('project bots + teamwork order OK');
+
+  await press('.project-bots .project-bots-row button', '新建 Bot');
+  await setText(q('.bot-new input'), '本地 CLI Bot');
+  const select = async (element, value) => {
+    element.value = value;
+    element.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await wait();
+  };
+  await select(q('.bot-new select'), 'new');
+  assert.equal(q('.bot-cli-settings input[placeholder]').value, detectedCLI.executable);
+  await press('.bot-cli-settings button', '检测并保存');
+  const picked = `cli:${localCLIs[0].id}:real-b`;
+  await select(q('.bot-model-row select'), picked);
+  await press('.bot-new button', '创建');
+  assert.deepEqual(botRequests[3], { projectId: 'p', name: '本地 CLI Bot', modelId: picked });
+  console.log('local CLI registration + product model selection OK');
 }
 test()
   .then(() => process.exit(0))

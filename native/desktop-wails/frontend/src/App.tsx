@@ -1,6 +1,7 @@
-/** 行舟主应用壳：装配三栏原生 macOS 布局（侧栏 / 主对话 / 右侧代码审查、侧边提问或上下文洞察抽屉）、快捷键与通知条。 */
+/** 行舟主应用壳：装配三栏原生 macOS 布局（可拖拽调宽侧栏 / 主对话 / 右侧代码审查或侧边提问抽屉）、快捷键与通知条。 */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { useShellActions } from "./hooks/useShellActions";
 import { MessageContext } from './components/ContextUsagePopover';
 import { DesktopActions } from './components/DesktopActions';
@@ -15,10 +16,48 @@ import { SettingsModal } from './components/SettingsModal';
 import { SideAskDrawer } from './components/SideAskDrawer';
 import { Sidebar } from './components/Sidebar';
 import { useEngine } from './hooks/useEngine';
+import { ProjectBotsDialog } from './features/project-bots/ProjectBotsDialog';
+import { useProjectTeams } from './features/project-bots/useProjectTeams';
 import type { EditorTarget } from './types';
 import './styles/file-review.css';
 
 type RightDrawer = 'none' | 'review' | 'sideAsk' | 'insights';
+
+const SIDEBAR_WIDTH_KEY = 'xingzhou.ui.sidebarWidth';
+const REVIEW_WIDTH_KEY = 'xingzhou.ui.reviewWidth';
+const SIDE_ASK_WIDTH_KEY = 'xingzhou.ui.sideAskWidth';
+const INSIGHTS_WIDTH_KEY = 'xingzhou.ui.insightsWidth';
+const DEFAULT_SIDEBAR_WIDTH = 228;
+const DEFAULT_REVIEW_WIDTH = 520;
+const DEFAULT_SIDE_ASK_WIDTH = 380;
+const DEFAULT_INSIGHTS_WIDTH = 430;
+const MIN_SIDEBAR_WIDTH = 180;
+const MAX_SIDEBAR_WIDTH = 360;
+const MIN_RIGHT_WIDTH = 300;
+const MIN_CENTER_WIDTH = 360;
+
+function readStoredWidth(key: string, fallback: number): number {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStoredWidth(key: string, value: number) {
+  try {
+    window.localStorage.setItem(key, String(Math.round(value)));
+  } catch {
+    // 忽略受限存储错误
+  }
+}
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.min(Math.max(val, min), Math.max(min, max));
+}
 
 export function App() {
   const engine = useEngine();
@@ -28,7 +67,26 @@ export function App() {
   const [reviewSelection, setReviewSelection] = useState<{ chatId: string | null; taskId: string; path: string } | null>(null);
   const [editor, setEditor] = useState<EditorTarget | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [botsProjectId, setBotsProjectId] = useState<string | null>(null);
+  const botsProject = engine.projects.find((project) => project.id === botsProjectId);
+  const botsEnabled = Boolean(engine.connected && engine.hello?.capabilities.projectBots);
+  const observedProjectId = botsEnabled ? botsProjectId || (engine.activeChat?.botModelId ? engine.activeChat.projectId : null) : null;
+  const teamHistory = useProjectTeams(observedProjectId, engine.watchBotTask);
+  const closeBots = useCallback(() => setBotsProjectId(null), []);
+
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [sidebarWidth, setSidebarWidth] = useState(() => readStoredWidth(SIDEBAR_WIDTH_KEY, DEFAULT_SIDEBAR_WIDTH));
+  const [reviewWidth, setReviewWidth] = useState(() => readStoredWidth(REVIEW_WIDTH_KEY, DEFAULT_REVIEW_WIDTH));
+  const [sideAskWidth, setSideAskWidth] = useState(() => readStoredWidth(SIDE_ASK_WIDTH_KEY, DEFAULT_SIDE_ASK_WIDTH));
+  const [insightsWidth, setInsightsWidth] = useState(() => readStoredWidth(INSIGHTS_WIDTH_KEY, DEFAULT_INSIGHTS_WIDTH));
+  const [resizingSide, setResizingSide] = useState<'left' | 'right' | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   // 全局 macOS 快捷键：⌘N 新聊天、⌘F 搜索、⌘, 设置
   useEffect(() => {
@@ -64,41 +122,136 @@ export function App() {
   const reviewOpen = rightDrawer === 'review';
   const sideAskOpen = rightDrawer === 'sideAsk';
   const insightsOpen = rightDrawer === 'insights';
+  const hasRightDrawer = rightDrawer !== 'none';
   const editableChatId = engine.hello?.capabilities.fileEditor ? engine.activeChatId : null;
+
+  const activeRightRaw = reviewOpen ? reviewWidth : insightsOpen ? insightsWidth : sideAskWidth;
+  const maxSidebarAllowed = Math.min(
+    MAX_SIDEBAR_WIDTH,
+    viewportWidth - MIN_CENTER_WIDTH - (hasRightDrawer ? MIN_RIGHT_WIDTH : 0),
+  );
+  const effectiveSidebarW = sidebarCollapsed ? 0 : clamp(sidebarWidth, MIN_SIDEBAR_WIDTH, maxSidebarAllowed);
+  const maxRightAllowed = Math.max(MIN_RIGHT_WIDTH, viewportWidth - effectiveSidebarW - MIN_CENTER_WIDTH);
+  const effectiveRightW = hasRightDrawer ? clamp(activeRightRaw, MIN_RIGHT_WIDTH, maxRightAllowed) : 0;
+
+  const startResize = useCallback(
+    (side: 'left' | 'right', e: ReactPointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = side === 'left' ? effectiveSidebarW : effectiveRightW;
+      const targetDrawer = rightDrawer;
+      setResizingSide(side);
+
+      let latestW = startW;
+      const onMove = (ev: PointerEvent) => {
+        const vw = window.innerWidth;
+        if (side === 'left') {
+          const maxS = Math.min(MAX_SIDEBAR_WIDTH, vw - MIN_CENTER_WIDTH - (targetDrawer !== 'none' ? MIN_RIGHT_WIDTH : 0));
+          latestW = clamp(startW + (ev.clientX - startX), MIN_SIDEBAR_WIDTH, maxS);
+          setSidebarWidth(latestW);
+        } else {
+          const sbW = sidebarCollapsed ? 0 : effectiveSidebarW;
+          const maxR = Math.max(MIN_RIGHT_WIDTH, vw - sbW - MIN_CENTER_WIDTH);
+          latestW = clamp(startW - (ev.clientX - startX), MIN_RIGHT_WIDTH, maxR);
+          if (targetDrawer === 'review') setReviewWidth(latestW);
+          else if (targetDrawer === 'insights') setInsightsWidth(latestW);
+          else setSideAskWidth(latestW);
+        }
+      };
+
+      const onUp = () => {
+        setResizingSide(null);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        if (side === 'left') {
+          writeStoredWidth(SIDEBAR_WIDTH_KEY, latestW);
+        } else if (targetDrawer === 'review') {
+          writeStoredWidth(REVIEW_WIDTH_KEY, latestW);
+        } else if (targetDrawer === 'sideAsk') {
+          writeStoredWidth(SIDE_ASK_WIDTH_KEY, latestW);
+        } else if (targetDrawer === 'insights') {
+          writeStoredWidth(INSIGHTS_WIDTH_KEY, latestW);
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [effectiveRightW, effectiveSidebarW, rightDrawer, sidebarCollapsed],
+  );
+
+  const resetPaneWidth = useCallback(
+    (side: 'left' | 'right') => {
+      if (side === 'left') {
+        setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+        writeStoredWidth(SIDEBAR_WIDTH_KEY, DEFAULT_SIDEBAR_WIDTH);
+      } else if (rightDrawer === 'review') {
+        setReviewWidth(DEFAULT_REVIEW_WIDTH);
+        writeStoredWidth(REVIEW_WIDTH_KEY, DEFAULT_REVIEW_WIDTH);
+      } else if (rightDrawer === 'sideAsk') {
+        setSideAskWidth(DEFAULT_SIDE_ASK_WIDTH);
+        writeStoredWidth(SIDE_ASK_WIDTH_KEY, DEFAULT_SIDE_ASK_WIDTH);
+      } else if (rightDrawer === 'insights') {
+        setInsightsWidth(DEFAULT_INSIGHTS_WIDTH);
+        writeStoredWidth(INSIGHTS_WIDTH_KEY, DEFAULT_INSIGHTS_WIDTH);
+      }
+    },
+    [rightDrawer],
+  );
+
+  const shellStyle = {
+    '--sidebar-w': `${effectiveSidebarW}px`,
+    '--right-w': `${effectiveRightW}px`,
+  } as CSSProperties;
 
   return (
     <div
-      className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${rightDrawer !== 'none' ? 'with-review' : ''}`}
+      className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${hasRightDrawer ? 'with-review' : ''} ${resizingSide ? 'is-resizing' : ''}`}
+      style={shellStyle}
     >
       <DesktopActions startFresh={engine.startFresh} raiseNotice={engine.raiseNotice} ready={Boolean(engine.connected && engine.hello?.capabilities.providerSettings)}/>
       {!sidebarCollapsed && (
-        <Sidebar
-          mode={engine.hello?.mode || 'core'}
-          connected={engine.connected}
-          chats={engine.chats}
-          projects={engine.projects}
-          activeChatId={engine.activeChatId}
-          reviewOpen={reviewOpen}
-          searchInputRef={searchInputRef}
-          onNewChat={engine.createNewChat}
-          onToggleReview={actions.review}
-          onSelectChat={actions.selectChat}
-          onPickAddProject={actions.addProject}
-          onRenameProject={engine.renameProject}
-          onRemoveProject={engine.removeProject}
-          onRevealProject={engine.revealProject}
-          onArchiveProjectChats={engine.archiveProjectChats}
-          onRenameChat={engine.renameChat}
-          onTogglePin={engine.togglePinChat}
-          onToggleUnread={engine.toggleUnreadChat}
-          onToggleArchive={engine.toggleArchiveChat}
-          onForkChat={engine.forkChat}
-          onCopyChatPart={actions.copy}
-          onExportChat={actions.exportChat}
-          onDeleteChat={engine.deleteChat}
-          onToggleCollapse={actions.collapse}
-          onOpenSettings={actions.openSettings}
-        />
+        <>
+          <Sidebar
+            mode={engine.hello?.mode || 'core'}
+            connected={engine.connected}
+            chats={engine.chats}
+            projects={engine.projects}
+            activeChatId={engine.activeChatId}
+            reviewOpen={reviewOpen}
+            searchInputRef={searchInputRef}
+            onNewChat={engine.createNewChat}
+            onToggleReview={actions.review}
+            onSelectChat={actions.selectChat}
+            onPickAddProject={actions.addProject}
+            onRenameProject={engine.renameProject}
+            onRemoveProject={engine.removeProject}
+            onRevealProject={engine.revealProject}
+            onArchiveProjectChats={engine.archiveProjectChats}
+            onRenameChat={engine.renameChat}
+            onTogglePin={engine.togglePinChat}
+            onToggleUnread={engine.toggleUnreadChat}
+            onToggleArchive={engine.toggleArchiveChat}
+            onForkChat={engine.forkChat}
+            onCopyChatPart={actions.copy}
+            onExportChat={actions.exportChat}
+            onDeleteChat={engine.deleteChat}
+            onToggleCollapse={actions.collapse}
+            onOpenSettings={actions.openSettings}
+            onOpenProjectBots={botsEnabled ? setBotsProjectId : undefined}
+          />
+          <div
+            className={`pane-resizer ${resizingSide === 'left' ? 'active' : ''}`}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整左侧栏宽度"
+            title="拖动调整左侧栏宽度（双击重置）"
+            onPointerDown={(e) => startResize('left', e)}
+            onDoubleClick={() => resetPaneWidth('left')}
+          />
+        </>
       )}
 
       <main className="center-pane">
@@ -177,7 +330,7 @@ export function App() {
           isRunning={engine.isRunning}
           projects={engine.projects}
           activeProject={engine.activeProject}
-          models={engine.models}
+          models={engine.composerModels}
           activeModelId={engine.activeModelId}
           reasoningOverride={engine.reasoningOverride}
           usage={engine.latestResult?.usage}
@@ -212,6 +365,18 @@ export function App() {
         />
         </MessageContext.Provider>
       </main>
+
+      {hasRightDrawer && (
+        <div
+          className={`pane-resizer ${resizingSide === 'right' ? 'active' : ''}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整右侧抽屉宽度"
+          title="拖动调整右侧宽度（双击重置）"
+          onPointerDown={(e) => startResize('right', e)}
+          onDoubleClick={() => resetPaneWidth('right')}
+        />
+      )}
 
       {insightsOpen && (
         <ContextInsightsDrawer
@@ -259,6 +424,23 @@ export function App() {
         />
       )}
 
+      {botsEnabled && botsProject && (
+        <ProjectBotsDialog
+          key={botsProject.id}
+          project={botsProject}
+          bots={engine.chats.filter((chat) => chat.projectId === botsProject.id && chat.botModelId && !chat.archived)}
+          models={engine.models}
+          teams={teamHistory.teams}
+          loadError={teamHistory.error}
+          requireApproval={!engine.uiPrefs.fullAccess}
+          createBot={engine.createProjectBot}
+          sendBotCommand={engine.sendBotCommand}
+          openBot={(chatId) => { closeBots(); actions.selectChat(chatId); }}
+          openSettings={actions.openSettings}
+          reload={teamHistory.reload}
+          close={closeBots}
+        />
+      )}
       {settingsOpen && (
         <SettingsModal
           providerSettingsEnabled={Boolean(engine.connected && engine.hello?.capabilities.providerSettings)}

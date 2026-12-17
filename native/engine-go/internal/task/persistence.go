@@ -30,6 +30,9 @@ func NewPersistent(ctx context.Context, runner Runner, db *storage.DB) (*Service
 	if err := s.restore(); err != nil {
 		return nil, err
 	}
+	if err := s.restoreTeams(); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 

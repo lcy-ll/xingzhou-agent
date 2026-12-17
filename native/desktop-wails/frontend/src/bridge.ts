@@ -122,6 +122,7 @@ export async function loadUiPrefs(): Promise<UiPrefs> {
   try {
     const res = await getApp().LoadUiPrefs();
     return {
+      theme: res.theme === 'light' || res.theme === 'dark' ? res.theme : 'system',
       fontSize: res.fontSize || 13,
       codeFontSize: res.codeFontSize || 12,
       readingWidth: res.readingWidth || 780,
@@ -132,6 +133,7 @@ export async function loadUiPrefs(): Promise<UiPrefs> {
     };
   } catch {
     return {
+      theme: 'system',
       fontSize: 13,
       codeFontSize: 12,
       readingWidth: 780,

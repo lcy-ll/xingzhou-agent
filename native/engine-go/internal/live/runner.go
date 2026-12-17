@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"xingzhou-agent/native/engine-go/internal/agentcli"
 	"xingzhou-agent/native/engine-go/internal/mcp"
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/settings"
@@ -93,6 +94,16 @@ func (r *Runner) Undo(id string, project task.Project) error {
 }
 
 func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Update)) error {
+	if cfg, selected, ok := r.settings.CLIModel(input.ModelID); ok {
+		if input.Project == nil {
+			return &task.Error{Code: "invalid_params", Message: "本地 CLI 需绑定项目后运行。"}
+		}
+		if len(input.Recovery) > 0 {
+			return &task.Error{Code: "unsupported", Message: "本地 CLI 的操作无法逐项恢复，请发送一条新指令，让 Bot 按项目当前状态继续。"}
+		}
+		return agentcli.Run(ctx, cfg, selected, input, emit)
+	}
+
 	client, selected, err := r.settings.ModelClient(input.ModelID)
 	if err != nil {
 		return err
@@ -268,7 +279,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		var calls []model.Call
 		current := route{client, selected, options}
 		text, calls, reasoning, err = current.stream(ctx, messages, tools, onDelta, onUsage, onProgress)
-		if model.CanFallback(err) && cfg.Fallback != "" && cfg.Fallback != input.ModelID {
+		if input.BotName == "" && model.CanFallback(err) && cfg.Fallback != "" && cfg.Fallback != input.ModelID {
 			backup, loadErr := r.route(cfg.Fallback)
 			if loadErr == nil && (backup.selected.SupportsImage || !hasPictures(messages)) {
 				cfg.Fallback = ""

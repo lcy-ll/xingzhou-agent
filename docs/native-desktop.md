@@ -41,6 +41,14 @@ native/engine-go/cmd/engine/
 - macOS 运行中按 ⌘⌥K 打开快问，支持粘贴截图。后台任务失败、等待回答或审批、完成耗时至少 30 秒时发系统通知。每日任务采用本地时间，仅在行舟运行时触发，错过不补跑。启动自动清理默认关闭，脱敏诊断仅导出平台版本和存储统计。
 - 接口与示例见 [协议扩展](../native/contracts/README.md#智能体与桌面工作流扩展)。
 
+### 项目 Bot 与本地 CLI
+
+从项目行打开「Bot 指挥台」。可以添加多个命名 Bot，每个 Bot 固定使用自己的模型，拥有独立对话。可单独给 Bot 下达目标，也可指定主 Bot 和最多三位只读助手。助手并行调查，主 Bot 收到报告后开发，首位助手复核实际变更。用户可随时查看会话、处理审批或停止整项协作。引擎重启后可查看已保存的进度，中断协作需重新发令。
+
+新建 Bot 先选「行舟 API」或「添加本地 CLI」。本地支持 Codex App Server、Pi RPC 和提供模型选择的 ACP CLI（例如启动参数为 `acp` 的 OpenCode）。选择协议、填写可执行文件或命令名，再点「检测并保存」，模型下拉使用 CLI 返回的目录。账号认证由 CLI 自己处理。指挥台使用行舟现有样式，适配器在 [agentcli](../native/engine-go/internal/agentcli/)。
+
+Codex 可参与只读调查和复核，开发时使用 Codex 自己的项目沙箱与审批请求。Pi 和 ACP 可以作为主 Bot，安全审批模式会先确认是否交给该 CLI 执行，ACP 的工具审批请求也会转到行舟。外部 CLI 的写入由其自身负责，行舟记录可取得的步骤，为这类 Bot 提供项目文件引用和文字输入。跨轮对话会传递近期聊天文字。CLI 失败后，可基于当前工作区发送新指令继续，行舟的文件撤销和逐操作跳过只覆盖由行舟执行的工具。
+
 ### 可复现验证
 
 1. 在仓库根目录运行 `NODE_PATH="$PWD/native/desktop-wails/frontend/node_modules" XZ_LANGUAGE_TEST=1 go -C native/engine-go test ./internal/live -run TestLanguageQuery -count=1`。需要本机可用的 Go、gopls 和 Node。

@@ -324,7 +324,8 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 	}
 	run.record.Status = "running"
 	if err := s.appendEvent(run, "task.status", statusData{Status: "running"}); err != nil {
-		run.cancel()
+		// 持久化失败时按终态结算并释放会话占用，避免 chat.active 与全局活动计数永久残留。
+		s.finish(run, "failed", ProtocolError(err))
 		s.mu.Unlock()
 		return
 	}

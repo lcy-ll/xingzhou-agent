@@ -144,3 +144,86 @@ func TestDeleteJournalAndUndo(t *testing.T) {
 		t.Fatalf("撤销先建后删的任务失败: %v", err)
 	}
 }
+
+func TestRevertRestoresJournalAndChain(t *testing.T) {
+	dir := t.TempDir()
+	db, err := storage.Open(filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	project := filepath.Join(dir, "project")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, key, err := Resolve(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(project, "notes.txt")
+	if err := os.WriteFile(notes, []byte("原件"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	manager := New(db)
+	ctx := context.Background()
+
+	// 1. 同任务已有更早修改时，回退本批次修改应保留更早改动与可撤销状态。
+	if _, err := manager.Write(ctx, "T", root, key, "notes.txt", "第一次"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Write(ctx, "T", root, key, "notes.txt", "第二次"); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Revert(ctx, "T", root, key, "notes.txt", true, "第一次"); err != nil {
+		t.Fatalf("回退批次修改失败: %v", err)
+	}
+	if data, _ := os.ReadFile(notes); string(data) != "第一次" {
+		t.Fatalf("回退后应恢复到本批前内容，实际 %q", string(data))
+	}
+	if state, err := manager.UndoState("T"); err != nil || state != "available" {
+		t.Fatalf("保留更早改动时应仍可撤销: %q %v", state, err)
+	}
+	if err := manager.Undo("T", root, key); err != nil {
+		t.Fatalf("撤销更早改动失败: %v", err)
+	}
+	if data, _ := os.ReadFile(notes); string(data) != "原件" {
+		t.Fatalf("撤销后应恢复原件，实际 %q", string(data))
+	}
+
+	// 2. 批次内无净改动的新建文件回退后不应残留可撤销条目。
+	if _, err := manager.Write(ctx, "U", root, key, "new.txt", "临时"); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Revert(ctx, "U", root, key, "new.txt", false, ""); err != nil {
+		t.Fatalf("回退新建文件失败: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(project, "new.txt")); !os.IsNotExist(err) {
+		t.Fatalf("回退新建文件后应删除文件: %v", err)
+	}
+	if state, err := manager.UndoState("U"); err != nil || state != "unavailable" {
+		t.Fatalf("无净改动回退后不应误报可撤销: %q %v", state, err)
+	}
+
+	// 3. 回退后应把属主与撤销链交还给前序任务。
+	if _, err := manager.Write(ctx, "P", root, key, "notes.txt", "P改"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Write(ctx, "Q", root, key, "notes.txt", "Q改"); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Revert(ctx, "Q", root, key, "notes.txt", true, "P改"); err != nil {
+		t.Fatalf("回退后序任务失败: %v", err)
+	}
+	if data, _ := os.ReadFile(notes); string(data) != "P改" {
+		t.Fatalf("回退后应恢复前序任务内容，实际 %q", string(data))
+	}
+	if state, err := manager.UndoState("Q"); err != nil || state != "unavailable" {
+		t.Fatalf("回退后序任务后不应误报可撤销: %q %v", state, err)
+	}
+	if err := manager.Undo("P", root, key); err != nil {
+		t.Fatalf("前序任务撤销链应保持可用: %v", err)
+	}
+	if data, _ := os.ReadFile(notes); string(data) != "原件" {
+		t.Fatalf("撤销前序任务后应恢复原件，实际 %q", string(data))
+	}
+}

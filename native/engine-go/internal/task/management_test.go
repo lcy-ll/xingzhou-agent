@@ -260,6 +260,57 @@ func TestSendFailureRollsBackActiveState(t *testing.T) {
 	}
 }
 
+func TestExecuteRunningEventFailureRollsBackActiveState(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := NewPersistent(ctx, &captureRunner{}, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := svc.CreateChat(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 关闭数据库模拟运行事件持久化失败。
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+	now := time.Now().UTC()
+	user := &Message{ID: "msg_user", Role: "user", Text: "你好", TaskID: "task_running_fail", CreatedAt: now, Images: []Image{}}
+	assistant := &Message{ID: "msg_assistant", Role: "assistant", TaskID: "task_running_fail", CreatedAt: now, Images: []Image{}}
+	run := &runState{
+		record: Record{ID: "task_running_fail", ChatID: chat.ID, UserMessageID: user.ID, AssistantMessageID: assistant.ID,
+			ModelID: "m1", Status: "queued", CreatedAt: now},
+		user: user, assistant: assistant, cancel: runCancel, result: emptyResult("task_running_fail"),
+		clientMessageID: "running-fail-1",
+	}
+	svc.mu.Lock()
+	state := svc.chats[chat.ID]
+	run.chat = state
+	state.active = run
+	state.messages = append(state.messages, user, assistant)
+	svc.runs[run.record.ID] = run
+	svc.active++
+	svc.mu.Unlock()
+
+	svc.execute(runCtx, run, "reply", "", false, false, "")
+
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if state.active != nil || svc.active != 0 {
+		t.Fatalf("运行事件持久化失败后应释放会话占用: active=%v count=%d", state.active, svc.active)
+	}
+	if run.record.Status != "failed" || run.record.Error == nil {
+		t.Fatalf("运行事件持久化失败后任务应结算为 failed: status=%q error=%v", run.record.Status, run.record.Error)
+	}
+}
+
 type approvalRunner struct {
 	mu      sync.Mutex
 	results []bool

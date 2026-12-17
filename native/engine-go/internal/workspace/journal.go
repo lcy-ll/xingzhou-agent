@@ -290,6 +290,122 @@ func (m *Manager) write(ctx context.Context, id, rootPath, key, rel, text, revis
 	return Change{Path: rel, Kind: kind, Before: item.BeforeText, After: text}, nil
 }
 
+// Revert 加锁撤销当前任务在单次批次操作中对单个文件的一次已落盘修改：
+// 将磁盘文件恢复到修改前内容，并把对应日志条目回退为批次前状态（或清理无净改动的条目），
+// 同时维护前序任务的撤销链与文件属主记录。
+func (m *Manager) Revert(ctx context.Context, id, rootPath, key, rel string, beforeExisted bool, beforeText string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	record, err := m.read(id)
+	if err != nil {
+		return err
+	}
+	if record.ProjectKey != "" && record.ProjectKey != key {
+		return errors.New("撤销记录所属项目不匹配")
+	}
+	root, err := openProject(rootPath, key)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir, name, err := parent(root, rel)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	actual, _, err := current(dir, name)
+	if err != nil {
+		return err
+	}
+	index := -1
+	for i := range record.Entries {
+		if record.Entries[i].Path == rel {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		mode := fs.FileMode(0644)
+		if actual.Identity != "" {
+			mode = actual.Mode
+		}
+		return restoreFile(dir, name, beforeExisted, beforeText, actual, mode)
+	}
+	item := &record.Entries[index]
+	if item.State != "applied" || actual != item.After {
+		return errors.New("文件在操作期间发生变化")
+	}
+	mode := fs.FileMode(0644)
+	if actual.Identity != "" {
+		mode = actual.Mode
+	} else if item.Before.Identity != "" {
+		mode = item.Before.Mode
+	}
+	if err := restoreFile(dir, name, beforeExisted, beforeText, actual, mode); err != nil {
+		return err
+	}
+	restored, _, err := current(dir, name)
+	if err != nil {
+		return err
+	}
+	// 回退后与本任务首次修改前完全一致时，删除该日志条目并把属主与前序撤销链交还。
+	netNone := beforeExisted == (item.Before.Identity != "") && beforeText == item.BeforeText
+	if netNone {
+		previousTask := item.PreviousTask
+		before := item.Before
+		record.Entries = append(record.Entries[:index], record.Entries[index+1:]...)
+		var extra []storage.Entry
+		previous := owner{}
+		if previousTask != "" {
+			predecessor, err := m.read(previousTask)
+			if err != nil {
+				return err
+			}
+			if predecessor.ProjectKey == record.ProjectKey {
+				for i := range predecessor.Entries {
+					prior := &predecessor.Entries[i]
+					if prior.Path == rel && prior.State == "applied" && prior.After == before {
+						prior.After = restored
+						previous = owner{TaskID: previousTask, After: restored}
+						encoded, err := json.Marshal(predecessor)
+						if err != nil {
+							return err
+						}
+						extra = append(extra, storage.Entry{Kind: "journal", Key: previousTask, Value: encoded})
+						break
+					}
+				}
+			}
+		}
+		extra = append(extra, ownerEntry(ownerKey(key, rel), previous))
+		return m.save(id, record, extra...)
+	}
+	item.After = restored
+	item.Expected = Fingerprint{}
+	item.Restore = Fingerprint{}
+	item.State = "applied"
+	return m.save(id, record, ownerEntry(ownerKey(key, rel), owner{TaskID: id, After: restored}))
+}
+
+// restoreFile 将目标文件恢复到指定修改前状态：存在则写回内容，不存在则删除，并在替换前校验当前指纹。
+func restoreFile(dir *os.Root, name string, beforeExisted bool, beforeText string, actual Fingerprint, mode fs.FileMode) error {
+	if !beforeExisted {
+		if actual.Identity == "" {
+			return nil
+		}
+		return replace(dir, "", name, actual)
+	}
+	temp, _, err := stage(dir, beforeText, mode)
+	if err != nil {
+		return err
+	}
+	defer dir.Remove(temp)
+	return replace(dir, temp, name, actual)
+}
+
 // Undo 加锁撤销指定任务日志下的全部文件修改。
 func (m *Manager) Undo(id, rootPath, key string) error {
 	m.mu.Lock()

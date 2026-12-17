@@ -2,10 +2,12 @@ package live
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -523,13 +525,18 @@ func TestApplyPatchStageFailureRollsBackApplied(t *testing.T) {
 		Project: &task.Project{ID: "p1", Name: "demo", Path: canonPath, DirectoryKey: dirKey},
 	}
 	rt := &invokeRuntime{baselines: make(map[string]localFileBaseline)}
+	var emitted []task.FileResult
 	_, _, _, err = runner.invoke(t.Context(), input, model.Function{
 		Name: "apply_patch",
 		Arguments: `{"operations":[` +
 			`{"action":"create","path":"small.go","text":"package demo\n"},` +
 			`{"action":"update","path":"big.txt","edits":[{"oldText":"package demo","newText":"package big"}]}` +
 			`]}`,
-	}, rt, func(task.Update) {})
+	}, rt, func(u task.Update) {
+		if u.File != nil {
+			emitted = append(emitted, *u.File)
+		}
+	})
 	if err == nil {
 		t.Fatal("阶段 2 写入超大文件应失败")
 	}
@@ -539,12 +546,71 @@ func TestApplyPatchStageFailureRollsBackApplied(t *testing.T) {
 	if got, _ := os.ReadFile(bigPath); string(got) != big {
 		t.Fatal("阶段 2 失败不应修改 big.txt")
 	}
+	if len(emitted) != 0 {
+		t.Fatalf("阶段 2 失败回滚后不应上报已撤回的文件变更: %+v", emitted)
+	}
+	if state, err := runner.CanUndo(input.ID); err != nil || state == "available" {
+		t.Fatalf("回滚后不应误报可撤销: %q %v", state, err)
+	}
 	// 回滚后同一任务再次创建 small.go 不应被撤销日志锁死。
 	if _, _, _, retryErr := runner.invoke(t.Context(), input, model.Function{
 		Name:      "write_file",
 		Arguments: `{"path":"small.go","text":"package demo\n// retry ok\n"}`,
 	}, rt, func(task.Update) {}); retryErr != nil {
 		t.Fatalf("回滚后同一任务重试写入 small.go 失败: %v", retryErr)
+	}
+	if state, err := runner.CanUndo(input.ID); err != nil || state != "available" {
+		t.Fatalf("重试写入后应恢复可撤销状态: %q %v", state, err)
+	}
+}
+
+func TestApplyPatchLocalRollbackWithoutProject(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	runner, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	newPath := filepath.Join(dir, "new.txt")
+	existingPath := filepath.Join(dir, "existing.txt")
+	if err := os.WriteFile(existingPath, []byte("原件\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	badPath := filepath.Join(blocker, "child.txt")
+	input := task.RunInput{ID: "task_local_rollback"}
+	rt := &invokeRuntime{baselines: make(map[string]localFileBaseline), baseMu: &sync.Mutex{}}
+	var emitted []task.FileResult
+	_, _, _, err = runner.invoke(t.Context(), input, model.Function{
+		Name: "apply_patch",
+		Arguments: fmt.Sprintf(`{"operations":[`+
+			`{"action":"create","path":%q,"text":"新增\n"},`+
+			`{"action":"create","path":%q,"text":"覆盖\n"},`+
+			`{"action":"create","path":%q,"text":"失败"}`+
+			`]}`, newPath, existingPath, badPath),
+	}, rt, func(u task.Update) {
+		if u.File != nil {
+			emitted = append(emitted, *u.File)
+		}
+	})
+	if err == nil {
+		t.Fatal("目标父路径为普通文件时阶段 2 应失败")
+	}
+	if _, statErr := os.Stat(newPath); !os.IsNotExist(statErr) {
+		t.Fatalf("回滚后应移除已新建的本地文件: %v", statErr)
+	}
+	if data, _ := os.ReadFile(existingPath); string(data) != "原件\n" {
+		t.Fatalf("回滚后应恢复已覆盖的本地文件，实际 %q", string(data))
+	}
+	if len(emitted) != 0 {
+		t.Fatalf("本地回滚后不应上报已撤回的文件变更: %+v", emitted)
 	}
 }
 

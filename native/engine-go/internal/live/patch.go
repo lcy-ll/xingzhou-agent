@@ -403,13 +403,16 @@ func (r *Runner) runApplyPatch(
 		}
 	}
 
-	// 阶段 2：按顺序落盘并上报每个文件的变更与撤销记录；中途失败时逆序回滚已落盘的项目内文件。
+	// 阶段 2：按顺序落盘并记录撤销日志；文件变更事件先缓冲，整批成功后再统一上报，
+	// 避免中途失败回滚后任务结果仍残留已撤回的文件。
 	results := make([]map[string]any, 0, len(prepared))
 	applied := make([]preparedPatchOp, 0, len(prepared))
+	pending := make([]task.Update, 0, len(prepared))
+	stageEmit := func(update task.Update) { pending = append(pending, update) }
 	totalAdded, totalRemoved := 0, 0
 	for _, p := range prepared {
 		if p.op.Action == "delete" {
-			change, err := r.deleteWithJournalFallback(ctx, input, p.op.Path, p.target, emit)
+			change, err := r.deleteWithJournalFallback(ctx, input, p.op.Path, p.target, stageEmit)
 			if err != nil {
 				r.rollbackPatch(input, applied)
 				return nil, fmt.Errorf("删除文件 %s 失败: %w", p.op.Path, err)
@@ -425,7 +428,7 @@ func (r *Runner) runApplyPatch(
 			applied = append(applied, p)
 			continue
 		}
-		change, stepFile, err := r.writeWithJournalFallback(ctx, input, p.op.Path, p.target, p.newContent, baselines, baseMu, emit)
+		change, stepFile, err := r.writeWithJournalFallback(ctx, input, p.op.Path, p.target, p.newContent, baselines, baseMu, stageEmit)
 		if err != nil {
 			r.rollbackPatch(input, applied)
 			return nil, fmt.Errorf("写入文件 %s 失败: %w", p.op.Path, err)
@@ -449,7 +452,13 @@ func (r *Runner) runApplyPatch(
 			item["fuzzyMatched"] = true
 		}
 		results = append(results, item)
-		applied = append(applied, p)
+		// 内容未变化的操作不会写入撤销日志，回滚时也无需处理。
+		if change.Kind != "unchanged" {
+			applied = append(applied, p)
+		}
+	}
+	for _, update := range pending {
+		emit(update)
 	}
 
 	diagnosePatch(ctx, input.Project, results)
@@ -461,25 +470,24 @@ func (r *Runner) runApplyPatch(
 	}, nil
 }
 
-// rollbackPatch 在本批后续操作失败时逆序恢复已落盘的项目内文件到本批执行前状态，
-// 既保留同任务更早轮次的改动，也不将撤销日志锁死为 undone 以免影响后续重试。
+// rollbackPatch 在本批后续操作失败时逆序恢复已落盘文件到本批执行前状态：
+// 项目内文件通过撤销日志回退条目并恢复属主链，项目外或未绑定项目的文件直接本地恢复；
+// 同任务更早轮次的改动保持不变。
 func (r *Runner) rollbackPatch(input task.RunInput, applied []preparedPatchOp) {
-	if input.Project == nil || input.Project.DirectoryKey == "" {
-		return
-	}
 	for i := len(applied) - 1; i >= 0; i-- {
 		item := applied[i]
-		if !isInsideDir(input.Project.Path, item.target) {
-			continue
-		}
-		rel, err := filepath.Rel(input.Project.Path, item.target)
-		if err != nil || rel == "." {
+		if input.Project != nil && input.Project.DirectoryKey != "" && isInsideDir(input.Project.Path, item.target) {
+			rel, err := filepath.Rel(input.Project.Path, item.target)
+			if err != nil || rel == "." {
+				continue
+			}
+			_ = r.files.Revert(context.Background(), input.ID, input.Project.Path, input.Project.DirectoryKey, rel, item.beforeExisted, item.beforeContent)
 			continue
 		}
 		if item.beforeExisted {
-			_, _ = r.files.Write(context.Background(), input.ID, input.Project.Path, input.Project.DirectoryKey, rel, item.beforeContent)
+			_, _ = writeLocalFile(item.target, item.op.Path, item.beforeContent)
 		} else {
-			_, _ = r.files.Delete(context.Background(), input.ID, input.Project.Path, input.Project.DirectoryKey, rel)
+			_ = os.Remove(item.target)
 		}
 	}
 }

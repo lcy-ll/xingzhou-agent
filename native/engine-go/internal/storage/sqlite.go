@@ -44,7 +44,12 @@ type DB struct {
 	closeOnce  sync.Once
 	errMu      sync.Mutex
 	asyncErr   error
+	mu         sync.RWMutex
+	closed     bool
 }
+
+// errClosed 表示存储已关闭，拒绝后续读写而不是向已关闭的写队列发送。
+var errClosed = errors.New("存储已关闭")
 
 // Open 对资料目录加非阻塞排他文件锁，打开或初始化 SQLite WAL 库并启动后台单写者协程。
 func Open(dir string) (*DB, error) {
@@ -250,51 +255,76 @@ func (db *DB) lastError() error {
 func (db *DB) Close() error {
 	var closeErr error
 	db.closeOnce.Do(func() {
+		// 先取写锁等待所有在途读写结束，再关闭写队列，避免并发 Save 向已关闭通道发送。
+		db.mu.Lock()
+		db.closed = true
 		close(db.writeCh)
 		<-db.writerDone
 		closeErr = errors.Join(db.db.Close(), db.lock.Close())
+		db.mu.Unlock()
 	})
 	return closeErr
 }
 
-// Save 同步按序提交变更（先刷完此前所有异步写入），适用于关键状态落盘与持久化校验。
-func (db *DB) Save(entries ...Entry) error {
+// send 在关闭互斥保护下向单写者队列提交操作，并在同步操作时等待提交结果。
+func (db *DB) send(op writeOp) error {
 	if err := db.lastError(); err != nil {
 		return err
 	}
-	if len(entries) == 0 {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if db.closed {
+		return errClosed
+	}
+	db.writeCh <- op
+	if op.done == nil {
 		return nil
 	}
-	done := make(chan error, 1)
-	db.writeCh <- writeOp{save: entries, done: done}
-	return <-done
+	return <-op.done
 }
 
-// SaveAsync 将高频增量变更（如流式 message.delta）交由单写者协程异步合并落盘，不阻塞调用方内存锁。
-func (db *DB) SaveAsync(entries ...Entry) error {
+// flushLocked 在已持有读锁时检查关闭状态并等待此前写入全部提交。
+func (db *DB) flushLocked() error {
 	if err := db.lastError(); err != nil {
 		return err
 	}
-	if len(entries) == 0 {
-		return nil
-	}
-	db.writeCh <- writeOp{save: entries}
-	return nil
-}
-
-// Flush 等待此前所有异步写入全部提交至 SQLite WAL，确保读操作或外部可见事件具备严格一致性。
-func (db *DB) Flush() error {
-	if err := db.lastError(); err != nil {
-		return err
+	if db.closed {
+		return errClosed
 	}
 	done := make(chan error, 1)
 	db.writeCh <- writeOp{done: done}
 	return <-done
 }
 
+// Save 同步按序提交变更（先刷完此前所有异步写入），适用于关键状态落盘与持久化校验。
+func (db *DB) Save(entries ...Entry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	done := make(chan error, 1)
+	return db.send(writeOp{save: entries, done: done})
+}
+
+// SaveAsync 将高频增量变更（如流式 message.delta）交由单写者协程异步合并落盘，不阻塞调用方内存锁。
+func (db *DB) SaveAsync(entries ...Entry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	return db.send(writeOp{save: entries})
+}
+
+// Flush 等待此前所有异步写入全部提交至 SQLite WAL，确保读操作或外部可见事件具备严格一致性。
+func (db *DB) Flush() error {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return db.flushLocked()
+}
+
 // Load 先刷盘同步待写队列，再按插入顺序加载指定分类 kind 下的全部记录。
 func (db *DB) Load(kind string) ([]Entry, error) {
-	if err := db.Flush(); err != nil {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if err := db.flushLocked(); err != nil {
 		return nil, err
 	}
 	rows, err := db.db.Query("SELECT key,value FROM state WHERE kind=? ORDER BY rowid", kind)
@@ -315,7 +345,9 @@ func (db *DB) Load(kind string) ([]Entry, error) {
 
 // Read 先刷盘同步待写队列，再按 (kind, key) 精确读取单条二进制记录。
 func (db *DB) Read(kind, key string) ([]byte, error) {
-	if err := db.Flush(); err != nil {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if err := db.flushLocked(); err != nil {
 		return nil, err
 	}
 	var data []byte
@@ -330,13 +362,9 @@ func (db *DB) Delete(keys ...Key) error {
 
 // DeleteRecords 通过单写者队列同步删除指定单条键和整类 kind 集合。
 func (db *DB) DeleteRecords(keys []Key, collections []string) error {
-	if err := db.lastError(); err != nil {
-		return err
-	}
 	if len(keys) == 0 && len(collections) == 0 {
 		return nil
 	}
 	done := make(chan error, 1)
-	db.writeCh <- writeOp{deleteKeys: keys, deleteKinds: collections, done: done}
-	return <-done
+	return db.send(writeOp{deleteKeys: keys, deleteKinds: collections, done: done})
 }

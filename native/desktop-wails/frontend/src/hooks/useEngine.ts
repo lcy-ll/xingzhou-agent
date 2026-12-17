@@ -1217,16 +1217,27 @@ export function useEngine() {
       }
 
       sendingDraftRef.current.add(key);
+      let createdChatId: string | null = null;
       try {
         if (!chatId) {
           const created = await engineCall<ChatRecord>('chat.create', { projectId: null });
           chatId = created.id;
+          createdChatId = chatId;
           preferredChatRef.current = chatId;
           setChats((prev) => [created, ...prev]);
           setMessagesByChat((prev) => ({ ...prev, [created.id]: [] }));
           setActiveChatId(chatId);
         }
-        if (!await dispatchDirect(chatId, text, images, ctx, scenario)) return;
+        if (!await dispatchDirect(chatId, text, images, ctx, scenario)) {
+          // 新建会话成功但发送失败时，把「新聊天」草稿迁移到新会话，避免输入框被清空丢失内容。
+          if (createdChatId) {
+            const target = createdChatId;
+            setDraftTextByChat((prev) => (prev[target] === undefined ? { ...prev, [target]: prev[key] || '' } : prev));
+            setDraftImagesByChat((prev) => (prev[target] === undefined ? { ...prev, [target]: prev[key] || [] } : prev));
+            setContextByChat((prev) => (prev[target] === undefined ? { ...prev, [target]: prev[key] || ctx } : prev));
+          }
+          return;
+        }
         const latest = composerStateRef.current;
         if (
           (latest.draftTextByChat[key] || '') === rawText &&

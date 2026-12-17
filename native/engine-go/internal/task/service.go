@@ -483,6 +483,7 @@ func (s *Service) ForkAt(chatID, at string, rollback bool) (ChatSummary, error) 
 	forked := &chatState{
 		chat: Chat{
 			ID: forkedID, Title: newTitle, ProjectID: projCopy,
+			BotModelID:   src.chat.BotModelID,
 			WorkspaceDir: s.newWorkspaceDir(now, forkedID),
 			CreatedAt:    now, UpdatedAt: now,
 		},

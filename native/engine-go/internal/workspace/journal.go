@@ -126,6 +126,82 @@ func (m *Manager) Write(ctx context.Context, id, rootPath, key, rel, text string
 	return m.write(ctx, id, rootPath, key, rel, text, "")
 }
 
+// Delete 加锁删除项目内指定文件并记录可撤销日志（撤销时恢复原内容，单任务最多 16 个文件）。
+func (m *Manager) Delete(ctx context.Context, id, rootPath, key, rel string) (Change, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.delete(ctx, id, rootPath, key, rel)
+}
+
+// delete 在持有 m.mu 下先写入删除前的原件日志，再删除文件并更新文件属主记录。
+func (m *Manager) delete(ctx context.Context, id, rootPath, key, rel string) (Change, error) {
+	if err := ctx.Err(); err != nil {
+		return Change{}, err
+	}
+	root, err := openProject(rootPath, key)
+	if err != nil {
+		return Change{}, err
+	}
+	defer root.Close()
+	dir, name, err := parent(root, rel)
+	if err != nil {
+		return Change{}, err
+	}
+	defer dir.Close()
+	before, original, err := current(dir, name)
+	if err != nil {
+		return Change{}, err
+	}
+	if before.Identity == "" {
+		return Change{}, errors.New("待删除文件不存在")
+	}
+	record, err := m.read(id)
+	if err != nil {
+		return Change{}, err
+	}
+	if record.ProjectKey != "" && record.ProjectKey != key {
+		return Change{}, errors.New("撤销记录所属项目不匹配")
+	}
+	record.ProjectKey = key
+	var item *entry
+	for i := range record.Entries {
+		if record.Entries[i].Path == rel {
+			item = &record.Entries[i]
+			break
+		}
+	}
+	if item == nil {
+		if len(record.Entries) >= 16 {
+			return Change{}, errors.New("单次任务的文件改动数量达到上限")
+		}
+		prior, err := m.owner(ownerKey(key, rel))
+		if err != nil {
+			return Change{}, err
+		}
+		previousTask := ""
+		if prior.After == before {
+			previousTask = prior.TaskID
+		}
+		record.Entries = append(record.Entries, entry{Path: rel, Before: before, BeforeText: string(original), PreviousTask: previousTask})
+		item = &record.Entries[len(record.Entries)-1]
+	} else if item.State != "applied" || before != item.After {
+		return Change{}, errors.New("文件已变化，先处理当前任务的撤销记录")
+	}
+	// 删除后的目标状态是“文件不存在”（零值指纹），撤销时按 Before 内容恢复。
+	item.Expected, item.After, item.State = before, Fingerprint{}, "prepared"
+	if err := m.save(id, record); err != nil {
+		return Change{}, err
+	}
+	if err := replace(dir, "", name, before); err != nil {
+		return Change{}, err
+	}
+	item.State = "applied"
+	if err := m.save(id, record, ownerEntry(ownerKey(key, rel), owner{TaskID: id, After: Fingerprint{}})); err != nil {
+		return Change{}, err
+	}
+	return Change{Path: rel, Kind: "deleted", Before: item.BeforeText, After: ""}, nil
+}
+
 // write 在持有 m.mu 下执行预写日志、临时文件落盘、原子替换并更新文件属主记录。
 func (m *Manager) write(ctx context.Context, id, rootPath, key, rel, text, revision string) (Change, error) {
 	if err := ctx.Err(); err != nil {
@@ -321,6 +397,10 @@ func (m *Manager) undoOne(root *os.Root, id string, record journal, item *entry)
 			return err
 		}
 		defer dir.Remove(temp)
+	}
+	// 若本任务先新建又删除同一文件（变更前与当前均不存在），无需再删磁盘文件，直接收尾撤销状态。
+	if temp == "" && item.After.Identity == "" {
+		return m.finishUndo(id, record, item)
 	}
 	item.State = "undoing"
 	if err := m.save(id, record); err != nil {

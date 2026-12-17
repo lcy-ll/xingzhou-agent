@@ -174,7 +174,8 @@ async function test() {
       },
     ],
   });
-  w.eval(out.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  const bundle = out.outputFiles.find((f) => f.path.endsWith('.js')).text;
+  w.eval(bundle);
   await wait(350);
   const q = (sel) => w.document.querySelector(sel);
   const area = q('textarea.composer-textarea');
@@ -316,6 +317,36 @@ async function test() {
   assert(delibOrder && delibOrder.goal === '对比两种架构方案');
   assert(q('.team-compare-grid .team-compare-card'));
   console.log('header entry + live collaboration bar + deliberate side-by-side compare OK');
+
+  // 空聊天状态：chat.create 成功但 chat.send 失败时，输入框草稿应迁移到新会话并保留
+  w.document.getElementById('root').innerHTML = '';
+  let createdChat = null;
+  const baseCall = w.go.main.App.EngineCall;
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'chat.list') return reply({ items: [] });
+    if (name === 'chat.create') {
+      createdChat = { id: 'fresh', projectId: params.projectId ?? null, title: '新聊天', createdAt: '2026-01-01' };
+      return reply(createdChat);
+    }
+    if (name === 'chat.send') return { error: { code: 'internal_error', message: '模拟发送失败' } };
+    if (name === 'chat.messages') return reply({ items: [] });
+    if (name === 'chat.get' && params.chatId === 'fresh') return reply(createdChat);
+    return baseCall(name, raw);
+  };
+  w.eval(bundle);
+  await wait(350);
+  const freshArea = q('textarea.composer-textarea');
+  assert(freshArea);
+  freshArea.focus();
+  Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(freshArea, '这段内容不能丢');
+  freshArea.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await wait();
+  q('.send-btn').click();
+  await wait(200);
+  assert(createdChat, '应调用 chat.create 创建新会话');
+  assert.equal(freshArea.value, '这段内容不能丢');
+  console.log('empty-state send failure keeps draft OK');
 }
 test()
   .then(() => process.exit(0))

@@ -3,6 +3,7 @@ package storage
 import (
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -58,5 +59,36 @@ func TestSaveAsyncCoalescingAndReadConsistency(t *testing.T) {
 	finalVal, err := reopened.Read("message", "msg_final")
 	if err != nil || string(finalVal) != "persisted" {
 		t.Fatalf("重启后应读到 Close 前刷盘的数据，实际 %q %v", string(finalVal), err)
+	}
+}
+
+func TestCloseConcurrentWithWrites(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 30; j++ {
+				_ = db.Save(Entry{Kind: "k", Key: fmt.Sprintf("%d-%d", i, j), Value: []byte("v")})
+				_ = db.SaveAsync(Entry{Kind: "k", Key: "async", Value: []byte("v")})
+				_, _ = db.Read("k", "async")
+			}
+		}(i)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = db.Close()
+	}()
+	wg.Wait()
+	if err := db.Save(Entry{Kind: "k", Key: "after", Value: []byte("v")}); err == nil {
+		t.Fatal("关闭后 Save 应返回错误而不是向已关闭队列发送")
+	}
+	if _, err := db.Read("k", "after"); err == nil {
+		t.Fatal("关闭后 Read 应返回错误")
 	}
 }

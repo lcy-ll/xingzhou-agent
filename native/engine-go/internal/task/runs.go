@@ -206,6 +206,7 @@ func (s *Service) sendLockedWithOptions(input SendInput, team *TeamRun, stepInde
 	if s.db == nil {
 		s.imageBytes += bytes
 	}
+	titleBefore, updatedBefore := chat.chat.Title, chat.chat.UpdatedAt
 	if len(chat.messages) == 0 && chat.chat.BotModelID == "" {
 		chat.chat.Title = title(input.Text)
 	}
@@ -221,9 +222,12 @@ func (s *Service) sendLockedWithOptions(input SendInput, team *TeamRun, stepInde
 		draft:           input.Draft, retryTaskID: retryTaskID, planOnly: input.PlanOnly,
 		scenario: input.Scenario, effectsTracked: s.db != nil, delegated: delegated,
 	}
+	var stepTaskBefore string
+	var teamUpdatedBefore time.Time
 	if team != nil {
 		run.record.TeamID = team.ID
 		run.record.TeamRole = team.Steps[stepIndex].Role
+		stepTaskBefore, teamUpdatedBefore = team.Steps[stepIndex].TaskID, team.UpdatedAt
 		team.Steps[stepIndex].TaskID = taskID
 		team.UpdatedAt = now
 		changes = append(changes, change{"team", team.ID, *team})
@@ -236,6 +240,23 @@ func (s *Service) sendLockedWithOptions(input SendInput, team *TeamRun, stepInde
 		change{"message", user.ID, *user}, change{"message", assistant.ID, *assistant})
 	if err := s.appendEvent(run, "task.status", statusData{Status: "queued"}, changes...); err != nil {
 		cancel()
+		// 持久化失败时回滚本次发送已修改的内存状态，避免会话永久停留在 busy 且无法重试。
+		delete(s.runs, taskID)
+		delete(chat.sent, input.ClientMessageID)
+		chat.active = nil
+		s.active--
+		chat.messages = chat.messages[:len(chat.messages)-2]
+		chat.chat.Title, chat.chat.UpdatedAt = titleBefore, updatedBefore
+		for _, blob := range blobs {
+			delete(s.images, blob.image.ID)
+		}
+		if s.db == nil {
+			s.imageBytes -= bytes
+		}
+		if team != nil {
+			team.Steps[stepIndex].TaskID = stepTaskBefore
+			team.UpdatedAt = teamUpdatedBefore
+		}
 		return SendResult{}, err
 	}
 	s.workers.Add(1)

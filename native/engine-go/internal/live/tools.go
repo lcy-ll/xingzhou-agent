@@ -350,15 +350,22 @@ func (r *Runner) writeWithJournalFallback(
 	}
 
 	// 凡是位于当前绑定项目或本地工作区内的路径（无论模型传相对路径、./ 还是绝对路径），统一归一为规范相对路径走撤销日志与任务累计 Diff。
+	// 工作区写入失败（受保护路径、上限、并发冲突等）必须原样返回，不能退回本地写入绕过保护规则。
 	if input.Project != nil && input.Project.DirectoryKey != "" && isInsideDir(input.Project.Path, target) {
-		if rel, err := filepath.Rel(input.Project.Path, target); err == nil && rel != "." {
-			_ = workspace.EnsureFileParent(input.Project.Path, input.Project.DirectoryKey, rel)
-			if change, wErr := r.files.Write(ctx, input.ID, input.Project.Path, input.Project.DirectoryKey, rel, content); wErr == nil {
-				reportFileChange(change, target, emit)
-				stepFile := buildStepFileResult(change.Path, target, existedBefore, immediateBefore, content)
-				return change, stepFile, nil
-			}
+		rel, err := filepath.Rel(input.Project.Path, target)
+		if err != nil || rel == "." {
+			return workspace.Change{}, nil, fmt.Errorf("无法写入项目路径 %s", rawPath)
 		}
+		if err := workspace.EnsureFileParent(input.Project.Path, input.Project.DirectoryKey, rel); err != nil {
+			return workspace.Change{}, nil, err
+		}
+		change, err := r.files.Write(ctx, input.ID, input.Project.Path, input.Project.DirectoryKey, rel, content)
+		if err != nil {
+			return workspace.Change{}, nil, err
+		}
+		reportFileChange(change, target, emit)
+		stepFile := buildStepFileResult(change.Path, target, existedBefore, immediateBefore, content)
+		return change, stepFile, nil
 	}
 
 	if baselines != nil && baseMu != nil {
@@ -397,6 +404,32 @@ func (r *Runner) writeWithJournalFallback(
 	reportFileChange(change, target, emit)
 	stepFile := buildStepFileResult(change.Path, target, existedBefore, immediateBefore, content)
 	return change, stepFile, nil
+}
+
+// deleteWithJournalFallback 优先通过工作区撤销日志删除项目内文件，区外文件退回本地删除；项目内删除失败原样返回。
+func (r *Runner) deleteWithJournalFallback(ctx context.Context, input task.RunInput, rawPath, target string, emit func(task.Update)) (workspace.Change, error) {
+	if input.Project != nil && input.Project.DirectoryKey != "" && isInsideDir(input.Project.Path, target) {
+		rel, err := filepath.Rel(input.Project.Path, target)
+		if err != nil || rel == "." {
+			return workspace.Change{}, fmt.Errorf("无法删除项目路径 %s", rawPath)
+		}
+		change, err := r.files.Delete(ctx, input.ID, input.Project.Path, input.Project.DirectoryKey, rel)
+		if err != nil {
+			return workspace.Change{}, err
+		}
+		reportFileChange(change, target, emit)
+		return change, nil
+	}
+	existing, err := os.ReadFile(target)
+	if err != nil {
+		return workspace.Change{}, fmt.Errorf("无法读取待删除文件 %s: %w", rawPath, err)
+	}
+	if err := os.Remove(target); err != nil {
+		return workspace.Change{}, fmt.Errorf("删除文件失败: %w", err)
+	}
+	change := workspace.Change{Path: rawPath, Kind: "deleted", Before: string(existing), After: ""}
+	reportFileChange(change, target, emit)
+	return change, nil
 }
 
 // applyEditFile 是单处编辑的便捷包装，内部复用 applyEditFileBatch。

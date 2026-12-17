@@ -195,6 +195,71 @@ func TestProjectAndChatManagementWithPersistence(t *testing.T) {
 	}
 }
 
+func TestForkBotPreservesBotModelID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc, err := NewPersistent(ctx, &captureRunner{}, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := svc.AddProject(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := svc.CreateBot(BotInput{Name: "大肥鱼", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bot.BotModelID != "m1" {
+		t.Fatalf("Bot 会话应记录绑定模型，实际 %q", bot.BotModelID)
+	}
+	forked, err := svc.ForkChat(bot.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if forked.BotModelID != "m1" {
+		t.Fatalf("分叉 Bot 会话应保留 botModelId，实际 %q", forked.BotModelID)
+	}
+}
+
+func TestSendFailureRollsBackActiveState(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := NewPersistent(ctx, &captureRunner{}, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := svc.CreateChat(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Send(SendInput{ChatID: chat.ID, ClientMessageID: "first", Text: "你好"}); err == nil {
+		t.Fatal("SQLite 写入失败时 Send 应返回错误")
+	}
+	state := svc.chats[chat.ID]
+	if state.active != nil || svc.active != 0 {
+		t.Fatalf("发送失败后应回滚运行中状态: active=%v count=%d", state.active, svc.active)
+	}
+	if len(state.messages) != 0 || len(state.sent) != 0 || len(svc.runs) != 0 {
+		t.Fatalf("发送失败后不应残留消息或任务: messages=%d sent=%d runs=%d", len(state.messages), len(state.sent), len(svc.runs))
+	}
+	if state.chat.Title != chat.Title {
+		t.Fatalf("发送失败后应恢复原标题: got=%q want=%q", state.chat.Title, chat.Title)
+	}
+}
+
 type approvalRunner struct {
 	mu      sync.Mutex
 	results []bool

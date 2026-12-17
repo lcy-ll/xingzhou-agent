@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -283,11 +284,13 @@ func closestAnchorHint(content, oldText string) string {
 }
 
 type preparedPatchOp struct {
-	op         patchOperation
-	target     string
-	newContent string
-	hunks      int
-	fuzzy      bool
+	op            patchOperation
+	target        string
+	newContent    string
+	beforeExisted bool
+	beforeContent string
+	hunks         int
+	fuzzy         bool
 }
 
 // runApplyPatch 先在内存中预演全部增删改操作，全部通过后再依次落盘、记录撤销基线并触发诊断。
@@ -319,14 +322,33 @@ func (r *Runner) runApplyPatch(
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 项操作路径无效 (%s): %w", i+1, op.Path, err)
 		}
+		if input.Project != nil && input.Project.DirectoryKey != "" && isInsideDir(input.Project.Path, target) {
+			rel, rErr := filepath.Rel(input.Project.Path, target)
+			if rErr != nil || rel == "." {
+				return nil, fmt.Errorf("第 %d 项操作 (%s) 路径无效（整批未落盘）", i+1, op.Path)
+			}
+			if rErr := workspace.ValidateRelative(rel); rErr != nil {
+				return nil, fmt.Errorf("第 %d 项操作 (%s) 无法执行：%w（整批未落盘）", i+1, op.Path, rErr)
+			}
+		}
 		switch op.Action {
 		case "create":
 			if op.Text == nil {
 				return nil, fmt.Errorf("第 %d 项操作 (%s) action=create 缺少 text（整批未落盘）", i+1, op.Path)
 			}
+			beforeText, existed := virtualContent[target]
+			if !existed && !virtualDeleted[target] {
+				if data, rErr := os.ReadFile(target); rErr == nil {
+					existed = true
+					beforeText = string(data)
+				}
+			}
 			virtualContent[target] = *op.Text
 			virtualDeleted[target] = false
-			prepared = append(prepared, preparedPatchOp{op: op, target: target, newContent: *op.Text})
+			prepared = append(prepared, preparedPatchOp{
+				op: op, target: target, newContent: *op.Text,
+				beforeExisted: existed, beforeContent: beforeText,
+			})
 		case "update":
 			if len(op.Edits) == 0 {
 				return nil, fmt.Errorf("第 %d 项操作 (%s) action=update 缺少 edits（整批未落盘）", i+1, op.Path)
@@ -350,9 +372,14 @@ func (r *Runner) runApplyPatch(
 				return nil, fmt.Errorf("第 %d 项操作 (%s) 失败：%w（整批未落盘）", i+1, op.Path, err)
 			}
 			virtualContent[target] = updated
-			prepared = append(prepared, preparedPatchOp{op: op, target: target, newContent: updated, hunks: len(op.Edits), fuzzy: fuzzy})
+			prepared = append(prepared, preparedPatchOp{
+				op: op, target: target, newContent: updated,
+				beforeExisted: true, beforeContent: currentText,
+				hunks: len(op.Edits), fuzzy: fuzzy,
+			})
 		case "delete":
-			if _, ok := virtualContent[target]; !ok {
+			beforeText, existed := virtualContent[target]
+			if !existed {
 				st, sErr := os.Stat(target)
 				if sErr != nil {
 					return nil, fmt.Errorf("第 %d 项操作待删除文件不存在 (%s): %w（整批未落盘）", i+1, op.Path, sErr)
@@ -360,31 +387,47 @@ func (r *Runner) runApplyPatch(
 				if st.IsDir() {
 					return nil, fmt.Errorf("第 %d 项操作不能删除目录 (%s)（整批未落盘）", i+1, op.Path)
 				}
+				if data, rErr := os.ReadFile(target); rErr == nil {
+					beforeText = string(data)
+					existed = true
+				}
 			}
 			delete(virtualContent, target)
 			virtualDeleted[target] = true
-			prepared = append(prepared, preparedPatchOp{op: op, target: target})
+			prepared = append(prepared, preparedPatchOp{
+				op: op, target: target,
+				beforeExisted: existed, beforeContent: beforeText,
+			})
 		default:
 			return nil, fmt.Errorf("第 %d 项操作 action 无效：%q（支持 create/update/delete）", i+1, op.Action)
 		}
 	}
 
-	// 阶段 2：按顺序落盘并上报每个文件的变更与撤销记录
+	// 阶段 2：按顺序落盘并上报每个文件的变更与撤销记录；中途失败时逆序回滚已落盘的项目内文件。
 	results := make([]map[string]any, 0, len(prepared))
+	applied := make([]preparedPatchOp, 0, len(prepared))
 	totalAdded, totalRemoved := 0, 0
 	for _, p := range prepared {
 		if p.op.Action == "delete" {
-			if err := os.Remove(p.target); err != nil {
+			change, err := r.deleteWithJournalFallback(ctx, input, p.op.Path, p.target, emit)
+			if err != nil {
+				r.rollbackPatch(input, applied)
 				return nil, fmt.Errorf("删除文件 %s 失败: %w", p.op.Path, err)
 			}
+			removed := workspace.DescribeDiff(change).Removed
+			totalRemoved += removed
 			results = append(results, map[string]any{
-				"path":   p.op.Path,
-				"action": "deleted",
+				"path":    change.Path,
+				"action":  "deleted",
+				"added":   0,
+				"removed": removed,
 			})
+			applied = append(applied, p)
 			continue
 		}
 		change, stepFile, err := r.writeWithJournalFallback(ctx, input, p.op.Path, p.target, p.newContent, baselines, baseMu, emit)
 		if err != nil {
+			r.rollbackPatch(input, applied)
 			return nil, fmt.Errorf("写入文件 %s 失败: %w", p.op.Path, err)
 		}
 		added, removed := 0, 0
@@ -406,6 +449,7 @@ func (r *Runner) runApplyPatch(
 			item["fuzzyMatched"] = true
 		}
 		results = append(results, item)
+		applied = append(applied, p)
 	}
 
 	diagnosePatch(ctx, input.Project, results)
@@ -415,4 +459,27 @@ func (r *Runner) runApplyPatch(
 		"totalRemoved": totalRemoved,
 		"files":        results,
 	}, nil
+}
+
+// rollbackPatch 在本批后续操作失败时逆序恢复已落盘的项目内文件到本批执行前状态，
+// 既保留同任务更早轮次的改动，也不将撤销日志锁死为 undone 以免影响后续重试。
+func (r *Runner) rollbackPatch(input task.RunInput, applied []preparedPatchOp) {
+	if input.Project == nil || input.Project.DirectoryKey == "" {
+		return
+	}
+	for i := len(applied) - 1; i >= 0; i-- {
+		item := applied[i]
+		if !isInsideDir(input.Project.Path, item.target) {
+			continue
+		}
+		rel, err := filepath.Rel(input.Project.Path, item.target)
+		if err != nil || rel == "." {
+			continue
+		}
+		if item.beforeExisted {
+			_, _ = r.files.Write(context.Background(), input.ID, input.Project.Path, input.Project.DirectoryKey, rel, item.beforeContent)
+		} else {
+			_, _ = r.files.Delete(context.Background(), input.ID, input.Project.Path, input.Project.DirectoryKey, rel)
+		}
+	}
 }

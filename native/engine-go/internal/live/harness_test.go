@@ -1,11 +1,13 @@
 package live
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/settings"
@@ -408,5 +410,163 @@ func TestExploreSubagentDowngradesEffortAndStaysReadOnly(t *testing.T) {
 	)
 	if err == nil {
 		t.Fatal("只读子 Agent 必须拒绝 write_file 等写操作")
+	}
+}
+
+func TestProtectedWorkspaceWriteAndDeleteJournal(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	runner, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonPath, dirKey, err := runner.ResolveProject(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(canonPath, ".env")
+	if err := os.WriteFile(envPath, []byte("SECRET=1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	obsolete := filepath.Join(canonPath, "obsolete.go")
+	if err := os.WriteFile(obsolete, []byte("package demo\nfunc Old() {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	input := task.RunInput{
+		ID:      "task_protect",
+		Project: &task.Project{ID: "p1", Name: "demo", Path: canonPath, DirectoryKey: dirKey},
+	}
+	rt := &invokeRuntime{baselines: make(map[string]localFileBaseline)}
+
+	// 1. 工作区内受保护路径写入失败必须返回错误，不能退回本地写入
+	_, _, _, err = runner.invoke(t.Context(), input, model.Function{
+		Name:      "write_file",
+		Arguments: `{"path":".env","text":"HACK=1\n"}`,
+	}, rt, func(task.Update) {})
+	if err == nil {
+		t.Fatal("写 .env 应返回受保护路径错误")
+	}
+	if data, _ := os.ReadFile(envPath); string(data) != "SECRET=1\n" {
+		t.Fatalf(".env 不应被修改: %q", string(data))
+	}
+
+	// 2. apply_patch 预检应拒绝删除受保护路径
+	_, _, _, err = runner.invoke(t.Context(), input, model.Function{
+		Name:      "apply_patch",
+		Arguments: `{"operations":[{"action":"delete","path":".env"}]}`,
+	}, rt, func(task.Update) {})
+	if err == nil {
+		t.Fatal("apply_patch 删除 .env 应被预检拒绝")
+	}
+	if _, statErr := os.Stat(envPath); statErr != nil {
+		t.Fatal(".env 不应被删除")
+	}
+
+	// 3. 删除项目内文件应写撤销日志、上报产物并支持撤销恢复
+	var files []task.FileResult
+	emit := func(u task.Update) {
+		if u.File != nil {
+			files = append(files, *u.File)
+		}
+	}
+	resVal, _, _, err := runner.invoke(t.Context(), input, model.Function{
+		Name:      "apply_patch",
+		Arguments: `{"operations":[{"action":"delete","path":"obsolete.go"}]}`,
+	}, rt, emit)
+	if err != nil {
+		t.Fatalf("删除项目内文件失败: %v", err)
+	}
+	resMap := resVal.(map[string]any)
+	if resMap["totalRemoved"].(int) != 2 {
+		t.Fatalf("删除应统计被移除的 2 行，实际 %+v", resMap)
+	}
+	if len(files) == 0 || files[len(files)-1].Change != "deleted" || *files[len(files)-1].Removed != 2 {
+		t.Fatalf("删除应推送 deleted 文件变更事件，实际 %+v", files)
+	}
+	if state, err := runner.CanUndo(input.ID); err != nil || state != "available" {
+		t.Fatalf("删除应进入撤销日志: %q %v", state, err)
+	}
+	if err := runner.Undo(input.ID, *input.Project); err != nil {
+		t.Fatalf("撤销删除失败: %v", err)
+	}
+	restored, err := os.ReadFile(obsolete)
+	if err != nil || string(restored) != "package demo\nfunc Old() {}\n" {
+		t.Fatalf("撤销删除应恢复原内容: %q %v", restored, err)
+	}
+}
+
+func TestApplyPatchStageFailureRollsBackApplied(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	runner, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonPath, dirKey, err := runner.ResolveProject(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 超过 256 KiB 的文本能通过阶段 1 预检，但阶段 2 的受管写入会因体积上限失败。
+	big := "package demo\n" + strings.Repeat("a", 300*1024)
+	bigPath := filepath.Join(canonPath, "big.txt")
+	if err := os.WriteFile(bigPath, []byte(big), 0644); err != nil {
+		t.Fatal(err)
+	}
+	input := task.RunInput{
+		ID:      "task_stage_fail",
+		Project: &task.Project{ID: "p1", Name: "demo", Path: canonPath, DirectoryKey: dirKey},
+	}
+	rt := &invokeRuntime{baselines: make(map[string]localFileBaseline)}
+	_, _, _, err = runner.invoke(t.Context(), input, model.Function{
+		Name: "apply_patch",
+		Arguments: `{"operations":[` +
+			`{"action":"create","path":"small.go","text":"package demo\n"},` +
+			`{"action":"update","path":"big.txt","edits":[{"oldText":"package demo","newText":"package big"}]}` +
+			`]}`,
+	}, rt, func(task.Update) {})
+	if err == nil {
+		t.Fatal("阶段 2 写入超大文件应失败")
+	}
+	if _, statErr := os.Stat(filepath.Join(canonPath, "small.go")); !os.IsNotExist(statErr) {
+		t.Fatalf("阶段 2 失败后应回滚已创建的 small.go: %v", statErr)
+	}
+	if got, _ := os.ReadFile(bigPath); string(got) != big {
+		t.Fatal("阶段 2 失败不应修改 big.txt")
+	}
+	// 回滚后同一任务再次创建 small.go 不应被撤销日志锁死。
+	if _, _, _, retryErr := runner.invoke(t.Context(), input, model.Function{
+		Name:      "write_file",
+		Arguments: `{"path":"small.go","text":"package demo\n// retry ok\n"}`,
+	}, rt, func(task.Update) {}); retryErr != nil {
+		t.Fatalf("回滚后同一任务重试写入 small.go 失败: %v", retryErr)
+	}
+}
+
+func TestSubagentStallWatchdogDistinguishesActiveFromHung(t *testing.T) {
+	// 1. 持续刷新心跳时，即使总耗时超过 idleTimeout 也不会误判卡死。
+	subCtx, touch, stalled, stop := startStallWatchdog(context.Background(), 80*time.Millisecond, 15*time.Millisecond)
+	defer stop()
+	for i := 0; i < 6; i++ {
+		time.Sleep(25 * time.Millisecond)
+		touch()
+	}
+	if stalled.Load() || subCtx.Err() != nil {
+		t.Fatalf("持续活跃时不应判定卡死: stalled=%v err=%v", stalled.Load(), subCtx.Err())
+	}
+
+	// 2. 停止心跳后，超过 idleTimeout 应立即判定卡死并取消子上下文。
+	select {
+	case <-subCtx.Done():
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("长时间无活动时应触发卡死中止")
+	}
+	if !stalled.Load() {
+		t.Fatal("应标记 stalled=true")
 	}
 }

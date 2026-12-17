@@ -86,6 +86,12 @@ func segments(path string) ([]string, error) {
 	return parts, nil
 }
 
+// ValidateRelative 校验项目内相对路径合法性（拒绝路径穿越与受保护名称），供调用方在落盘前预检。
+func ValidateRelative(path string) error {
+	_, err := segments(path)
+	return err
+}
+
 // 逐级打开并比对身份，工具只通过已固定的目录句柄访问目标。
 func openDir(root *os.Root, parts []string) (*os.Root, error) {
 	current, err := root.OpenRoot(".")

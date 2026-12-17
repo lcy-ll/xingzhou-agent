@@ -89,8 +89,9 @@ func (s *Service) teamBrief(team *TeamRun, index int) string {
 		b.WriteString("协作分工\n根据用户指令负责开发。核实助手提供的路径和结论，完成代码修改并运行相关检查。以下报告供参考。\n")
 		for _, other := range team.Steps {
 			if other.Role == teamInvestigator {
-				run := s.runs[other.TaskID]
-				fmt.Fprintf(&b, "\n调查报告 · %s（%s）\n%s\n", other.Name, other.TaskID, teamExcerpt(run.assistant.Text, 1800))
+				if run := s.runs[other.TaskID]; run != nil {
+					fmt.Fprintf(&b, "\n调查报告 · %s（%s）\n%s\n", other.Name, other.TaskID, teamExcerpt(run.assistant.Text, 1800))
+				}
 			}
 		}
 	case teamReviewer:
@@ -100,6 +101,9 @@ func (s *Service) teamBrief(team *TeamRun, index int) string {
 				continue
 			}
 			run := s.runs[other.TaskID]
+			if run == nil {
+				continue
+			}
 			fmt.Fprintf(&b, "\n实现报告 · %s（%s）\n%s\n", other.Name, other.TaskID, teamExcerpt(run.assistant.Text, 1800))
 			b.WriteString(teamExcerpt(turnNotes(run), 1800))
 		}

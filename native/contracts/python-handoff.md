@@ -2,7 +2,7 @@
 
 > 本文保留 PySide6 阶段的原始交接。Wails 的接入位置与验证命令见[现行桌面架构和验收状态](../../docs/native-desktop.md)。
 
-在同一个 `xingzhou-agent` 仓库里开发 `native/desktop-py/`。从包含本说明的提交创建自己的分支和 worktree。先读[新版开发约定](../AGENTS.md)和[架构方案](../../docs/go-python-migration.md#新版目录和代码分层)。方法、事件、错误和数据格式以[本机协议 v1](README.md)为准。
+在同一个 `xingzhou-agent` 仓库里开发 `native/desktop-py/`。从包含本说明的提交创建自己的分支和 worktree。先读[新版开发约定](../AGENTS.md)和[现行桌面架构和验收状态](../../docs/native-desktop.md)。方法、事件、错误和数据格式以[本机协议 v1](README.md)为准。
 
 ## 启动已交付的模拟引擎
 

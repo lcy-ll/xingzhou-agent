@@ -59,7 +59,7 @@ export function BotModelFields({ projectId, models, modelId, selectModel, openSe
   function edit(id: string) {
     setError('');
     setEditing(id);
-    setEngineId(id === 'new' ? id : engineId);
+    setEngineId(id);
     const info = engines.find((engine) => engine.id === id) || detected.find((engine) => engine.kind === 'codex' && engine.executable) || defaults.codex;
     setDraft({ ...info, argsText: info.args?.join('\n') || '' });
   }

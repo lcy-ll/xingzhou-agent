@@ -324,6 +324,7 @@ export function App() {
             onStop={groups.stopGroup}
             onUpdateReplyMode={(mode) => groups.updateGroup(activeGroup.id, { replyMode: mode })}
             onResolveApproval={groups.resolveApproval}
+            onRetryTurn={(messageId, turnId) => { void groups.retryTurn(messageId, turnId, !engine.uiPrefs.fullAccess); }}
             onManageMembers={() => setGroupDialog({ mode: 'edit', group: activeGroup })}
           />
         ) : (

@@ -209,6 +209,12 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.SendGroupMessage(p)
+	case "bot.group.retry":
+		p, err := params[task.GroupRetryInput](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.RetryGroupMessage(p)
 	case "chat.create":
 		p, err := params[struct {
 			ProjectID *string `json:"projectId"`

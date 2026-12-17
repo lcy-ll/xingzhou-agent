@@ -115,6 +115,7 @@
 | `bot.group.delete` | `{groupId}` | 删除空闲群聊及其消息与群内隐藏会话 |
 | `bot.group.get` | `{groupId}` | `{group, messages}`：群聊详情与消息快照，回复轮次实时叠加任务状态、流式文本与待审批请求 |
 | `bot.group.send` | `{groupId, clientMessageId, text, requireApproval?}` | 发送群聊消息并按 @ 提及 / 回复模式触发成员回复，返回带 `turns` 的消息 |
+| `bot.group.retry` | `{groupId, messageId, turnId?, requireApproval?}` | 重新执行消息中失败、已取消或已中断的回复轮次（不传 `turnId` 时重试全部失败轮次），返回更新后的消息 |
 | `cli.list` | 空 | `{engines, detected}`，已配置目录与检测到的候选路径 |
 | `cli.save` | `{projectId, engine:{id, kind, name, executable, args?}}` | 配置和动态探测出的 `models:[{id,name,reasoningLevels?}]`。相同引擎 ID 刷新目录 |
 | `cli.remove` | `{id}` | 移除已保存的本地 CLI，返回剩余引擎列表 |

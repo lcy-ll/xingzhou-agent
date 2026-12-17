@@ -343,6 +343,19 @@
   color: var(--red);
   overflow-wrap: anywhere;
 }
+.group-turn-error-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.group-turn-error-row .group-turn-error {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.group-turn-error-row .btn-ghost {
+  flex-shrink: 0;
+}
 .group-turn-files {
   margin-top: 6px;
   display: flex;

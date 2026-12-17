@@ -18,6 +18,7 @@ interface Props {
   onStop: () => Promise<void>;
   onUpdateReplyMode: (mode: GroupReplyMode) => Promise<unknown>;
   onResolveApproval: (turn: GroupTurn, decision: 'allow_once' | 'deny') => Promise<void>;
+  onRetryTurn?: (messageId: string, turnId: string) => void;
   onManageMembers: () => void;
 }
 
@@ -96,7 +97,7 @@ function turnStatusLabel(turn: GroupTurn): string {
 /** 渲染群聊消息流与底部输入区。 */
 export function GroupChatView({
   detail, loading, error, projectName, sidebarCollapsed, onToggleSidebar,
-  onSend, onStop, onUpdateReplyMode, onResolveApproval, onManageMembers,
+  onSend, onStop, onUpdateReplyMode, onResolveApproval, onRetryTurn, onManageMembers,
 }: Props) {
   const { group, messages } = detail;
   const members = group.members || [];
@@ -323,7 +324,18 @@ export function GroupChatView({
                             <MarkdownView text={turn.text} />
                           </div>
                         ) : turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'interrupted' ? (
-                          <p className="group-turn-error">{turn.error || turnStatusLabel(turn)}</p>
+                          <div className="group-turn-error-row">
+                            <p className="group-turn-error">{turn.error || turnStatusLabel(turn)}</p>
+                            {onRetryTurn && (
+                              <button
+                                type="button"
+                                className="btn-ghost sm"
+                                onClick={() => onRetryTurn(message.id, turn.id)}
+                              >
+                                重试
+                              </button>
+                            )}
+                          </div>
                         ) : (
                           <div className="group-turn-pending">
                             <span className="group-typing-dots" aria-hidden="true"><i /><i /><i /></span>

@@ -734,6 +734,12 @@ async function test() {
         { id: 'gt2', botId: 'gb2', botName: 'c', modelId: 'gm', status: 'completed', text: '这个群可以当作共享上下文的讨论空间。', durationMs: 16000 },
       ],
     },
+    {
+      id: 'gm1b', groupId: 'gg1', author: 'user', text: '被中断的问题', createdAt: '2026-12-17T14:19:00Z',
+      turns: [
+        { id: 'gt-fail', botId: 'gb2', botName: 'c', modelId: 'gm', status: 'cancelled', text: '', error: '已取消' },
+      ],
+    },
   ];
   const groupRequests = [];
   w.go.main.App.EngineCall = async (name, raw) => {
@@ -762,6 +768,17 @@ async function test() {
       gGroup.latestPreview = `c: c 收到：${params.text}`;
       return reply(msg);
     }
+    if (name === 'bot.group.retry') {
+      groupRequests.push({ method: 'bot.group.retry', ...params });
+      const target = gMessages.find((m) => m.id === params.messageId);
+      const turn = target && target.turns.find((t) => t.id === params.turnId);
+      if (turn) {
+        turn.status = 'completed';
+        turn.text = `${turn.botName} 重试成功`;
+        delete turn.error;
+      }
+      return reply(target);
+    }
     if (name === 'bot.group.create') {
       groupRequests.push({ method: 'bot.group.create', ...params });
       return reply({ ...gGroup, id: 'gg2', projectId: params.projectId || null, name: params.name, memberIds: params.memberIds });
@@ -780,10 +797,11 @@ async function test() {
   assert(q('.group-chat-head').textContent.includes('大肥鱼'));
   assert(q('.group-chat').textContent.includes('这个群可以干什么？'));
   const gTurns = w.document.querySelectorAll('.group-turn');
-  assert.equal(gTurns.length, 2);
+  assert.equal(gTurns.length, 3);
   assert(gTurns[0].textContent.includes('大肥鱼'));
   assert(gTurns[0].textContent.includes('工作了 7s'));
   assert(gTurns[1].textContent.includes('共享上下文的讨论空间'));
+  assert(gTurns[2].textContent.includes('已取消'));
   // 回复对象菜单：列出成员、所有 bots 与仅在被提及时，选择后调用更新接口
   q('.group-reply-btn').click();
   await wait();
@@ -816,6 +834,19 @@ async function test() {
   assert.deepEqual([sendReq?.groupId, sendReq?.text, sendReq?.requireApproval], ['gg1', '@c 帮我看下方案', true]);
   assert.equal(gArea.value, '');
   assert(w.document.querySelector('.group-chat').textContent.includes('c 收到：@c 帮我看下方案'));
+  // 失败或已取消的回复轮次可点击「重试」重新触发
+  const failedTurn = q('.group-turn.st-cancelled');
+  assert(failedTurn, '应显示已取消的回复轮次');
+  const retryBtn = Array.from(failedTurn.querySelectorAll('button')).find((b) => b.textContent.trim() === '重试');
+  assert(retryBtn, '已取消轮次应有重试按钮');
+  retryBtn.click();
+  await wait(250);
+  const retryReq = groupRequests.find((r) => r.method === 'bot.group.retry');
+  assert.deepEqual(
+    retryReq && [retryReq.groupId, retryReq.messageId, retryReq.turnId, retryReq.requireApproval],
+    ['gg1', 'gm1b', 'gt-fail', true],
+  );
+  assert(w.document.querySelector('.group-chat').textContent.includes('c 重试成功'));
   // 管理成员打开编辑弹窗
   await press('.group-head-actions button', '管理成员');
   assert(q('.group-dialog'));

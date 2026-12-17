@@ -110,6 +110,14 @@ type GroupUpdateInput struct {
 	ReplyMode *GroupReplyMode `json:"replyMode,omitempty"`
 }
 
+// GroupRetryInput 描述重试群聊某条消息中失败、已取消或已中断回复轮次的参数。
+type GroupRetryInput struct {
+	GroupID         string `json:"groupId"`
+	MessageID       string `json:"messageId"`
+	TurnID          string `json:"turnId,omitempty"`
+	RequireApproval bool   `json:"requireApproval,omitempty"`
+}
+
 // GroupSendInput 描述向群聊发送一条用户消息的参数。
 type GroupSendInput struct {
 	GroupID         string `json:"groupId"`
@@ -439,6 +447,80 @@ func (s *Service) SendGroupMessage(input GroupSendInput) (GroupMessage, error) {
 	return s.groupMessageSnapshotLocked(msg), nil
 }
 
+// RetryGroupMessage 加锁重新执行消息中失败、已取消或已中断的回复轮次；不传 TurnID 时重试该消息全部失败轮次。
+func (s *Service) RetryGroupMessage(input GroupRetryInput) (GroupMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	gs := s.groups[input.GroupID]
+	if gs == nil {
+		return GroupMessage{}, fail("not_found", "未找到指定群聊。")
+	}
+	if input.MessageID == "" {
+		return GroupMessage{}, fail("invalid_params", "请指定要重试的群聊消息。")
+	}
+	var msg *GroupMessage
+	for _, item := range gs.messages {
+		if item.ID == input.MessageID {
+			msg = item
+			break
+		}
+	}
+	if msg == nil {
+		return GroupMessage{}, fail("not_found", "未找到指定群聊消息。")
+	}
+	// 同一消息仍有回复在执行时拒绝重试，避免并发写入同一条消息的轮次。
+	for i := range msg.Turns {
+		status := s.groupTurnStatusLocked(&msg.Turns[i])
+		if status == "queued" || status == "running" || status == "waiting" {
+			return GroupMessage{}, fail("busy", "这条消息仍有 Bot 正在回复，请稍后再重试。")
+		}
+	}
+	targets := make([]int, 0)
+	matched := input.TurnID == ""
+	for i := range msg.Turns {
+		turn := &msg.Turns[i]
+		if input.TurnID != "" && turn.ID == input.TurnID {
+			matched = true
+		}
+		if input.TurnID != "" && turn.ID != input.TurnID {
+			continue
+		}
+		status := s.groupTurnStatusLocked(turn)
+		if status == "failed" || status == "cancelled" || status == "interrupted" {
+			targets = append(targets, i)
+		}
+	}
+	if !matched {
+		return GroupMessage{}, fail("not_found", "未找到要重试的回复。")
+	}
+	if len(targets) == 0 {
+		return GroupMessage{}, fail("invalid_params", "只能重试失败、已取消或已中断的回复。")
+	}
+	msg.RequireApproval = input.RequireApproval
+	now := time.Now().UTC()
+	for _, idx := range targets {
+		turn := &msg.Turns[idx]
+		turn.TaskID = ""
+		turn.Status = "queued"
+		turn.Error = ""
+		turn.Text = ""
+		turn.DurationMS = nil
+		turn.PendingApproval = nil
+		turn.Files = nil
+		turn.UpdatedAt = now
+		if err := s.startGroupTurnLocked(gs, msg, turn, input.RequireApproval); err != nil {
+			turn.Status = "failed"
+			turn.Error = ProtocolError(err).Message
+			turn.UpdatedAt = time.Now().UTC()
+		}
+	}
+	gs.group.UpdatedAt = time.Now().UTC()
+	if err := s.save(change{"group_message", msg.ID, *msg}, change{"group", gs.group.ID, gs.group}); err != nil {
+		return GroupMessage{}, err
+	}
+	return s.groupMessageSnapshotLocked(msg), nil
+}
+
 // groupMembersLocked 解析群聊当前可用成员（过滤已删除、归档或非 Bot 会话）。
 func (s *Service) groupMembersLocked(group *Group) []GroupMember {
 	members := make([]GroupMember, 0, len(group.MemberIDs))
@@ -646,7 +728,8 @@ func (s *Service) startGroupTurnLocked(gs *groupState, msg *GroupMessage, turn *
 	prompt := s.buildGroupPromptLocked(gs, msg, turn)
 	sent, err := s.sendLockedWithOptions(SendInput{
 		ChatID:          hidden.chat.ID,
-		ClientMessageID: fmt.Sprintf("group-%s-%s", msg.ID, turn.ID),
+		// 带时间戳后缀：同一轮次重试时避免与上次失败的幂等记录冲突。
+		ClientMessageID: fmt.Sprintf("group-%s-%s-%d", msg.ID, turn.ID, time.Now().UTC().UnixNano()),
 		Text:            prompt,
 		RequireApproval: requireApproval,
 		Scenario:        "reply",

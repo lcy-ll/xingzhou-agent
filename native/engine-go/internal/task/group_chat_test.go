@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -444,5 +445,77 @@ func TestGroupWithoutProjectPureChat(t *testing.T) {
 	// 传入不存在的项目 ID 仍应拒绝，避免误绑到已删除项目。
 	if _, err := svc.CreateGroup(GroupInput{ProjectID: "proj_missing", Name: "错群", MemberIDs: []string{pureA.ID, pureB.ID}}); err == nil {
 		t.Fatal("期望传入不存在的项目 ID 时拒绝创建群聊")
+	}
+}
+
+func TestRetryFailedGroupTurn(t *testing.T) {
+	var mu sync.Mutex
+	attempts := map[string]int{}
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			mu.Lock()
+			attempts[input.BotName]++
+			n := attempts[input.BotName]
+			mu.Unlock()
+			if input.BotName == "甲" && n == 1 {
+				return errors.New("模拟调用失败")
+			}
+			emit(Update{Text: input.BotName + " 的回复"})
+			return nil
+		},
+	}
+	svc := New(context.Background(), runner)
+	botA, err := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	botB, err := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := svc.CreateGroup(GroupInput{Name: "重试群", MemberIDs: []string{botA.ID, botB.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "retry-1", Text: "一起回答"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg = waitGroupMessage(t, svc, group.ID, msg.ID, allTurnsDone)
+	failedTurnID := ""
+	for _, turn := range msg.Turns {
+		if turn.BotName == "甲" {
+			if turn.Status != "failed" || turn.Error == "" {
+				t.Fatalf("期望甲的首轮回复失败并带错误信息，实际 %+v", turn)
+			}
+			failedTurnID = turn.ID
+		} else if turn.Status != "completed" {
+			t.Fatalf("期望乙正常完成，实际 %+v", turn)
+		}
+	}
+	if failedTurnID == "" {
+		t.Fatal("未找到失败的甲轮次")
+	}
+	// 只重试失败的那一轮，成功轮次保持不变。
+	retried, err := svc.RetryGroupMessage(GroupRetryInput{GroupID: group.ID, MessageID: msg.ID, TurnID: failedTurnID})
+	if err != nil {
+		t.Fatalf("期望重试失败轮次成功，实际 %v", err)
+	}
+	if len(retried.Turns) != 2 {
+		t.Fatalf("期望重试不新增轮次，实际 %d", len(retried.Turns))
+	}
+	done := waitGroupMessage(t, svc, group.ID, msg.ID, allTurnsDone)
+	for _, turn := range done.Turns {
+		if turn.Status != "completed" || !strings.Contains(turn.Text, "的回复") {
+			t.Fatalf("期望重试后全部完成，实际 %+v", turn)
+		}
+	}
+	// 已完成的轮次不允许再次重试。
+	if _, err := svc.RetryGroupMessage(GroupRetryInput{GroupID: group.ID, MessageID: msg.ID, TurnID: failedTurnID}); err == nil {
+		t.Fatal("期望已完成轮次再次重试被拒绝")
+	}
+	if _, err := svc.RetryGroupMessage(GroupRetryInput{GroupID: group.ID, MessageID: "gmsg_missing"}); err == nil {
+		t.Fatal("期望消息不存在时重试被拒绝")
 	}
 }

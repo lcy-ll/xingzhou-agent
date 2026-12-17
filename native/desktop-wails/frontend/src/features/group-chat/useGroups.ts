@@ -218,6 +218,17 @@ export function useGroups(enabled: boolean) {
     [fetchDetail],
   );
 
+  const retryTurn = useCallback(
+    async (messageId: string, turnId: string, requireApproval: boolean): Promise<void> => {
+      const groupId = activeRef.current;
+      if (!groupId) return;
+      await engineCall<GroupMessage>('bot.group.retry', { groupId, messageId, turnId, requireApproval });
+      await fetchDetail(groupId, true);
+      void reloadList();
+    },
+    [fetchDetail, reloadList],
+  );
+
   return {
     groups,
     activeGroupId,
@@ -232,6 +243,7 @@ export function useGroups(enabled: boolean) {
     sendMessage,
     stopGroup,
     resolveApproval,
+    retryTurn,
     refresh: () => {
       void reloadList();
       if (activeRef.current) void fetchDetail(activeRef.current, true);

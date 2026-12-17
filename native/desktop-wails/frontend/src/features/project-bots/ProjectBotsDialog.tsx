@@ -18,6 +18,7 @@ interface Props {
   requireApproval: boolean;
   createBot: (input: { projectId: string; modelId: string; name: string }) => Promise<ChatRecord>;
   setBotModel: (chatId: string, modelId: string) => Promise<ChatRecord>;
+  renameBot: (chatId: string, title: string) => Promise<void>;
   deleteBot: (chatId: string) => Promise<void>;
   sendBotCommand: (chatId: string, goal: string) => Promise<boolean>;
   openBot: (chatId: string) => void;
@@ -30,7 +31,7 @@ interface Props {
 /** 展示当前项目 Bot 列表、协作发令表单与历史记录的指挥台弹窗。 */
 export function ProjectBotsDialog({
   project, bots, models, teams, loadError, requireApproval,
-  createBot, setBotModel, deleteBot, sendBotCommand, openBot, openSettings, onRefreshModels, reload, close,
+  createBot, setBotModel, renameBot, deleteBot, sendBotCommand, openBot, openSettings, onRefreshModels, reload, close,
 }: Props) {
   const [creating, setCreating] = useState(bots.length === 0);
   const [name, setName] = useState('');
@@ -43,6 +44,7 @@ export function ProjectBotsDialog({
   const [goal, setGoal] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [editingBot, setEditingBot] = useState<{ id: string; name: string } | null>(null);
   const lastRequest = useRef<{ payload: string; id: string }>(null);
   const lead = bots.find((bot) => bot.id === selectedLead) || bots[0];
   const modelId = selectedModel;
@@ -58,11 +60,16 @@ export function ProjectBotsDialog({
 
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) close();
+      if (event.key !== 'Escape' || busy) return;
+      if (editingBot) {
+        setEditingBot(null);
+        return;
+      }
+      close();
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [busy, close]);
+  }, [busy, editingBot, close]);
 
   // 统一包裹异步操作以管理忙碌态与错误提示
   async function run(action: () => Promise<void>) {
@@ -76,6 +83,20 @@ export function ProjectBotsDialog({
     } finally {
       setBusy(false);
     }
+  }
+
+  // 保存 Bot 名称（重命名会话），成功后退出行内编辑
+  function saveRename(bot: ChatRecord) {
+    const next = editingBot?.name.trim() || '';
+    if (!next) return;
+    if (next === bot.title) {
+      setEditingBot(null);
+      return;
+    }
+    void run(async () => {
+      await renameBot(bot.id, next);
+      setEditingBot(null);
+    });
   }
 
   // 在当前项目下创建新 Bot 并自动设为当前指挥官
@@ -164,6 +185,42 @@ export function ProjectBotsDialog({
                 const running = Boolean(bot.activeTaskId);
                 const reserved = !running && isBotReserved(bot.id);
                 const locked = running || reserved;
+                if (editingBot?.id === bot.id) {
+                  return (
+                    <li key={bot.id} className="bot-editing">
+                      <i className={`step-dot ${running ? 'st-running' : locked ? 'st-waiting' : 'st-completed'}`} />
+                      <input
+                        className="bot-rename-input"
+                        autoFocus
+                        value={editingBot.name}
+                        maxLength={80}
+                        aria-label={`${bot.title} 新名称`}
+                        placeholder="输入新的 Bot 名称"
+                        onChange={(e) => setEditingBot({ id: bot.id, name: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            saveRename(bot);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setEditingBot(null);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-primary sm"
+                        disabled={busy || !editingBot.name.trim()}
+                        onClick={() => saveRename(bot)}
+                      >
+                        保存
+                      </button>
+                      <button type="button" className="btn-ghost sm" disabled={busy} onClick={() => setEditingBot(null)}>
+                        取消
+                      </button>
+                    </li>
+                  );
+                }
                 return (
                   <li key={bot.id}>
                     <span className="bot-roster-name" title={bot.title}>
@@ -186,6 +243,15 @@ export function ProjectBotsDialog({
                     </select>
                     {running && <small className="bot-working">执行中</small>}
                     {reserved && <small className="bot-reserved">协作中</small>}
+                    <button
+                      type="button"
+                      className="btn-ghost sm"
+                      disabled={busy}
+                      title="编辑 Bot 名称"
+                      onClick={() => setEditingBot({ id: bot.id, name: bot.title })}
+                    >
+                      编辑
+                    </button>
                     <button type="button" className="btn-ghost sm" onClick={() => openBot(bot.id)}>打开</button>
                     <button
                       type="button"

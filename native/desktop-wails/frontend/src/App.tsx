@@ -474,6 +474,7 @@ export function App() {
           requireApproval={!engine.uiPrefs.fullAccess}
           createBot={engine.createProjectBot}
           setBotModel={engine.setBotModel}
+          renameBot={engine.renameChat}
           deleteBot={engine.deleteChat}
           sendBotCommand={engine.sendBotCommand}
           openBot={(chatId) => { closeBots(); actions.selectChat(chatId); }}

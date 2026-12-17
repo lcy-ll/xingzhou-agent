@@ -27,6 +27,7 @@ const messages = Array.from({ length: 100 }, (_, i) => ({
 const reply = (x) => ({ result: JSON.stringify(x) });
 const botChats = [];
 const botRequests = [];
+const renameRequests = [];
 const teams = [];
 const localCLIs = [];
 const detectedCLI = { kind: 'codex', name: 'Codex CLI', executable: '/fixture/bin/codex' };
@@ -81,6 +82,12 @@ w.go = {
           const target = botChats.find((bot) => bot.id === params.chatId);
           target.botModelId = params.modelId;
           botRequests.push({ method: 'bot.setModel', ...params });
+          return reply(target);
+        }
+        if (name === 'chat.rename') {
+          const target = botChats.find((bot) => bot.id === params.chatId);
+          if (target) target.title = params.title;
+          renameRequests.push(params);
           return reply(target);
         }
         if (name === 'bot.team.start') {
@@ -273,6 +280,29 @@ async function test() {
     { projectId: 'p', name: '开发 Bot', modelId: 'local:custom' },
     { projectId: 'p', name: '审查 Bot', modelId: 'local:custom' },
   ]);
+  // Bot 名册支持编辑名称：点「编辑」进入行内输入，保存后调用 chat.rename 并更新显示。
+  const botRow = (title) => Array.from(w.document.querySelectorAll('.bot-roster li')).find((li) => li.textContent.includes(title));
+  const editBotBtn = Array.from(botRow('开发 Bot').querySelectorAll('button')).find((b) => b.textContent.trim() === '编辑');
+  assert(editBotBtn, 'Bot 行应有编辑按钮');
+  editBotBtn.click();
+  await wait();
+  const renameInput = q('.bot-rename-input');
+  assert(renameInput);
+  assert.equal(renameInput.value, '开发 Bot');
+  await setText(renameInput, '  架构师 Bot  ');
+  await press('.bot-editing button', '保存');
+  assert.equal(renameRequests.length, 1);
+  assert.deepEqual([renameRequests[0].chatId, renameRequests[0].title], ['bot0', '架构师 Bot']);
+  assert(q('.bot-roster').textContent.includes('架构师 Bot'));
+  // 进入编辑后按 Esc 只取消编辑，不关闭指挥台。
+  Array.from(botRow('架构师 Bot').querySelectorAll('button'))
+    .find((b) => b.textContent.trim() === '编辑').click();
+  await wait();
+  assert(q('.bot-rename-input'));
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await wait();
+  assert.equal(q('.bot-rename-input'), null);
+  assert(q('.project-bots'));
   const leadSelect = q('.bot-command select');
   leadSelect.value = 'bot0';
   leadSelect.dispatchEvent(new w.Event('change', { bubbles: true }));

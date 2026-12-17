@@ -349,6 +349,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.bot-roster li.bot-editing {
+  gap: 6px;
+}
+.bot-rename-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px !important;
+  font-size: 13px;
+}
 .bot-inline-model {
   max-width: 240px;
   font-size: 11.5px;

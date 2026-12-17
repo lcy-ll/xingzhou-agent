@@ -48,6 +48,7 @@ func TestUiPrefsPersistence(t *testing.T) {
 		ExpandToolSteps: true,
 		FullAccess:      true,
 		ReasoningEffort: "xhigh",
+		LastChatID:      "chat_last_opened",
 	}
 	if err := app.SaveUiPrefs(want); err != nil {
 		t.Fatalf("保存偏好失败: %v", err)

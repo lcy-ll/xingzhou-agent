@@ -384,6 +384,8 @@ export interface UiPrefs {
   expandToolSteps: boolean;
   fullAccess: boolean;
   reasoningEffort?: ReasoningTier;
+  /** 上次关闭时打开的会话 ID，用于启动时恢复原页面。 */
+  lastChatId?: string;
 }
 
 /** 顶部全局提示条的通知级别、文案与常驻标记。 */

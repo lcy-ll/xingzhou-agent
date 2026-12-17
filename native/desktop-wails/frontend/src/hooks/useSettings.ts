@@ -11,11 +11,15 @@ export function useSettings(
   setReasoningOverride: (value: ReasoningTier) => void,
   applyPrefsToDocument: (value: UiPrefs) => void,
 ) {
-  /** 更新完整界面偏好，立即应用 CSS 变量与主题并持久化到磁盘。 */
+  /** 更新完整界面偏好，立即应用 CSS 变量与主题并持久化到磁盘；未传入的 lastChatId 保持原值。 */
   const updateUiPrefs = useCallback((next: UiPrefs) => {
-    setUiPrefs(next);
-    applyPrefsToDocument(next);
-    void saveUiPrefs(next);
+    const merged: UiPrefs = {
+      ...next,
+      lastChatId: next.lastChatId || uiPrefsRef.current.lastChatId || '',
+    };
+    setUiPrefs(merged);
+    applyPrefsToDocument(merged);
+    void saveUiPrefs(merged);
   }, []);
 
   /** 更新当前选中的推理强度档位并同步写入本地界面偏好。 */

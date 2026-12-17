@@ -553,6 +553,46 @@ async function test() {
   assert.equal(savedModel.contextWindow, 600000);
   assert.equal(savedModel.maxOutputTokens, 96000);
   console.log('model editor token limit dropdown OK');
+
+  // 记住上次打开的会话：重新打开时恢复到关闭前的会话，而不是排序第一的会话。
+  w.document.getElementById('root').innerHTML = '';
+  let savedPrefs = { theme: 'dark', fontSize: 13, codeFontSize: 12, readingWidth: 780, sendKey: 'enter', expandToolSteps: false, fullAccess: false, reasoningEffort: '', lastChatId: 'old' };
+  w.go.main.App.LoadUiPrefs = async () => ({ ...savedPrefs });
+  w.go.main.App.SaveUiPrefs = async (prefs) => { savedPrefs = { ...savedPrefs, ...prefs }; };
+  const sessionChats = [
+    { ...chat, id: 'latest', title: '最新会话', projectId: null, createdAt: '2026-01-03T00:00:00Z', updatedAt: '2026-01-03T00:00:00Z' },
+    { ...chat, id: 'old', title: '上次会话', projectId: null, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+  ];
+  let openedChatId = null;
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'chat.list') return reply({ items: sessionChats, nextCursor: null });
+    if (name === 'chat.get') {
+      openedChatId = params.chatId;
+      return reply(sessionChats.find((c) => c.id === params.chatId));
+    }
+    if (name === 'chat.messages') return reply({ items: [], nextCursor: null });
+    if (name === 'project.list') return reply([]);
+    if (name === 'model.list') return reply([]);
+    if (name === 'model.settings.get') return reply({ modelId: null });
+    return baseCall(name, raw);
+  };
+  w.eval(bundle);
+  await wait(350);
+  assert.equal(openedChatId, 'old');
+  assert(q('.session-item.selected')?.textContent.includes('上次会话'));
+  // 切换到排序第一的「最新会话」后应记录新会话；再次重新打开时恢复到它。
+  const latestItem = Array.from(w.document.querySelectorAll('.session-item')).find((el) => el.textContent.includes('最新会话'));
+  assert(latestItem);
+  latestItem.click();
+  await wait(250);
+  assert.equal(savedPrefs.lastChatId, 'latest');
+  w.document.getElementById('root').innerHTML = '';
+  w.eval(bundle);
+  await wait(350);
+  assert.equal(openedChatId, 'latest');
+  assert(q('.session-item.selected')?.textContent.includes('最新会话'));
+  console.log('restore last opened chat OK');
 }
 test()
   .then(() => process.exit(0))

@@ -38,6 +38,7 @@ type UiPrefs struct {
 	ExpandToolSteps bool   `json:"expandToolSteps"`
 	FullAccess      bool   `json:"fullAccess"`
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+	LastChatID      string `json:"lastChatId,omitempty"`
 }
 
 // App 是 Wails 绑定给前端的薄壳控制器，所有业务持久化交由 Go 引擎处理。
@@ -324,6 +325,7 @@ func (a *App) LoadUiPrefs() UiPrefs {
 		ExpandToolSteps bool   `json:"expandToolSteps"`
 		FullAccess      bool   `json:"fullAccess"`
 		ReasoningEffort string `json:"reasoningEffort"`
+		LastChatID      string `json:"lastChatId"`
 		UiFontSize      int    `json:"ui_font_size"`
 		ContentWidth    int    `json:"content_width"`
 	}
@@ -359,6 +361,9 @@ func (a *App) LoadUiPrefs() UiPrefs {
 	case "", "none", "minimal", "low", "medium", "high", "xhigh":
 		defaults.ReasoningEffort = parsed.ReasoningEffort
 	}
+	if id := strings.TrimSpace(parsed.LastChatID); id != "" && len(id) <= 128 && !strings.ContainsAny(id, "\r\n\x00") {
+		defaults.LastChatID = id
+	}
 	return defaults
 }
 
@@ -383,6 +388,11 @@ func (a *App) SaveUiPrefs(prefs UiPrefs) error {
 	case "", "none", "minimal", "low", "medium", "high", "xhigh":
 	default:
 		prefs.ReasoningEffort = ""
+	}
+	if id := strings.TrimSpace(prefs.LastChatID); id == "" || len(id) > 128 || strings.ContainsAny(id, "\r\n\x00") {
+		prefs.LastChatID = ""
+	} else {
+		prefs.LastChatID = id
 	}
 	p := a.prefsPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {

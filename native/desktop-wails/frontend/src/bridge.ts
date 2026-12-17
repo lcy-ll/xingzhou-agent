@@ -145,6 +145,7 @@ export async function loadUiPrefs(): Promise<UiPrefs> {
       expandToolSteps: Boolean(res.expandToolSteps),
       fullAccess: Boolean(res.fullAccess),
       reasoningEffort: (res.reasoningEffort || '') as UiPrefs['reasoningEffort'],
+      lastChatId: res.lastChatId || '',
     };
   } catch {
     return {
@@ -156,6 +157,7 @@ export async function loadUiPrefs(): Promise<UiPrefs> {
       expandToolSteps: false,
       fullAccess: false,
       reasoningEffort: '',
+      lastChatId: '',
     };
   }
 }

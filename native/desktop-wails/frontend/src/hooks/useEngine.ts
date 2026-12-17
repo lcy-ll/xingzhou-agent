@@ -355,6 +355,15 @@ export function useEngine() {
     [flushDeltas, recoverTaskSnapshot, reportError],
   );
 
+  /** 记住当前打开的会话并写入本地偏好文件，应用下次启动时恢复到该会话。 */
+  const rememberLastChat = useCallback((chatId: string) => {
+    if (!chatId || uiPrefsRef.current.lastChatId === chatId) return;
+    const next: UiPrefs = { ...uiPrefsRef.current, lastChatId: chatId };
+    uiPrefsRef.current = next;
+    setUiPrefs(next);
+    void saveUiPrefs(next);
+  }, []);
+
   /** 重新获取引擎握手能力与模型列表，用于设置页保存提供商后刷新可选模型。 */
   const refreshModelsAndHello = useCallback(async (nextHello?: HelloResult) => {
     try {
@@ -432,9 +441,11 @@ export function useEngine() {
               if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
               return (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt);
             });
+            // 优先恢复上次关闭时打开的会话；找不到该会话（已删除等）时回退到原来的排序首选。
+            const storedLast = preferred || (await loadUiPrefs()).lastChatId || '';
             const targetId =
-              h.capabilities.persistence && preferred && allChats.some((c) => c.id === preferred)
-                ? preferred
+              h.capabilities.persistence && storedLast && allChats.some((c) => c.id === storedLast)
+                ? storedLast
                 : sorted[0].id;
             await selectChat(targetId);
           } else {
@@ -463,6 +474,11 @@ export function useEngine() {
     mql.addListener(handleSystemThemeChange);
     return () => mql.removeListener(handleSystemThemeChange);
   }, []);
+
+  // 记住当前打开的会话，应用下次启动时恢复关闭前的页面。
+  useEffect(() => {
+    if (activeChatId) rememberLastChat(activeChatId);
+  }, [activeChatId, rememberLastChat]);
 
   useEffect(() => {
     void loadUiPrefs().then((prefs) => {

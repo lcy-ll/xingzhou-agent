@@ -120,6 +120,8 @@ export function ProjectBotsDialog({
       lastRequest.current = null;
       setGoal('');
       reload();
+      // 协作已启动并转由主屏实时横幅接续展示，关闭指挥台避免停留在已失效的发令表单上。
+      close();
     });
   }
 
@@ -231,7 +233,20 @@ export function ProjectBotsDialog({
                 )}
               </div>
               {activeTeams.length > 0 && (
-                <p className="team-busy-note">有协作正在执行；等它结束或在实时横幅里停止后，才能发起新指令。</p>
+                <div className="team-busy-note" role="status">
+                  <span>有协作正在执行；等它结束或停止后，才能发起新指令。</span>
+                  <button
+                    type="button"
+                    className="btn-ghost sm danger-text"
+                    disabled={busy}
+                    onClick={() => void run(async () => {
+                      await engineCall('bot.team.cancel', { teamId: activeTeams[0].id });
+                      reload();
+                    })}
+                  >
+                    停止当前协作
+                  </button>
+                </div>
               )}
 
               <label>{mode === 'deliberate' ? '发起 Bot（参与评议）' : '主 Bot（负责开发与修复）'}

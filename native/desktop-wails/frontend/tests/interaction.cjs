@@ -273,6 +273,13 @@ async function test() {
   const order = botRequests[2];
   assert.deepEqual([order.projectId, order.leadId, order.helperIds, order.goal, order.requireApproval, order.maxRework],
     ['p', 'bot0', ['bot1'], '修复分页重复加载', true, 3]);
+  // 发令成功后指挥台自动关闭，由主屏实时横幅接续展示；重新打开可看到忙碌提示、停止按钮与协作记录。
+  assert.equal(q('.project-bots'), null);
+  q('.project-bots-entry').click();
+  await wait();
+  assert(q('.project-bots'));
+  assert(q('.team-busy-note')?.textContent.includes('有协作正在执行'));
+  assert(Array.from(w.document.querySelectorAll('.team-busy-note button')).some((b) => b.textContent === '停止当前协作'));
   assert(q('.bot-run summary')?.textContent.includes('并行调查'));
   assert(q('.bot-run summary .bot-run-chevron'));
   assert(q('.bot-run summary .team-status-tag'));
@@ -323,6 +330,10 @@ async function test() {
   const delibOrder = botRequests.find((item) => item.mode === 'deliberate');
   assert(delibOrder && delibOrder.goal === '对比两种架构方案');
   assert.equal(delibOrder.maxRework, undefined);
+  assert.equal(q('.project-bots'), null);
+  q('.header-team-btn').click();
+  await wait();
+  assert(q('.project-bots'));
   assert(q('.team-compare-grid .team-compare-card'));
   console.log('header entry + live collaboration bar + deliberate side-by-side compare OK');
 

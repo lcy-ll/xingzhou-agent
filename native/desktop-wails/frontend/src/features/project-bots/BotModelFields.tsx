@@ -178,7 +178,7 @@ export function BotModelFields({ projectId, models, modelId, selectModel, openSe
           </button>
         </div>
       )}
-      {cli && !editing && <small>{cli.kind === 'codex' ? '可作为主 Bot 或只读助手。' : '可作为主 Bot，文件与命令由 CLI 自己管理。'}</small>}
+      {cli && !editing && <small>{cli.kind === 'codex' ? '支持只读模式，可作为指挥官或协作人员。' : '不支持只读模式，仅可用于单 Bot 会话。'}</small>}
     </>
   );
 }

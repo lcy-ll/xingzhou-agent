@@ -46,7 +46,7 @@ export function ProjectBotsDialog({
   const lastRequest = useRef<{ payload: string; id: string }>(null);
   const lead = bots.find((bot) => bot.id === selectedLead) || bots[0];
   const modelId = selectedModel;
-  // 判断该 Bot 所用模型是否支持作为只读协作助手或独立评议员
+  // 判断该 Bot 所用模型是否支持只读模式（协作人员调查与指挥官审查都需要只读能力）
   const canHelp = (bot: ChatRecord) => {
     const model = models.find((item) => item.id === bot.botModelId);
     return !bot.botModelId?.startsWith('cli:') || Boolean(model?.cliCanReview);
@@ -78,7 +78,7 @@ export function ProjectBotsDialog({
     }
   }
 
-  // 在当前项目下创建新 Bot 并自动设为主 Bot
+  // 在当前项目下创建新 Bot 并自动设为当前指挥官
   function addBot(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void run(async () => {
@@ -125,7 +125,7 @@ export function ProjectBotsDialog({
     });
   }
 
-  const deliberateLeadBlocked = mode === 'deliberate' && lead && !canHelp(lead);
+  const leadReadOnlyBlocked = Boolean(lead) && !canHelp(lead);
 
   return (
     <div className="modal-backdrop" onMouseDown={() => { if (!busy) close(); }}>
@@ -249,18 +249,22 @@ export function ProjectBotsDialog({
                 </div>
               )}
 
-              <label>{mode === 'deliberate' ? '发起 Bot（参与评议）' : '主 Bot（负责开发与修复）'}
+              <label>{mode === 'deliberate' ? '发起 Bot（参与评议）' : '指挥官（下发任务并审查验收）'}
                 <select value={lead.id} onChange={(e) => {
                   setSelectedLead(e.target.value);
                   setHelperIDs((ids) => ids.filter((id) => id !== e.target.value));
                 }}>
-                  {bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.title}</option>)}
+                  {bots.map((bot) => (
+                    <option key={bot.id} value={bot.id} disabled={!canHelp(bot)}>
+                      {bot.title}{!canHelp(bot) ? '（不支持只读）' : ''}
+                    </option>
+                  ))}
                 </select>
               </label>
 
               {bots.length > 1 && (
                 <fieldset>
-                  <legend>{mode === 'deliberate' ? '同时参与独立评议的 Bot（勾选 1–3 个，背靠背并行输出）' : '协作助手（勾选 1–3 个：并行调查 + 独立复核）'}</legend>
+                  <legend>{mode === 'deliberate' ? '同时参与独立评议的 Bot（勾选 1–3 个，背靠背并行输出）' : '协作人员（勾选 1–3 个：并行调查 + 开发实现，第一位负责开发）'}</legend>
                   {bots.filter((bot) => bot.id !== lead.id).map((bot) => (
                     <label key={bot.id} className="bot-check">
                       <input
@@ -268,7 +272,7 @@ export function ProjectBotsDialog({
                         disabled={!canHelp(bot) || (helpers.length >= 3 && !helperIDs.includes(bot.id))}
                         onChange={(event) => setHelperIDs((ids) => event.target.checked ? [...ids, bot.id] : ids.filter((id) => id !== bot.id))}
                       />
-                      {bot.title}{!canHelp(bot) && '（仅主 Bot）'}
+                      {bot.title}{!canHelp(bot) && '（不支持只读）'}
                     </label>
                   ))}
                 </fieldset>
@@ -283,10 +287,10 @@ export function ProjectBotsDialog({
                   ) : (
                     <>
                       <small>
-                        助手并行调查 → 主 Bot {lead.title} 开发 → {helpers[0].title} 独立复核（
+                        指挥官 {lead.title} 下发任务 → {helpers.map((h) => h.title).join('、')} 并行调查 → {helpers[0].title} 开发实现 → 指挥官 {lead.title} 审查（
                         {maxRework > 0
                           ? `若指出阻塞问题，自动返工最多 ${maxRework} 轮`
-                          : '不自动返工，复核不通过时交你决定'}
+                          : '不自动返工，审查不通过时交你决定'}
                         ）。
                       </small>
                       <label className="bot-rework-limit">
@@ -318,8 +322,12 @@ export function ProjectBotsDialog({
                 </div>
               )}
 
-              {deliberateLeadBlocked && (
-                <p className="bot-error">「{lead.title}」的 CLI 不支持只读评议，请切换支持只读的 Bot 或改用工程协作。</p>
+              {leadReadOnlyBlocked && (
+                <p className="bot-error">
+                  {mode === 'deliberate'
+                    ? `「${lead.title}」的模型不支持只读模式，不能参与独立评议，请切换支持只读的 Bot。`
+                    : `「${lead.title}」的模型不支持只读模式，不能担任指挥官（负责审查），请切换支持只读的 Bot。`}
+                </p>
               )}
 
               <label>{mode === 'deliberate' ? '评议议题' : '开发目标'}
@@ -340,11 +348,11 @@ export function ProjectBotsDialog({
                   type="submit"
                   className="btn-primary sm"
                   disabled={
-                    busy || Boolean(lead.activeTaskId) || leadReserved || deliberateLeadBlocked ||
+                    busy || Boolean(lead.activeTaskId) || leadReserved || leadReadOnlyBlocked ||
                     (helpers.length > 0 && activeTeams.length > 0) || !goal.trim()
                   }
                 >
-                  {helpers.length ? (mode === 'deliberate' ? '开始独立评议' : '发令并开始协作') : '发给主 Bot'}
+                  {helpers.length ? (mode === 'deliberate' ? '开始独立评议' : '发令并开始协作') : '发给所选 Bot'}
                 </button>
               </div>
             </form>

@@ -73,7 +73,7 @@ export const TeamLiveBar = memo(function TeamLiveBar({
     if (!feedback) return;
     const ok = await runAction(
       () => engineCall('bot.team.rework', { teamId: featured.id, feedback }).then(() => undefined),
-      '已发起新一轮返工，主 Bot 会按你的意见修改并重新复核。',
+      '已发起新一轮返工，负责开发的协作人员会按你的意见修改，再由指挥官审查。',
     );
     if (ok) setReworkDraft('');
   }
@@ -201,13 +201,13 @@ export const TeamLiveBar = memo(function TeamLiveBar({
             <div className="team-decision-bar" role="group" aria-label="人工决策">
               <div className="team-decision-copy">
                 <strong>需要你决定</strong>
-                <span>接受当前结果直接收尾，或写下返工意见让主 Bot 继续修改并重新复核。</span>
+                <span>接受当前结果直接收尾，或写下返工意见让负责开发的协作人员继续修改并由指挥官审查。</span>
               </div>
               <div className="team-decision-form">
                 <input
                   type="text"
                   value={reworkDraft}
-                  placeholder="输入返工意见（例如：按复核意见修复剩余问题）…"
+                  placeholder="输入返工意见（例如：按审查意见修复剩余问题）…"
                   aria-label="返工意见"
                   onChange={(e) => setReworkDraft(e.target.value)}
                   onKeyDown={(e) => {

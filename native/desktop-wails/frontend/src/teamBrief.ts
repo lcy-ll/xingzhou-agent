@@ -25,12 +25,12 @@ export function parseTeamBrief(text: string): TeamBriefMeta {
   const lines = source.split('\n');
   const goal = (lines[1] || '').trim();
   let label = '协作步骤';
-  const round = source.match(/协作分工（第\s*(\d+)\s*轮返工修复）/);
-  if (round) label = `第 ${round[1]} 轮返工修复`;
+  const round = source.match(/协作分工（第\s*(\d+)\s*轮(返工修复|复核|审查)）/);
+  if (round) label = `第 ${round[1]} 轮${round[2] === '返工修复' ? '返工修复' : '审查'}`;
   else if (source.includes('只读调查')) label = '只读调查';
-  else if (source.includes('独立只读复核')) label = '独立复核';
+  else if (source.includes('独立只读复核') || source.includes('独立只读审查')) label = '独立审查';
   else if (source.includes('独立评议')) label = '独立评议';
-  else if (source.includes('根据用户指令负责开发')) label = '开发实施';
+  else if (source.includes('根据用户指令负责开发') || source.includes('你是本次协作的开发者')) label = '开发实施';
   const supplement = source.match(/\n用户补充指令\n([\s\S]*)$/);
   return { label, goal, supplement: supplement ? supplement[1].trim() : '' };
 }
@@ -42,7 +42,7 @@ export interface TeamBriefSection {
 }
 
 // 引擎 teamBrief 生成的固定分节标题：用户指令 / 隔离工作区 / 人工返工意见 / 用户补充指令 / 协作分工 / 各类报告与上轮复核意见。
-const SECTION_TITLE = /^(?:用户指令|隔离工作区|人工返工意见|用户补充指令|协作分工(?:（[^）]*）)?|(?:调查|实现|复核)报告\s*·\s*.+|上轮复核意见\s*·\s*.+)$/;
+const SECTION_TITLE = /^(?:用户指令|隔离工作区|人工返工意见|用户补充指令|协作分工(?:（[^）]*）)?|(?:调查|实现|复核)报告\s*·\s*.+|上轮(?:复核|审查)意见\s*·\s*.+)$/;
 
 /** 按固定分节标题把协作简报拆成多个「标题 + 正文」段落，供界面用清晰的层级展示。 */
 export function splitTeamBrief(text: string): TeamBriefSection[] {

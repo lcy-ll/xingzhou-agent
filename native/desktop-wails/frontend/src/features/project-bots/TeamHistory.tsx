@@ -9,7 +9,7 @@ import { isActiveTeam, type TeamRun, type TeamStep } from './useProjectTeams';
 export const TEAM_STATUS_LABELS: Record<string, string> = {
   investigating: '并行调查',
   implementing: '正在开发',
-  reviewing: '独立复核',
+  reviewing: '指挥官审查',
   deliberating: '并行独立评议',
   needs_decision: '待人工决策',
   completed: '协作结束',
@@ -22,7 +22,7 @@ export const TEAM_STATUS_LABELS: Record<string, string> = {
 export const TEAM_ROLE_LABELS: Record<string, string> = {
   investigator: '调查',
   implementer: '开发',
-  reviewer: '复核',
+  reviewer: '审查',
   deliberator: '评议',
 };
 
@@ -165,7 +165,7 @@ export function TeamHistory({
                         {step.modelId && <small className="step-model-note">{modelName(step.modelId)}</small>}
                       </span>
                       <span className="team-step-right">
-                        {step.verdict === 'pass' && <i className="verdict-pill pass">✓ 复核通过</i>}
+                        {step.verdict === 'pass' && <i className="verdict-pill pass">✓ 审查通过</i>}
                         {step.verdict === 'rework' && <i className="verdict-pill rework">↻ 需返工</i>}
                         {step.files && step.files.length > 0 && (
                           <i className="files-pill" title={step.files.join('\n')}>{step.files.length} 个文件</i>
@@ -231,7 +231,7 @@ export function TeamHistory({
                 <input
                   type="text"
                   value={reworkDrafts[team.id] || ''}
-                  placeholder="输入返工意见（例如：补齐边界单测、修复复核指出的问题）…"
+                  placeholder="输入返工意见（例如：补齐边界单测、修复审查指出的问题）…"
                   onChange={(e) => setReworkDrafts((prev) => ({ ...prev, [team.id]: e.target.value }))}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && (reworkDrafts[team.id] || '').trim()) {

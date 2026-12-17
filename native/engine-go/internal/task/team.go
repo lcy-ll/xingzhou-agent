@@ -28,7 +28,7 @@ const (
 	maxTeamRework    = 10
 )
 
-// TeamInput 描述发起一次多 Bot 团队协作所需的项目、幂等请求 ID、目标、主/助手 Bot 与模式选项。
+// TeamInput 描述发起一次多 Bot 团队协作所需的项目、幂等请求 ID、目标、指挥官与协作人员 Bot 及模式选项。
 type TeamInput struct {
 	ProjectID       string   `json:"projectId"`
 	RequestID       string   `json:"requestId"`
@@ -139,7 +139,7 @@ func (s *Service) StartTeam(input TeamInput) (TeamRun, error) {
 	if input.Goal == "" || utf8.RuneCountInString(input.Goal) > 6000 ||
 		input.RequestID == "" || len(input.RequestID) > 128 ||
 		len(input.HelperIDs) == 0 || len(input.HelperIDs) > maxTeamHelpers {
-		return TeamRun{}, fail("invalid_params", "请填写最多 6000 字的目标，并选择一至三个助手。")
+		return TeamRun{}, fail("invalid_params", "请填写最多 6000 字的目标，并选择一至三个协作人员。")
 	}
 
 	// 先在锁内检查幂等与前置条件，必要时在锁外创建 Git Worktree 以避免阻塞引擎主锁。
@@ -204,7 +204,7 @@ func (s *Service) StartTeam(input TeamInput) (TeamRun, error) {
 	botIDs := append(slices.Clone(input.HelperIDs), input.LeadID)
 	var steps []TeamStep
 	if mode == teamModeDeliberate {
-		// 独立评议模式：主 Bot 与所有选中助手背靠背并行只读评议。
+		// 独立评议模式：发起 Bot 与所有选中 Bot 背靠背并行只读评议。
 		ordered := append([]string{input.LeadID}, slices.Clone(input.HelperIDs)...)
 		for i, id := range ordered {
 			state := s.chats[id]
@@ -218,25 +218,37 @@ func (s *Service) StartTeam(input TeamInput) (TeamRun, error) {
 			})
 		}
 	} else {
-		for i, id := range botIDs {
+		// 工程协作：指挥官（LeadID）专职下发任务与审查验收；协作人员（HelperIDs）先并行只读调查，
+		// 第一位协作人员负责开发实现与返工修复，完成后交指挥官审查。
+		for i, id := range input.HelperIDs {
 			state := s.chats[id]
-			role := teamInvestigator
-			if id == input.LeadID {
-				role = teamImplementer
-			}
 			steps = append(steps, TeamStep{
 				ID:      fmt.Sprintf("step-%d", i),
 				ChatID:  id,
 				Name:    state.chat.Title,
 				ModelID: state.chat.BotModelID,
-				Role:    role,
+				Role:    teamInvestigator,
 				Status:  "queued",
 			})
 		}
-		reviewer := steps[0]
-		reviewer.ID = fmt.Sprintf("step-%d", len(steps))
-		reviewer.Role = teamReviewer
-		steps = append(steps, reviewer)
+		developer := s.chats[input.HelperIDs[0]]
+		steps = append(steps, TeamStep{
+			ID:      fmt.Sprintf("step-%d", len(steps)),
+			ChatID:  input.HelperIDs[0],
+			Name:    developer.chat.Title,
+			ModelID: developer.chat.BotModelID,
+			Role:    teamImplementer,
+			Status:  "queued",
+		})
+		commander := s.chats[input.LeadID]
+		steps = append(steps, TeamStep{
+			ID:      fmt.Sprintf("step-%d", len(steps)),
+			ChatID:  input.LeadID,
+			Name:    commander.chat.Title,
+			ModelID: commander.chat.BotModelID,
+			Role:    teamReviewer,
+			Status:  "queued",
+		})
 	}
 
 	now := time.Now().UTC()
@@ -313,7 +325,7 @@ func (s *Service) validateTeamStartLocked(input TeamInput) error {
 		state := s.chats[id]
 		if seen[id] || state == nil || state.chat.Archived || state.chat.BotModelID == "" ||
 			state.chat.ProjectID == nil || *state.chat.ProjectID != input.ProjectID {
-			return fail("invalid_params", "主 Bot 和助手须是同一项目下不同的在用 Bot。")
+			return fail("invalid_params", "指挥官和协作人员须是同一项目下不同的在用 Bot。")
 		}
 		if state.active != nil || state.teamID != "" {
 			return fail("busy", "所选 Bot 正在处理任务。")
@@ -322,9 +334,9 @@ func (s *Service) validateTeamStartLocked(input TeamInput) error {
 		if model == nil {
 			return fail("model_not_configured", "「"+state.chat.Title+"」的模型已移除，请更新设置。")
 		}
-		needReadOnly := input.Mode == teamModeDeliberate || id != input.LeadID
-		if needReadOnly && model.CLIEngineID != "" && !model.CLICanReview {
-			return fail("invalid_params", "「"+state.chat.Title+"」的 CLI 不能执行只读调查和复核，请将其选为主 Bot。")
+		// 指挥官需要只读审查、协作人员需要只读调查，两者都要求模型支持只读模式。
+		if model.CLIEngineID != "" && !model.CLICanReview {
+			return fail("invalid_params", "「"+state.chat.Title+"」的 CLI 不支持只读模式，无法参与协作，请改用支持只读的 Bot 或 API 模型。")
 		}
 		seen[id] = true
 	}

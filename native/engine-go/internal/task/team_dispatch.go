@@ -98,42 +98,38 @@ func (s *Service) advanceTeam(team *TeamRun) {
 	}
 }
 
-// appendReworkRoundLocked 在持有 s.mu 下向团队步骤列表追加新一轮「实现 → 复核」步骤。
+// appendReworkRoundLocked 在持有 s.mu 下向团队步骤列表追加新一轮「实现 → 审查」步骤。
+// 实现者与审查者沿用此前已登记的角色负责人（新流程：协作人员实现、指挥官审查；旧记录保持原角色分配）。
 func (s *Service) appendReworkRoundLocked(team *TeamRun, feedback string) {
-	leadName := ""
-	leadModel := ""
-	revChatID := ""
-	revName := ""
-	revModel := ""
+	var implChatID, implName, implModel string
+	var revChatID, revName, revModel string
 	for _, step := range team.Steps {
-		if step.Role == teamImplementer && leadName == "" {
-			leadName = step.Name
-			leadModel = step.ModelID
+		if step.Role == teamImplementer && implChatID == "" {
+			implChatID, implName, implModel = step.ChatID, step.Name, step.ModelID
 		}
 		if step.Role == teamReviewer && revChatID == "" {
-			revChatID = step.ChatID
-			revName = step.Name
-			revModel = step.ModelID
+			revChatID, revName, revModel = step.ChatID, step.Name, step.ModelID
 		}
 	}
-	if bot := s.chats[team.LeadID]; bot != nil {
-		leadName = bot.chat.Title
-		leadModel = bot.chat.BotModelID
+	if implChatID == "" && len(team.HelperIDs) > 0 {
+		implChatID = team.HelperIDs[0]
 	}
-	if revChatID == "" && len(team.HelperIDs) > 0 {
-		revChatID = team.HelperIDs[0]
+	if revChatID == "" {
+		revChatID = team.LeadID
+	}
+	if bot := s.chats[implChatID]; bot != nil {
+		implName, implModel = bot.chat.Title, bot.chat.BotModelID
 	}
 	if bot := s.chats[revChatID]; bot != nil {
-		revName = bot.chat.Title
-		revModel = bot.chat.BotModelID
+		revName, revModel = bot.chat.Title, bot.chat.BotModelID
 	}
 	baseIdx := len(team.Steps)
 	team.Steps = append(team.Steps,
 		TeamStep{
 			ID:       fmt.Sprintf("step-%d", baseIdx),
-			ChatID:   team.LeadID,
-			Name:     leadName,
-			ModelID:  leadModel,
+			ChatID:   implChatID,
+			Name:     implName,
+			ModelID:  implModel,
 			Role:     teamImplementer,
 			Round:    team.ReworkRound,
 			Status:   "queued",
@@ -205,10 +201,10 @@ func (s *Service) teamBrief(team *TeamRun, index int) string {
 		b.WriteString("协作分工\n你正在参与「多 Bot 独立评议」（只读模式）。请基于项目真实代码独立给出你的分析、具体方案、权衡利弊、关键文件路径与潜在风险，避免空泛套话；其他 Bot 也在并行独立作答，你的回答将与他们并排呈现给用户对比。")
 	case teamInvestigator:
 		focus := [...]string{"入口、调用链和根因", "已有测试、复现步骤和边界场景", "接口依赖、兼容性和改动风险"}
-		fmt.Fprintf(&b, "协作分工\n只读调查%s。把文件路径、证据、建议和仍存在的疑问交给主 Bot。", focus[index%len(focus)])
+		fmt.Fprintf(&b, "协作分工\n你是协作人员，负责只读调查%s。把文件路径、证据、建议和仍存在的疑问整理清楚，交给负责开发的协作人员。", focus[index%len(focus)])
 	case teamImplementer:
 		if step.Round == 0 {
-			b.WriteString("协作分工\n根据用户指令负责开发。核实助手提供的路径和结论，完成代码修改并运行相关检查。以下报告供参考。\n")
+			b.WriteString("协作分工\n你是本次协作的开发者，根据指挥官下发的任务负责实现。请结合调查报告核实路径和结论，完成代码修改并运行相关检查。以下调查报告供参考。\n")
 			for _, other := range team.Steps {
 				if other.Role == teamInvestigator {
 					if run := s.runs[other.TaskID]; run != nil {
@@ -217,23 +213,23 @@ func (s *Service) teamBrief(team *TeamRun, index int) string {
 				}
 			}
 		} else {
-			fmt.Fprintf(&b, "协作分工（第 %d 轮返工修复）\n根据以下复核/人工返工意见定位并修复阻塞问题，完成后重新运行相关检查确认通过。\n", step.Round)
+			fmt.Fprintf(&b, "协作分工（第 %d 轮返工修复）\n根据指挥官在以下审查/人工返工意见中指出的阻塞问题定位并修复，完成后重新运行相关检查确认通过。\n", step.Round)
 			if step.Feedback != "" {
 				fmt.Fprintf(&b, "\n人工返工意见\n%s\n", step.Feedback)
 			}
 			for _, other := range team.Steps {
 				if other.Role == teamReviewer && other.Round == step.Round-1 {
 					if run := s.runs[other.TaskID]; run != nil {
-						fmt.Fprintf(&b, "\n上轮复核意见 · %s（%s）\n%s\n", other.Name, other.TaskID, teamExcerpt(run.assistant.Text, 2200))
+						fmt.Fprintf(&b, "\n上轮审查意见 · %s（%s）\n%s\n", other.Name, other.TaskID, teamExcerpt(run.assistant.Text, 2200))
 					}
 				}
 			}
 		}
 	case teamReviewer:
 		if step.Round == 0 {
-			b.WriteString("协作分工\n独立只读复核实现。核对实际文件、差异及检查记录，交付明确结论和仍需人工验证的事项。\n")
+			b.WriteString("协作分工\n你是指挥官，负责独立只读审查协作人员交付的实现。核对实际文件、差异及检查记录，交付明确结论和仍需人工验证的事项。\n")
 		} else {
-			fmt.Fprintf(&b, "协作分工（第 %d 轮复核）\n核对返工后的实际文件、差异及检查记录，确认此前指出的阻塞问题是否已全部解决。\n", step.Round)
+			fmt.Fprintf(&b, "协作分工（第 %d 轮审查）\n核对返工后的实际文件、差异及检查记录，确认此前指出的阻塞问题是否已全部解决。\n", step.Round)
 		}
 		b.WriteString("请在回复末尾单独一行明确写「结论：通过」或「结论：需返工」（仅当存在阻塞性 bug、测试失败或漏改需求时写「结论：需返工」，并逐条列出具体修复项）。\n")
 		for _, other := range team.Steps {

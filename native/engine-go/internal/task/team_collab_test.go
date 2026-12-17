@@ -513,6 +513,13 @@ func TestTeamMessageToInterruptedStepResumesRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 角色分工：协作人员负责调查与开发，指挥官只负责审查（LeadID=指挥官，HelperIDs=协作人员）。
+	if len(started.Steps) != 3 ||
+		started.Steps[0].Role != teamInvestigator || started.Steps[0].ChatID != helper.ID ||
+		started.Steps[1].Role != teamImplementer || started.Steps[1].ChatID != helper.ID ||
+		started.Steps[2].Role != teamReviewer || started.Steps[2].ChatID != lead.ID {
+		t.Fatalf("期望调查/开发由协作人员承担、审查由指挥官承担，实际 %+v", started.Steps)
+	}
 	// 等实现步骤真正开始执行，再模拟引擎中断。
 	select {
 	case <-implStarted:
@@ -533,17 +540,17 @@ func TestTeamMessageToInterruptedStepResumesRun(t *testing.T) {
 		}
 		t.Fatalf("等待会话 %s 空闲超时", chatID)
 	}
-	waitChatIdle(lead.ID)
+	waitChatIdle(helper.ID)
 
-	// 给主 Bot 发普通消息：应接回第一个未完成步骤（实现），并继续推进到复核通过。
-	sent, err := svc.Send(SendInput{ChatID: lead.ID, ClientMessageID: "resume-msg-1", Text: "按复核意见继续完成"})
+	// 给负责开发的协作人员发普通消息：应接回第一个未完成步骤（实现），并继续推进到指挥官审查通过。
+	sent, err := svc.Send(SendInput{ChatID: helper.ID, ClientMessageID: "resume-msg-1", Text: "按审查意见继续完成"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if sent.Task.TeamID != started.ID || sent.Task.TeamRole != teamImplementer {
 		t.Fatalf("期望消息接回协作实现步骤，实际 teamId=%q role=%q", sent.Task.TeamID, sent.Task.TeamRole)
 	}
-	if !strings.Contains(sent.UserMessage.Text, "用户补充指令") || !strings.Contains(sent.UserMessage.Text, "按复核意见继续完成") {
+	if !strings.Contains(sent.UserMessage.Text, "用户补充指令") || !strings.Contains(sent.UserMessage.Text, "按审查意见继续完成") {
 		t.Fatalf("期望消息简报包含用户补充指令，实际 %q", sent.UserMessage.Text)
 	}
 	if !sent.UserMessage.TeamBrief {
@@ -554,7 +561,7 @@ func TestTeamMessageToInterruptedStepResumesRun(t *testing.T) {
 		t.Fatalf("期望恢复后沿用原轮次并跑完 3 步，实际 reworkRound=%d steps=%d", done.ReworkRound, len(done.Steps))
 	}
 
-	// 协作正常结束后再给主 Bot 发消息应走普通会话，不再接回协作。
+	// 协作正常结束后再给指挥官发消息应走普通会话，不再接回协作。
 	waitChatIdle(lead.ID)
 	plain, err := svc.Send(SendInput{ChatID: lead.ID, ClientMessageID: "plain-msg-1", Text: "随便聊聊"})
 	if err != nil {

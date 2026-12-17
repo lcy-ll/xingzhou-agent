@@ -12,7 +12,7 @@
 
 - **多提供商与自定义模型**：支持 OpenAI、DeepSeek、Ollama 及任意 OpenAI 兼容接口（含 Chat Completions 与 Responses API）；可视化拉取并搜索远端模型列表，独立配置视觉能力、思考推理等级（含 `xhigh` 极致档）、上下文窗口与最大输出上限。
 - **多 Bot 协作与本地 CLI 引擎**：
-  - **工程协作流水线**：支持为项目创建多个专职 Bot（可混搭不同 API 模型或本地 `Codex` / `Pi` / `ACP` CLI），按「并行调查 → 主 Bot 开发 → 独立复核 → 自动返工闭环（可自定义 0–10 轮 + 人工决策门）」自动协作，支持单步重试、人工打回返工与 **Git Worktree 隔离开发及一键合并**。
+  - **工程协作流水线**：支持为项目创建多个专职 Bot（可混搭不同 API 模型或本地 `Codex` / `Pi` / `ACP` CLI），按「指挥官下发任务 → 协作人员并行调查与开发 → 指挥官独立审查 → 自动返工闭环（可自定义 0–10 轮 + 人工决策门）」自动协作，支持单步重试、人工打回返工与 **Git Worktree 隔离开发及一键合并**。
   - **独立评议模式**：多个 Bot 背靠背并行只读分析同一议题，在主屏幕实时横幅与并排对比卡片中直观对比方案。
   - **动态委派**：普通项目聊天中可通过 `delegate_bot` 工具将子任务委派给同项目下的其他 Bot，完整留痕于各自会话。
 - **工程编码工具链**：支持 `edit_file`（多处原子修改）、`apply_patch`（跨文件补丁）、`grep_search`（优先 `rg`）、`find_files`、`code_intelligence`（`gopls` / TypeScript）、`explore_codebase` 只读探索子 Agent、`run_command`、Git 面板、MCP 工具与项目内文件改动一键撤销。

@@ -26,6 +26,7 @@ export const TeamLiveBar = memo(function TeamLiveBar({
   const [expanded, setExpanded] = useState(false);
   const [dismissedId, setDismissedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [reworkDraft, setReworkDraft] = useState('');
 
   // 优先展示运行中、待人工决策或待合并 Worktree 的协作；否则展示最近一条（可手动关闭）。
   const featured =
@@ -51,17 +52,37 @@ export const TeamLiveBar = memo(function TeamLiveBar({
 
   // 执行停止协作或 Worktree 合并/丢弃动作并触发刷新与提示
   async function runAction(fn: () => Promise<void>, okMsg?: string) {
-    if (busy) return;
+    if (busy) return false;
     setBusy(true);
     try {
       await fn();
       reload();
       if (okMsg) onNotice?.('info', okMsg);
+      return true;
     } catch (err) {
       onNotice?.('error', err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setBusy(false);
     }
+  }
+
+  // 人工决策：按填写的意见发起新一轮返工，或接受当前结果结束协作
+  async function startRework() {
+    const feedback = reworkDraft.trim();
+    if (!feedback) return;
+    const ok = await runAction(
+      () => engineCall('bot.team.rework', { teamId: featured.id, feedback }).then(() => undefined),
+      '已发起新一轮返工，主 Bot 会按你的意见修改并重新复核。',
+    );
+    if (ok) setReworkDraft('');
+  }
+
+  async function acceptResult() {
+    await runAction(
+      () => engineCall('bot.team.accept', { teamId: featured.id }).then(() => undefined),
+      '已接受当前结果。',
+    );
   }
 
   return (
@@ -120,6 +141,11 @@ export const TeamLiveBar = memo(function TeamLiveBar({
               </button>
             </>
           )}
+          {featured.status === 'needs_decision' && (
+            <button type="button" className="btn-outline sm" disabled={busy} onClick={() => void acceptResult()}>
+              接受当前结果
+            </button>
+          )}
           <button type="button" className="btn-ghost sm" onClick={() => setExpanded((v) => !v)}>
             {expanded ? '收起看板' : isDeliberate ? '并排对比' : '展开详情'}
           </button>
@@ -171,6 +197,35 @@ export const TeamLiveBar = memo(function TeamLiveBar({
       {expanded && (
         <div className="team-live-stage">
           {featured.error && <p className="bot-error">{featured.error}</p>}
+          {featured.status === 'needs_decision' && (
+            <div className="team-decision-bar" role="group" aria-label="人工决策">
+              <div className="team-decision-copy">
+                <strong>需要你决定</strong>
+                <span>接受当前结果直接收尾，或写下返工意见让主 Bot 继续修改并重新复核。</span>
+              </div>
+              <div className="team-decision-form">
+                <input
+                  type="text"
+                  value={reworkDraft}
+                  placeholder="输入返工意见（例如：按复核意见修复剩余问题）…"
+                  aria-label="返工意见"
+                  onChange={(e) => setReworkDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && reworkDraft.trim()) {
+                      e.preventDefault();
+                      void startRework();
+                    }
+                  }}
+                />
+                <button type="button" className="btn-primary sm" disabled={busy || !reworkDraft.trim()} onClick={() => void startRework()}>
+                  继续返工
+                </button>
+                <button type="button" className="btn-outline sm" disabled={busy} onClick={() => void acceptResult()}>
+                  接受当前结果
+                </button>
+              </div>
+            </div>
+          )}
           <div className={isDeliberate ? 'team-compare-grid' : 'team-stage-grid'}>
             {featured.steps.map((step, idx) => (
               <article key={step.id || `${step.chatId}-${idx}`} className={`team-compare-card st-${step.status}`}>

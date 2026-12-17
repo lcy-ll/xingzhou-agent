@@ -53,12 +53,13 @@ interface Props {
   stopTeam: (teamId: string) => void;
   retryStep?: (teamId: string, stepIndex: number) => void;
   reworkTeam?: (teamId: string, feedback: string) => void;
+  acceptTeam?: (teamId: string) => void;
   worktreeAction?: (teamId: string, action: 'merge' | 'discard') => void;
 }
 
 /** 渲染项目历史协作卡片（工程流水线步骤列表与独立评议并排对比网格）。 */
 export function TeamHistory({
-  teams, models = [], busy, openBot, stopTeam, retryStep, reworkTeam, worktreeAction,
+  teams, models = [], busy, openBot, stopTeam, retryStep, reworkTeam, acceptTeam, worktreeAction,
 }: Props) {
   const [reworkDrafts, setReworkDrafts] = useState<Record<string, string>>({});
   const [reworkOpenId, setReworkOpenId] = useState<string | null>(null);
@@ -216,6 +217,11 @@ export function TeamHistory({
               {reworkTeam && canRework && !showReworkBox && (
                 <button type="button" className="btn-outline sm" disabled={busy} onClick={() => setReworkOpenId(team.id)}>
                   打回返工
+                </button>
+              )}
+              {acceptTeam && team.status === 'needs_decision' && (
+                <button type="button" className="btn-primary sm" disabled={busy} onClick={() => acceptTeam(team.id)}>
+                  接受当前结果
                 </button>
               )}
             </div>

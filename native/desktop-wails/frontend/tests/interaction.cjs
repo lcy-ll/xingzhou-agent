@@ -118,6 +118,18 @@ w.go = {
           if (target) target.status = 'cancelled';
           return reply(target);
         }
+        if (name === 'bot.team.rework') {
+          const target = teams.find((item) => item.id === params.teamId);
+          botRequests.push({ method: 'bot.team.rework', ...params });
+          if (target) target.status = 'implementing';
+          return reply(target);
+        }
+        if (name === 'bot.team.accept') {
+          const target = teams.find((item) => item.id === params.teamId);
+          botRequests.push({ method: 'bot.team.accept', ...params });
+          if (target) target.status = 'completed';
+          return reply(target);
+        }
         if (name === 'bot.team.list') return reply(teams);
         if (name === 'chat.get' && params.chatId !== chat.id) return reply(botChats.find((bot) => bot.id === params.chatId));
         return reply(fixtures[name]);
@@ -336,6 +348,25 @@ async function test() {
   assert(q('.project-bots'));
   assert(q('.team-compare-grid .team-compare-card'));
   console.log('header entry + live collaboration bar + deliberate side-by-side compare OK');
+
+  // 待人工决策：主屏横幅直接提供返工意见输入与接受当前结果入口。
+  const pipelineTeam = teams.find((item) => item.mode === 'pipeline');
+  teams[0].status = 'completed';
+  pipelineTeam.status = 'needs_decision';
+  await wait(1400);
+  assert(q('.team-live-bar').textContent.includes('待人工决策'));
+  await press('.team-live-bar button', '展开详情');
+  assert(q('.team-decision-bar'));
+  await setText(q('.team-decision-bar input'), '按复核意见修复剩余问题');
+  await press('.team-decision-bar button', '继续返工');
+  const reworkRequest = botRequests.find((item) => item.method === 'bot.team.rework');
+  assert.deepEqual(reworkRequest && [reworkRequest.teamId, reworkRequest.feedback], [pipelineTeam.id, '按复核意见修复剩余问题']);
+  pipelineTeam.status = 'needs_decision';
+  await wait(1400);
+  await press('.team-decision-bar button', '接受当前结果');
+  const acceptRequest = botRequests.find((item) => item.method === 'bot.team.accept');
+  assert.equal(acceptRequest?.teamId, pipelineTeam.id);
+  console.log('needs_decision rework + accept decision actions OK');
 
   // 空聊天状态：chat.create 成功但 chat.send 失败时，输入框草稿应迁移到新会话并保留
   w.document.getElementById('root').innerHTML = '';

@@ -156,6 +156,14 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.ReworkTeam(p.TeamID, p.Feedback)
+	case "bot.team.accept":
+		p, err := params[struct {
+			TeamID string `json:"teamId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.AcceptTeam(p.TeamID)
 	case "chat.create":
 		p, err := params[struct {
 			ProjectID *string `json:"projectId"`

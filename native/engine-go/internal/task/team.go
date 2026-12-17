@@ -405,6 +405,26 @@ func (s *Service) RetryTeamStep(teamID string, stepIndex int) (TeamRun, error) {
 	return s.teamSnapshot(team), nil
 }
 
+// AcceptTeam 接受协作当前结果：将待人工决策的协作标记为已完成并清空决策提示，参战 Bot 保持释放状态。
+func (s *Service) AcceptTeam(teamID string) (TeamRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	team := s.teams[teamID]
+	if team == nil {
+		return TeamRun{}, fail("not_found", "未找到协作指令。")
+	}
+	if team.Status != "needs_decision" {
+		return TeamRun{}, fail("invalid_params", "只有待人工决策的协作可以接受当前结果。")
+	}
+	team.Status = "completed"
+	team.Error = ""
+	team.UpdatedAt = time.Now().UTC()
+	if err := s.save(change{"team", team.ID, *team}); err != nil {
+		return TeamRun{}, err
+	}
+	return s.teamSnapshot(team), nil
+}
+
 // ReworkTeam 人工打回返工：在协作完成或触达自动返工上限后，附带人工意见追加新一轮「实现 → 复核」。
 func (s *Service) ReworkTeam(teamID, feedback string) (TeamRun, error) {
 	feedback = strings.TrimSpace(feedback)

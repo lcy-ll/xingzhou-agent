@@ -364,6 +364,9 @@ export function ProjectBotsDialog({
             reworkTeam={(teamId, feedback) => {
               void run(async () => { await engineCall('bot.team.rework', { teamId, feedback }); reload(); });
             }}
+            acceptTeam={(teamId) => {
+              void run(async () => { await engineCall('bot.team.accept', { teamId }); reload(); });
+            }}
             worktreeAction={(teamId, action) => {
               void run(async () => { await engineCall('bot.team.worktree', { teamId, action }); reload(); });
             }}

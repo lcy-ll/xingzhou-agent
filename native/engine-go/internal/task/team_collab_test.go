@@ -191,6 +191,18 @@ func TestTeamCustomReworkRounds(t *testing.T) {
 		t.Fatalf("期望 0 轮返工直接进入决策门（3 步），实际 reworkRound=%d steps=%d", immediate.ReworkRound, len(immediate.Steps))
 	}
 
+	// 待人工决策时可接受当前结果：直接标记协作完成并清空提示，重复接受被拒绝。
+	accepted, err := svc.AcceptTeam(startedZero.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accepted.Status != "completed" || accepted.Error != "" {
+		t.Fatalf("期望接受当前结果后为 completed 且清空提示，实际 status=%s error=%q", accepted.Status, accepted.Error)
+	}
+	if _, err := svc.AcceptTeam(startedZero.ID); err == nil || ProtocolError(err).Code != "invalid_params" {
+		t.Fatalf("期望重复接受返回 invalid_params，实际 %v", err)
+	}
+
 	// 超出上限被明确拒绝。
 	tooMany := base
 	tooMany.RequestID = "req-rework-11"

@@ -5,9 +5,10 @@ import { engineCall } from '../../bridge';
 import { MarkdownView } from '../../components/MarkdownView';
 import { ReactionBar } from '../../components/ReactionBar';
 import { IconChevronDown, IconChevronRight, IconClose, IconCopy, IconPlus, IconQuote, IconSend, IconSidebar, IconStop } from '../../components/Icons';
+import { TurnNav, type TurnMarker } from '../../components/TurnNav';
 import { filesToDraftImages } from '../../draftImages';
 import type { DraftImage, ImageMeta } from '../../types';
-import type { GroupDetailData, GroupMember, GroupReplyMode, GroupReplyTo, GroupTurn } from './types';
+import type { GroupDetailData, GroupMember, GroupMessage, GroupReplyMode, GroupReplyTo, GroupTurn } from './types';
 import './groupChat.css';
 
 /** 群聊主视图属性。 */
@@ -176,6 +177,27 @@ function plainExcerpt(text: string, limit: number): string {
   return clean.length > limit ? `${clean.slice(0, limit)}…` : clean;
 }
 
+/** 从群聊消息中提取每轮提问与最后一条回复摘要，用于左侧轮次导航条。 */
+function extractGroupMarkers(messages: GroupMessage[]): TurnMarker[] {
+  const markers: TurnMarker[] = [];
+  for (const message of messages) {
+    if (message.author !== 'user') continue;
+    const parts: string[] = [];
+    if (message.quote) parts.push(`引用 ${message.quote.speaker}`);
+    if (message.text?.trim()) parts.push(message.text.trim());
+    else if (message.images?.length) parts.push(`[${message.images.length} 张图片]`);
+    else if (message.quote) parts.push(message.quote.text);
+    const answered = [...(message.turns || [])].reverse().find((turn) => turn.text?.trim());
+    markers.push({
+      id: message.id,
+      index: markers.length + 1,
+      question: plainExcerpt(parts.join('：'), 60) || '（空消息）',
+      answer: answered ? plainExcerpt(answered.text, 76) : '',
+    });
+  }
+  return markers;
+}
+
 /** 渲染群聊消息流与底部输入区。 */
 export function GroupChatView({
   detail, loading, error, projectName, sidebarCollapsed, onToggleSidebar,
@@ -193,11 +215,14 @@ export function GroupChatView({
   const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const [showJump, setShowJump] = useState(false);
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const replyAnchorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const prevCountRef = useRef(0);
+  const stickToBottomRef = useRef(true);
+  const turns = useMemo(() => extractGroupMarkers(messages), [messages]);
 
   const running = useMemo(() => {
     if (group.running) return true;
@@ -238,35 +263,69 @@ export function GroupChatView({
     return () => window.removeEventListener('mousedown', onDown);
   }, [replyMenuOpen]);
 
-  // 贴近底部时自动跟随新消息与流式文本，向上翻阅历史时不强行跳回底部
+  // 首次打开或停留在底部时自动跟随最新消息与流式文本，向上翻阅历史时不强行跳回底部
   useEffect(() => {
     const host = scrollRef.current;
     if (!host) return;
     prevCountRef.current = messages.length;
-    const nearBottom = host.scrollHeight - host.scrollTop - host.clientHeight < 160;
-    if (nearBottom) {
+    if (stickToBottomRef.current) {
       host.scrollTop = host.scrollHeight;
       setShowJump(false);
+      setActiveTurnId(turns.length > 0 ? turns[turns.length - 1].id : null);
     }
-  }, [messages]);
+  }, [messages, turns]);
 
-  // 监听滚动：距离底部较远时显示「回到最新消息」悬浮按钮
+  // 图片、Markdown 等异步内容撑高消息流时，若用户仍在底部则继续保持贴底
+  useEffect(() => {
+    const host = scrollRef.current;
+    const inner = host?.firstElementChild;
+    if (!host || !inner || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) host.scrollTop = host.scrollHeight;
+    });
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, [group.id]);
+
+  // 监听滚动：更新贴底状态、显示「回到最新消息」按钮并高亮当前轮次锚点
   function handleScroll() {
     const host = scrollRef.current;
     if (!host) return;
-    setShowJump(host.scrollHeight - host.scrollTop - host.clientHeight > 180);
+    const dist = host.scrollHeight - host.scrollTop - host.clientHeight;
+    stickToBottomRef.current = dist < 160;
+    setShowJump(dist > 180);
+    const hostTop = host.getBoundingClientRect().top;
+    const topThreshold = host.scrollTop + 60;
+    let current = turns[0]?.id ?? null;
+    for (const turn of turns) {
+      const el = host.querySelector(`[data-message-id="${turn.id}"]`) as HTMLElement | null;
+      if (!el) continue;
+      const top = el.getBoundingClientRect().top - hostTop + host.scrollTop;
+      if (top <= topThreshold) current = turn.id;
+    }
+    if (current) setActiveTurnId(current);
   }
 
   function jumpToLatest() {
     const host = scrollRef.current;
     if (host) host.scrollTop = host.scrollHeight;
+    stickToBottomRef.current = true;
     setShowJump(false);
   }
 
-  function jumpToMessageTop(messageId: string) {
+  // 跳转到左侧轮次锚点或某条消息顶部，并暂时暂停自动贴底
+  function jumpToMessage(messageId: string) {
     const host = scrollRef.current;
     const el = host?.querySelector(`[data-message-id="${messageId}"]`) as HTMLElement | null;
-    if (host && el) host.scrollTop = Math.max(0, (el.offsetTop || 0) - 12);
+    if (!host || !el) return;
+    stickToBottomRef.current = false;
+    const top = el.getBoundingClientRect().top - host.getBoundingClientRect().top + host.scrollTop;
+    host.scrollTop = Math.max(0, top - 12);
+    setActiveTurnId(messageId);
+  }
+
+  function jumpToMessageTop(messageId: string) {
+    jumpToMessage(messageId);
   }
 
   // 折叠/展开单个 Bot 回复正文（保留审批与产物文件）
@@ -308,7 +367,11 @@ export function GroupChatView({
     setCollapsedTurns({});
     setCopiedTurnId(null);
     setShowJump(false);
+    setActiveTurnId(null);
     prevCountRef.current = 0;
+    stickToBottomRef.current = true;
+    const host = scrollRef.current;
+    if (host) host.scrollTop = host.scrollHeight;
   }, [group.id]);
 
   /** 根据光标位置检测 @ 提及输入，返回触发状态或 null。 */
@@ -448,6 +511,7 @@ export function GroupChatView({
 
   return (
     <section className="group-chat" aria-label={`群聊 ${group.name}`}>
+      <TurnNav turns={turns} activeTurnId={activeTurnId} onJump={jumpToMessage} />
       <header className="group-chat-head wails-drag">
         <div className="group-head-left wails-no-drag">
           {sidebarCollapsed && (

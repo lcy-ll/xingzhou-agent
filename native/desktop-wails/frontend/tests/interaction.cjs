@@ -834,12 +834,29 @@ async function test() {
   assert(q('.group-row'), '侧栏应显示群聊入口');
   assert(q('.group-row').textContent.includes('test'));
   assert(q('.group-row').textContent.includes('共享上下文的讨论空间'));
+  // 模拟较长的群聊消息流，验证首次打开就定位到最新消息而不是停在顶部
+  Object.defineProperty(w.HTMLElement.prototype, 'scrollHeight', {
+    configurable: true,
+    get() { return this.classList?.contains('group-chat-scroll') ? 1200 : 0; },
+  });
+  Object.defineProperty(w.HTMLElement.prototype, 'clientHeight', {
+    configurable: true,
+    get() { return this.classList?.contains('group-chat-scroll') ? 400 : 0; },
+  });
   q('.group-row').click();
   await wait(300);
   assert(q('.group-chat'));
   assert(q('.group-chat-head').textContent.includes('test'));
   assert(q('.group-chat-head').textContent.includes('大肥鱼'));
   assert(q('.group-chat').textContent.includes('这个群可以干什么？'));
+  assert(q('.group-chat-scroll').scrollTop > 0, `首次打开群聊应滚到最新消息，实际 scrollTop=${q('.group-chat-scroll').scrollTop}`);
+  // 左侧轮次导航条：每条用户消息一个锚点，点击跳转并高亮对应轮次
+  const gMarkers = Array.from(w.document.querySelectorAll('.group-chat > .turn-nav .turn-markers button'));
+  assert.equal(gMarkers.length, 3, '群聊左侧应有每条用户消息对应的轮次锚点');
+  assert(gMarkers[2].classList.contains('current'), '默认高亮最新一条轮次');
+  gMarkers[1].click();
+  await wait();
+  assert(gMarkers[1].classList.contains('current'), '点击轮次锚点后应高亮对应轮次');
   const gTurns = w.document.querySelectorAll('.group-turn');
   assert.equal(gTurns.length, 5);
   assert(gTurns[0].textContent.includes('大肥鱼'));

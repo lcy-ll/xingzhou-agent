@@ -56,7 +56,7 @@
 | --- | --- |
 | `Project` | `id, name, path, directoryKey?`。目录身份由引擎管理 |
 | `Chat` | `id, title, projectId, pinned?, archived?, unread?, createdAt, updatedAt, activeTaskId`，项目和进行中任务可为 `null` |
-| `Message` | `id, role, text, images, taskId, createdAt, durationMs?, toolStepCount?`，用时和步骤数由助手消息携带 |
+| `Message` | `id, role, text, images, taskId, teamBrief?, createdAt, durationMs?, toolStepCount?`，用时和步骤数由助手消息携带；`teamBrief: true` 表示该用户消息是多 Bot 协作步骤的内部简报（界面默认折叠为摘要行） |
 | `Image` | `id, mediaType, sizeBytes` |
 | `Model` | `id, name, supportsImage, reasoningEffort?, contextWindow?` |
 | `Task` | `id, chatId, projectId, userMessageId, assistantMessageId, modelId, status, createdAt, error?` |

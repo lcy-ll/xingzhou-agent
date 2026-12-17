@@ -957,6 +957,101 @@ h1, h2, h3, p {
   justify-content: flex-end;
 }
 
+/* 多 Bot 协作步骤的内部简报：默认收成一行摘要，避免大段内部指令占据消息流 */
+.msg-row.team-brief {
+  display: flex;
+}
+
+.team-brief-card {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.team-brief-card > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  min-width: 0;
+  cursor: pointer;
+  list-style: none;
+}
+
+.team-brief-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.team-brief-card > summary:hover {
+  background: var(--hover);
+  border-radius: 8px;
+}
+
+.team-brief-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--dimmer);
+  transition: transform 0.14s ease;
+}
+
+.team-brief-card[open] .team-brief-chevron {
+  transform: rotate(90deg);
+}
+
+.team-brief-card > summary > .ico {
+  flex: none;
+  color: var(--dim);
+}
+
+.team-brief-label {
+  flex: none;
+  color: var(--dim);
+}
+
+.team-brief-title {
+  flex: none;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.team-brief-goal {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+
+.team-brief-hint {
+  flex: none;
+  color: var(--dimmer);
+  font-size: 11px;
+}
+
+.team-brief-body {
+  margin: 0;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--line);
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--mono);
+  font-size: var(--code-font-size);
+  line-height: 1.65;
+  color: var(--dim);
+}
+
+@media (max-width: 720px) {
+  .team-brief-hint {
+    display: none;
+  }
+}
+
 .user-bubble {
   max-width: min(580px, 82%);
   padding: 10px 15px;

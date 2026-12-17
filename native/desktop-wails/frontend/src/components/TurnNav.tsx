@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { plainExcerpt } from '../format';
+import { isTeamBriefMessage, parseTeamBrief } from '../teamBrief';
 import type { MessageRecord } from '../types';
 
 /** 单个对话轮次的导航锚点摘要。 */
@@ -19,10 +20,17 @@ export function extractTurnMarkers(messages: MessageRecord[]): TurnMarker[] {
     const msg = messages[i];
     if (msg.role !== 'user') continue;
     const next = messages[i + 1];
+    let question: string;
+    if (isTeamBriefMessage(msg)) {
+      const brief = parseTeamBrief(msg.text || '');
+      question = plainExcerpt(`协作指令 · ${brief.label}${brief.goal ? `：${brief.goal}` : ''}`, 60);
+    } else {
+      question = plainExcerpt(msg.text || (msg.images.length ? `[${msg.images.length} 张图片]` : ''), 60);
+    }
     turns.push({
       id: msg.id,
       index: turns.length + 1,
-      question: plainExcerpt(msg.text || (msg.images.length ? `[${msg.images.length} 张图片]` : ''), 60),
+      question,
       answer: next && next.role === 'assistant' ? plainExcerpt(next.text, 76) : '',
     });
   }

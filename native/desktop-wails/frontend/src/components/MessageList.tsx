@@ -7,6 +7,8 @@ import { formatBytes } from '../format';
 import type { ImageMeta, MessageRecord, ProjectRecord, TaskActivity, TaskInfo, TaskResult, ToolStepRecord } from '../types';
 import {
   IconBoat,
+  IconBot,
+  IconChevronRight,
   IconClose,
   IconCopy,
   IconExternal,
@@ -17,6 +19,7 @@ import {
   IconSideAsk,
   IconUndo,
 } from './Icons';
+import { isTeamBriefMessage, parseTeamBrief } from '../teamBrief';
 import { MarkdownView } from './MarkdownView';
 import { ChangeSummary } from './ChangeSummary';
 import { TurnActivity } from './TurnActivity';
@@ -335,6 +338,28 @@ export const MessageList = memo(function MessageList({
           ) : (
             messages.map((msg,index) => {
               const pinned = index >= messages.length - 16;
+              // 协作步骤的内部简报默认收为一行摘要，点开才看完整指令，不再以大段用户气泡展示。
+              if (isTeamBriefMessage(msg)) {
+                const brief = parseTeamBrief(msg.text || '');
+                return (
+                  <VirtualRow key={msg.id} role="team-brief" id={msg.id} pinned={pinned}>
+                    <details className="team-brief-card">
+                      <summary>
+                        <span className="team-brief-chevron"><IconChevronRight className="ico sm" /></span>
+                        <IconBot className="ico sm" />
+                        <span className="team-brief-label">协作指令</span>
+                        <strong className="team-brief-title">{brief.label}</strong>
+                        {brief.goal && <span className="team-brief-goal" title={brief.goal}>{brief.goal}</span>}
+                        {brief.supplement && (
+                          <span className="team-brief-goal" title={brief.supplement}>补充：{brief.supplement}</span>
+                        )}
+                        <span className="team-brief-hint">给 Bot 的内部指令 · 点击查看</span>
+                      </summary>
+                      <pre className="team-brief-body">{msg.text}</pre>
+                    </details>
+                  </VirtualRow>
+                );
+              }
               if (msg.role === 'user') {
                 return (
                   <VirtualRow key={msg.id} role="user" id={msg.id} pinned={pinned}>

@@ -99,6 +99,7 @@ type Message struct {
 	Text          string    `json:"text"`
 	Images        []Image   `json:"images"`
 	TaskID        string    `json:"taskId"`
+	TeamBrief     bool      `json:"teamBrief,omitempty"`
 	CreatedAt     time.Time `json:"createdAt"`
 	DurationMS    *int64    `json:"durationMs,omitempty"`
 	ToolStepCount int       `json:"toolStepCount,omitempty"`

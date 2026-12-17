@@ -194,7 +194,7 @@ func (s *Service) sendLockedWithOptions(input SendInput, team *TeamRun, stepInde
 	}
 	now := time.Now().UTC()
 	taskID := s.id("task")
-	user := &Message{ID: s.id("msg"), Role: "user", Text: input.Text, TaskID: taskID, CreatedAt: now, Images: []Image{}}
+	user := &Message{ID: s.id("msg"), Role: "user", Text: input.Text, TaskID: taskID, TeamBrief: team != nil, CreatedAt: now, Images: []Image{}}
 	assistant := &Message{ID: s.id("msg"), Role: "assistant", TaskID: taskID, CreatedAt: now, Images: []Image{}}
 	var changes []change
 	for _, blob := range blobs {

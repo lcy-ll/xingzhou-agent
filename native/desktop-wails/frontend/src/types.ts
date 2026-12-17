@@ -155,6 +155,8 @@ export interface MessageRecord {
   text: string;
   images: ImageMeta[];
   taskId?: string | null;
+  /** 协作步骤内部简报标记（由引擎写入，界面折叠为摘要行而不是大段气泡）。 */
+  teamBrief?: boolean;
   createdAt: string;
   durationMs?: number;
   toolStepCount?: number;

@@ -403,6 +403,34 @@ async function test() {
   await press('.context-menu button', '删除聊天');
   assert.equal(q('textarea.composer-textarea').value, '');
   console.log('empty-state send failure migrates and clears draft OK');
+
+  // 协作步骤简报：折叠为一行摘要，不再以大段用户气泡展示；点开可查看完整内部指令。
+  w.document.getElementById('root').innerHTML = '';
+  const briefText = '用户指令\n开发一个 计算器，html 页面的\n\n协作分工（第 1 轮返工修复）\n根据以下复核/人工返工意见定位并修复阻塞问题。\n\n用户补充指令\n按复核意见修复剩余问题';
+  const briefMessages = [
+    { id: 'tb0', role: 'user', text: briefText, images: [], taskId: 't9', createdAt: '2026-01-01' },
+    { id: 'tb1', role: 'assistant', text: '返工完成', images: [], taskId: 't9', createdAt: '2026-01-01' },
+  ];
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'chat.list') return reply({ items: [chat] });
+    if (name === 'chat.get') return reply(chat);
+    if (name === 'chat.messages') return reply({ items: briefMessages });
+    return baseCall(name, raw);
+  };
+  w.eval(bundle);
+  await wait(350);
+  const briefCard = q('.team-brief-card');
+  assert(briefCard, '应渲染协作简报折叠卡片');
+  assert.equal(briefCard.open, false);
+  const briefSummary = briefCard.querySelector('summary')?.textContent || '';
+  assert(briefSummary.includes('第 1 轮返工修复'));
+  assert(briefSummary.includes('开发一个 计算器，html 页面的'));
+  assert(briefSummary.includes('补充：按复核意见修复剩余问题'));
+  assert(briefSummary.includes('给 Bot 的内部指令'));
+  assert(briefCard.querySelector('.team-brief-body')?.textContent.includes('协作分工（第 1 轮返工修复）'));
+  assert.equal(w.document.querySelector('.user-bubble'), null);
+  console.log('team brief folded card OK');
 }
 test()
   .then(() => process.exit(0))

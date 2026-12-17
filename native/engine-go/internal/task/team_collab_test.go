@@ -546,6 +546,9 @@ func TestTeamMessageToInterruptedStepResumesRun(t *testing.T) {
 	if !strings.Contains(sent.UserMessage.Text, "用户补充指令") || !strings.Contains(sent.UserMessage.Text, "按复核意见继续完成") {
 		t.Fatalf("期望消息简报包含用户补充指令，实际 %q", sent.UserMessage.Text)
 	}
+	if !sent.UserMessage.TeamBrief {
+		t.Fatal("期望协作步骤简报消息标记 teamBrief，供界面折叠展示")
+	}
 	done := waitTeamStatus(t, svc, proj.ID, started.ID, func(tr TeamRun) bool { return tr.Status == "completed" })
 	if done.ReworkRound != 0 || len(done.Steps) != 3 {
 		t.Fatalf("期望恢复后沿用原轮次并跑完 3 步，实际 reworkRound=%d steps=%d", done.ReworkRound, len(done.Steps))
@@ -559,5 +562,8 @@ func TestTeamMessageToInterruptedStepResumesRun(t *testing.T) {
 	}
 	if plain.Task.TeamID != "" {
 		t.Fatalf("期望协作结束后普通消息不再接回协作，实际 teamId=%q", plain.Task.TeamID)
+	}
+	if plain.UserMessage.TeamBrief {
+		t.Fatal("普通会话消息不应标记 teamBrief")
 	}
 }

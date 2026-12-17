@@ -526,9 +526,7 @@ async function test() {
   const limitSelects = w.document.querySelectorAll('.field-two-col select');
   assert.equal(limitSelects.length, 2);
   const contextOptions = Array.from(limitSelects[0].options).map((o) => o.textContent);
-  ['16K', '32K', '64K', '128K', '200K', '256K', '512K', '1M', '2M', '自定义…'].forEach((label) => {
-    assert(contextOptions.includes(label), `missing context option ${label}`);
-  });
+  assert.deepEqual(contextOptions, ['300K', '600K', '960K', '自定义…']);
   const outputOptions = Array.from(limitSelects[1].options).map((o) => o.textContent);
   ['未设置（跟随模型）', '4K', '8K', '16K', '32K', '64K', '128K', '256K', '1M', '自定义…'].forEach((label) => {
     assert(outputOptions.includes(label), `missing output option ${label}`);
@@ -537,10 +535,10 @@ async function test() {
     el.value = value;
     el.dispatchEvent(new w.Event('change', { bubbles: true }));
   };
-  selectValue(limitSelects[0], '256000');
+  selectValue(limitSelects[0], '600000');
   selectValue(limitSelects[1], '64000');
   await wait();
-  assert.equal(limitSelects[0].value, '256000');
+  assert.equal(limitSelects[0].value, '600000');
   assert.equal(limitSelects[1].value, '64000');
   assert.equal(q('.field-two-col input[type="text"]'), null);
   selectValue(limitSelects[1], '__custom__');
@@ -552,7 +550,7 @@ async function test() {
   await wait(700);
   const savedModel = providerSaves[2]?.models.find((m) => m.id === 'm4');
   assert(savedModel, '新添加的模型应自动保存');
-  assert.equal(savedModel.contextWindow, 256000);
+  assert.equal(savedModel.contextWindow, 600000);
   assert.equal(savedModel.maxOutputTokens, 96000);
   console.log('model editor token limit dropdown OK');
 }

@@ -76,9 +76,13 @@ type TaskSnapshot struct {
 }
 
 // Send 加锁校验用户输入并创建新任务（相同 ClientMessageID 与输入摘要时幂等返回原任务）。
+// 若消息发给被打断协作中下一个未完成步骤的负责 Bot，会直接接回协作继续执行剩余阶段。
 func (s *Service) Send(input SendInput) (SendResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if team, stepIndex, ok := s.resumableTeamLocked(input); ok {
+		return s.resumeTeamWithMessageLocked(team, stepIndex, input)
+	}
 	return s.sendLocked(input, nil, 0)
 }
 

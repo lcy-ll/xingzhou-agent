@@ -466,3 +466,98 @@ func TestDynamicDelegateBotTool(t *testing.T) {
 	}
 	t.Fatal("等待委派任务完成超时")
 }
+
+// TestTeamMessageToInterruptedStepResumesRun 验证协作中断后直接给当前未完成步骤的负责 Bot 发消息会自动接回协作并跑完剩余阶段。
+func TestTeamMessageToInterruptedStepResumesRun(t *testing.T) {
+	var implCalls atomic.Int32
+	implStarted := make(chan struct{}, 1)
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(ctx context.Context, input RunInput, emit func(Update)) error {
+			switch input.TeamRole {
+			case teamInvestigator:
+				emit(Update{Text: "调查完成"})
+			case teamImplementer:
+				if implCalls.Add(1) == 1 {
+					emit(Update{Text: "开始实现"})
+					implStarted <- struct{}{}
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				emit(Update{Text: "实现完成"})
+			case teamReviewer:
+				emit(Update{Text: "复核通过。\n结论：通过"})
+			}
+			return nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	svc := New(ctx, runner)
+	defer func() { cancel(); svc.Wait() }()
+
+	proj, err := svc.AddProject(t.TempDir(), "resume")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := svc.CreateBot(BotInput{Name: "开发", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper, err := svc.CreateBot(BotInput{Name: "复核", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := svc.StartTeam(TeamInput{
+		ProjectID: proj.ID, RequestID: "req-resume-1", Goal: "实现功能", LeadID: lead.ID, HelperIDs: []string{helper.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 等实现步骤真正开始执行，再模拟引擎中断。
+	select {
+	case <-implStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待实现步骤启动超时")
+	}
+	svc.mu.Lock()
+	svc.finishTeam(svc.teams[started.ID], "interrupted", "引擎停止，已保留现有结果。")
+	svc.mu.Unlock()
+	waitChatIdle := func(chatID string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if summary, err := svc.Chat(chatID); err == nil && summary.ActiveTaskID == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("等待会话 %s 空闲超时", chatID)
+	}
+	waitChatIdle(lead.ID)
+
+	// 给主 Bot 发普通消息：应接回第一个未完成步骤（实现），并继续推进到复核通过。
+	sent, err := svc.Send(SendInput{ChatID: lead.ID, ClientMessageID: "resume-msg-1", Text: "按复核意见继续完成"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent.Task.TeamID != started.ID || sent.Task.TeamRole != teamImplementer {
+		t.Fatalf("期望消息接回协作实现步骤，实际 teamId=%q role=%q", sent.Task.TeamID, sent.Task.TeamRole)
+	}
+	if !strings.Contains(sent.UserMessage.Text, "用户补充指令") || !strings.Contains(sent.UserMessage.Text, "按复核意见继续完成") {
+		t.Fatalf("期望消息简报包含用户补充指令，实际 %q", sent.UserMessage.Text)
+	}
+	done := waitTeamStatus(t, svc, proj.ID, started.ID, func(tr TeamRun) bool { return tr.Status == "completed" })
+	if done.ReworkRound != 0 || len(done.Steps) != 3 {
+		t.Fatalf("期望恢复后沿用原轮次并跑完 3 步，实际 reworkRound=%d steps=%d", done.ReworkRound, len(done.Steps))
+	}
+
+	// 协作正常结束后再给主 Bot 发消息应走普通会话，不再接回协作。
+	waitChatIdle(lead.ID)
+	plain, err := svc.Send(SendInput{ChatID: lead.ID, ClientMessageID: "plain-msg-1", Text: "随便聊聊"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Task.TeamID != "" {
+		t.Fatalf("期望协作结束后普通消息不再接回协作，实际 teamId=%q", plain.Task.TeamID)
+	}
+}

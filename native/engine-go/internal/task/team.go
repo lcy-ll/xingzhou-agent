@@ -405,6 +405,103 @@ func (s *Service) RetryTeamStep(teamID string, stepIndex int) (TeamRun, error) {
 	return s.teamSnapshot(team), nil
 }
 
+// resumableTeamLocked 判断普通消息是否发给了中断/失败/停止协作中下一个未完成步骤的负责 Bot；
+// 命中时返回对应团队与步骤序号，让消息直接接回协作继续执行剩余阶段。
+func (s *Service) resumableTeamLocked(input SendInput) (*TeamRun, int, bool) {
+	chat := s.chats[input.ChatID]
+	if chat == nil || chat.teamID != "" || chat.active != nil || chat.sent[input.ClientMessageID] != nil {
+		return nil, 0, false
+	}
+	if chat.chat.ProjectID == nil {
+		return nil, 0, false
+	}
+	var picked *TeamRun
+	pickedStep := -1
+	for _, team := range s.teams {
+		switch team.Status {
+		case "interrupted", "failed", "cancelled":
+		default:
+			continue
+		}
+		if team.ProjectID != *chat.chat.ProjectID {
+			continue
+		}
+		idx := s.firstPendingTeamStepLocked(team)
+		if idx < 0 || team.Steps[idx].ChatID != input.ChatID {
+			continue
+		}
+		otherActive := false
+		for _, other := range s.teams {
+			if other.ID != team.ID && other.ProjectID == team.ProjectID && other.activeRole() != "" {
+				otherActive = true
+				break
+			}
+		}
+		if otherActive {
+			continue
+		}
+		if picked == nil || team.UpdatedAt.After(picked.UpdatedAt) {
+			picked, pickedStep = team, idx
+		}
+	}
+	if picked == nil {
+		return nil, 0, false
+	}
+	return picked, pickedStep, true
+}
+
+// firstPendingTeamStepLocked 返回团队中第一个尚未完成的步骤序号；全部完成或任务记录不可查时返回 -1。
+func (s *Service) firstPendingTeamStepLocked(team *TeamRun) int {
+	for i, step := range team.Steps {
+		if step.TaskID == "" {
+			return i
+		}
+		run := s.runs[step.TaskID]
+		if run == nil {
+			return -1
+		}
+		if run.record.Status != "completed" {
+			return i
+		}
+	}
+	return -1
+}
+
+// resumeTeamWithMessageLocked 在持有 s.mu 下把用户消息并入中断协作的下一个未完成步骤并重新派发。
+func (s *Service) resumeTeamWithMessageLocked(team *TeamRun, stepIndex int, input SendInput) (SendResult, error) {
+	target := &team.Steps[stepIndex]
+	if err := s.reserveTeamBotsLocked(team); err != nil {
+		return SendResult{}, err
+	}
+	target.TaskID = ""
+	target.Status = "queued"
+	target.Verdict = ""
+	target.Attempts++
+	team.ReworkRound = target.Round
+	team.Error = ""
+	team.Status = phaseStatusForRole(target.Role)
+	team.UpdatedAt = time.Now().UTC()
+	if err := s.save(change{"team", team.ID, *team}); err != nil {
+		s.releaseTeamBotsLocked(team)
+		return SendResult{}, err
+	}
+	brief := s.teamBrief(team, stepIndex)
+	if text := strings.TrimSpace(input.Text); text != "" {
+		brief += "\n\n用户补充指令\n" + text
+	}
+	next := input
+	next.Text = brief
+	next.PlanOnly = target.Role != teamImplementer
+	next.RetryTaskID = ""
+	next.RequireApproval = team.RequireApproval
+	result, err := s.sendLocked(next, team, stepIndex)
+	if err != nil {
+		s.finishTeam(team, "failed", ProtocolError(err).Message)
+		return SendResult{}, err
+	}
+	return result, nil
+}
+
 // AcceptTeam 接受协作当前结果：将待人工决策的协作标记为已完成并清空决策提示，参战 Bot 保持释放状态。
 func (s *Service) AcceptTeam(teamID string) (TeamRun, error) {
 	s.mu.Lock()

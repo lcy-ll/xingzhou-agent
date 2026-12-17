@@ -224,10 +224,15 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
           </fieldset>
           <fieldset className="group-discussion-field">
             <legend>讨论方式</legend>
-            <label className="group-discussion-toggle">
-              <input type="checkbox" checked={discussEnabled} onChange={(event) => setDiscussEnabled(event.target.checked)} />
-              <span>按顺序轮流讨论：我抛出问题，Bot 依次发言，后一位结合前面的发言继续</span>
-            </label>
+            <select
+              className="group-discussion-mode"
+              aria-label="讨论方式"
+              value={discussEnabled ? 'rounds' : 'default'}
+              onChange={(event) => setDiscussEnabled(event.target.value === 'rounds')}
+            >
+              <option value="default">默认发言</option>
+              <option value="rounds">轮流发言</option>
+            </select>
             {discussEnabled && (
               <>
                 <div className="group-discussion-order-head">
@@ -277,9 +282,14 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
                   </ol>
                 )}
                 <p className="group-dialog-hint">
-                  开启后，每次在群里发消息都会按此顺序让成员轮流发言（共 {discussRounds} 轮）；后一位会看到问题和前面成员的发言，系统自动安排下一位，不再触发 @ 接话。
+                  轮流发言：每次在群里发消息都会按此顺序让成员轮流发言（共 {discussRounds} 轮）；后一位会看到问题和前面成员的发言，系统自动安排下一位，不再触发 @ 接话。
                 </p>
               </>
+            )}
+            {!discussEnabled && (
+              <p className="group-dialog-hint">
+                默认发言：按 @ 提及或输入框下方「回复」设置决定谁来回复；需要 Bot 按顺序依次讨论时再选择「轮流发言」。
+              </p>
             )}
           </fieldset>
           {error && <p className="bot-error" role="alert">{error}</p>}

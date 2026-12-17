@@ -1005,10 +1005,15 @@ async function test() {
   assert(q('.group-dialog'));
   assert.equal(q('.group-dialog input[type="text"]').value, 'test');
   assert.equal(w.document.querySelectorAll('.group-member-option input:checked').length, 2);
-  assert(q('.group-discussion-toggle'), '编辑群聊弹窗应有顺序讨论开关');
-  assert.equal(q('.group-discussion-order'), null, '未开启讨论时不应展示发言顺序列表');
-  q('.group-discussion-toggle input').click();
+  const modeSelect = q('select.group-discussion-mode');
+  assert(modeSelect, '编辑群聊弹窗应有讨论方式选择');
+  assert.deepEqual(Array.from(modeSelect.options).map((opt) => opt.textContent.trim()), ['默认发言', '轮流发言']);
+  assert.equal(modeSelect.value, 'default', '默认应为默认发言');
+  assert.equal(q('.group-discussion-order'), null, '默认发言时不应展示发言顺序列表');
+  modeSelect.value = 'rounds';
+  modeSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
   await wait();
+  assert(q('.group-discussion-order'), '选择轮流发言后应展示发言顺序列表');
   const orderNames = () => Array.from(w.document.querySelectorAll('.group-discussion-order li strong')).map((el) => el.textContent.trim());
   assert.deepEqual(orderNames(), ['大肥鱼', 'c'], '默认发言顺序应按成员选择顺序');
   q('.group-discussion-order button[aria-label="下移 大肥鱼"]').click();
@@ -1113,7 +1118,7 @@ async function test() {
   await wait(300);
   await press('.group-head-actions button', '管理成员');
   assert(q('.group-dialog'));
-  assert.equal(q('.group-dialog select'), null, '编辑群聊不应出现项目下拉');
+  assert.equal(q('.group-dialog .group-field select'), null, '编辑群聊不应出现项目下拉');
   assert.equal(q('.group-field-static strong').textContent.trim(), '未绑定项目');
   assert.equal(w.document.querySelectorAll('.group-member-option').length, 4, '四个成员都应显示');
   assert.equal(w.document.querySelectorAll('.group-member-option input:checked').length, 4, '四个成员都应处于勾选状态');

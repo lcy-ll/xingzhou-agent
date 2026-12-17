@@ -12,7 +12,7 @@ import (
 
 func configMethod(name string) bool {
 	switch name {
-	case "cli.list", "cli.save", "schedule.list", "schedule.save", "schedule.due", "git.workspace", "storage.info", "storage.clean", "project.paths", "agent.get", "agent.set", "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set", "workspace.root.set":
+	case "cli.list", "cli.save", "cli.remove", "bot.team.worktree", "schedule.list", "schedule.save", "schedule.due", "git.workspace", "storage.info", "storage.clean", "project.paths", "agent.get", "agent.set", "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set", "workspace.root.set":
 		return true
 	default:
 		return false
@@ -58,6 +58,23 @@ func (s *Server) requestConfig(ctx context.Context, req request) (any, error) {
 			}
 		}
 		return nil, &task.Error{Code: "not_found", Message: "未找到用于检测 CLI 的项目。"}
+	case "cli.remove":
+		input, err := params[struct {
+			ID string `json:"id"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.config.RemoveCLI(input.ID)
+	case "bot.team.worktree":
+		input, err := params[struct {
+			TeamID string `json:"teamId"`
+			Action string `json:"action"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.TeamWorktreeAction(ctx, input.TeamID, input.Action)
 	case "schedule.list", "schedule.save", "schedule.due":
 		input, err := params[struct{ Jobs []settings.Schedule }](req)
 		if err != nil {

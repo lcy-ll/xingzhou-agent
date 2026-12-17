@@ -5,7 +5,7 @@ import { handleTitlebarDoubleClick } from '../bridge';
 import type { ChatRecord, ProjectRecord, TaskInfo } from '../types';
 import { InsightsHeaderButton } from '../features/context-insights';
 import { TerminalHeaderButton } from '../features/terminal';
-import { IconFolder, IconReview, IconSideAsk, IconSidebar } from './Icons';
+import { IconBot, IconFolder, IconReview, IconSideAsk, IconSidebar } from './Icons';
 
 const STATUS_LABELS: Record<string, string> = {
   queued: '排队中',
@@ -28,6 +28,10 @@ interface HeaderProps {
   onToggleReview: () => void;
   onToggleSideAsk: () => void;
   onToggleInsights: () => void;
+  botCount?: number;
+  teamActive?: boolean;
+  teamWaiting?: boolean;
+  onOpenProjectBots?: () => void;
 }
 
 export function Header({
@@ -43,6 +47,10 @@ export function Header({
   onToggleReview,
   onToggleSideAsk,
   onToggleInsights,
+  botCount = 0,
+  teamActive = false,
+  teamWaiting = false,
+  onOpenProjectBots,
 }: HeaderProps) {
   const showStatus = task && task.status !== 'completed';
 
@@ -77,6 +85,19 @@ export function Header({
             <i />
             {STATUS_LABELS[task.status] || task.status}
           </span>
+        )}
+        {project && onOpenProjectBots && (
+          <button
+            type="button"
+            className={`header-team-btn ${teamActive ? 'is-active' : ''} ${teamWaiting ? 'is-waiting' : ''}`}
+            onClick={onOpenProjectBots}
+            title={`打开「${project.name}」多 Bot 协作指挥台`}
+          >
+            {teamActive && <i className={`step-dot ${teamWaiting ? 'st-waiting' : 'st-running'}`} />}
+            <IconBot className="ico sm" />
+            <span>{teamWaiting ? '待审批' : teamActive ? '协作中' : '多 Bot'}</span>
+            {botCount > 0 && <span className="header-team-count">{botCount}</span>}
+          </button>
         )}
         {project && <GitPanel key={project.id} project={project} onWorktree={onWorktree}/>}
         <InsightsHeaderButton open={insightsOpen} onToggle={onToggleInsights} />

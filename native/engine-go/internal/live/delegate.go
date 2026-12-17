@@ -1,0 +1,80 @@
+package live
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"xingzhou-agent/native/engine-go/internal/model"
+	"xingzhou-agent/native/engine-go/internal/task"
+)
+
+func delegateBotTool() model.Tool {
+	return model.Tool{
+		Type: "function",
+		Function: model.ToolDefinition{
+			Name:        "delegate_bot",
+			Description: "将明确的子任务委派给当前项目下已配置的另一个 Bot（可使用不同模型或本地 CLI），在其独立会话中执行并回传结构化结论与修改文件列表。适合请专职审查 Bot 复核、请另一模型给出独立第二意见，或交由专职开发 Bot 完成独立子模块。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"bot":      map[string]string{"type": "string", "description": "目标项目 Bot 的名称或会话 ID（来自系统提示中列出的可用项目 Bot）"},
+					"goal":     map[string]string{"type": "string", "description": "清晰、自包含的子任务说明与期望返回的要点"},
+					"readOnly": map[string]any{"type": "boolean", "description": "是否限制为只读调查/审查（默认 true；仅当明确需要该 Bot 直接改代码时设为 false）"},
+				},
+				"required":             []string{"bot", "goal"},
+				"additionalProperties": false,
+			},
+		},
+	}
+}
+
+func runDelegateBot(ctx context.Context, input task.RunInput, rawArgs string, emit func(task.Update)) (map[string]any, error) {
+	if input.DelegateBot == nil {
+		return nil, errors.New("当前任务不支持委派项目 Bot")
+	}
+	var args struct {
+		Bot      string `json:"bot"`
+		Goal     string `json:"goal"`
+		ReadOnly *bool  `json:"readOnly"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return nil, errors.New("delegate_bot 参数无效")
+	}
+	botRef := strings.TrimSpace(args.Bot)
+	goal := strings.TrimSpace(args.Goal)
+	if botRef == "" || goal == "" {
+		return nil, errors.New("bot 与 goal 均不能为空")
+	}
+	readOnly := true
+	if args.ReadOnly != nil {
+		readOnly = *args.ReadOnly
+	}
+	if input.PlanOnly {
+		readOnly = true
+	}
+	modeLabel := "只读协作"
+	if !readOnly {
+		modeLabel = "编辑协作"
+	}
+	emit(task.Update{Activity: &task.Activity{
+		Phase:  "tool",
+		Label:  "委派项目 Bot 协作",
+		Tool:   "delegate_bot",
+		Detail: fmt.Sprintf("%s（%s）· %s", botRef, modeLabel, clipRunes(goal, 48)),
+	}})
+	res, err := input.DelegateBot(ctx, botRef, goal, readOnly)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"botName": res.BotName,
+		"chatId":  res.ChatID,
+		"taskId":  res.TaskID,
+		"status":  res.Status,
+		"summary": res.Summary,
+		"files":   res.Files,
+	}, nil
+}

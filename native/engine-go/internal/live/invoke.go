@@ -46,6 +46,10 @@ func (r *Runner) invoke(
 		res, err := r.runCommand(ctx, input, call.Arguments, emit)
 		return res, nil, nil, err
 	}
+	if call.Name == "delegate_bot" {
+		res, err := runDelegateBot(ctx, input, call.Arguments, emit)
+		return res, nil, nil, err
+	}
 	var args struct {
 		Path          string           `json:"path"`
 		Text          *string          `json:"text"`

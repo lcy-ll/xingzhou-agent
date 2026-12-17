@@ -49,6 +49,25 @@ func (s *Store) SaveCLI(cfg agentcli.Config) (agentcli.Config, error) {
 	return cfg, nil
 }
 
+func (s *Store) RemoveCLI(id string) ([]agentcli.Config, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := slices.IndexFunc(s.clis, func(c agentcli.Config) bool { return c.ID == id })
+	if idx < 0 {
+		return nil, problem("not_found", "未找到要移除的本地 CLI。")
+	}
+	configs := append(slices.Clone(s.clis[:idx]), s.clis[idx+1:]...)
+	value, err := json.Marshal(configs)
+	if err == nil {
+		err = s.db.Save(storage.Entry{Kind: "config", Key: "cli", Value: value})
+	}
+	if err != nil {
+		return nil, problem("storage_error", "无法更新本地 CLI 列表。")
+	}
+	s.clis = configs
+	return append([]agentcli.Config{}, s.clis...), nil
+}
+
 func (s *Store) CLIModel(id string) (agentcli.Config, agentcli.Model, bool) {
 	key, ok := strings.CutPrefix(id, "cli:")
 	if !ok {

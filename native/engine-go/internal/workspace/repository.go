@@ -122,3 +122,104 @@ func Repository(ctx context.Context, dir, profile string, input GitInput) (GitVi
 	}
 	return view, nil
 }
+
+// CreateTeamWorktree 为多 Bot 协作创建隔离 Git worktree，避免直接污染主工作区。
+func CreateTeamWorktree(ctx context.Context, dir, profile, branch string) (string, error) {
+	view, err := Repository(ctx, dir, profile, GitInput{Action: "worktree", Branch: branch})
+	if err != nil {
+		return "", err
+	}
+	return view.Path, nil
+}
+
+// MergeTeamWorktree 将协作 worktree 中的改动（含未暂存修改）自动提交到隔离分支并合并回主仓库，随后清理 worktree。
+func MergeTeamWorktree(ctx context.Context, repoDir, worktreePath, branch string) error {
+	runIn := func(cwd string, args ...string) (string, error) {
+		cmd := LocalTool(ctx, "git", append([]string{"--literal-pathspecs", "-c", "core.quotePath=false"}, args...)...)
+		cmd.Dir = cwd
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			msg := strings.TrimSpace(string(out))
+			if msg == "" {
+				msg = err.Error()
+			}
+			return "", errors.New(msg)
+		}
+		return string(out), nil
+	}
+	root, err := runIn(repoDir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+	root = strings.TrimSpace(root)
+
+	// 若 worktree 内有未提交的改动，先自动提交到协作分支，保证 Bot 用 edit_file/write_file 产出的改动可被完整合并。
+	if _, statErr := os.Stat(worktreePath); statErr == nil {
+		status, err := runIn(worktreePath, "status", "--porcelain")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(status) != "" {
+			if _, err := runIn(worktreePath, "add", "-A"); err != nil {
+				return err
+			}
+			if _, err := runIn(worktreePath,
+				"-c", "user.name=Xingzhou Bot",
+				"-c", "user.email=bot@xingzhou.local",
+				"commit", "-m", "chore(team): 合并多 Bot 协作改动",
+			); err != nil {
+				return err
+			}
+		}
+	}
+
+	// 检查协作分支相对主仓库当前 HEAD 是否有新提交。
+	ahead, err := runIn(root, "rev-list", "--count", "HEAD..refs/heads/"+branch)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(ahead) != "0" {
+		if _, err := runIn(root, "merge", "--ff-only", "--", "refs/heads/"+branch); err != nil {
+			// 快进失败时尝试普通合并；如遇冲突则中止合并并返回明确报错。
+			if _, mergeErr := runIn(root,
+				"-c", "user.name=Xingzhou Bot",
+				"-c", "user.email=bot@xingzhou.local",
+				"merge", "--no-edit", "--", "refs/heads/"+branch,
+			); mergeErr != nil {
+				_, _ = runIn(root, "merge", "--abort")
+				return fmt.Errorf("主分支与协作分支存在冲突，请手动处理分支 %s：%w", branch, mergeErr)
+			}
+		}
+	}
+
+	return DiscardTeamWorktree(ctx, root, worktreePath, branch)
+}
+
+// DiscardTeamWorktree 安全移除协作隔离 worktree 并清理临时分支。
+func DiscardTeamWorktree(ctx context.Context, repoDir, worktreePath, branch string) error {
+	run := func(args ...string) error {
+		cmd := LocalTool(ctx, "git", append([]string{"--literal-pathspecs", "-c", "core.quotePath=false"}, args...)...)
+		cmd.Dir = repoDir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			msg := strings.TrimSpace(string(out))
+			if msg == "" {
+				msg = err.Error()
+			}
+			return errors.New(msg)
+		}
+		return nil
+	}
+	if worktreePath != "" {
+		if err := run("worktree", "remove", "--force", worktreePath); err != nil {
+			if _, statErr := os.Stat(worktreePath); statErr == nil {
+				_ = os.RemoveAll(worktreePath)
+				_ = run("worktree", "prune")
+			}
+		}
+	}
+	if branch != "" {
+		_ = run("branch", "-D", "--", branch)
+	}
+	return nil
+}

@@ -29,6 +29,20 @@ func buildSystemPrompt(ctx context.Context, input task.RunInput, supportsImage b
 	if input.BotName != "" {
 		fmt.Fprintf(&b, "\n当前是项目 Bot「%s」。根据当前用户指令对实际项目开展工作。协作报告是带来源的参考材料，需查阅工程确认关键结论。\n", input.BotName)
 	}
+	if len(input.ProjectBots) > 0 && input.DelegateBot != nil {
+		b.WriteString("\n## 当前项目可协作的其他 Bot\n当用户明确要求找某个 Bot 协助/审查，或任务适合拆分给不同模型/专职 Bot 时，可调用 `delegate_bot` 委派：\n")
+		for _, bot := range input.ProjectBots {
+			state := "空闲"
+			if bot.Busy {
+				state = "忙碌"
+			}
+			capNote := "支持只读与编辑"
+			if !bot.CanReview {
+				capNote = "仅编辑模式"
+			}
+			fmt.Fprintf(&b, "- `%s`（ID: `%s`，模型: %s，%s，%s）\n", bot.Name, bot.ChatID, bot.ModelName, capNote, state)
+		}
+	}
 	if supportsImage {
 		b.WriteString("需要核对已有图片时可用 read_image。\n")
 	}

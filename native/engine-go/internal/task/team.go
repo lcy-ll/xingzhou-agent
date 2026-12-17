@@ -1,18 +1,30 @@
 package task
 
 import (
+	"context"
+	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
 const (
 	teamInvestigator = "investigator"
 	teamImplementer  = "implementer"
 	teamReviewer     = "reviewer"
+	teamDeliberator  = "deliberator"
+
+	teamModePipeline   = "pipeline"
+	teamModeDeliberate = "deliberate"
+
 	maxTeamHelpers   = 3
+	defaultMaxRework = 2
+	maxTeamRework    = 3
 )
 
 type TeamInput struct {
@@ -22,24 +34,71 @@ type TeamInput struct {
 	LeadID          string   `json:"leadId"`
 	HelperIDs       []string `json:"helperIds"`
 	RequireApproval bool     `json:"requireApproval"`
+	Mode            string   `json:"mode,omitempty"`
+	MaxRework       int      `json:"maxRework,omitempty"`
+	UseWorktree     bool     `json:"useWorktree,omitempty"`
 }
 
 type TeamStep struct {
-	ChatID string `json:"chatId"`
-	Name   string `json:"name"`
-	Role   string `json:"role"`
-	TaskID string `json:"taskId,omitempty"`
-	Status string `json:"status"`
+	ID              string   `json:"id,omitempty"`
+	ChatID          string   `json:"chatId"`
+	Name            string   `json:"name"`
+	ModelID         string   `json:"modelId,omitempty"`
+	Role            string   `json:"role"`
+	Round           int      `json:"round,omitempty"`
+	Attempts        int      `json:"attempts,omitempty"`
+	TaskID          string   `json:"taskId,omitempty"`
+	Status          string   `json:"status"`
+	Verdict         string   `json:"verdict,omitempty"`
+	Feedback        string   `json:"feedback,omitempty"`
+	Excerpt         string   `json:"excerpt,omitempty"`
+	Files           []string `json:"files,omitempty"`
+	WaitingApproval string   `json:"waitingApproval,omitempty"`
 }
 
 type TeamRun struct {
 	TeamInput
-	ID        string     `json:"id"`
-	Status    string     `json:"status"`
-	Steps     []TeamStep `json:"steps"`
-	Error     string     `json:"error,omitempty"`
-	CreatedAt time.Time  `json:"createdAt"`
-	UpdatedAt time.Time  `json:"updatedAt"`
+	ID             string     `json:"id"`
+	Status         string     `json:"status"`
+	ReworkRound    int        `json:"reworkRound,omitempty"`
+	WorktreePath   string     `json:"worktreePath,omitempty"`
+	WorktreeBranch string     `json:"worktreeBranch,omitempty"`
+	WorktreeStatus string     `json:"worktreeStatus,omitempty"`
+	Steps          []TeamStep `json:"steps"`
+	Error          string     `json:"error,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+}
+
+func normalizeTeamMode(mode string) string {
+	switch strings.TrimSpace(mode) {
+	case "", teamModePipeline:
+		return teamModePipeline
+	case teamModeDeliberate:
+		return teamModeDeliberate
+	default:
+		return ""
+	}
+}
+
+func (team *TeamRun) normalizedMode() string {
+	if team.Mode == teamModeDeliberate {
+		return teamModeDeliberate
+	}
+	return teamModePipeline
+}
+
+func (team *TeamRun) effectiveMaxRework() int {
+	if team.normalizedMode() != teamModePipeline {
+		return 0
+	}
+	if team.MaxRework < 0 {
+		return 0
+	}
+	if team.MaxRework == 0 {
+		return defaultMaxRework
+	}
+	return min(team.MaxRework, maxTeamRework)
 }
 
 func (team *TeamRun) activeRole() string {
@@ -50,6 +109,8 @@ func (team *TeamRun) activeRole() string {
 		return teamImplementer
 	case "reviewing":
 		return teamReviewer
+	case "deliberating":
+		return teamDeliberator
 	default:
 		return ""
 	}
@@ -57,69 +118,137 @@ func (team *TeamRun) activeRole() string {
 
 func (s *Service) StartTeam(input TeamInput) (TeamRun, error) {
 	input.Goal = strings.TrimSpace(input.Goal)
+	mode := normalizeTeamMode(input.Mode)
+	if mode == "" {
+		return TeamRun{}, fail("invalid_params", "不支持的协作模式。")
+	}
+	input.Mode = mode
+	if mode == teamModeDeliberate {
+		input.UseWorktree = false
+	}
 	if input.Goal == "" || utf8.RuneCountInString(input.Goal) > 6000 ||
 		input.RequestID == "" || len(input.RequestID) > 128 ||
 		len(input.HelperIDs) == 0 || len(input.HelperIDs) > maxTeamHelpers {
 		return TeamRun{}, fail("invalid_params", "请填写最多 6000 字的目标，并选择一至三个助手。")
 	}
+
+	// 先在锁内检查幂等与前置条件，必要时在锁外创建 Git Worktree 以避免阻塞引擎主锁。
+	var worktreeRepoDir, profileDir, branch string
+	var needWorktree bool
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, existing := range s.teams {
-		if existing.RequestID != input.RequestID {
-			continue
-		}
-		if existing.Goal != input.Goal || existing.ProjectID != input.ProjectID ||
-			existing.LeadID != input.LeadID || !slices.Equal(existing.HelperIDs, input.HelperIDs) ||
-			existing.RequireApproval != input.RequireApproval {
-			return TeamRun{}, fail("conflict", "该指令 ID 已用于另一条协作指令。")
-		}
-		return s.teamSnapshot(existing), nil
+	if snap, found, err := s.findExistingTeamLocked(input); found || err != nil {
+		s.mu.Unlock()
+		return snap, err
 	}
-	if s.project(&input.ProjectID) == nil {
+	proj := s.project(&input.ProjectID)
+	if proj == nil {
+		s.mu.Unlock()
 		return TeamRun{}, fail("not_found", "未找到指定项目。")
 	}
-	for _, existing := range s.teams {
-		if existing.ProjectID == input.ProjectID && existing.activeRole() != "" {
-			return TeamRun{}, fail("busy", "该项目已有一条协作指令在执行。")
+	if err := s.validateTeamStartLocked(input); err != nil {
+		s.mu.Unlock()
+		return TeamRun{}, err
+	}
+	if input.UseWorktree {
+		needWorktree = true
+		worktreeRepoDir = proj.Path
+		if s.db != nil {
+			profileDir = s.db.ProfileDir()
+		} else {
+			profileDir = os.TempDir()
+		}
+		branch = fmt.Sprintf("xz-team-%d", time.Now().UnixNano())
+	}
+	s.mu.Unlock()
+
+	var worktreePath string
+	if needWorktree {
+		wtCtx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+		path, err := workspace.CreateTeamWorktree(wtCtx, worktreeRepoDir, profileDir, branch)
+		cancel()
+		if err != nil {
+			return TeamRun{}, fail("git_error", "无法创建协作隔离 Worktree（请确认项目是已初始化的 Git 仓库）："+err.Error())
+		}
+		worktreePath = path
+	}
+
+	cleanupWorktree := func() {
+		if worktreePath != "" {
+			wtCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = workspace.DiscardTeamWorktree(wtCtx, worktreeRepoDir, worktreePath, branch)
+			cancel()
 		}
 	}
-	if s.active+len(input.HelperIDs) > MaxActiveTasks {
-		return TeamRun{}, fail("busy", "执行中的任务较多，请等部分任务完成后再发令。")
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if snap, found, err := s.findExistingTeamLocked(input); found || err != nil {
+		cleanupWorktree()
+		return snap, err
+	}
+	if err := s.validateTeamStartLocked(input); err != nil {
+		cleanupWorktree()
+		return TeamRun{}, err
 	}
 
 	botIDs := append(slices.Clone(input.HelperIDs), input.LeadID)
 	var steps []TeamStep
-	seen := map[string]bool{}
-	for _, id := range botIDs {
-		state := s.chats[id]
-		if seen[id] || state == nil || state.chat.Archived || state.chat.BotModelID == "" ||
-			state.chat.ProjectID == nil || *state.chat.ProjectID != input.ProjectID {
-			return TeamRun{}, fail("invalid_params", "主 Bot 和助手须是同一项目下不同的在用 Bot。")
+	if mode == teamModeDeliberate {
+		// 独立评议模式：主 Bot 与所有选中助手背靠背并行只读评议。
+		ordered := append([]string{input.LeadID}, slices.Clone(input.HelperIDs)...)
+		for i, id := range ordered {
+			state := s.chats[id]
+			steps = append(steps, TeamStep{
+				ID:      fmt.Sprintf("step-%d", i),
+				ChatID:  id,
+				Name:    state.chat.Title,
+				ModelID: state.chat.BotModelID,
+				Role:    teamDeliberator,
+				Status:  "queued",
+			})
 		}
-		if state.active != nil || state.teamID != "" {
-			return TeamRun{}, fail("busy", "所选 Bot 正在处理任务。")
+	} else {
+		for i, id := range botIDs {
+			state := s.chats[id]
+			role := teamInvestigator
+			if id == input.LeadID {
+				role = teamImplementer
+			}
+			steps = append(steps, TeamStep{
+				ID:      fmt.Sprintf("step-%d", i),
+				ChatID:  id,
+				Name:    state.chat.Title,
+				ModelID: state.chat.BotModelID,
+				Role:    role,
+				Status:  "queued",
+			})
 		}
-		model := s.modelByID(state.chat.BotModelID)
-		if model == nil {
-			return TeamRun{}, fail("model_not_configured", "「"+state.chat.Title+"」的模型已移除，请更新设置。")
-		}
-		if id != input.LeadID && model.CLIEngineID != "" && !model.CLICanReview {
-			return TeamRun{}, fail("invalid_params", "「"+state.chat.Title+"」的 CLI 不能执行只读调查和复核，请将其选为主 Bot。")
-		}
-		seen[id] = true
-		role := teamInvestigator
-		if id == input.LeadID {
-			role = teamImplementer
-		}
-		steps = append(steps, TeamStep{ChatID: id, Name: state.chat.Title, Role: role, Status: "queued"})
+		reviewer := steps[0]
+		reviewer.ID = fmt.Sprintf("step-%d", len(steps))
+		reviewer.Role = teamReviewer
+		steps = append(steps, reviewer)
 	}
-	reviewer := steps[0]
-	reviewer.Role = teamReviewer
-	steps = append(steps, reviewer)
+
 	now := time.Now().UTC()
-	team := &TeamRun{TeamInput: input, ID: s.id("team"), Status: "investigating",
-		Steps: steps, CreatedAt: now, UpdatedAt: now}
+	initialStatus := "investigating"
+	if mode == teamModeDeliberate {
+		initialStatus = "deliberating"
+	}
+	team := &TeamRun{
+		TeamInput:      input,
+		ID:             s.id("team"),
+		Status:         initialStatus,
+		WorktreePath:   worktreePath,
+		WorktreeBranch: branch,
+		Steps:          steps,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if worktreePath != "" {
+		team.WorktreeStatus = "active"
+	}
 	if err := s.save(change{"team", team.ID, *team}); err != nil {
+		cleanupWorktree()
 		return TeamRun{}, err
 	}
 	s.teams[team.ID] = team
@@ -131,6 +260,62 @@ func (s *Service) StartTeam(input TeamInput) (TeamRun, error) {
 		return s.teamSnapshot(team), s.storageFailure
 	}
 	return s.teamSnapshot(team), nil
+}
+
+func (s *Service) findExistingTeamLocked(input TeamInput) (TeamRun, bool, error) {
+	for _, existing := range s.teams {
+		if existing.RequestID != input.RequestID {
+			continue
+		}
+		if existing.Goal != input.Goal || existing.ProjectID != input.ProjectID ||
+			existing.LeadID != input.LeadID || !slices.Equal(existing.HelperIDs, input.HelperIDs) ||
+			existing.RequireApproval != input.RequireApproval || existing.normalizedMode() != input.Mode ||
+			existing.UseWorktree != input.UseWorktree {
+			return TeamRun{}, true, fail("conflict", "该指令 ID 已用于另一条协作指令。")
+		}
+		return s.teamSnapshot(existing), true, nil
+	}
+	return TeamRun{}, false, nil
+}
+
+func (s *Service) validateTeamStartLocked(input TeamInput) error {
+	if s.project(&input.ProjectID) == nil {
+		return fail("not_found", "未找到指定项目。")
+	}
+	for _, existing := range s.teams {
+		if existing.ProjectID == input.ProjectID && existing.activeRole() != "" {
+			return fail("busy", "该项目已有一条协作指令在执行。")
+		}
+	}
+	parallelNeed := len(input.HelperIDs)
+	if input.Mode == teamModeDeliberate {
+		parallelNeed = len(input.HelperIDs) + 1
+	}
+	if s.active+parallelNeed > MaxActiveTasks {
+		return fail("busy", "执行中的任务较多，请等部分任务完成后再发令。")
+	}
+	botIDs := append(slices.Clone(input.HelperIDs), input.LeadID)
+	seen := map[string]bool{}
+	for _, id := range botIDs {
+		state := s.chats[id]
+		if seen[id] || state == nil || state.chat.Archived || state.chat.BotModelID == "" ||
+			state.chat.ProjectID == nil || *state.chat.ProjectID != input.ProjectID {
+			return fail("invalid_params", "主 Bot 和助手须是同一项目下不同的在用 Bot。")
+		}
+		if state.active != nil || state.teamID != "" {
+			return fail("busy", "所选 Bot 正在处理任务。")
+		}
+		model := s.modelByID(state.chat.BotModelID)
+		if model == nil {
+			return fail("model_not_configured", "「"+state.chat.Title+"」的模型已移除，请更新设置。")
+		}
+		needReadOnly := input.Mode == teamModeDeliberate || id != input.LeadID
+		if needReadOnly && model.CLIEngineID != "" && !model.CLICanReview {
+			return fail("invalid_params", "「"+state.chat.Title+"」的 CLI 不能执行只读调查和复核，请将其选为主 Bot。")
+		}
+		seen[id] = true
+	}
+	return nil
 }
 
 func (s *Service) Teams(projectID string) []TeamRun {
@@ -163,14 +348,216 @@ func (s *Service) CancelTeam(id string) (TeamRun, error) {
 	return s.teamSnapshot(team), s.storageFailure
 }
 
+// RetryTeamStep 单步重试：在协作失败、中断或停止后，从指定未完成步骤重新启动并继续推进后续阶段。
+func (s *Service) RetryTeamStep(teamID string, stepIndex int) (TeamRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	team := s.teams[teamID]
+	if team == nil {
+		return TeamRun{}, fail("not_found", "未找到协作指令。")
+	}
+	if team.activeRole() != "" {
+		return TeamRun{}, fail("busy", "协作仍在执行中，无需重试。")
+	}
+	if stepIndex < 0 || stepIndex >= len(team.Steps) {
+		return TeamRun{}, fail("invalid_params", "无效的协作步骤序号。")
+	}
+	for _, existing := range s.teams {
+		if existing.ProjectID == team.ProjectID && existing.activeRole() != "" {
+			return TeamRun{}, fail("busy", "该项目已有另一条协作指令在执行。")
+		}
+	}
+	target := &team.Steps[stepIndex]
+	if err := s.reserveTeamBotsLocked(team); err != nil {
+		return TeamRun{}, err
+	}
+	target.TaskID = ""
+	target.Status = "queued"
+	target.Verdict = ""
+	target.Attempts++
+	team.ReworkRound = target.Round
+	team.Error = ""
+	team.Status = phaseStatusForRole(target.Role)
+	team.UpdatedAt = time.Now().UTC()
+	if err := s.save(change{"team", team.ID, *team}); err != nil {
+		s.releaseTeamBotsLocked(team)
+		return TeamRun{}, err
+	}
+	if err := s.startTeamPhase(team); err != nil {
+		s.finishTeam(team, "failed", ProtocolError(err).Message)
+		return s.teamSnapshot(team), s.storageFailure
+	}
+	return s.teamSnapshot(team), nil
+}
+
+// ReworkTeam 人工打回返工：在协作完成或触达自动返工上限后，附带人工意见追加新一轮「实现 → 复核」。
+func (s *Service) ReworkTeam(teamID, feedback string) (TeamRun, error) {
+	feedback = strings.TrimSpace(feedback)
+	if feedback == "" || utf8.RuneCountInString(feedback) > 4000 {
+		return TeamRun{}, fail("invalid_params", "请填写 1 至 4000 字的返工意见。")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	team := s.teams[teamID]
+	if team == nil {
+		return TeamRun{}, fail("not_found", "未找到协作指令。")
+	}
+	if team.activeRole() != "" {
+		return TeamRun{}, fail("busy", "协作仍在执行中。")
+	}
+	if team.normalizedMode() != teamModePipeline {
+		return TeamRun{}, fail("invalid_params", "独立评议模式不支持返工闭环。")
+	}
+	if team.WorktreePath != "" && team.WorktreeStatus != "active" {
+		return TeamRun{}, fail("invalid_params", "隔离 Worktree 已合并或清理，请发起新的协作指令。")
+	}
+	for _, existing := range s.teams {
+		if existing.ProjectID == team.ProjectID && existing.activeRole() != "" {
+			return TeamRun{}, fail("busy", "该项目已有另一条协作指令在执行。")
+		}
+	}
+	if err := s.reserveTeamBotsLocked(team); err != nil {
+		return TeamRun{}, err
+	}
+	team.ReworkRound++
+	team.Error = ""
+	team.Status = "implementing"
+	s.appendReworkRoundLocked(team, feedback)
+	team.UpdatedAt = time.Now().UTC()
+	if err := s.save(change{"team", team.ID, *team}); err != nil {
+		s.releaseTeamBotsLocked(team)
+		return TeamRun{}, err
+	}
+	if err := s.startTeamPhase(team); err != nil {
+		s.finishTeam(team, "failed", ProtocolError(err).Message)
+		return s.teamSnapshot(team), s.storageFailure
+	}
+	return s.teamSnapshot(team), nil
+}
+
+// TeamWorktreeAction 合并或丢弃协作隔离 Git worktree。
+func (s *Service) TeamWorktreeAction(ctx context.Context, teamID, action string) (TeamRun, error) {
+	if action != "merge" && action != "discard" {
+		return TeamRun{}, fail("invalid_params", "仅支持 merge 或 discard 操作。")
+	}
+	s.mu.Lock()
+	team := s.teams[teamID]
+	if team == nil {
+		s.mu.Unlock()
+		return TeamRun{}, fail("not_found", "未找到协作指令。")
+	}
+	if team.activeRole() != "" {
+		s.mu.Unlock()
+		return TeamRun{}, fail("busy", "请等协作结束后再处理隔离 Worktree。")
+	}
+	if team.WorktreePath == "" || team.WorktreeStatus != "active" {
+		s.mu.Unlock()
+		return TeamRun{}, fail("invalid_params", "该协作没有待处理的隔离 Worktree。")
+	}
+	proj := s.project(&team.ProjectID)
+	if proj == nil {
+		s.mu.Unlock()
+		return TeamRun{}, fail("not_found", "未找到指定项目。")
+	}
+	repoDir, wtPath, branch := proj.Path, team.WorktreePath, team.WorktreeBranch
+	s.mu.Unlock()
+
+	var err error
+	if action == "merge" {
+		err = workspace.MergeTeamWorktree(ctx, repoDir, wtPath, branch)
+	} else {
+		err = workspace.DiscardTeamWorktree(ctx, repoDir, wtPath, branch)
+	}
+	if err != nil {
+		return TeamRun{}, fail("git_error", err.Error())
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if team = s.teams[teamID]; team == nil {
+		return TeamRun{}, fail("not_found", "未找到协作指令。")
+	}
+	if action == "merge" {
+		team.WorktreeStatus = "merged"
+	} else {
+		team.WorktreeStatus = "discarded"
+	}
+	team.UpdatedAt = time.Now().UTC()
+	if err := s.save(change{"team", team.ID, *team}); err != nil {
+		return TeamRun{}, err
+	}
+	return s.teamSnapshot(team), nil
+}
+
+func (s *Service) reserveTeamBotsLocked(team *TeamRun) error {
+	seen := map[string]bool{}
+	for _, step := range team.Steps {
+		if seen[step.ChatID] {
+			continue
+		}
+		state := s.chats[step.ChatID]
+		if state == nil || state.chat.Archived || state.chat.BotModelID == "" {
+			return fail("not_found", "参战 Bot「"+step.Name+"」已移除或归档。")
+		}
+		if state.active != nil || (state.teamID != "" && state.teamID != team.ID) {
+			return fail("busy", "参战 Bot「"+step.Name+"」正在处理其他任务。")
+		}
+		if s.modelByID(state.chat.BotModelID) == nil {
+			return fail("model_not_configured", "「"+state.chat.Title+"」的模型已移除，请更新设置。")
+		}
+		seen[step.ChatID] = true
+	}
+	for id := range seen {
+		s.chats[id].teamID = team.ID
+	}
+	return nil
+}
+
+func (s *Service) releaseTeamBotsLocked(team *TeamRun) {
+	for _, step := range team.Steps {
+		if bot := s.chats[step.ChatID]; bot != nil && bot.teamID == team.ID {
+			bot.teamID = ""
+		}
+	}
+}
+
+func phaseStatusForRole(role string) string {
+	switch role {
+	case teamInvestigator:
+		return "investigating"
+	case teamImplementer:
+		return "implementing"
+	case teamReviewer:
+		return "reviewing"
+	case teamDeliberator:
+		return "deliberating"
+	default:
+		return "failed"
+	}
+}
+
 func (s *Service) teamSnapshot(team *TeamRun) TeamRun {
 	out := *team
+	out.Mode = team.normalizedMode()
 	out.Steps = slices.Clone(team.Steps)
 	for i, step := range out.Steps {
+		if step.ID == "" {
+			out.Steps[i].ID = fmt.Sprintf("step-%d", i)
+		}
+		if step.ModelID == "" {
+			if bot := s.chats[step.ChatID]; bot != nil {
+				out.Steps[i].ModelID = bot.chat.BotModelID
+			}
+		}
 		run := s.runs[step.TaskID]
 		switch {
 		case run != nil && run.pendingApproval != nil:
 			out.Steps[i].Status = "waiting"
+			target := strings.TrimSpace(run.pendingApproval.req.Target)
+			if target == "" {
+				target = run.pendingApproval.req.Action
+			}
+			out.Steps[i].WaitingApproval = target
 		case run != nil:
 			out.Steps[i].Status = run.record.Status
 		case step.TaskID != "":
@@ -178,11 +565,23 @@ func (s *Service) teamSnapshot(team *TeamRun) TeamRun {
 		case team.activeRole() == "":
 			out.Steps[i].Status = "skipped"
 		}
+		if run != nil {
+			if run.assistant != nil && strings.TrimSpace(run.assistant.Text) != "" {
+				out.Steps[i].Excerpt = teamExcerpt(run.assistant.Text, 640)
+			}
+			if len(run.result.Files) > 0 {
+				files := make([]string, 0, len(run.result.Files))
+				for _, f := range run.result.Files {
+					files = append(files, f.Path)
+				}
+				out.Steps[i].Files = files
+			}
+		}
 	}
 	return out
 }
 
-// 重启时保留证据和任务链接，由用户决定是否发布新的指令。
+// 重启时保留证据和任务链接，由用户决定是否重试或发布新的指令。
 func (s *Service) restoreTeams() error {
 	return loadEntries(s.db, "team", func(_ string, team TeamRun) error {
 		s.teams[team.ID] = &team
@@ -190,7 +589,7 @@ func (s *Service) restoreTeams() error {
 		if team.activeRole() != "" {
 			team.Status = "interrupted"
 			team.UpdatedAt = time.Now().UTC()
-			team.Error = "引擎已重启，可查看已有结果。"
+			team.Error = "引擎已重启，可查看已有结果或点击单步重试。"
 			return s.save(change{"team", team.ID, team})
 		}
 		return nil

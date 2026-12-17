@@ -3,7 +3,7 @@ import { engineCall } from '../../bridge';
 import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
 import { BotModelFields } from './BotModelFields';
 import { TeamHistory } from './TeamHistory';
-import { isActiveTeam, type TeamRun } from './useProjectTeams';
+import { isActiveTeam, type TeamMode, type TeamRun } from './useProjectTeams';
 import './projectBots.css';
 
 interface Props {
@@ -14,21 +14,27 @@ interface Props {
   loadError?: string;
   requireApproval: boolean;
   createBot: (input: { projectId: string; modelId: string; name: string }) => Promise<ChatRecord>;
+  setBotModel: (chatId: string, modelId: string) => Promise<ChatRecord>;
+  deleteBot: (chatId: string) => Promise<void>;
   sendBotCommand: (chatId: string, goal: string) => Promise<boolean>;
   openBot: (chatId: string) => void;
   openSettings: () => void;
+  onRefreshModels?: () => void;
   reload: () => void;
   close: () => void;
 }
 
 export function ProjectBotsDialog({
-  project, bots, models, teams, loadError, requireApproval, createBot, sendBotCommand, openBot, openSettings, reload, close,
+  project, bots, models, teams, loadError, requireApproval,
+  createBot, setBotModel, deleteBot, sendBotCommand, openBot, openSettings, onRefreshModels, reload, close,
 }: Props) {
   const [creating, setCreating] = useState(bots.length === 0);
   const [name, setName] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
   const [selectedLead, setSelectedLead] = useState('');
   const [helperIDs, setHelperIDs] = useState<string[]>([]);
+  const [mode, setMode] = useState<TeamMode>('pipeline');
+  const [useWorktree, setUseWorktree] = useState(false);
   const [goal, setGoal] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -41,8 +47,8 @@ export function ProjectBotsDialog({
   };
   const helpers = bots.filter((bot) => bot.id !== lead?.id && helperIDs.includes(bot.id) && canHelp(bot));
   const activeTeams = teams.filter(isActiveTeam);
-  const leadReserved = activeTeams.some((team) => team.steps.some((step) => step.chatId === lead?.id));
-  const modelName = (id: string) => models.find((model) => model.id === id)?.name || id;
+  const isBotReserved = (botId?: string) => Boolean(botId && activeTeams.some((team) => team.steps.some((step) => step.chatId === botId)));
+  const leadReserved = isBotReserved(lead?.id);
 
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
@@ -86,9 +92,18 @@ export function ProjectBotsDialog({
         else setError('指令发送失败，请查看会话里的提示。');
         return;
       }
-      const params = {
-        projectId: project.id, leadId: lead.id, helperIds: helpers.map((bot) => bot.id), goal: text, requireApproval,
+      const params: Record<string, unknown> = {
+        projectId: project.id,
+        leadId: lead.id,
+        helperIds: helpers.map((bot) => bot.id),
+        goal: text,
+        requireApproval,
       };
+      if (mode === 'deliberate') {
+        params.mode = 'deliberate';
+      } else if (useWorktree) {
+        params.useWorktree = true;
+      }
       const payload = JSON.stringify(params);
       if (lastRequest.current?.payload !== payload) lastRequest.current = { payload, id: crypto.randomUUID() };
       await engineCall('bot.team.start', { ...params, requestId: lastRequest.current.id });
@@ -98,22 +113,34 @@ export function ProjectBotsDialog({
     });
   }
 
+  const deliberateLeadBlocked = mode === 'deliberate' && lead && !canHelp(lead);
+
   return (
     <div className="modal-backdrop" onMouseDown={() => { if (!busy) close(); }}>
       <section className="project-bots" role="dialog" aria-modal="true" aria-label="Bot 指挥台" onMouseDown={(e) => e.stopPropagation()}>
         <header>
-          <div><h2>Bot 指挥台</h2><small title={project.path}>{project.name}</small></div>
+          <div>
+            <h2>Bot 指挥台</h2>
+            <small title={project.path}>{project.name} · 支持工程协作流水线、自动复核返工、独立评议并排对比与 Worktree 隔离</small>
+          </div>
           <button className="btn-ghost sm" disabled={busy} onClick={close}>关闭</button>
         </header>
         <div className="project-bots-body">
           <div className="project-bots-row">
-            <h3>项目 Bot</h3>
+            <h3>项目 Bot（{bots.length}）</h3>
             <button type="button" className="btn-outline sm" onClick={() => setCreating((value) => !value)}>新建 Bot</button>
           </div>
           {creating && (
             <form className="bot-new" onSubmit={addBot}>
-              <label>名称<input autoFocus value={name} maxLength={80} placeholder="例如 代码审查" onChange={(e) => setName(e.target.value)} /></label>
-              <BotModelFields projectId={project.id} models={models} modelId={modelId} selectModel={setSelectedModel} openSettings={openSettings} />
+              <label>名称<input autoFocus value={name} maxLength={80} placeholder="例如 代码审查 / 架构师 / Codex 开发" onChange={(e) => setName(e.target.value)} /></label>
+              <BotModelFields
+                projectId={project.id}
+                models={models}
+                modelId={modelId}
+                selectModel={setSelectedModel}
+                openSettings={openSettings}
+                onCLIChanged={onRefreshModels}
+              />
               <div className="project-bots-row">
                 <button type="submit" className="btn-primary sm" disabled={busy || !name.trim() || !modelId}>创建</button>
               </div>
@@ -121,21 +148,77 @@ export function ProjectBotsDialog({
           )}
           {bots.length > 0 && (
             <ul className="bot-roster">
-              {bots.map((bot) => (
-                <li key={bot.id}>
-                  <span title={bot.title}>{bot.title}</span>
-                  <small title={bot.botModelId}>{modelName(bot.botModelId || '')}</small>
-                  {bot.activeTaskId && <small className="bot-working">执行中</small>}
-                  <button type="button" className="btn-ghost sm" onClick={() => openBot(bot.id)}>打开</button>
-                </li>
-              ))}
+              {bots.map((bot) => {
+                const locked = Boolean(bot.activeTaskId) || isBotReserved(bot.id);
+                return (
+                  <li key={bot.id}>
+                    <span className="bot-roster-name" title={bot.title}>
+                      <i className={`step-dot ${locked ? 'st-running' : 'st-completed'}`} />
+                      <span>{bot.title}</span>
+                    </span>
+                    <select
+                      className="bot-inline-model"
+                      aria-label={`${bot.title} 模型`}
+                      value={bot.botModelId || ''}
+                      disabled={busy || locked}
+                      onChange={(e) => void run(async () => { await setBotModel(bot.id, e.target.value); })}
+                    >
+                      {!models.some((m) => m.id === bot.botModelId) && bot.botModelId && (
+                        <option value={bot.botModelId}>{bot.botModelId}（已移除）</option>
+                      )}
+                      {models.map((m) => (
+                        <option key={m.id} value={m.id}>{m.name}</option>
+                      ))}
+                    </select>
+                    {locked && <small className="bot-working">执行中</small>}
+                    <button type="button" className="btn-ghost sm" onClick={() => openBot(bot.id)}>打开</button>
+                    <button
+                      type="button"
+                      className="btn-ghost sm danger-text"
+                      disabled={busy || locked}
+                      title="删除此 Bot"
+                      onClick={() => void run(async () => {
+                        await deleteBot(bot.id);
+                        setHelperIDs((ids) => ids.filter((id) => id !== bot.id));
+                      })}
+                    >
+                      删除
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
 
           {lead && (
             <form className="bot-command" onSubmit={command}>
-              <h3>下达指令</h3>
-              <label>主 Bot
+              <div className="project-bots-row">
+                <h3>下达指令</h3>
+                {bots.length > 1 && (
+                  <div className="team-mode-tabs" role="tablist" aria-label="协作模式">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mode === 'pipeline'}
+                      className={mode === 'pipeline' ? 'active' : ''}
+                      onClick={() => setMode('pipeline')}
+                    >
+                      工程协作
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mode === 'deliberate'}
+                      className={mode === 'deliberate' ? 'active' : ''}
+                      onClick={() => setMode('deliberate')}
+                    >
+                      独立评议
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <label>{mode === 'deliberate' ? '发起 Bot（参与评议）' : '主 Bot（负责开发与修复）'}
                 <select value={lead.id} onChange={(e) => {
                   setSelectedLead(e.target.value);
                   setHelperIDs((ids) => ids.filter((id) => id !== e.target.value));
@@ -143,9 +226,10 @@ export function ProjectBotsDialog({
                   {bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.title}</option>)}
                 </select>
               </label>
+
               {bots.length > 1 && (
                 <fieldset>
-                  <legend>协作助手</legend>
+                  <legend>{mode === 'deliberate' ? '同时参与独立评议的 Bot（勾选 1–3 个，背靠背并行输出）' : '协作助手（勾选 1–3 个：并行调查 + 独立复核）'}</legend>
                   {bots.filter((bot) => bot.id !== lead.id).map((bot) => (
                     <label key={bot.id} className="bot-check">
                       <input
@@ -158,22 +242,81 @@ export function ProjectBotsDialog({
                   ))}
                 </fieldset>
               )}
-              {!!helpers.length && <small>助手并行调查，主 Bot 开发，由 {helpers[0].title} 独立复核。</small>}
-              <label>开发目标
-                <textarea rows={4} value={goal} maxLength={6000} placeholder="描述要实现的功能、范围和验收条件" onChange={(e) => setGoal(e.target.value)} />
+
+              {!!helpers.length && (
+                <div className="team-mode-hint">
+                  {mode === 'deliberate' ? (
+                    <small>
+                      {lead.title} 与 {helpers.map((h) => h.title).join('、')} 将在只读模式下并行独立作答，产出在主屏幕并排对比。
+                    </small>
+                  ) : (
+                    <>
+                      <small>
+                        助手并行调查 → 主 Bot {lead.title} 开发 → {helpers[0].title} 独立复核（若指出阻塞问题，自动返工最多 2 轮）。
+                      </small>
+                      <label className="bot-worktree-toggle">
+                        <input
+                          type="checkbox"
+                          checked={useWorktree}
+                          onChange={(e) => setUseWorktree(e.target.checked)}
+                        />
+                        <span>在独立 Git Worktree 中开发（不改主目录，完成后一键合并）</span>
+                      </label>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {deliberateLeadBlocked && (
+                <p className="bot-error">「{lead.title}」的 CLI 不支持只读评议，请切换支持只读的 Bot 或改用工程协作。</p>
+              )}
+
+              <label>{mode === 'deliberate' ? '评议议题' : '开发目标'}
+                <textarea
+                  rows={4}
+                  value={goal}
+                  maxLength={6000}
+                  placeholder={mode === 'deliberate'
+                    ? '输入希望多个 Bot 独立分析的架构方案、重构权衡或代码审查问题'
+                    : '描述要实现的功能、范围和验收条件'}
+                  onChange={(e) => setGoal(e.target.value)}
+                />
               </label>
+
               <div className="project-bots-row">
                 <small>{requireApproval ? '沿用安全审批' : '沿用当前完全访问设置'}</small>
-                <button type="submit" className="btn-primary sm" disabled={busy || Boolean(lead.activeTaskId) || leadReserved || (helpers.length > 0 && activeTeams.length > 0) || !goal.trim()}>
-                  {helpers.length ? '发令并开始协作' : '发给主 Bot'}
+                <button
+                  type="submit"
+                  className="btn-primary sm"
+                  disabled={
+                    busy || Boolean(lead.activeTaskId) || leadReserved || deliberateLeadBlocked ||
+                    (helpers.length > 0 && activeTeams.length > 0) || !goal.trim()
+                  }
+                >
+                  {helpers.length ? (mode === 'deliberate' ? '开始独立评议' : '发令并开始协作') : '发给主 Bot'}
                 </button>
               </div>
             </form>
           )}
           {(error || loadError) && <p className="bot-error" role="alert">{error || loadError}</p>}
-          <TeamHistory teams={teams} busy={busy} openBot={openBot} stopTeam={(teamId) => {
-            void run(async () => { await engineCall('bot.team.cancel', { teamId }); reload(); });
-          }} />
+          <TeamHistory
+            teams={teams}
+            models={models}
+            busy={busy}
+            openBot={openBot}
+            stopTeam={(teamId) => {
+              void run(async () => { await engineCall('bot.team.cancel', { teamId }); reload(); });
+            }}
+            retryStep={(teamId, stepIndex) => {
+              void run(async () => { await engineCall('bot.team.retryStep', { teamId, stepIndex }); reload(); });
+            }}
+            reworkTeam={(teamId, feedback) => {
+              void run(async () => { await engineCall('bot.team.rework', { teamId, feedback }); reload(); });
+            }}
+            worktreeAction={(teamId, action) => {
+              void run(async () => { await engineCall('bot.team.worktree', { teamId, action }); reload(); });
+            }}
+          />
         </div>
       </section>
     </div>

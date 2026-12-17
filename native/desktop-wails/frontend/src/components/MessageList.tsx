@@ -66,6 +66,7 @@ const TOOL_ACTION_NAMES: Record<string, string> = {
   grep_search: '搜索代码',
   find_files: '查找文件',
   explore_codebase: '探索代码库',
+  delegate_bot: '委派项目 Bot',
   read_image: '查看图片',
   preview_screenshot: '截取页面画面',
   git_status: '查看 Git 状态',

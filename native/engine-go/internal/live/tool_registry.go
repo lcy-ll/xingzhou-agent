@@ -33,6 +33,9 @@ func (r *Runner) tools(input task.RunInput, canSearch, supportsImage bool) []mod
 	if input.Ask != nil {
 		tools = append(tools, questionTool())
 	}
+	if input.DelegateBot != nil && len(input.ProjectBots) > 0 {
+		tools = append(tools, delegateBotTool())
+	}
 	if supportsImage {
 		tools = append(tools, readImageTool(), previewScreenshotTool())
 	}

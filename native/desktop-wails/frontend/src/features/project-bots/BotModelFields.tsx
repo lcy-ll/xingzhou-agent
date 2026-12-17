@@ -25,9 +25,10 @@ interface Props {
   modelId: string;
   selectModel: (id: string) => void;
   openSettings: () => void;
+  onCLIChanged?: () => void;
 }
 
-export function BotModelFields({ projectId, models, modelId, selectModel, openSettings }: Props) {
+export function BotModelFields({ projectId, models, modelId, selectModel, openSettings, onCLIChanged }: Props) {
   const [engineId, setEngineId] = useState('');
   const [engines, setEngines] = useState<CLIEngine[]>([]);
   const [detected, setDetected] = useState<CLIEngine[]>([]);
@@ -83,6 +84,23 @@ export function BotModelFields({ projectId, models, modelId, selectModel, openSe
         : [...current, saved]);
       setEngineId(saved.id);
       setEditing('');
+      onCLIChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function removeCLI(id: string) {
+    setLoading(true);
+    setError('');
+    try {
+      const remaining = await engineCall<CLIEngine[]>('cli.remove', { id });
+      setEngines(remaining || []);
+      setEngineId('');
+      setEditing('');
+      onCLIChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -126,9 +144,16 @@ export function BotModelFields({ projectId, models, modelId, selectModel, openSe
             <textarea rows={2} value={draft.argsText} placeholder={draft.kind === 'acp' ? '例如 acp' : '可留空'} onChange={(event) => setDraft({ ...draft, argsText: event.target.value })} />
           </label>
           <small>只添加你信任的程序。检测会从当前项目启动它并读取模型列表。登录与密钥沿用 CLI 自己的配置。</small>
-          <button type="button" className="btn-outline sm" disabled={!draft.name.trim() || !draft.executable.trim()} onClick={() => void saveCLI()}>
-            {loading ? '正在读取模型…' : '检测并保存'}
-          </button>
+          <div className="bot-cli-actions">
+            <button type="button" className="btn-outline sm" disabled={!draft.name.trim() || !draft.executable.trim()} onClick={() => void saveCLI()}>
+              {loading ? '正在读取模型…' : '检测并保存'}
+            </button>
+            {editing !== 'new' && (
+              <button type="button" className="btn-ghost sm danger-text" onClick={() => void removeCLI(editing)}>
+                移除此 CLI
+              </button>
+            )}
+          </div>
           {error && <p className="bot-error" role="alert">{error}</p>}
         </fieldset>
       ) : (

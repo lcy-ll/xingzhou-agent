@@ -34,6 +34,8 @@ func toolDetail(call model.Function) string {
 		Command    string
 		Purpose    string
 		Question   string
+		Bot        string
+		Goal       string
 		Operations []struct {
 			Action string
 			Path   string
@@ -62,6 +64,11 @@ func toolDetail(call model.Function) string {
 		detail = args.Question
 		if args.Path != "" && args.Path != "." {
 			detail += " · " + args.Path
+		}
+	case "delegate_bot":
+		detail = args.Bot
+		if args.Goal != "" {
+			detail += " · " + args.Goal
 		}
 	case "git_status":
 		detail = args.Path
@@ -138,6 +145,21 @@ func summarizeStepOutput(name string, value any, file *task.FileResult, cmd *wor
 			summary, _ := m["summary"].(string)
 			files, _ := m["filesRead"].([]string)
 			header := fmt.Sprintf("探索 %d 轮 · 阅读 %d 个文件", rounds, len(files))
+			if strings.TrimSpace(summary) != "" {
+				return clip(header+"\n"+summary, 2400), 0, 0
+			}
+			return header, 0, 0
+		}
+	case "delegate_bot":
+		if m, ok := value.(map[string]any); ok {
+			botName, _ := m["botName"].(string)
+			status, _ := m["status"].(string)
+			summary, _ := m["summary"].(string)
+			files, _ := m["files"].([]string)
+			header := fmt.Sprintf("Bot「%s」· %s", botName, status)
+			if len(files) > 0 {
+				header += fmt.Sprintf(" · 改动 %d 个文件", len(files))
+			}
 			if strings.TrimSpace(summary) != "" {
 				return clip(header+"\n"+summary, 2400), 0, 0
 			}

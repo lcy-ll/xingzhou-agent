@@ -18,7 +18,8 @@ import { Sidebar } from './components/Sidebar';
 import { useEngine } from './hooks/useEngine';
 import { ProjectBotsDialog } from './features/project-bots/ProjectBotsDialog';
 import { NewBotDialog } from './features/project-bots/NewBotDialog';
-import { useProjectTeams } from './features/project-bots/useProjectTeams';
+import { TeamLiveBar } from './features/project-bots/TeamLiveBar';
+import { hasWaitingStep, isActiveTeam, useProjectTeams } from './features/project-bots/useProjectTeams';
 import type { EditorTarget } from './types';
 import './styles/file-review.css';
 
@@ -72,11 +73,21 @@ export function App() {
   const [newBotOpen, setNewBotOpen] = useState(false);
   const botsProject = engine.projects.find((project) => project.id === botsProjectId);
   const botsEnabled = Boolean(engine.connected && engine.hello?.capabilities.projectBots);
-  const observedProjectId = botsEnabled ? botsProjectId || (engine.activeChat?.botModelId ? engine.activeChat.projectId : null) : null;
+  const activeProjectId = engine.activeProject?.id || engine.activeChat?.projectId || null;
+  const observedProjectId = botsEnabled ? botsProjectId || activeProjectId : null;
   const teamHistory = useProjectTeams(observedProjectId, engine.watchBotTask);
+  const activeProjectBotsCount = activeProjectId
+    ? engine.chats.filter((chat) => chat.projectId === activeProjectId && chat.botModelId && !chat.archived).length
+    : 0;
+  const activeProjectTeams = activeProjectId && observedProjectId === activeProjectId ? teamHistory.teams : [];
+  const activeTeamRunning = activeProjectTeams.some(isActiveTeam);
+  const activeTeamWaiting = activeProjectTeams.some(hasWaitingStep);
   const closeBots = useCallback(() => setBotsProjectId(null), []);
   const openNewBot = useCallback(() => setNewBotOpen(true), []);
   const closeNewBot = useCallback(() => setNewBotOpen(false), []);
+  const openActiveProjectBots = useCallback(() => {
+    if (activeProjectId) setBotsProjectId(activeProjectId);
+  }, [activeProjectId]);
 
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [sidebarWidth, setSidebarWidth] = useState(() => readStoredWidth(SIDEBAR_WIDTH_KEY, DEFAULT_SIDEBAR_WIDTH));
@@ -276,6 +287,10 @@ export function App() {
             setSideFocusSeq((n) => n + 1);
           }}
           onToggleInsights={() => setRightDrawer((d) => (d === 'insights' ? 'none' : 'insights'))}
+          botCount={activeProjectBotsCount}
+          teamActive={activeTeamRunning}
+          teamWaiting={activeTeamWaiting}
+          onOpenProjectBots={botsEnabled && activeProjectId ? openActiveProjectBots : undefined}
         />
 
         {engine.notice && (
@@ -295,6 +310,18 @@ export function App() {
               </div>
             </div>
           </div>
+        )}
+
+        {botsEnabled && activeProjectId && activeProjectTeams.length > 0 && (
+          <TeamLiveBar
+            teams={activeProjectTeams}
+            models={engine.models}
+            activeChatId={engine.activeChatId}
+            openBot={actions.selectChat}
+            openConsole={openActiveProjectBots}
+            reload={teamHistory.reload}
+            onNotice={engine.raiseNotice}
+          />
         )}
 
         <MessageList
@@ -439,9 +466,12 @@ export function App() {
           loadError={teamHistory.error}
           requireApproval={!engine.uiPrefs.fullAccess}
           createBot={engine.createProjectBot}
+          setBotModel={engine.setBotModel}
+          deleteBot={engine.deleteChat}
           sendBotCommand={engine.sendBotCommand}
           openBot={(chatId) => { closeBots(); actions.selectChat(chatId); }}
           openSettings={actions.openSettings}
+          onRefreshModels={() => { void engine.refreshModelsAndHello(); }}
           reload={teamHistory.reload}
           close={closeBots}
         />

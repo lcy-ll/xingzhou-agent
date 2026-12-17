@@ -71,17 +71,51 @@ w.go = {
           botChats.push(bot);
           return reply(bot);
         }
+        if (name === 'cli.remove') {
+          const idx = localCLIs.findIndex((item) => item.id === params.id);
+          if (idx >= 0) localCLIs.splice(idx, 1);
+          return reply(localCLIs);
+        }
+        if (name === 'bot.setModel') {
+          const target = botChats.find((bot) => bot.id === params.chatId);
+          target.botModelId = params.modelId;
+          botRequests.push({ method: 'bot.setModel', ...params });
+          return reply(target);
+        }
         if (name === 'bot.team.start') {
           botRequests.push(params);
+          const isDeliberate = params.mode === 'deliberate';
           const team = {
-            id: 'team-1', projectId: params.projectId, goal: params.goal, status: 'investigating',
-            steps: params.helperIds.map((id) => ({
-              chatId: id, name: botChats.find((bot) => bot.id === id).title,
-              role: 'investigator', status: 'running',
-            })),
+            id: 'team-' + (teams.length + 1),
+            projectId: params.projectId,
+            goal: params.goal,
+            mode: isDeliberate ? 'deliberate' : 'pipeline',
+            status: isDeliberate ? 'deliberating' : 'investigating',
+            steps: isDeliberate
+              ? [params.leadId, ...params.helperIds].map((id, idx) => ({
+                  id: 'step-' + idx,
+                  chatId: id,
+                  name: botChats.find((bot) => bot.id === id).title,
+                  role: 'deliberator',
+                  status: 'completed',
+                  excerpt: `${botChats.find((bot) => bot.id === id).title} 的独立评议观点`,
+                }))
+              : params.helperIds.map((id, idx) => ({
+                  id: 'step-' + idx,
+                  chatId: id,
+                  name: botChats.find((bot) => bot.id === id).title,
+                  role: 'investigator',
+                  status: 'running',
+                  excerpt: '正在并行调查代码入口',
+                })),
           };
-          teams.push(team);
+          teams.unshift(team);
           return reply(team);
+        }
+        if (name === 'bot.team.cancel') {
+          const target = teams.find((item) => item.id === params.teamId);
+          if (target) target.status = 'cancelled';
+          return reply(target);
         }
         if (name === 'bot.team.list') return reply(teams);
         if (name === 'chat.get' && params.chatId !== chat.id) return reply(botChats.find((bot) => bot.id === params.chatId));
@@ -265,6 +299,23 @@ async function test() {
   await wait(150);
   assert(q('.session-item.selected')?.textContent.includes('新 Bot'));
   console.log('sidebar new bot shortcut OK');
+
+  // 验证顶栏「多 Bot」按钮与主屏实时协作横幅可见，且可切换独立评议并排对比。
+  assert(q('.header-team-btn'));
+  assert(q('.team-live-bar'));
+  assert(q('.team-live-pills .team-step-pill'));
+  q('.header-team-btn').click();
+  await wait();
+  assert(q('.project-bots'));
+  await press('.team-run-actions button', '停止协作');
+  await press('.team-mode-tabs button', '独立评议');
+  q('.bot-command fieldset input').click();
+  await setText(q('.bot-command textarea'), '对比两种架构方案');
+  await press('.bot-command button', '开始独立评议');
+  const delibOrder = botRequests.find((item) => item.mode === 'deliberate');
+  assert(delibOrder && delibOrder.goal === '对比两种架构方案');
+  assert(q('.team-compare-grid .team-compare-card'));
+  console.log('header entry + live collaboration bar + deliberate side-by-side compare OK');
 }
 test()
   .then(() => process.exit(0))

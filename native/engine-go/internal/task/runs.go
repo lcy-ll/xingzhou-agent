@@ -41,6 +41,7 @@ type runState struct {
 	planOnly        bool
 	scenario        string
 	effectsTracked  bool
+	delegated       bool
 }
 
 type statusData struct {
@@ -79,6 +80,10 @@ func (s *Service) Send(input SendInput) (SendResult, error) {
 }
 
 func (s *Service) sendLocked(input SendInput, team *TeamRun, stepIndex int) (SendResult, error) {
+	return s.sendLockedWithOptions(input, team, stepIndex, false)
+}
+
+func (s *Service) sendLockedWithOptions(input SendInput, team *TeamRun, stepIndex int, delegated bool) (SendResult, error) {
 	if s.runner == nil {
 		return SendResult{}, fail("unsupported", "当前引擎未启用任务执行。")
 	}
@@ -209,7 +214,7 @@ func (s *Service) sendLocked(input SendInput, team *TeamRun, stepIndex int) (Sen
 		chat: chat, user: user, assistant: assistant, inputHash: fingerprint, cancel: cancel, result: emptyResult(taskID),
 		clientMessageID: input.ClientMessageID,
 		draft:           input.Draft, retryTaskID: retryTaskID, planOnly: input.PlanOnly,
-		scenario: input.Scenario, effectsTracked: s.db != nil,
+		scenario: input.Scenario, effectsTracked: s.db != nil, delegated: delegated,
 	}
 	if team != nil {
 		run.record.TeamID = team.ID
@@ -323,9 +328,37 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 		input.Title = nil
 	}
 	input.TeamRole = run.record.TeamRole
-	// 调查和复核将疑问交回主 Bot，侧边提问也不显示选择卡片。
-	if run.chat.chat.Hidden || input.TeamRole == teamInvestigator || input.TeamRole == teamReviewer {
+	// 协作隔离 Worktree 启用时，实现与复核 Bot 均在隔离 worktree 目录内运行，不直接修改主工作区。
+	if run.record.TeamID != "" && (input.TeamRole == teamImplementer || input.TeamRole == teamReviewer) {
+		if team := s.teams[run.record.TeamID]; team != nil && team.WorktreePath != "" {
+			wtProj := &Project{
+				ID:   team.ProjectID,
+				Name: "Worktree · " + team.WorktreeBranch,
+				Path: team.WorktreePath,
+			}
+			if runner, ok := s.runner.(WorkspaceRunner); ok {
+				if canonical, key, resErr := runner.ResolveProject(team.WorktreePath); resErr == nil {
+					wtProj.Path = canonical
+					wtProj.DirectoryKey = key
+				}
+			}
+			input.Project = wtProj
+		}
+	}
+	// 调查、复核和独立评议不弹选择卡片；侧边提问也不显示选择卡片。
+	if run.chat.chat.Hidden || input.TeamRole == teamInvestigator || input.TeamRole == teamReviewer || input.TeamRole == teamDeliberator {
 		input.Ask = nil
+	}
+	// 普通项目会话（非委派子任务、非流水线内部步骤）可动态委派同项目下的其他 Bot。
+	if !run.delegated && run.record.TeamID == "" && run.record.ProjectID != nil && !run.chat.chat.Hidden {
+		projID := *run.record.ProjectID
+		callerChatID := run.chat.chat.ID
+		if bots := s.projectBotsLocked(projID, callerChatID); len(bots) > 0 {
+			input.ProjectBots = bots
+			input.DelegateBot = func(dCtx context.Context, botRef, goal string, readOnly bool) (DelegateResult, error) {
+				return s.delegateToBot(dCtx, projID, callerChatID, requireApproval, botRef, goal, readOnly)
+			}
+		}
 	}
 	input.Recovery = s.retryHistory(run)
 	if run.record.ProjectID == nil && s.db != nil {

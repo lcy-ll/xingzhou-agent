@@ -136,6 +136,24 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.CancelTeam(p.TeamID)
+	case "bot.team.retryStep":
+		p, err := params[struct {
+			TeamID    string `json:"teamId"`
+			StepIndex int    `json:"stepIndex"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.RetryTeamStep(p.TeamID, p.StepIndex)
+	case "bot.team.rework":
+		p, err := params[struct {
+			TeamID   string `json:"teamId"`
+			Feedback string `json:"feedback"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.ReworkTeam(p.TeamID, p.Feedback)
 	case "chat.create":
 		p, err := params[struct {
 			ProjectID *string `json:"projectId"`

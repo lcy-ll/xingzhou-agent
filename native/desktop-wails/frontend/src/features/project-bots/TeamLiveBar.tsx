@@ -1,0 +1,210 @@
+/** 主界面多 Bot 协作实时横幅与可展开协作看板：让多 Bot 流水线、待审批提醒、独立评议并排对比直接在主屏幕可见。 */
+
+import { memo, useState } from 'react';
+import { engineCall } from '../../bridge';
+import type { ModelInfo } from '../../types';
+import { IconBot, IconClose } from '../../components/Icons';
+import { STEP_STATUS_LABELS, TEAM_ROLE_LABELS, TEAM_STATUS_LABELS } from './TeamHistory';
+import { hasWaitingStep, isActiveTeam, type TeamRun } from './useProjectTeams';
+import './projectBots.css';
+
+interface Props {
+  teams: TeamRun[];
+  models: ModelInfo[];
+  activeChatId: string | null;
+  openBot: (chatId: string) => void;
+  openConsole: () => void;
+  reload: () => void;
+  onNotice?: (level: 'info' | 'error', message: string) => void;
+}
+
+export const TeamLiveBar = memo(function TeamLiveBar({
+  teams, models, activeChatId, openBot, openConsole, reload, onNotice,
+}: Props) {
+  const [expanded, setExpanded] = useState(false);
+  const [dismissedId, setDismissedId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // 优先展示运行中、待人工决策或待合并 Worktree 的协作；否则展示最近一条（可手动关闭）。
+  const featured =
+    teams.find(isActiveTeam) ||
+    teams.find((t) => t.status === 'needs_decision') ||
+    teams.find((t) => t.worktreePath && t.worktreeStatus === 'active') ||
+    teams[0];
+
+  if (!featured) return null;
+  const active = isActiveTeam(featured);
+  const mustShow = active || featured.status === 'needs_decision' || featured.worktreeStatus === 'active';
+  if (!mustShow && dismissedId === featured.id) return null;
+
+  const waitingStep = featured.steps.find((s) => s.status === 'waiting');
+  const isDeliberate = featured.mode === 'deliberate';
+  const modelName = (id?: string) => (id ? models.find((m) => m.id === id)?.name || id : '');
+
+  // 在主条上展示当前轮次的步骤，避免多轮返工把顶部撑爆。
+  const currentRound = featured.reworkRound || 0;
+  const visibleSteps = isDeliberate
+    ? featured.steps
+    : featured.steps.filter((s) => (s.round || 0) === currentRound || s.role === 'investigator');
+
+  async function runAction(fn: () => Promise<void>, okMsg?: string) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await fn();
+      reload();
+      if (okMsg) onNotice?.('info', okMsg);
+    } catch (err) {
+      onNotice?.('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section
+      className={`team-live-bar ${active ? 'is-active' : ''} ${hasWaitingStep(featured) ? 'is-waiting' : ''}`}
+      aria-label="多 Bot 实时协作状态"
+    >
+      <div className="team-live-head">
+        <div className="team-live-meta">
+          <span className={`team-live-dot ${active ? 'pulsing' : `st-${featured.status}`}`} />
+          <IconBot className="ico sm" />
+          <span className={`team-mode-pill mode-${featured.mode || 'pipeline'}`}>
+            {isDeliberate ? '独立评议' : '工程协作'}
+          </span>
+          <strong className="team-live-status">{TEAM_STATUS_LABELS[featured.status] || featured.status}</strong>
+          {!!featured.reworkRound && <span className="team-round-pill">返工 #{featured.reworkRound}</span>}
+          {featured.worktreeBranch && featured.worktreeStatus === 'active' && (
+            <span className="team-wt-pill wt-active">Worktree 隔离</span>
+          )}
+          <span className="team-live-goal" title={featured.goal}>{featured.goal}</span>
+        </div>
+
+        <div className="team-live-controls">
+          {waitingStep && (
+            <button type="button" className="btn-primary sm" onClick={() => openBot(waitingStep.chatId)}>
+              去审批 · {waitingStep.name}
+            </button>
+          )}
+          {!active && featured.worktreePath && featured.worktreeStatus === 'active' && (
+            <>
+              <button
+                type="button"
+                className="btn-primary sm"
+                disabled={busy}
+                onClick={() => void runAction(
+                  () => engineCall('bot.team.worktree', { teamId: featured.id, action: 'merge' }).then(() => undefined),
+                  '已将协作 Worktree 改动合并回主分支。',
+                )}
+              >
+                合并到主分支
+              </button>
+              <button
+                type="button"
+                className="btn-ghost sm danger-text"
+                disabled={busy}
+                onClick={() => void runAction(
+                  () => engineCall('bot.team.worktree', { teamId: featured.id, action: 'discard' }).then(() => undefined),
+                  '已丢弃隔离 Worktree。',
+                )}
+              >
+                丢弃
+              </button>
+            </>
+          )}
+          <button type="button" className="btn-ghost sm" onClick={() => setExpanded((v) => !v)}>
+            {expanded ? '收起看板' : isDeliberate ? '并排对比' : '展开详情'}
+          </button>
+          <button type="button" className="btn-outline sm" onClick={openConsole}>
+            指挥台
+          </button>
+          {active ? (
+            <button
+              type="button"
+              className="btn-ghost sm danger-text"
+              disabled={busy}
+              onClick={() => void runAction(() => engineCall('bot.team.cancel', { teamId: featured.id }).then(() => undefined))}
+            >
+              停止
+            </button>
+          ) : !mustShow ? (
+            <button type="button" className="icon-btn sm" title="暂时隐藏" onClick={() => setDismissedId(featured.id)}>
+              <IconClose />
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {/* 协作流水线 / 参战 Bot 胶囊条 */}
+      <div className="team-live-pills">
+        {visibleSteps.map((step, idx) => {
+          const isCurrentChat = step.chatId === activeChatId;
+          return (
+            <button
+              key={step.id || `${step.chatId}-${step.role}-${idx}`}
+              type="button"
+              className={`team-step-pill st-${step.status} ${isCurrentChat ? 'current' : ''}`}
+              title={`点击切换到「${step.name}」会话（${STEP_STATUS_LABELS[step.status] || step.status}）`}
+              onClick={() => openBot(step.chatId)}
+            >
+              <i className={`step-dot st-${step.status}`} />
+              <span className="pill-role">{TEAM_ROLE_LABELS[step.role] || step.role}</span>
+              <span className="pill-name">{step.name}</span>
+              {step.verdict === 'pass' && <span className="pill-verdict pass">✓</span>}
+              {step.verdict === 'rework' && <span className="pill-verdict rework">↻</span>}
+              {step.files && step.files.length > 0 && <span className="pill-files">+{step.files.length}</span>}
+              <small>{STEP_STATUS_LABELS[step.status] || step.status}</small>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 展开后的主屏幕多 Bot 输出预览 / 独立评议并排对比 */}
+      {expanded && (
+        <div className="team-live-stage">
+          {featured.error && <p className="bot-error">{featured.error}</p>}
+          <div className={isDeliberate ? 'team-compare-grid' : 'team-stage-grid'}>
+            {featured.steps.map((step, idx) => (
+              <article key={step.id || `${step.chatId}-${idx}`} className={`team-compare-card st-${step.status}`}>
+                <header className="team-compare-head">
+                  <div>
+                    <strong>
+                      {TEAM_ROLE_LABELS[step.role] || step.role}
+                      {step.round ? ` #${step.round}` : ''} · {step.name}
+                    </strong>
+                    {step.modelId && <small>{modelName(step.modelId)}</small>}
+                  </div>
+                  <span className={`step-badge st-${step.status}`}>
+                    {STEP_STATUS_LABELS[step.status] || step.status}
+                  </span>
+                </header>
+                <div className="team-compare-body">
+                  {step.excerpt ? (
+                    <p>{step.excerpt}</p>
+                  ) : (
+                    <p className="team-compare-placeholder">
+                      {step.status === 'running'
+                        ? '正在执行中，产出将自动同步…'
+                        : step.status === 'waiting'
+                          ? `等待审批：${step.waitingApproval || '工具权限确认'}`
+                          : '暂无输出'}
+                    </p>
+                  )}
+                </div>
+                <footer className="team-compare-foot">
+                  {step.files && step.files.length > 0 && (
+                    <span className="files-pill" title={step.files.join('\n')}>{step.files.length} 个改动文件</span>
+                  )}
+                  <button type="button" className="btn-ghost sm" onClick={() => openBot(step.chatId)}>
+                    {step.status === 'waiting' ? '立即审批' : '进入会话'}
+                  </button>
+                </footer>
+              </article>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+});

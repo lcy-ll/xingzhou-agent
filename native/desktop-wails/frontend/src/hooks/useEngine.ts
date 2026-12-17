@@ -780,6 +780,12 @@ export function useEngine() {
     return bot;
   }, [refreshModelsAndHello]);
 
+  const setBotModel = useCallback(async (chatId: string, modelId: string) => {
+    const updated = await engineCall<ChatRecord>('bot.setModel', { chatId, modelId });
+    setChats((prev) => prev.map((chat) => (chat.id === updated.id ? updated : chat)));
+    return updated;
+  }, []);
+
   const watchBotTask = useCallback(async (chatId: string, taskId: string) => {
     await refreshChat(chatId);
     if (activeChatRef.current === chatId) await selectChat(chatId);
@@ -1440,6 +1446,7 @@ export function useEngine() {
     selectChat,
     createNewChat,
     createProjectBot,
+    setBotModel,
     watchBotTask,
     sendBotCommand,
     setActiveChatProject,

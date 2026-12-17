@@ -101,13 +101,17 @@
 | --- | --- | --- |
 | `bot.create` | `{projectId, name, modelId}` | 带 `botModelId` 的 `Chat` |
 | `bot.setModel` | `{chatId, modelId}` | 更新后的 `Chat`，任务或协作中返回 `busy` |
-| `bot.team.start` | `{requestId, projectId, leadId, helperIds, goal, requireApproval?}` | 协作状态。相同请求 ID 和参数复用同一协作 |
-| `bot.team.list` | `{projectId}` | 从新到旧的协作记录 |
+| `bot.team.start` | `{requestId, projectId, leadId, helperIds, goal, requireApproval?, mode?, maxRework?, useWorktree?}` | 协作状态。`mode` 支持 `pipeline`（默认：调查→开发→复核与自动返工）和 `deliberate`（多 Bot 并行只读独立评议）；`useWorktree:true` 在独立 Git Worktree 中执行开发与复核 |
+| `bot.team.list` | `{projectId}` | 从新到旧的协作记录（每步附带实时摘录 `excerpt`、改动文件 `files`、复核结论 `verdict` 与待审批目标） |
 | `bot.team.cancel` | `{teamId}` | 停止后状态 |
+| `bot.team.retryStep` | `{teamId, stepIndex}` | 从失败/中断/停止的指定步骤单步重试并继续推进后续阶段 |
+| `bot.team.rework` | `{teamId, feedback}` | 在 `completed` 或 `needs_decision` 状态下附带人工意见追加新一轮「开发→复核」 |
+| `bot.team.worktree` | `{teamId, action:"merge"\|"discard"}` | 将隔离 Worktree 改动合并回主分支或丢弃清理 |
 | `cli.list` | 空 | `{engines, detected}`，已配置目录与检测到的候选路径 |
 | `cli.save` | `{projectId, engine:{id, kind, name, executable, args?}}` | 配置和动态探测出的 `models:[{id,name,reasoningLevels?}]`。相同引擎 ID 刷新目录 |
+| `cli.remove` | `{id}` | 移除已保存的本地 CLI，返回剩余引擎列表 |
 
-协作状态为 `investigating`、`implementing`、`reviewing`、`completed`、`failed`、`cancelled` 或 `interrupted`。每条记录包含 `steps`，其中已派发步骤有 `taskId`。进入 Bot 会话后用既有任务接口订阅或审批。前一阶段失败会停止后续阶段。允许一个项目同时执行一条协作指令。
+协作状态为 `investigating`、`implementing`、`reviewing`、`deliberating`、`needs_decision`、`completed`、`failed`、`cancelled` 或 `interrupted`。每条记录包含 `steps`，其中已派发步骤有 `taskId`。复核 Bot 在回复末尾输出「结论：需返工」时会在 `maxRework`（默认 2，上限 3）内自动进入返工闭环，达上限后进入 `needs_decision` 由用户决策。普通项目会话存在可用 Bot 时，引擎自动暴露 `delegate_bot` 工具供动态委派。进入 Bot 会话后用既有任务接口订阅或审批。允许一个项目同时执行一条协作指令。
 
 `cli.save` 在项目工作目录启动程序，读取目录后才保存配置。支持 `codex`（自动追加 `app-server`）、`pi`（自动追加 `--mode rpc --no-session`）和 `acp`（例如 `executable:"opencode", args:["acp"]`）。普通会话仍使用 API 模型。CLI 模型由 `model.list` 返回，ID 形如 `cli:<引擎 ID>:<产品模型 ID>`，并带 `cliEngineId`。只有支持只读权限的目录项带 `cliCanReview:true`，可作为调查和复核助手。
 

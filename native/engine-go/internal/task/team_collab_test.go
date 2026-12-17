@@ -1,0 +1,363 @@
+package task
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type scriptRunner struct {
+	mu      sync.Mutex
+	models  []Model
+	handler func(ctx context.Context, input RunInput, emit func(Update)) error
+}
+
+func (r *scriptRunner) Models() []Model { return r.models }
+
+func (r *scriptRunner) Validate(_ string, _ *string) error { return nil }
+
+func (r *scriptRunner) Run(ctx context.Context, input RunInput, emit func(Update)) error {
+	return r.handler(ctx, input, emit)
+}
+
+func waitTeamStatus(t *testing.T, svc *Service, projectID, teamID string, target func(TeamRun) bool) TeamRun {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, team := range svc.Teams(projectID) {
+			if team.ID == teamID && target(team) {
+				return team
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	teams := svc.Teams(projectID)
+	t.Fatalf("等待协作 %s 状态超时，当前列表: %+v", teamID, teams)
+	return TeamRun{}
+}
+
+func TestTeamAutoReworkLoopAndDecisionGate(t *testing.T) {
+	var reviewCalls atomic.Int32
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			switch input.TeamRole {
+			case teamInvestigator:
+				emit(Update{Text: "调查完成：定位在 handler.go"})
+			case teamImplementer:
+				emit(Update{Text: "开发完成：已修改 handler.go"})
+			case teamReviewer:
+				n := reviewCalls.Add(1)
+				if n <= 2 {
+					emit(Update{Text: "发现边界条件漏判，请修复。\n结论：需返工"})
+				} else {
+					emit(Update{Text: "复核确认边界已修复。\n结论：通过"})
+				}
+			}
+			return nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	svc := New(ctx, runner)
+	defer func() { cancel(); svc.Wait() }()
+
+	proj, err := svc.AddProject(t.TempDir(), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := svc.CreateBot(BotInput{Name: "开发", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper, err := svc.CreateBot(BotInput{Name: "复核", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	started, err := svc.StartTeam(TeamInput{
+		ProjectID: proj.ID,
+		RequestID: "req-rework-1",
+		Goal:      "修复边界判空",
+		LeadID:    lead.ID,
+		HelperIDs: []string{helper.ID},
+		MaxRework: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 第 1 次复核触发自动返工（ReworkRound=1），第 2 次复核仍需返工则进入 needs_decision 决策门。
+	paused := waitTeamStatus(t, svc, proj.ID, started.ID, func(tr TeamRun) bool {
+		return tr.Status == "needs_decision"
+	})
+	if paused.ReworkRound != 1 {
+		t.Fatalf("期望自动返工 1 轮后暂停，实际 reworkRound=%d", paused.ReworkRound)
+	}
+	if len(paused.Steps) != 5 {
+		t.Fatalf("期望 5 个步骤（调查+开发+复核+返工开发+返工复核），实际 %d", len(paused.Steps))
+	}
+	if paused.Steps[2].Verdict != "rework" || paused.Steps[4].Verdict != "rework" {
+		t.Fatalf("期望两轮复核均标注 rework，实际 %q / %q", paused.Steps[2].Verdict, paused.Steps[4].Verdict)
+	}
+
+	// 人工打回返工，第 3 次复核返回「结论：通过」，最终进入 completed。
+	if _, err := svc.ReworkTeam(started.ID, "请顺带补齐单元测试"); err != nil {
+		t.Fatal(err)
+	}
+	done := waitTeamStatus(t, svc, proj.ID, started.ID, func(tr TeamRun) bool {
+		return tr.Status == "completed"
+	})
+	if done.ReworkRound != 2 || len(done.Steps) != 7 {
+		t.Fatalf("期望人工返工后共 7 步（reworkRound=2），实际 %d 步 round=%d", len(done.Steps), done.ReworkRound)
+	}
+	if done.Steps[6].Verdict != "pass" {
+		t.Fatalf("期望最终复核 verdict=pass，实际 %q", done.Steps[6].Verdict)
+	}
+}
+
+func TestTeamDeliberateModeAndRetryStep(t *testing.T) {
+	var failOnce atomic.Bool
+	failOnce.Store(true)
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}, {ID: "m2", Name: "Model 2"}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			if !input.PlanOnly {
+				t.Errorf("独立评议模式必须是只读 PlanOnly=true")
+			}
+			if input.BotName == "架构师 B" && failOnce.CompareAndSwap(true, false) {
+				return errors.New("上游临时失败")
+			}
+			emit(Update{Text: "来自 " + input.BotName + " 的独立架构意见"})
+			return nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	svc := New(ctx, runner)
+	defer func() { cancel(); svc.Wait() }()
+
+	proj, err := svc.AddProject(t.TempDir(), "delib")
+	if err != nil {
+		t.Fatal(err)
+	}
+	botA, err := svc.CreateBot(BotInput{Name: "架构师 A", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	botB, err := svc.CreateBot(BotInput{Name: "架构师 B", ProjectID: proj.ID, ModelID: "m2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	started, err := svc.StartTeam(TeamInput{
+		ProjectID: proj.ID,
+		RequestID: "req-delib-1",
+		Goal:      "对比两种缓存方案",
+		Mode:      teamModeDeliberate,
+		LeadID:    botA.ID,
+		HelperIDs: []string{botB.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := waitTeamStatus(t, svc, proj.ID, started.ID, func(tr TeamRun) bool {
+		return tr.Status == "failed"
+	})
+
+	// 定位失败步骤并单步重试。
+	failIdx := -1
+	for i, step := range failed.Steps {
+		if step.Status == "failed" {
+			failIdx = i
+			break
+		}
+	}
+	if failIdx < 0 {
+		t.Fatalf("未找到失败步骤: %+v", failed.Steps)
+	}
+	if _, err := svc.RetryTeamStep(started.ID, failIdx); err != nil {
+		t.Fatal(err)
+	}
+	done := waitTeamStatus(t, svc, proj.ID, started.ID, func(tr TeamRun) bool {
+		return tr.Status == "completed"
+	})
+	for _, step := range done.Steps {
+		if step.Status != "completed" || !strings.Contains(step.Excerpt, "独立架构意见") {
+			t.Fatalf("期望所有评议步骤均完成并含摘录，实际: %+v", step)
+		}
+	}
+}
+
+func TestTeamWorktreeIsolationAndMerge(t *testing.T) {
+	repoDir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init")
+	runGit("config", "user.name", "Test User")
+	runGit("config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "init")
+
+	var implDir string
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			switch input.TeamRole {
+			case teamInvestigator:
+				emit(Update{Text: "调查完成"})
+			case teamImplementer:
+				implDir = input.Project.Path
+				if err := os.WriteFile(filepath.Join(input.Project.Path, "feature.txt"), []byte("from-worktree\n"), 0644); err != nil {
+					return err
+				}
+				emit(Update{Text: "已在隔离 worktree 中新增 feature.txt"})
+			case teamReviewer:
+				data, err := os.ReadFile(filepath.Join(input.Project.Path, "feature.txt"))
+				if err != nil || strings.TrimSpace(string(data)) != "from-worktree" {
+					return errors.New("复核未在 worktree 中看到新增文件")
+				}
+				emit(Update{Text: "复核通过\n结论：通过"})
+			}
+			return nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	svc := New(ctx, runner)
+	defer func() { cancel(); svc.Wait() }()
+
+	proj, err := svc.AddProject(repoDir, "gitrepo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := svc.CreateBot(BotInput{Name: "开发", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper, err := svc.CreateBot(BotInput{Name: "复核", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	started, err := svc.StartTeam(TeamInput{
+		ProjectID:   proj.ID,
+		RequestID:   "req-wt-1",
+		Goal:        "在隔离 worktree 新增 feature.txt",
+		LeadID:      lead.ID,
+		HelperIDs:   []string{helper.ID},
+		UseWorktree: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitTeamStatus(t, svc, proj.ID, started.ID, func(tr TeamRun) bool {
+		return tr.Status == "completed"
+	})
+	if implDir == "" || implDir == repoDir {
+		t.Fatalf("期望开发运行在隔离目录而非主目录，implDir=%q repoDir=%q", implDir, repoDir)
+	}
+	// 合并前主目录不应出现 feature.txt
+	if _, err := os.Stat(filepath.Join(repoDir, "feature.txt")); !os.IsNotExist(err) {
+		t.Fatalf("合并前主目录不应被改动，stat err=%v", err)
+	}
+	if done.WorktreeStatus != "active" {
+		t.Fatalf("期望 worktreeStatus=active，实际 %q", done.WorktreeStatus)
+	}
+
+	merged, err := svc.TeamWorktreeAction(context.Background(), started.ID, "merge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged.WorktreeStatus != "merged" {
+		t.Fatalf("期望合并后 worktreeStatus=merged，实际 %q", merged.WorktreeStatus)
+	}
+	content, err := os.ReadFile(filepath.Join(repoDir, "feature.txt"))
+	if err != nil || strings.TrimSpace(string(content)) != "from-worktree" {
+		t.Fatalf("期望主目录合并后包含 feature.txt，实际 err=%v content=%q", err, content)
+	}
+}
+
+func TestDynamicDelegateBotTool(t *testing.T) {
+	var delegatedSawDelegateFn atomic.Bool
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(ctx context.Context, input RunInput, emit func(Update)) error {
+			if input.BotName == "审查专家" {
+				if input.DelegateBot != nil {
+					delegatedSawDelegateFn.Store(true)
+				}
+				emit(Update{Text: "审查结论：无明显缺陷"})
+				return nil
+			}
+			if input.DelegateBot == nil || len(input.ProjectBots) != 1 {
+				return errors.New("主会话未收到可用的项目 Bot 委派能力")
+			}
+			res, err := input.DelegateBot(ctx, "审查专家", "帮我只读审查代码", true)
+			if err != nil {
+				return err
+			}
+			emit(Update{Text: "已汇总 " + res.BotName + " 结论：" + res.Summary})
+			return nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	svc := New(ctx, runner)
+	defer func() { cancel(); svc.Wait() }()
+
+	proj, err := svc.AddProject(t.TempDir(), "delegate-proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateBot(BotInput{Name: "审查专家", ProjectID: proj.ID, ModelID: "m1"}); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := svc.CreateChat(&proj.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := svc.Send(SendInput{
+		ChatID:          chat.ID,
+		ClientMessageID: "msg-delegate-1",
+		Text:            "请委派审查专家看一眼",
+		ModelID:         "m1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, err := svc.Snapshot(sent.Task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.Task.Status == "completed" {
+			if !strings.Contains(snap.AssistantMessage.Text, "审查专家") || !strings.Contains(snap.AssistantMessage.Text, "无明显缺陷") {
+				t.Fatalf("主会话未拿到委派结果: %q", snap.AssistantMessage.Text)
+			}
+			if delegatedSawDelegateFn.Load() {
+				t.Fatalf("被委派的 Bot 不应再次获得 delegate_bot（防止递归）")
+			}
+			return
+		}
+		if snap.Task.Status == "failed" {
+			t.Fatalf("委派任务失败: %+v", snap.Task.Error)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("等待委派任务完成超时")
+}

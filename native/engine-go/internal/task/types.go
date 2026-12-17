@@ -207,6 +207,24 @@ type ApprovalRequest struct {
 	Category string `json:"category"`
 }
 
+type BotBrief struct {
+	ChatID    string `json:"chatId"`
+	Name      string `json:"name"`
+	ModelID   string `json:"modelId"`
+	ModelName string `json:"modelName"`
+	CanReview bool   `json:"canReview"`
+	Busy      bool   `json:"busy"`
+}
+
+type DelegateResult struct {
+	BotName string   `json:"botName"`
+	ChatID  string   `json:"chatId"`
+	TaskID  string   `json:"taskId"`
+	Status  string   `json:"status"`
+	Summary string   `json:"summary"`
+	Files   []string `json:"files,omitempty"`
+}
+
 type RunInput struct {
 	Title           func(string)
 	ID              string
@@ -221,6 +239,8 @@ type RunInput struct {
 	WorkspacePath   string
 	Turns           []Turn
 	Recovery        []RecoveryRun
+	ProjectBots     []BotBrief
+	DelegateBot     func(ctx context.Context, botRef, goal string, readOnly bool) (DelegateResult, error)
 	Steering        func(final bool) []string
 	Ask             func(context.Context, ApprovalRequest) (string, error)
 	Approve         func(ctx context.Context, req ApprovalRequest) (bool, error)

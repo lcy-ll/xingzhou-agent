@@ -376,3 +376,73 @@ func TestDeleteBotDetachesFromGroup(t *testing.T) {
 		t.Fatal("期望群聊无可用成员时发送失败")
 	}
 }
+
+func TestGroupWithoutProjectPureChat(t *testing.T) {
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			emit(Update{Text: input.BotName + " 的讨论"})
+			return nil
+		},
+	}
+	svc := New(context.Background(), runner)
+	pureA, err := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pureB, err := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateBot(BotInput{Name: "重复", ModelID: "m1"}); err != nil {
+		t.Fatal(err)
+	}
+	// 不传 projectId 创建纯聊天群聊：允许两个不绑定项目的 Bot 加入，且群聊本身没有 projectId。
+	group, err := svc.CreateGroup(GroupInput{Name: "闲聊群", MemberIDs: []string{pureA.ID, pureB.ID}})
+	if err != nil {
+		t.Fatalf("期望不绑定项目的群聊创建成功，实际 %v", err)
+	}
+	if group.ProjectID != nil {
+		t.Fatalf("期望纯聊天群聊没有 projectId，实际 %q", *group.ProjectID)
+	}
+
+	// 绑定项目的 Bot 也可以加入纯聊天群聊，讨论时按群聊的无项目上下文执行。
+	proj, err := svc.AddProject(t.TempDir(), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectBot, err := svc.CreateBot(BotInput{Name: "丙", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpdateGroup(GroupUpdateInput{GroupID: group.ID, MemberIDs: []string{pureA.ID, pureB.ID, projectBot.ID}}); err != nil {
+		t.Fatalf("期望更新纯聊天群成员成功，实际 %v", err)
+	}
+
+	msg, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "pure-1", Text: "聊聊方案"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msg.Turns) != 3 {
+		t.Fatalf("期望三位成员各回复一轮，实际 %+v", msg.Turns)
+	}
+	msg = waitGroupMessage(t, svc, group.ID, msg.ID, allTurnsDone)
+	for _, turn := range msg.Turns {
+		if turn.Status != "completed" || !strings.Contains(turn.Text, "的讨论") {
+			t.Fatalf("期望纯聊天群成员正常回复，实际 %+v", turn)
+		}
+	}
+	svc.mu.Lock()
+	for key, hidden := range svc.groupChats {
+		if hidden.chat.GroupID == group.ID && hidden.chat.ProjectID != nil {
+			svc.mu.Unlock()
+			t.Fatalf("期望群聊隐藏会话 %s 不带项目上下文，实际 %q", key, *hidden.chat.ProjectID)
+		}
+	}
+	svc.mu.Unlock()
+
+	// 传入不存在的项目 ID 仍应拒绝，避免误绑到已删除项目。
+	if _, err := svc.CreateGroup(GroupInput{ProjectID: "proj_missing", Name: "错群", MemberIDs: []string{pureA.ID, pureB.ID}}); err == nil {
+		t.Fatal("期望传入不存在的项目 ID 时拒绝创建群聊")
+	}
+}

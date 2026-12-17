@@ -156,7 +156,8 @@ func containsString(list []string, target string) bool {
 	return false
 }
 
-// validateGroupMemberIDs 校验群聊成员：2 至 8 个去重后的同项目可用 Bot。
+// validateGroupMemberIDs 校验群聊成员：2 至 8 个去重后的在用 Bot。
+// projectID 非空时要求成员都绑定该项目；为空表示不绑定项目的纯聊天群聊，任意在用 Bot 均可加入。
 func (s *Service) validateGroupMemberIDs(projectID string, raw []string) ([]string, error) {
 	if len(raw) < 2 || len(raw) > maxGroupMembers {
 		return nil, fail("invalid_params", "群聊需要选择 2 至 8 个 Bot 成员。")
@@ -169,8 +170,10 @@ func (s *Service) validateGroupMemberIDs(projectID string, raw []string) ([]stri
 		}
 		seen[id] = true
 		bot := s.chats[id]
-		if bot == nil || bot.chat.Archived || bot.chat.BotModelID == "" || bot.chat.GroupID != "" ||
-			bot.chat.ProjectID == nil || *bot.chat.ProjectID != projectID {
+		if bot == nil || bot.chat.Archived || bot.chat.BotModelID == "" || bot.chat.GroupID != "" {
+			return nil, fail("invalid_params", "群聊成员须是不同的在用 Bot。")
+		}
+		if projectID != "" && (bot.chat.ProjectID == nil || *bot.chat.ProjectID != projectID) {
 			return nil, fail("invalid_params", "群聊成员须是同一项目下不同的在用 Bot。")
 		}
 		if s.modelByID(bot.chat.BotModelID) == nil {
@@ -182,18 +185,26 @@ func (s *Service) validateGroupMemberIDs(projectID string, raw []string) ([]stri
 }
 
 // CreateGroup 加锁校验并创建多 Bot 群聊，默认由所有成员回复。
+// ProjectID 为空表示不绑定项目的纯聊天群聊，成员可为任意在用 Bot。
 func (s *Service) CreateGroup(input GroupInput) (GroupInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	project := s.project(&input.ProjectID)
-	if project == nil {
-		return GroupInfo{}, fail("not_found", "请先选择已绑定的项目。")
+	projectID := strings.TrimSpace(input.ProjectID)
+	var projectRef *string
+	if projectID != "" {
+		project := s.project(&projectID)
+		if project == nil {
+			return GroupInfo{}, fail("not_found", "所选项目已不存在，请重新选择项目或改为不绑定项目。")
+		}
+		resolved := project.ID
+		projectID = resolved
+		projectRef = &resolved
 	}
 	name, err := normalizeGroupName(input.Name)
 	if err != nil {
 		return GroupInfo{}, err
 	}
-	memberIDs, err := s.validateGroupMemberIDs(project.ID, input.MemberIDs)
+	memberIDs, err := s.validateGroupMemberIDs(projectID, input.MemberIDs)
 	if err != nil {
 		return GroupInfo{}, err
 	}
@@ -206,7 +217,7 @@ func (s *Service) CreateGroup(input GroupInput) (GroupInfo, error) {
 	}
 	now := time.Now().UTC()
 	group := Group{
-		ID: s.id("group"), ProjectID: &project.ID, Name: name, MemberIDs: memberIDs,
+		ID: s.id("group"), ProjectID: projectRef, Name: name, MemberIDs: memberIDs,
 		ReplyMode: mode, CreatedAt: now, UpdatedAt: now,
 	}
 	gs := &groupState{group: group}
@@ -619,7 +630,8 @@ func (s *Service) startGroupTurnLocked(gs *groupState, msg *GroupMessage, turn *
 		turn.UpdatedAt = time.Now().UTC()
 		return nil
 	}
-	if gs.group.ProjectID == nil || s.project(gs.group.ProjectID) == nil {
+	// 未绑定项目的群聊作为纯讨论空间运行；绑定过项目但项目已被移除时提示失败。
+	if gs.group.ProjectID != nil && s.project(gs.group.ProjectID) == nil {
 		turn.Status = "failed"
 		turn.Error = "群聊所属项目已移除。"
 		turn.UpdatedAt = time.Now().UTC()

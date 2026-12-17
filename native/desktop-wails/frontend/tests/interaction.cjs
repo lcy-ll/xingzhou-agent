@@ -764,7 +764,7 @@ async function test() {
     }
     if (name === 'bot.group.create') {
       groupRequests.push({ method: 'bot.group.create', ...params });
-      return reply({ ...gGroup, id: 'gg2', name: params.name, memberIds: params.memberIds });
+      return reply({ ...gGroup, id: 'gg2', projectId: params.projectId || null, name: params.name, memberIds: params.memberIds });
     }
     return reply(fixtures[name]);
   };
@@ -838,6 +838,27 @@ async function test() {
   assert.deepEqual(createReq && [createReq.projectId, createReq.name, createReq.memberIds], ['gp', '讨论组', ['gb1', 'gb2']]);
   assert.equal(q('.group-dialog'), null);
   console.log('group chat mentions reply mode and create OK');
+
+  // 新建纯聊天群聊：所属项目选「不绑定项目（纯聊天）」，仍列出全部 Bot 并可不绑定项目创建。
+  await press('.sidebar-actions button', '新建群聊');
+  assert(q('.group-dialog'));
+  const groupSelect = q('.group-dialog select');
+  assert.equal(groupSelect.options[0].value, '');
+  assert(groupSelect.options[0].textContent.includes('不绑定项目'));
+  groupSelect.value = '';
+  groupSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait();
+  assert.equal(w.document.querySelectorAll('.group-member-option input').length, 2);
+  await setText(q('.group-dialog input[type="text"]'), '闲聊群');
+  const pureChecks = w.document.querySelectorAll('.group-member-option input');
+  pureChecks[0].click();
+  pureChecks[1].click();
+  await wait();
+  await press('.group-dialog button', '创建群聊');
+  const pureCreate = groupRequests.filter((r) => r.method === 'bot.group.create')[1];
+  assert.deepEqual(pureCreate && [pureCreate.projectId, pureCreate.name, pureCreate.memberIds], ['', '闲聊群', ['gb1', 'gb2']]);
+  assert.equal(q('.group-dialog'), null);
+  console.log('group chat without project OK');
 }
 test()
   .then(() => process.exit(0))

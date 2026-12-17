@@ -110,8 +110,8 @@
 | `bot.team.accept` | `{teamId}` | 在 `needs_decision` 状态下接受当前结果，将协作标记为 `completed` 并清空决策提示 |
 | `bot.team.worktree` | `{teamId, action:"merge"\|"discard"}` | 将隔离 Worktree 改动合并回主分支或丢弃清理 |
 | `bot.group.list` | 空 | 群聊摘要列表（成员、最近消息预览、运行状态），按最近活动倒序 |
-| `bot.group.create` | `{projectId, name, memberIds, replyMode?}` | 创建群聊：2–8 个同项目 Bot 成员；`replyMode` 为 `{kind:"all"\|"mentions"}` 或 `{kind:"bot", botId}`，默认 `all` |
-| `bot.group.update` | `{groupId, name?, memberIds?, replyMode?}` | 更新群聊名称、成员或回复模式；移除指定回复 Bot 时自动回退为 `mentions` |
+| `bot.group.create` | `{projectId?, name, memberIds, replyMode?}` | 创建群聊：2–8 个在用 Bot 成员；`projectId` 绑定项目时成员须同属该项目，省略或为空表示不绑定项目的纯聊天群聊（任意在用 Bot 可加入，成员隐藏会话不带项目上下文）；`replyMode` 为 `{kind:"all"\|"mentions"}` 或 `{kind:"bot", botId}`，默认 `all` |
+| `bot.group.update` | `{groupId, name?, memberIds?, replyMode?}` | 更新群聊名称、成员或回复模式；纯聊天群聊的成员可为任意在用 Bot；移除指定回复 Bot 时自动回退为 `mentions` |
 | `bot.group.delete` | `{groupId}` | 删除空闲群聊及其消息与群内隐藏会话 |
 | `bot.group.get` | `{groupId}` | `{group, messages}`：群聊详情与消息快照，回复轮次实时叠加任务状态、流式文本与待审批请求 |
 | `bot.group.send` | `{groupId, clientMessageId, text, requireApproval?}` | 发送群聊消息并按 @ 提及 / 回复模式触发成员回复，返回带 `turns` 的消息 |

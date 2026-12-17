@@ -1,4 +1,4 @@
-/** 新建 / 编辑群聊弹窗：选择所属项目、群名与至少两个 Bot 成员，支持删除群聊。 */
+/** 新建 / 编辑群聊弹窗：选择所属项目（可不绑定项目纯聊天）、群名与至少两个 Bot 成员，支持删除群聊。 */
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
@@ -26,6 +26,7 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
     () => bots.filter((bot) => Boolean(bot.botModelId) && !bot.archived),
     [bots],
   );
+  // 优先选当前项目或拥有至少两个 Bot 的项目；都不满足时默认不绑定项目，直接列出全部 Bot 供纯聊天讨论
   const pickDefaultProject = () => {
     if (defaultProjectId) {
       const count = availableBots.filter((bot) => bot.projectId === defaultProjectId).length;
@@ -33,7 +34,7 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
     }
     const withTwo = projects.find((p) => availableBots.filter((bot) => bot.projectId === p.id).length >= 2);
     if (withTwo) return withTwo.id;
-    return projects.find((p) => availableBots.some((bot) => bot.projectId === p.id))?.id || projects[0]?.id || '';
+    return '';
   };
   const [projectId, setProjectId] = useState(() => initial?.projectId || pickDefaultProject());
   const [name, setName] = useState(initial?.name || '');
@@ -42,8 +43,9 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  // 未绑定项目时展示全部可用 Bot；绑定项目时仅展示该项目下的 Bot
   const projectBots = useMemo(
-    () => availableBots.filter((bot) => bot.projectId === projectId),
+    () => (projectId ? availableBots.filter((bot) => bot.projectId === projectId) : availableBots),
     [availableBots, projectId],
   );
   const project = projects.find((p) => p.id === projectId);
@@ -72,10 +74,6 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
     const clean = name.trim();
     if (!clean) {
       setError('请填写群聊名称。');
-      return;
-    }
-    if (!projectId) {
-      setError('请选择所属项目。');
       return;
     }
     if (selected.length < 2) {
@@ -124,7 +122,7 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
         <header className="group-dialog-head">
           <div>
             <h2>{mode === 'edit' ? '编辑群聊' : '新建群聊'}</h2>
-            <small>群聊中的 Bot 共用一个聊天室，共享上下文；@成员名可指定成员回复</small>
+            <small>群聊中的 Bot 共用一个聊天室，共享上下文；@成员名可指定成员回复。可不绑定项目，仅用于讨论</small>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} disabled={busy} aria-label="关闭">
             <IconClose />
@@ -133,8 +131,9 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
         <form className="group-dialog-body" onSubmit={submit}>
           {mode === 'create' ? (
             <label className="group-field">
-              <span>所属项目</span>
+              <span>所属项目（可选）</span>
               <select value={projectId} onChange={(event) => { setProjectId(event.target.value); setSelected([]); }}>
+                <option value="">不绑定项目（纯聊天）</option>
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
@@ -160,7 +159,11 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
           <fieldset className="group-members-field">
             <legend>成员（已选择 {selected.length} 个，至少 2 个 Bot）</legend>
             {projectBots.length < 2 ? (
-              <p className="group-dialog-hint">该项目下至少需要 2 个可用 Bot 才能创建群聊，请先在 Bot 指挥台创建 Bot。</p>
+              <p className="group-dialog-hint">
+                {projectId
+                  ? '该项目下至少需要 2 个可用 Bot 才能创建群聊，请先在 Bot 指挥台创建 Bot，或改为不绑定项目与全部 Bot 讨论。'
+                  : '至少需要 2 个可用 Bot 才能创建群聊，请先在 Bot 指挥台创建 Bot。'}
+              </p>
             ) : (
               <div className="group-member-options">
                 {projectBots.map((bot) => {
@@ -197,7 +200,7 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
               <button
                 type="submit"
                 className="btn-primary sm"
-                disabled={busy || !name.trim() || !projectId || selected.length < 2}
+                disabled={busy || !name.trim() || selected.length < 2}
               >
                 {mode === 'edit' ? '保存' : '创建群聊'}
               </button>

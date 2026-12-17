@@ -1,3 +1,4 @@
+// 多 Bot 协作阶段推进与简报生成：负责派发阶段任务、按复核结论驱动自动返工闭环及拼接各角色上下文提示。
 package task
 
 import (
@@ -6,6 +7,7 @@ import (
 	"time"
 )
 
+// startTeamPhase 在持有 s.mu 下为当前阶段和返工轮次中尚未派发的步骤逐一触发 Bot 任务。
 func (s *Service) startTeamPhase(team *TeamRun) error {
 	role := team.activeRole()
 	for i, step := range team.Steps {
@@ -28,7 +30,7 @@ func (s *Service) startTeamPhase(team *TeamRun) error {
 	return nil
 }
 
-// 任务结算持锁推进阶段。同一阶段的报告齐备后才启动下一步，复核若明确判定需返工则在上限内自动进入返工闭环。
+// advanceTeam 在持有 s.mu 下于单步任务结束时检查阶段齐备性，推动调查→实现→复核或自动返工流转。
 func (s *Service) advanceTeam(team *TeamRun) {
 	if team == nil || team.activeRole() == "" {
 		return
@@ -96,6 +98,7 @@ func (s *Service) advanceTeam(team *TeamRun) {
 	}
 }
 
+// appendReworkRoundLocked 在持有 s.mu 下向团队步骤列表追加新一轮「实现 → 复核」步骤。
 func (s *Service) appendReworkRoundLocked(team *TeamRun, feedback string) {
 	leadName := ""
 	leadModel := ""
@@ -148,6 +151,7 @@ func (s *Service) appendReworkRoundLocked(team *TeamRun, feedback string) {
 	)
 }
 
+// finishTeam 在持有 s.mu 下将团队置为终态持久化，释放所有参战 Bot 并取消仍关联本团队的活动任务。
 func (s *Service) finishTeam(team *TeamRun, status, problem string) {
 	team.Status, team.Error = status, problem
 	team.UpdatedAt = time.Now().UTC()
@@ -188,6 +192,7 @@ func parseReviewVerdict(text string) string {
 	return ""
 }
 
+// teamBrief 在持有 s.mu 下按步骤角色与返工轮次组装包含前序报告/复核意见的任务简报。
 func (s *Service) teamBrief(team *TeamRun, index int) string {
 	step := team.Steps[index]
 	var b strings.Builder
@@ -246,6 +251,7 @@ func (s *Service) teamBrief(team *TeamRun, index int) string {
 	return b.String()
 }
 
+// teamExcerpt 将长文本按前 2/3 与后 1/3 截断保留首尾核心内容，控制跨 Bot 传递的上下文长度。
 func teamExcerpt(value string, limit int) string {
 	runes := []rune(strings.TrimSpace(value))
 	if len(runes) <= limit {

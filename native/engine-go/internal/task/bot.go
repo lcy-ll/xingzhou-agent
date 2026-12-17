@@ -1,3 +1,4 @@
+// 项目级 Bot 管理：创建绑定固定项目与模型的专属 Bot 会话，并支持空闲时切换其绑定模型。
 package task
 
 import (
@@ -6,12 +7,14 @@ import (
 	"unicode/utf8"
 )
 
+// BotInput 描述创建项目 Bot 所需的名称、目标项目 ID 与绑定模型 ID。
 type BotInput struct {
 	Name      string `json:"name"`
 	ProjectID string `json:"projectId"`
 	ModelID   string `json:"modelId"`
 }
 
+// CreateBot 加锁校验名称、项目与模型有效性后，创建一个带独立 BotModelID 的会话。
 func (s *Service) CreateBot(input BotInput) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -28,6 +31,7 @@ func (s *Service) CreateBot(input BotInput) (ChatSummary, error) {
 	return s.createChatLocked(&input.ProjectID, false, name, input.ModelID)
 }
 
+// SetBotModel 加锁在 Bot 空闲且未参与团队协作时更新其绑定模型并持久化。
 func (s *Service) SetBotModel(chatID, modelID string) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -51,6 +55,7 @@ func (s *Service) SetBotModel(chatID, modelID string) (ChatSummary, error) {
 	return state.summary(), nil
 }
 
+// modelByID 在当前可用模型列表中按 ID 查找模型定义，未找到返回 nil。
 func (s *Service) modelByID(id string) *Model {
 	for _, model := range s.Models() {
 		if model.ID == id {

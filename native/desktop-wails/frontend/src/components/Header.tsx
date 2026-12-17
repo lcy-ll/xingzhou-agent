@@ -15,6 +15,7 @@ const STATUS_LABELS: Record<string, string> = {
   interrupted: '运行已中断',
 };
 
+/** 顶部标题栏组件属性。 */
 interface HeaderProps {
   onWorktree: (project: ProjectRecord) => void;
   chat: ChatRecord | null;
@@ -34,6 +35,7 @@ interface HeaderProps {
   onOpenProjectBots?: () => void;
 }
 
+/** 应用顶部标题栏，展示当前项目与会话标题，并提供多 Bot、Git、洞察、终端及侧边抽屉入口。 */
 export function Header({
   onWorktree,
   chat,

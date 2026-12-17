@@ -1,3 +1,4 @@
+// 终端命令历史与补全引擎：持久化本地命令记录、合并 zsh 历史，并提供路径与模糊评分补全建议。
 package terminal
 
 import (
@@ -52,6 +53,7 @@ func NewHistory(path string) *History {
 	return h
 }
 
+// load 从本地 JSONL 历史文件加载历史命令并按上限截断。
 func (h *History) load() {
 	file, err := os.Open(h.path)
 	if err != nil {
@@ -113,6 +115,7 @@ func (h *History) Record(entry HistoryEntry) error {
 	return nil
 }
 
+// rewriteLocked 在锁内将内存中的历史条目全量覆写回磁盘文件。
 func (h *History) rewriteLocked() error {
 	file, err := os.OpenFile(h.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
@@ -231,6 +234,7 @@ func (h *History) Suggest(query, cwd string, limit int) []HistoryEntry {
 	return out
 }
 
+// scoreCommand 结合前缀/分词/子串/子序列匹配、同目录加权、频次与时效计算候选命令得分。
 func scoreCommand(command, lowerQuery string, entry HistoryEntry, cwd string, count int) int {
 	lowerCmd := strings.ToLower(command)
 	score := 0
@@ -267,6 +271,7 @@ func scoreCommand(command, lowerQuery string, entry HistoryEntry, cwd string, co
 	return score
 }
 
+// hasTokenPrefix 判断命令中是否包含以查询串开头的独立词段。
 func hasTokenPrefix(lowerCmd, lowerQuery string) bool {
 	fields := strings.Fields(lowerCmd)
 	for _, field := range fields {
@@ -277,6 +282,7 @@ func hasTokenPrefix(lowerCmd, lowerQuery string) bool {
 	return false
 }
 
+// subsequenceGap 检查查询串是否为目标文本的子序列，并返回匹配字符间的总间隔数。
 func subsequenceGap(text, query string) (int, bool) {
 	if query == "" {
 		return 0, true
@@ -369,6 +375,7 @@ func pathCompletions(query, cwd string) []string {
 	return out
 }
 
+// loadZshLocked 按修改时间缓存解析用户 ~/.zsh_history 中的历史命令。
 func (h *History) loadZshLocked() []HistoryEntry {
 	if h.zshPath == "" {
 		return nil

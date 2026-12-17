@@ -1,3 +1,4 @@
+// stdio JSON-Lines IPC 协议服务：管理帧读写、握手校验、异步配置并发限流与任务事件订阅推送。
 package ipc
 
 import (
@@ -17,10 +18,13 @@ import (
 )
 
 const (
+	// ProtocolVersion 为引擎与桌面外壳约定的 IPC 协议主版本号。
 	ProtocolVersion = 1
+	// MaxFrameBytes 限制单行 JSON 请求帧的最大字节数，防止异常输入耗尽内存。
 	MaxFrameBytes   = 18 * 1024 * 1024
 )
 
+// Server 维护单连接 stdio IPC 会话状态、任务事件订阅游标及配置请求并发槽位。
 type Server struct {
 	service       *task.Service
 	mode          string
@@ -33,6 +37,7 @@ type Server struct {
 	completed     chan response
 }
 
+// New 创建 IPC 服务器实例，配置类请求默认限制最多 4 个并发。
 func New(service *task.Service, mode, version string, config *settings.Store) *Server {
 	return &Server{service: service, mode: mode, version: version, config: config, subscriptions: make(map[string]int),
 		slots: make(chan struct{}, 4), completed: make(chan response)}
@@ -67,6 +72,7 @@ type frame struct {
 	err  error
 }
 
+// Serve 启动单写者主事件循环，串行写出响应与事件帧并在退出前等待后台配置协程结束。
 func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer func() {
@@ -136,6 +142,7 @@ func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) e
 	}
 }
 
+// scanFrames 按行读取输入流并校验单帧大小上限，将克隆后的行数据推入主循环通道。
 func scanFrames(ctx context.Context, input io.Reader, out chan<- frame) {
 	defer close(out)
 	scanner := bufio.NewScanner(input)
@@ -162,6 +169,7 @@ func scanFrames(ctx context.Context, input io.Reader, out chan<- frame) {
 	}
 }
 
+// handle 校验请求帧格式、握手状态与持久化健康度，将配置类请求派发至异步槽位或同步执行核心方法。
 func (s *Server) handle(ctx context.Context, line []byte) (response, bool) {
 	reply := response{Type: "response"}
 	var req request
@@ -210,6 +218,7 @@ func (s *Server) handle(ctx context.Context, line []byte) (response, bool) {
 	return reply, req.Method == "task.subscribe"
 }
 
+// publish 增量拉取所有已订阅任务的新事件并先刷新持久化 WAL，再一次性写出到输出流。
 func (s *Server) publish(encode func(any) error, flush func() error) error {
 	if err := s.service.StorageError(); err != nil {
 		return err
@@ -253,11 +262,13 @@ func (s *Server) publish(encode func(any) error, flush func() error) error {
 	return flush()
 }
 
+// utf8Object 快速判断去除空白后的字节切片是否以 JSON 对象起始符 '{' 开头。
 func utf8Object(raw []byte) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
+// params 将请求中的 JSON params 严格反序列化为目标结构体，拒绝未知字段。
 func params[T any](req request) (T, error) {
 	var value T
 	if len(req.Params) == 0 {

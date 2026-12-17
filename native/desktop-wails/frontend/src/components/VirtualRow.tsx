@@ -1,6 +1,8 @@
+/** 基于 IntersectionObserver 的长会话消息行虚拟化容器，离屏时保留高度占位并卸载重节点。 */
+
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-// 保留占位和导航锚点，远离视口时卸载图片和代码块。
+/** 包裹单条消息节点：视口外卸载内容以降低 DOM 压力，同时维持滚动高度与锚点。 */
 export function VirtualRow({
   id,
   role,

@@ -1,3 +1,5 @@
+/** 工作区内置文件浏览器与文本编辑器弹窗，支持保存前 Diff 预览、冲突检测与撤销上次保存。 */
+
 import { useEffect, useRef, useState } from 'react';
 import { engineCall, ProtocolError, setEditorDirty } from '../bridge';
 import type { EditorTarget, ProjectDirEntry } from '../types';
@@ -5,27 +7,32 @@ import { ChangeCount } from './ChangeSummary';
 import { DiffViewer } from './DiffViewer';
 import { IconClose, IconFile, IconFolder, IconUndo } from './Icons';
 
+/** 后端返回的编辑器文档快照与修订号。 */
 interface EditorDocument {
   text: string;
   revision: string;
   undoId?: string;
 }
 
+/** 保存前预览返回的差异文本与增删行统计。 */
 interface EditorPreview {
   diff: string;
   added: number;
   removed: number;
 }
 
+// 提取文件操作异常的可读报错文案
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : '文件操作失败。';
 }
 
+/** 文件编辑器弹窗属性。 */
 interface FileEditorProps {
   target: EditorTarget;
   onClose: () => void;
 }
 
+/** 工作区文件编辑器入口弹窗，未指定路径时先进入目录浏览器。 */
 export function FileEditor({ target, onClose }: FileEditorProps) {
   const [path, setPath] = useState(target.path);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -47,6 +54,7 @@ export function FileEditor({ target, onClose }: FileEditorProps) {
   );
 }
 
+// 工作区目录浏览视图，支持逐级进入目录并选择待编辑文件
 function FileBrowser({ chatId, onPick, onClose }: {
   chatId: string;
   onPick: (path: string) => void;
@@ -97,8 +105,10 @@ function FileBrowser({ chatId, onPick, onClose }: {
   );
 }
 
+// 退出或切换文档前待确认的动作类型
 type ExitAction = 'close' | 'back' | 'reload';
 
+// 单文件编辑与保存前差异预览视图
 function EditDocument({ target, onClose, onBack }: FileEditorProps & { onBack?: () => void }) {
   const { chatId, taskId, path } = target;
   const [doc, setDoc] = useState<EditorDocument | null>(null);
@@ -118,6 +128,7 @@ function EditDocument({ target, onClose, onBack }: FileEditorProps & { onBack?: 
   useEffect(() => { void setEditorDirty(dirty).catch(() => {}); }, [dirty]);
   useEffect(() => () => { void setEditorDirty(false).catch(() => {}); }, []);
 
+  // 用最新文档快照重置编辑器基线并清空预览态
   const apply = (document: EditorDocument) => {
     setDoc(document);
     setDraft(document.text.replaceAll('\r\n', '\n'));
@@ -136,6 +147,7 @@ function EditDocument({ target, onClose, onBack }: FileEditorProps & { onBack?: 
     return () => { current = false; };
   }, [chatId, taskId, path, reload]);
 
+  // 执行实际的关闭、返回列表或重新加载动作
   const exit = (action: ExitAction) => {
     setPendingExit(null);
     if (action === 'close') onClose();
@@ -143,12 +155,14 @@ function EditDocument({ target, onClose, onBack }: FileEditorProps & { onBack?: 
     if (action === 'reload') setReload((revision) => revision + 1);
   };
 
+  // 有未保存改动时先弹出确认条，否则直接执行退出动作
   const requestExit = (action: ExitAction) => {
     if (busy) return;
     if (dirty) setPendingExit(action);
     else exit(action);
   };
 
+  // 统一处理差异预览、写入保存与撤销上次手动保存请求
   const submit = async (action: 'preview' | 'save' | 'undo') => {
     if (!doc || busy || pendingExit || conflict) return;
     if (action === 'undo' ? dirty || !doc.undoId : !dirty) return;

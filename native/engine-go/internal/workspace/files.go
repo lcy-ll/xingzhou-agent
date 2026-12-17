@@ -1,3 +1,4 @@
+// 工作区安全文件访问：基于 os.Root 与设备/inode 指纹防路径穿越、防符号链接替换地列目录与读文件。
 package workspace
 
 import (
@@ -14,19 +15,23 @@ import (
 	"unicode/utf8"
 )
 
+// MaxFileBytes 限制单次读取或写入受管文本文件的最大体积（256 KiB）。
 const MaxFileBytes = 256 * 1024
 
+// Fingerprint 记录普通文件的设备/inode 身份、SHA-256 摘要与权限位，用于冲突检测与撤销校验。
 type Fingerprint struct {
 	Identity string
 	Digest   [32]byte
 	Mode     fs.FileMode
 }
 
+// DirEntry 表示列目录返回的单条安全可见文件或子目录项。
 type DirEntry struct {
 	Name string `json:"name"`
 	Kind string `json:"kind"`
 }
 
+// Resolve 解析项目根目录的真实路径（展开符号链接）并提取其 (dev:ino) 稳定身份键。
 func Resolve(path string) (string, string, error) {
 	path, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -44,11 +49,13 @@ func Resolve(path string) (string, string, error) {
 	return path, identity(info), nil
 }
 
+// identity 提取文件元数据的 "dev:ino" 字符串作为内核级对象标识。
 func identity(info fs.FileInfo) string {
 	stat := info.Sys().(*syscall.Stat_t)
 	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
 }
 
+// openProject 打开项目根目录的 os.Root 句柄并核对其 dev:ino 身份未发生漂移。
 func openProject(path, key string) (*os.Root, error) {
 	root, err := os.OpenRoot(path)
 	if err != nil {
@@ -62,6 +69,7 @@ func openProject(path, key string) (*os.Root, error) {
 	return root, nil
 }
 
+// segments 校验项目内相对路径合法性，拒绝穿越与 .git/.env/.ssh 等受保护段。
 func segments(path string) ([]string, error) {
 	if path == "" || !filepath.IsLocal(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\\\x00") {
 		return nil, errors.New("路径必须是项目内的规范相对路径")
@@ -105,6 +113,7 @@ func openDir(root *os.Root, parts []string) (*os.Root, error) {
 	return current, nil
 }
 
+// parent 逐级打开目标文件的父目录句柄并分离出末尾文件名。
 func parent(root *os.Root, path string) (*os.Root, string, error) {
 	parts, err := segments(path)
 	if err != nil || path == "." {
@@ -127,6 +136,7 @@ func EnsureFileParent(rootPath, key, rel string) error {
 	return root.MkdirAll(filepath.Dir(rel), 0755)
 }
 
+// current 校验目标非符号链接/多硬链接，读取最多 256 KiB UTF-8 文本并确认读取前后元数据未变更。
 func current(dir *os.Root, name string) (Fingerprint, []byte, error) {
 	info, err := dir.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -158,6 +168,7 @@ func current(dir *os.Root, name string) (Fingerprint, []byte, error) {
 	return Fingerprint{Identity: identity(info), Digest: sha256.Sum256(data), Mode: info.Mode().Perm()}, data, nil
 }
 
+// List 安全列出项目内指定相对目录下的最多 201 个可见文件与子目录（过滤符号链接与受保护名称）。
 func List(path, key, rel string) ([]DirEntry, error) {
 	root, err := openProject(path, key)
 	if err != nil {
@@ -196,6 +207,7 @@ func List(path, key, rel string) ([]DirEntry, error) {
 	return result, nil
 }
 
+// Read 安全读取项目内指定相对路径的 UTF-8 文本文件内容。
 func Read(path, key, rel string) (string, error) {
 	root, err := openProject(path, key)
 	if err != nil {

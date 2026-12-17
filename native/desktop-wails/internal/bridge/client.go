@@ -1,3 +1,4 @@
+// Go 引擎子进程桥接客户端：通过 stdio JSON Lines 协议完成握手、请求转发、事件分发与生命周期管理。
 package bridge
 
 import (
@@ -15,6 +16,7 @@ import (
 	"time"
 )
 
+// 协议版本号与单帧最大字节数上限（18 MiB）。
 const (
 	ProtocolVersion = 1
 	MaxFrameBytes   = 18 * 1024 * 1024
@@ -26,6 +28,7 @@ type CallError struct {
 	Message string `json:"message"`
 }
 
+// Error 实现 error 接口，优先返回引擎给出的中文错误提示。
 func (e *CallError) Error() string {
 	if e.Message != "" {
 		return e.Message
@@ -126,6 +129,7 @@ func ResolveEngineBinary(explicit string) (string, error) {
 	return "", errors.New("未找到 xingzhou-engine，请先编译 native/engine-go")
 }
 
+// fileExists 检查路径是否存在且为常规文件（非目录）。
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
@@ -251,6 +255,7 @@ func (c *Client) Call(ctx context.Context, method string, params json.RawMessage
 	return c.callRaw(ctx, method, params, false)
 }
 
+// callRaw 序列化单条 JSON Lines 请求写入引擎 stdin，并阻塞等待对应响应或超时。
 func (c *Client) callRaw(ctx context.Context, method string, params json.RawMessage, isHello bool) (json.RawMessage, error) {
 	c.mu.Lock()
 	if c.cmd == nil || c.stdin == nil {
@@ -306,6 +311,7 @@ func (c *Client) callRaw(ctx context.Context, method string, params json.RawMess
 	}
 }
 
+// readStdout 持续按行读取引擎 stdout，并将每帧数据交由 handleFrame 分发。
 func (c *Client) readStdout(cmd *exec.Cmd, stdout io.Reader) {
 	reader := bufio.NewReaderSize(stdout, 256*1024)
 	for {
@@ -319,6 +325,7 @@ func (c *Client) readStdout(cmd *exec.Cmd, stdout io.Reader) {
 	}
 }
 
+// readStderr 读取引擎 stderr 日志，缓存最近 200 行并透传给上层回调。
 func (c *Client) readStderr(stderr io.Reader) {
 	scanner := bufio.NewScanner(stderr)
 	scanner.Buffer(make([]byte, 16*1024), 256*1024)
@@ -336,6 +343,7 @@ func (c *Client) readStderr(stderr io.Reader) {
 	}
 }
 
+// waitExit 监听子进程退出，清理连接状态、唤醒挂起请求并通知上层断连。
 func (c *Client) waitExit(cmd *exec.Cmd, done chan struct{}) {
 	err := cmd.Wait()
 	close(done)
@@ -359,6 +367,7 @@ func (c *Client) waitExit(cmd *exec.Cmd, done chan struct{}) {
 	}
 }
 
+// handleFrame 解析引擎下发的 JSON 帧，按类型分别路由响应、实时事件与订阅错误。
 func (c *Client) handleFrame(line []byte) {
 	var frame struct {
 		Type   string          `json:"type"`
@@ -395,6 +404,7 @@ func (c *Client) handleFrame(line []byte) {
 	}
 }
 
+// removePending 从挂起请求表中取出并删除指定请求 ID 对应的等待通道。
 func (c *Client) removePending(id string) *pendingCall {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -403,6 +413,7 @@ func (c *Client) removePending(id string) *pendingCall {
 	return p
 }
 
+// failAllPendingLocked 在锁内批量结束所有挂起请求，向其投递指定错误。
 func (c *Client) failAllPendingLocked(err error) {
 	for id, p := range c.pending {
 		delete(c.pending, id)

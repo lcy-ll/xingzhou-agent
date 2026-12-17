@@ -8,6 +8,7 @@ import { STEP_STATUS_LABELS, TEAM_ROLE_LABELS, TEAM_STATUS_LABELS } from './Team
 import { hasWaitingStep, isActiveTeam, type TeamRun } from './useProjectTeams';
 import './projectBots.css';
 
+/** 主界面多 Bot 实时协作横幅属性。 */
 interface Props {
   teams: TeamRun[];
   models: ModelInfo[];
@@ -18,6 +19,7 @@ interface Props {
   onNotice?: (level: 'info' | 'error', message: string) => void;
 }
 
+/** 展示当前项目活跃或待处理的多 Bot 协作实时状态栏与可展开看板。 */
 export const TeamLiveBar = memo(function TeamLiveBar({
   teams, models, activeChatId, openBot, openConsole, reload, onNotice,
 }: Props) {
@@ -47,6 +49,7 @@ export const TeamLiveBar = memo(function TeamLiveBar({
     ? featured.steps
     : featured.steps.filter((s) => (s.round || 0) === currentRound || s.role === 'investigator');
 
+  // 执行停止协作或 Worktree 合并/丢弃动作并触发刷新与提示
   async function runAction(fn: () => Promise<void>, okMsg?: string) {
     if (busy) return;
     setBusy(true);

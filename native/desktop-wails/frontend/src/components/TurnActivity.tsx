@@ -23,12 +23,14 @@ const statuses: Record<ToolStepRecord['status'], string> = {
   interrupted: '已中断',
 };
 
+// 从文件路径中提取最后一级文件名
 function basename(path: string): string {
   const clean = path.replace(/\/+$/, '');
   const idx = clean.lastIndexOf('/');
   return idx >= 0 ? clean.slice(idx + 1) : clean;
 }
 
+// 计算运行中任务自开始以来的实时耗时文案
 function formatLiveElapsed(startedAt?: string, nowMs = Date.now()): string {
   if (!startedAt) return '';
   const start = Date.parse(startedAt);
@@ -38,6 +40,7 @@ function formatLiveElapsed(startedAt?: string, nowMs = Date.now()): string {
   return `${Math.floor(sec / 60)}m ${sec % 60}s`;
 }
 
+/** 单轮任务执行步骤时间线属性。 */
 interface TurnActivityProps {
   taskId: string;
   status?: TaskInfo['status'];
@@ -51,6 +54,7 @@ interface TurnActivityProps {
   onOpenProjectFile?: (taskId: string, filePath: string) => void;
 }
 
+/** 渲染单轮任务的耗时摘要与可展开的工具/思考步骤列表。 */
 export const TurnActivity = memo(function TurnActivity({
   taskId,
   status,
@@ -105,6 +109,7 @@ export const TurnActivity = memo(function TurnActivity({
     return elapsed ? <div className="turn-activity-label">{headerLabel}</div> : null;
   }
 
+  // 切换单条步骤详情输出的展开/收起状态
   const toggleStep = (id: string) => {
     setExpandedStepIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };

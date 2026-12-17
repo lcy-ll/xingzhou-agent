@@ -1,3 +1,4 @@
+// 工作区文件写日志与撤销管理：通过预写日志（journal）、临时文件原子替换与文件属主链保障崩溃可恢复与安全回滚。
 package workspace
 
 import (
@@ -16,6 +17,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/storage"
 )
 
+// Change 描述一次文件写入产生的前后内容与变更类型（created/modified/unchanged）。
 type Change struct {
 	Path   string
 	Kind   string
@@ -44,13 +46,16 @@ type owner struct {
 	After  Fingerprint
 }
 
+// Manager 串行管理工作区文件的事务性写入、属主追踪与撤销回滚，内部通过 mu 互斥保护。
 type Manager struct {
 	mu sync.Mutex
 	db *storage.DB
 }
 
+// New 创建绑定到 SQLite 存储的工作区日志管理器。
 func New(db *storage.DB) *Manager { return &Manager{db: db} }
 
+// read 从存储中读取指定任务或编辑操作的撤销日志记录。
 func (m *Manager) read(id string) (journal, error) {
 	raw, err := m.db.Read("journal", id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -66,6 +71,7 @@ func (m *Manager) read(id string) (journal, error) {
 	return record, nil
 }
 
+// save 将日志记录与附加的属主或前序日志变更在同一事务中持久化。
 func (m *Manager) save(id string, record journal, extra ...storage.Entry) error {
 	encoded, err := json.Marshal(record)
 	if err != nil {
@@ -76,6 +82,7 @@ func (m *Manager) save(id string, record journal, extra ...storage.Entry) error 
 
 func ownerKey(project, path string) string { return project + "/" + path }
 
+// owner 查询指定文件当前记录的最近写入者及其目标指纹。
 func (m *Manager) owner(key string) (owner, error) {
 	encoded, err := m.db.Read("file_owner", key)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -96,6 +103,7 @@ func ownerEntry(key string, value owner) storage.Entry {
 	return storage.Entry{Kind: "file_owner", Key: key, Value: encoded}
 }
 
+// UndoState 返回指定任务日志的当前撤销可用状态（available、undone 或 unavailable）。
 func (m *Manager) UndoState(id string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -111,12 +119,14 @@ func (m *Manager) UndoState(id string) (string, error) {
 	return "undone", nil
 }
 
+// Write 加锁将文本安全写入项目内指定文件并记录可撤销日志（单任务最多 16 个文件）。
 func (m *Manager) Write(ctx context.Context, id, rootPath, key, rel, text string) (Change, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.write(ctx, id, rootPath, key, rel, text, "")
 }
 
+// write 在持有 m.mu 下执行预写日志、临时文件落盘、原子替换并更新文件属主记录。
 func (m *Manager) write(ctx context.Context, id, rootPath, key, rel, text, revision string) (Change, error) {
 	if err := ctx.Err(); err != nil {
 		return Change{}, err
@@ -204,20 +214,26 @@ func (m *Manager) write(ctx context.Context, id, rootPath, key, rel, text, revis
 	return Change{Path: rel, Kind: kind, Before: item.BeforeText, After: text}, nil
 }
 
+// Undo 加锁撤销指定任务日志下的全部文件修改。
 func (m *Manager) Undo(id, rootPath, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.undo(id, rootPath, key)
 }
 
+// undo 在持有 m.mu 下执行整任务撤销。
 func (m *Manager) undo(id, rootPath, key string) error {
 	return m.undoPath(id, rootPath, key, "")
 }
+
+// UndoFile 加锁仅撤销指定任务日志中的单个文件路径修改。
 func (m *Manager) UndoFile(id, rootPath, key, path string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.undoPath(id, rootPath, key, path)
 }
+
+// undoPath 先全局核验目标文件指纹无外部冲突，再逆序逐个回滚文件并保存日志状态。
 func (m *Manager) undoPath(id, rootPath, key, path string) error {
 	record, err := m.read(id)
 	if err != nil {
@@ -257,6 +273,7 @@ func (m *Manager) undoPath(id, rootPath, key, path string) error {
 	return m.save(id, record)
 }
 
+// checkUndo 比对磁盘文件当前指纹与日志预期，兼容崩溃中断的 prepared/undoing 中间态。
 func checkUndo(root *os.Root, item *entry) error {
 	if item.State == "undone" {
 		return nil
@@ -287,6 +304,7 @@ func checkUndo(root *os.Root, item *entry) error {
 	return nil
 }
 
+// undoOne 将单个文件恢复到变更前的内容（或删除新建文件），并持久化中间 undoing 状态。
 func (m *Manager) undoOne(root *os.Root, id string, record journal, item *entry) error {
 	if item.State == "restored" {
 		return m.finishUndo(id, record, item)
@@ -314,6 +332,7 @@ func (m *Manager) undoOne(root *os.Root, id string, record journal, item *entry)
 	return m.finishUndo(id, record, item)
 }
 
+// finishUndo 在文件恢复后标记 undone，并将新 inode 指纹回写给前序任务以维持连续撤销链。
 func (m *Manager) finishUndo(id string, record journal, item *entry) error {
 	var previous owner
 	var also []storage.Entry
@@ -344,6 +363,7 @@ func (m *Manager) finishUndo(id string, record journal, item *entry) error {
 	return m.save(id, record, also...)
 }
 
+// stage 在目标目录内创建随机 .xingzhou-* 临时文件，写入、同步并返回临时文件名与指纹。
 func stage(dir *os.Root, text string, mode fs.FileMode) (string, Fingerprint, error) {
 	var tag [12]byte
 	if _, err := rand.Read(tag[:]); err != nil {
@@ -368,6 +388,7 @@ func stage(dir *os.Root, text string, mode fs.FileMode) (string, Fingerprint, er
 	return name, fingerprint, nil
 }
 
+// replace 二次核验目标指纹后执行删除、排他新建重命名或原子覆盖，并同步父目录元数据。
 func replace(dir *os.Root, temp, name string, expected Fingerprint) error {
 	actual, _, err := current(dir, name)
 	if err != nil || actual != expected {

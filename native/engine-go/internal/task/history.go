@@ -1,3 +1,4 @@
+// 对话历史上下文构建：按窗口与预算拼装历史轮次、附加产物/命令备注并将更早轮次折叠为工作记忆摘要。
 package task
 
 import (
@@ -5,7 +6,7 @@ import (
 	"strings"
 )
 
-// 只带入用户选择和可核对的执行结果，避免把已撤销的文件当作当前产物。
+// turnNotes 提取单轮任务的决策选择、有效产物文件与最近命令状态，拼成简洁备注供后续模型核对。
 func turnNotes(r *runState) string {
 	var notes []string
 	for _, choice := range r.result.Decisions {
@@ -44,6 +45,7 @@ func turnNotes(r *runState) string {
 	return "[" + strings.Join(notes, "。") + "]"
 }
 
+// contextTurns 在持有 s.mu 下从后向前截取最多 20 条历史消息（限 256 KiB 文本与 8 张图），超出部分折叠为摘要。
 func (s *Service) contextTurns(run *runState) ([]Turn, error) {
 	messages := run.chat.messages[:len(run.chat.messages)-1]
 	const recentWindow = 20
@@ -90,6 +92,7 @@ func (s *Service) contextTurns(run *runState) ([]Turn, error) {
 	return turns, nil
 }
 
+// summarizeOlderMessages 将滑出最近窗口的早期消息提炼为用户诉求列表与未撤销改动文件清单。
 func (s *Service) summarizeOlderMessages(older []*Message) string {
 	var userGoals []string
 	var touchedFiles []string

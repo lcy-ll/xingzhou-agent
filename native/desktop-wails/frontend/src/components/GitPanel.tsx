@@ -1,9 +1,12 @@
+/** 顶栏 Git 变更与工作树管理弹窗，支持分支切换、快进合并、新建工作树、暂存与生成提交说明。 */
+
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { engineCall } from '../bridge';
 import type { ProjectRecord } from '../types';
 import './gitPanel.css';
 
+/** 后端返回的仓库当前分支、变更列表与差异视图。 */
 interface View {
   branch: string;
   branches: string[];
@@ -12,11 +15,13 @@ interface View {
   suggestion?: string;
 }
 
+/** Git 面板组件属性。 */
 interface Props {
   project: ProjectRecord;
   onWorktree: (project: ProjectRecord) => void;
 }
 
+/** 顶栏 Git 入口按钮及其 Portal 弹出的仓库操作面板。 */
 export function GitPanel({ project, onWorktree }: Props) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<View>();
@@ -24,6 +29,7 @@ export function GitPanel({ project, onWorktree }: Props) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // 调用引擎 git.workspace 接口执行各类 Git 操作并同步视图状态
   const run = useCallback(
     async (action: string, params: Record<string, string> = {}) => {
       setBusy(true);

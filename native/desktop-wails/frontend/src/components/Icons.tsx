@@ -3,8 +3,10 @@
 import type { SVGProps } from 'react';
 import brandIconUrl from '../assets/brand-icon.png';
 
+/** 通用 SVG 图标属性。 */
 type IconProps = SVGProps<SVGSVGElement>;
 
+// 所有线框图标共用的 20x20 SVG 容器
 function BaseIcon({ children, className = 'ico', ...rest }: IconProps) {
   return (
     <svg
@@ -23,6 +25,7 @@ function BaseIcon({ children, className = 'ico', ...rest }: IconProps) {
   );
 }
 
+// 会话、导航与常用动作图标
 export const IconNewChat = (p: IconProps) => (
   <BaseIcon {...p}>
     <rect x="3.5" y="3.5" width="13" height="13" rx="3.4" />
@@ -118,6 +121,7 @@ export const IconLink = (p: IconProps) => (
   </BaseIcon>
 );
 
+// 设置、状态与辅助工具图标
 export const IconChevronDown = (p: IconProps) => (
   <BaseIcon {...p}>
     <path d="M5.8 8l4.2 4.2L14.2 8" />
@@ -194,6 +198,7 @@ export const IconTrash = (p: IconProps) => (
   </BaseIcon>
 );
 
+/** 行舟品牌图标（位图资源）。 */
 export const IconBoat = ({ className = 'ico' }: { className?: string }) => (
   <img
     src={brandIconUrl}
@@ -204,6 +209,7 @@ export const IconBoat = ({ className = 'ico' }: { className?: string }) => (
   />
 );
 
+// 侧栏、分支、终端、抽屉与多 Bot 图标
 export const IconPlus = (p: IconProps) => (
   <BaseIcon {...p}>
     <path d="M10 4.5v11M4.5 10h11" />

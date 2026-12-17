@@ -1,3 +1,4 @@
+// tools.go 实现核心内置本地工具（分段读文件、精准编辑、grep/find、Git 查探、图片读取与无头浏览器截图）。
 package live
 
 import (
@@ -54,6 +55,7 @@ type injectedImage struct {
 	DataURL   string
 }
 
+// readFileTool 构造 read_file 工具的 JSON Schema 声明。
 func readFileTool() model.Tool {
 	return model.Tool{
 		Type: "function",
@@ -85,6 +87,7 @@ type localFileBaseline struct {
 	before  string
 }
 
+// editFileTool 构造 edit_file 精准局部替换工具的 JSON Schema 声明。
 func editFileTool() model.Tool {
 	return model.Tool{
 		Type: "function",
@@ -120,6 +123,7 @@ func editFileTool() model.Tool {
 	}
 }
 
+// grepSearchTool 构造 grep_search 文本/正则搜索工具的 JSON Schema 声明。
 func grepSearchTool() model.Tool {
 	return model.Tool{
 		Type: "function",
@@ -142,6 +146,7 @@ func grepSearchTool() model.Tool {
 	}
 }
 
+// findFilesTool 构造 find_files 按文件名或通配符检索工具的 JSON Schema 声明。
 func findFilesTool() model.Tool {
 	return model.Tool{
 		Type: "function",
@@ -161,6 +166,7 @@ func findFilesTool() model.Tool {
 	}
 }
 
+// readImageTool 构造 read_image 本地视觉图片读取工具的 JSON Schema 声明。
 func readImageTool() model.Tool {
 	return model.Tool{
 		Type: "function",
@@ -179,6 +185,7 @@ func readImageTool() model.Tool {
 	}
 }
 
+// gitStatusTool 构造 git_status 只读仓库状态查询工具的 JSON Schema 声明。
 func gitStatusTool() model.Tool {
 	return model.Tool{
 		Type: "function",
@@ -197,6 +204,7 @@ func gitStatusTool() model.Tool {
 	}
 }
 
+// gitDiffTool 构造 git_diff 只读差异查询工具的 JSON Schema 声明。
 func gitDiffTool() model.Tool {
 	return model.Tool{
 		Type: "function",
@@ -216,6 +224,7 @@ func gitDiffTool() model.Tool {
 	}
 }
 
+// previewScreenshotTool 构造 preview_screenshot 无头浏览器页面截图工具的 JSON Schema 声明。
 func previewScreenshotTool() model.Tool {
 	return model.Tool{
 		Type: "function",
@@ -237,6 +246,7 @@ func previewScreenshotTool() model.Tool {
 	}
 }
 
+// readLocalFileNumbered 读取 UTF-8 文本文件指定行窗口并附加 1-based 行号，防止单次返回过大。
 func readLocalFileNumbered(target string, startLine, endLine int) (map[string]any, error) {
 	data, err := os.ReadFile(target)
 	if err != nil {
@@ -299,6 +309,7 @@ func readLocalFileNumbered(target string, startLine, endLine int) (map[string]an
 	return res, nil
 }
 
+// buildStepFileResult 计算单次文件写入前后的即时差异，用于步骤卡片展示本次增量改动。
 func buildStepFileResult(displayPath, absolutePath string, existedBefore bool, immediateBefore, after string) *task.FileResult {
 	kind := "modified"
 	if !existedBefore {
@@ -322,6 +333,7 @@ func buildStepFileResult(displayPath, absolutePath string, existedBefore bool, i
 	}
 }
 
+// writeWithJournalFallback 优先通过工作区撤销日志写文件，区外文件则退回本地写入并记录任务基线以计算累计 Diff。
 func (r *Runner) writeWithJournalFallback(
 	ctx context.Context,
 	input task.RunInput,
@@ -387,11 +399,13 @@ func (r *Runner) writeWithJournalFallback(
 	return change, stepFile, nil
 }
 
+// applyEditFile 是单处编辑的便捷包装，内部复用 applyEditFileBatch。
 func (r *Runner) applyEditFile(ctx context.Context, input task.RunInput, rawPath, target, oldText, newText string, replaceAll bool, emit func(task.Update)) (map[string]any, error) {
 	res, _, err := r.applyEditFileBatch(ctx, input, rawPath, target, oldText, newText, replaceAll, nil, nil, nil, emit)
 	return res, err
 }
 
+// applyEditFileBatch 读取目标文件并原子应用全部编辑块后落盘，任一处失败不修改磁盘。
 func (r *Runner) applyEditFileBatch(
 	ctx context.Context,
 	input task.RunInput,
@@ -436,10 +450,12 @@ func (r *Runner) applyEditFileBatch(
 	return out, stepFile, nil
 }
 
+// runGrepSearch 是无上下文行的 grep 搜索便捷入口。
 func runGrepSearch(ctx context.Context, root string, pattern, glob string, caseSensitive bool) (map[string]any, error) {
 	return runGrepSearchWithContext(ctx, root, pattern, glob, caseSensitive, 0)
 }
 
+// runGrepSearchWithContext 优先使用本机 ripgrep 搜索，不可用时回退至遵循 .gitignore 的纯 Go 并发扫描。
 func runGrepSearchWithContext(ctx context.Context, root string, pattern, glob string, caseSensitive bool, contextLines int) (map[string]any, error) {
 	if strings.TrimSpace(pattern) == "" {
 		return nil, errors.New("pattern 不能为空")
@@ -523,6 +539,7 @@ func runGrepSearchWithContext(ctx context.Context, root string, pattern, glob st
 	return map[string]any{"matches": hits.lines, "count": hits.count, "truncated": hits.count >= maxGrepMatches}, ctx.Err()
 }
 
+// tryRipgrepSearch 尝试调用本机 rg 执行快速搜索，遇到无效正则时自动退化为字面量模式。
 func tryRipgrepSearch(ctx context.Context, root, pattern, glob string, caseSensitive bool, contextLines int) (map[string]any, bool) {
 	rgBin, err := exec.LookPath("rg")
 	if err != nil {
@@ -653,6 +670,7 @@ type gitignorePattern struct {
 	hasPath bool
 }
 
+// loadGitignoreRules 解析根目录 .gitignore 的基础忽略模式，供纯 Go 文件遍历复用。
 func loadGitignoreRules(root string) gitignoreRules {
 	data, err := os.ReadFile(filepath.Join(root, ".gitignore"))
 	if err != nil || len(data) == 0 {
@@ -697,6 +715,7 @@ func (g gitignoreRules) matches(name, relSlash string, isDir bool) bool {
 	return false
 }
 
+// runFindFiles 遍历目录按通配符或路径子串查找文件，自动跳过常见构建产物目录与 .gitignore 项。
 func runFindFiles(ctx context.Context, root, pattern string) (map[string]any, error) {
 	pat := strings.TrimSpace(pattern)
 	if pat == "" {
@@ -760,6 +779,7 @@ func runFindFiles(ctx context.Context, root, pattern string) (map[string]any, er
 	}, nil
 }
 
+// readLocalImage 校验图片体积与 MIME 类型后编码为 data URL，供后续多模态视觉消息注入。
 func readLocalImage(target, displayPath string) (map[string]any, *injectedImage, error) {
 	data, err := os.ReadFile(target)
 	if err != nil {
@@ -787,6 +807,7 @@ func readLocalImage(target, displayPath string) (map[string]any, *injectedImage,
 	}, nil
 }
 
+// runGitStatus 查询目录的 Git 分支、未提交文件清单及 diff stat，非 Git 仓库返回友好提示。
 func runGitStatus(ctx context.Context, dir string) (map[string]any, error) {
 	gitCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
@@ -832,6 +853,7 @@ func runGitStatus(ctx context.Context, dir string) (map[string]any, error) {
 	}, nil
 }
 
+// runGitDiff 获取工作区或暂存区的精确代码差异，超长时截断至 32 KiB 上限。
 func runGitDiff(ctx context.Context, baseDir, relOrPath string, staged bool) (map[string]any, error) {
 	gitCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -875,6 +897,7 @@ func runGitDiff(ctx context.Context, baseDir, relOrPath string, staged bool) (ma
 	}, nil
 }
 
+// findHeadlessBrowser 依次在 macOS 常见应用目录与 PATH 中定位可用于无头截图的 Chromium 系浏览器。
 func findHeadlessBrowser() string {
 	candidates := []string{
 		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -895,6 +918,7 @@ func findHeadlessBrowser() string {
 	return ""
 }
 
+// isLocalPreviewURL 判断地址是否为允许免审批直接截图的本机开发服务 URL。
 func isLocalPreviewURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
@@ -904,6 +928,7 @@ func isLocalPreviewURL(raw string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
+// runPreviewScreenshot 启动无头浏览器渲染本地 HTML/SVG 或本机开发页并截图，返回视觉注入数据。
 func runPreviewScreenshot(ctx context.Context, project *task.Project, rawPath string, width, height, waitMs int) (map[string]any, *injectedImage, error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {

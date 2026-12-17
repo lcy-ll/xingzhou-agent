@@ -1,8 +1,10 @@
+/** 重试草稿恢复工具：从引擎返回的重试草稿中还原输入框文本、文件引用与规划模式。 */
+
 import type { ComposerContext, FileReference, RetryDraft } from './types';
 
 const referencesHeading = '任务引用（项目相对路径，请按需通过文件工具读取）：';
 
-// 旧版把文件引用拼接在消息末尾，只解码完整匹配该格式的一段。
+/** 还原待重试消息的正文与上下文；兼容旧版将文件引用拼接在消息末尾的格式。 */
 export function restoreRetryContent(retry: RetryDraft): { text: string; context: ComposerContext } {
   if (retry.draft) {
     return {

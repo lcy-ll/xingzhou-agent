@@ -1,8 +1,11 @@
+/** 任务本轮文件变更汇总卡片，展示增删行数、文件列表及撤销/查看入口。 */
+
 import { useMemo, type MouseEvent } from 'react';
 import { fileChangeCounts, formatOutputPath } from '../format';
 import type { TaskResult } from '../types';
 import { IconExternal, IconFile, IconReview, IconUndo } from './Icons';
 
+/** 渲染新增与删除行数的差异计数徽章。 */
 export function ChangeCount({ added, removed }: { added: number; removed: number }) {
   return (
     <span className="diff-stat" aria-label={`新增 ${added} 行，删除 ${removed} 行`}>
@@ -11,6 +14,7 @@ export function ChangeCount({ added, removed }: { added: number; removed: number
   );
 }
 
+/** 变更汇总卡片属性。 */
 interface ChangeSummaryProps {
   result: TaskResult;
   onReview: (taskId: string, path: string) => void;
@@ -19,8 +23,10 @@ interface ChangeSummaryProps {
   onUndo: (taskId: string) => void;
 }
 
+// 支持通过系统默认应用直接打开的常见非代码产物后缀
 const directOpenExtension = /\.(html?|svg|pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|gif)$/i;
 
+/** 展示单轮任务修改文件列表、总行数统计及撤销/查看操作的汇总卡片。 */
 export function ChangeSummary({ result, onReview, onOpenFile, onFileMenu, onUndo }: ChangeSummaryProps) {
   const rows = useMemo(() => result.files.map((file) => ({
     file, counts: fileChangeCounts(file),

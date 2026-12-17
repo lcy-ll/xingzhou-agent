@@ -1,3 +1,4 @@
+// invoke.go 负责将模型发出的单次工具调用按名称分发到内置文件/搜索/命令/子代理工具或外部 MCP 服务。
 package live
 
 import (
@@ -13,6 +14,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
+// invokeRuntime 聚合单次任务执行期间各工具共享的模型路由、MCP 绑定、搜索客户端及文件编辑基线。
 type invokeRuntime struct {
 	helper    *route
 	external  map[string]mcp.Binding
@@ -24,6 +26,7 @@ type invokeRuntime struct {
 	baseMu    *sync.Mutex
 }
 
+// invoke 按工具名解析参数并路由到具体执行器，返回可序列化给模型的结果、可选图片注入及文件变更记录。
 func (r *Runner) invoke(
 	ctx context.Context,
 	input task.RunInput,
@@ -176,6 +179,7 @@ func (r *Runner) invoke(
 	}
 }
 
+// reportFileChange 计算文件差异并向前端推送文件变更事件，返回给模型用的简明结果。
 func reportFileChange(change workspace.Change, absolutePath string, emit func(task.Update)) map[string]string {
 	if change.Kind != "unchanged" {
 		summary := workspace.DescribeDiff(change)

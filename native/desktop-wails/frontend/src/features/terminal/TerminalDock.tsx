@@ -8,6 +8,7 @@ import { terminalClose, terminalCreate, terminalHistory } from './terminal-bridg
 import type { TerminalHistoryEntry } from './terminal-bridge';
 import './terminal.css';
 
+/** 底部终端栏单个标签页状态。 */
 interface TerminalTab {
   id: string;
   title: string;
@@ -18,6 +19,7 @@ interface TerminalTab {
   createdAt: string;
 }
 
+/** 持久化到 localStorage 的终端面板展开状态、高度与标签快照。 */
 interface StoredState {
   open: boolean;
   height: number;
@@ -29,6 +31,7 @@ const STORAGE_KEY = 'xingzhou.ui.terminal.v1';
 const DEFAULT_HEIGHT = 280;
 const MIN_HEIGHT = 120;
 
+// 从 localStorage 读取上次保存的终端停靠状态
 function readStored(): StoredState | null {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -46,6 +49,7 @@ function readStored(): StoredState | null {
   }
 }
 
+// 将终端展开状态、高度与标签目录持久化到 localStorage
 function writeStored(state: StoredState): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -54,11 +58,13 @@ function writeStored(state: StoredState): void {
   }
 }
 
+// 将面板高度限制在最小高度与视口 75% 之间
 function clampHeight(value: number): number {
   const maxHeight = Math.max(MIN_HEIGHT, Math.floor(window.innerHeight * 0.75));
   return Math.min(Math.max(value, MIN_HEIGHT), maxHeight);
 }
 
+// 根据当前工作目录生成简洁的标签页标题
 function titleForCwd(cwd: string): string {
   if (!cwd) return '终端';
   if (/^\/Users\/[^/]+$/.test(cwd) || /^\/home\/[^/]+$/.test(cwd)) return '~';
@@ -66,6 +72,7 @@ function titleForCwd(cwd: string): string {
   return parts.length > 0 ? parts[parts.length - 1] : '/';
 }
 
+// 命令历史按钮使用的时钟图标
 function ClockIcon() {
   return (
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" className="ico" aria-hidden="true">
@@ -75,6 +82,7 @@ function ClockIcon() {
   );
 }
 
+/** 底部停靠终端容器，负责多标签生命周期、拖拽调高、快捷键响应与命令历史检索。 */
 export function TerminalDock() {
   const [open, setOpen] = useState(false);
   const [height, setHeight] = useState(DEFAULT_HEIGHT);
@@ -108,6 +116,7 @@ export function TerminalDock() {
     createdAt: info.createdAt,
   });
 
+  // 创建新的后端 PTY 会话并切换为当前激活标签
   const createTab = useCallback(async (cwd?: string) => {
     setCreating(true);
     setError('');
@@ -198,6 +207,7 @@ export function TerminalDock() {
     [],
   );
 
+  // 展开或收起终端面板，首次展开且无标签时自动新建一个会话
   const toggleOpen = useCallback(() => {
     const next = !openRef.current;
     if (next) {
@@ -244,6 +254,7 @@ export function TerminalDock() {
     };
   }, [toggleOpen, createTab]);
 
+  // 按关键词和当前标签工作目录查询命令历史
   const loadHistory = useCallback(async (query: string) => {
     try {
       const cwd = tabsRef.current.find((tab) => tab.id === activeIdRef.current)?.cwd || '';
@@ -260,6 +271,7 @@ export function TerminalDock() {
     return () => window.clearTimeout(timer);
   }, [historyOpen, historyQuery, loadHistory]);
 
+  // 关闭指定终端标签并结束其后台进程，清空后自动收起面板
   const closeTab = useCallback((id: string) => {
     void terminalClose(id).catch(() => {});
     paneHandles.current.delete(id);
@@ -277,6 +289,7 @@ export function TerminalDock() {
     });
   }, []);
 
+  // 在原工作目录重新启动已退出的终端标签
   const restartTab = useCallback(async (id: string) => {
     const tab = tabsRef.current.find((item) => item.id === id);
     if (!tab) return;
@@ -291,16 +304,19 @@ export function TerminalDock() {
     }
   }, []);
 
+  // 根据 shell OSC 7 上报的工作目录更新标签标题
   const updateCwd = useCallback((id: string, cwd: string) => {
     setTabs((prev) =>
       prev.map((tab) => (tab.id === id && tab.cwd !== cwd ? { ...tab, cwd, title: titleForCwd(cwd) } : tab)),
     );
   }, []);
 
+  // 标记指定终端标签的后台进程已退出
   const markExited = useCallback((id: string) => {
     setTabs((prev) => prev.map((tab) => (tab.id === id ? { ...tab, alive: false } : tab)));
   }, []);
 
+  // 处理顶部拖拽条指针事件以实时调整底部终端高度
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     const startY = event.clientY;

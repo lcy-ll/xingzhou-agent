@@ -1,3 +1,5 @@
+/** 项目管理操作 Hook：封装添加、重命名、移除、Finder 打开、批量归档与目录枚举。 */
+
 import { useCallback, type Dispatch, type SetStateAction } from 'react';
 import { engineCall, pickDirectory, revealDirectory } from '../bridge';
 import type { ChatRecord, ProjectRecord, ProjectDirEntry, Notice } from '../types';
@@ -11,6 +13,7 @@ interface Options {
   reportError: (error: unknown) => void;
 }
 
+/** 提供侧栏与输入框所需的项目增删改查及文件列表查询方法。 */
 export function useProjects({
   chats,
   setChats,
@@ -19,6 +22,7 @@ export function useProjects({
   raiseNotice,
   reportError,
 }: Options) {
+  /** 调起目录选择框添加本地项目，并可选将其绑定到当前活动会话。 */
   const pickAndAddProject = useCallback(
     async (bindToActive = true) => {
       try {
@@ -36,6 +40,7 @@ export function useProjects({
     [reportError, setActiveChatProject],
   );
 
+  /** 重命名项目在侧栏中的展示名称（不改动本地目录名）。 */
   const renameProject = useCallback(
     async (projectId: string, name: string) => {
       try {
@@ -48,6 +53,7 @@ export function useProjects({
     [reportError],
   );
 
+  /** 从侧栏移除项目并解除其下会话的绑定关系（不删除磁盘文件）。 */
   const removeProject = useCallback(
     async (projectId: string) => {
       try {
@@ -62,6 +68,7 @@ export function useProjects({
     [raiseNotice, reportError],
   );
 
+  /** 在系统文件管理器（Finder）中打开项目根目录。 */
   const revealProject = useCallback(
     async (projectPath: string) => {
       try {
@@ -73,6 +80,7 @@ export function useProjects({
     [reportError],
   );
 
+  /** 批量归档指定项目下所有尚未归档的会话。 */
   const archiveProjectChats = useCallback(
     async (projectId: string) => {
       const targets = chats.filter((c) => c.projectId === projectId && !c.archived);
@@ -91,6 +99,7 @@ export function useProjects({
     [chats, raiseNotice, reportError],
   );
 
+  /** 列出项目内指定相对子目录下的文件与文件夹条目，供 @ 引用补全使用。 */
   const listProjectFiles = useCallback(async (projectId: string, dir: string): Promise<ProjectDirEntry[]> => {
     const entries = await engineCall<ProjectDirEntry[]>('project.listFiles', { projectId, dir });
     return Array.isArray(entries) ? entries : [];

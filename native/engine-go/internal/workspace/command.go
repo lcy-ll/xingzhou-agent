@@ -1,3 +1,4 @@
+// 工作区命令执行：提供受策略约束的项目内命令执行、本机全权限命令执行以及输出截断缓冲。
 package workspace
 
 import (
@@ -15,6 +16,7 @@ import (
 	"time"
 )
 
+// CommandInput 描述一次工作区或本机命令调用的可执行程序、参数、工作目录与超时配置。
 type CommandInput struct {
 	Command   string   `json:"command"`
 	Args      []string `json:"args"`
@@ -23,6 +25,7 @@ type CommandInput struct {
 	Purpose   string   `json:"purpose"`
 }
 
+// CommandResult 记录命令执行结束后的退出码、标准输出/错误、耗时与截断/取消状态。
 type CommandResult struct {
 	Args       []string `json:"args,omitempty"`
 	Command    string   `json:"command"`
@@ -57,6 +60,7 @@ var deniedCommands = strings.Fields("sudo su rm rmdir dd mkfs shutdown reboot ha
 var unsafeGit = strings.Fields("push commit reset clean checkout switch rebase merge tag remote submodule config")
 var allowedNPM = strings.Fields("run run-script test --version -v --help -h")
 
+// RunCommand 在通过安全策略与项目目录身份校验后执行子命令，超时或取消时按进程组强杀子进程。
 func RunCommand(ctx context.Context, project, key string, input CommandInput) (CommandResult, error) {
 	if err := ctx.Err(); err != nil {
 		return CommandResult{}, err
@@ -150,6 +154,7 @@ func RunCommand(ctx context.Context, project, key string, input CommandInput) (C
 	}, nil
 }
 
+// validateCommand 校验命令名称、禁用名单、环境变量白名单、危险子命令及受保护路径参数。
 func validateCommand(input CommandInput) error {
 	name := input.Command
 	if !commandName.MatchString(name) || slices.Contains(deniedCommands, name) ||
@@ -205,6 +210,7 @@ func validateCommand(input CommandInput) error {
 	return nil
 }
 
+// commandEnvironment 构造子进程环境变量与 PATH 列表，自动过滤 XINGZHOU_* 与 *_API_KEY 等敏感变量。
 func commandEnvironment() ([]string, []string) {
 	prefix := filepath.SplitList(os.Getenv("PATH"))
 	dirs := make([]string, 0, len(prefix)+6)
@@ -323,6 +329,7 @@ func RunLocalCommand(ctx context.Context, baseDir string, input CommandInput) (C
 	}, nil
 }
 
+// resolveExecutable 按显式路径或 PATH 目录解析具备执行权限的普通二进制文件。
 func resolveExecutable(name, cwd string, pathDirs []string) string {
 	if strings.HasPrefix(name, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -348,6 +355,7 @@ func resolveExecutable(name, cwd string, pathDirs []string) string {
 	return ""
 }
 
+// cappedOutput 限制单路输出最大缓存字节数（默认 16 KiB），超出部分丢弃并置位 truncated。
 type cappedOutput struct {
 	bytes.Buffer
 	limit     int
@@ -430,7 +438,7 @@ func (out *headTailOutput) String() string {
 	return b.String()
 }
 
-// 桌面启动的语言服务与外部工具共用命令环境。
+// LocalTool 使用统一清洗后的命令环境创建外部工具进程（供 Git、LSP 等组件共用）。
 func LocalTool(ctx context.Context, bin string, args ...string) *exec.Cmd {
 	env, dirs := commandEnvironment()
 	if !strings.ContainsRune(bin, filepath.Separator) {

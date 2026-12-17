@@ -1,9 +1,13 @@
+/** Bot 引擎与模型选择表单字段，支持切换行舟 API 模型或配置/检测本地 CLI 引擎。 */
+
 import { useEffect, useMemo, useState } from 'react';
 import { engineCall } from '../../bridge';
 import type { ModelInfo } from '../../types';
 
+/** 本地 CLI 引擎协议类型。 */
 type CLIKind = 'codex' | 'pi' | 'acp';
 
+/** 本地 CLI 引擎配置及其探测到的可用模型列表。 */
 interface CLIEngine {
   id: string;
   kind: CLIKind;
@@ -19,6 +23,7 @@ const defaults: Record<CLIKind, Omit<CLIEngine, 'id'>> = {
   acp: { kind: 'acp', name: 'OpenCode', executable: 'opencode', args: ['acp'] },
 };
 
+/** Bot 模型与引擎选择字段属性。 */
 interface Props {
   projectId: string;
   models: ModelInfo[];
@@ -28,6 +33,7 @@ interface Props {
   onCLIChanged?: () => void;
 }
 
+/** 渲染 Bot 的引擎/模型选择器及内嵌的本地 CLI 增删改配置区。 */
 export function BotModelFields({ projectId, models, modelId, selectModel, openSettings, onCLIChanged }: Props) {
   const [engineId, setEngineId] = useState('');
   const [engines, setEngines] = useState<CLIEngine[]>([]);
@@ -57,6 +63,7 @@ export function BotModelFields({ projectId, models, modelId, selectModel, openSe
     if (!choices.some((model) => model.id === modelId)) selectModel(choices[0]?.id || '');
   }, [choices, modelId, selectModel]);
 
+  // 进入新增或编辑指定 CLI 引擎的表单态并回填默认参数
   function edit(id: string) {
     setError('');
     setEditing(id);
@@ -65,6 +72,7 @@ export function BotModelFields({ projectId, models, modelId, selectModel, openSe
     setDraft({ ...info, argsText: info.args?.join('\n') || '' });
   }
 
+  // 检测并保存本地 CLI 引擎配置，完成后刷新可用模型列表
   async function saveCLI() {
     setLoading(true);
     setError('');
@@ -92,6 +100,7 @@ export function BotModelFields({ projectId, models, modelId, selectModel, openSe
     }
   }
 
+  // 移除指定本地 CLI 引擎并切回默认行舟 API
   async function removeCLI(id: string) {
     setLoading(true);
     setError('');

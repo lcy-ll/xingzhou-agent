@@ -1,3 +1,4 @@
+// 配置与外围能力 IPC 请求处理：将模型提供商、CLI 引擎、Git、定时任务与存储等耗时方法路由到独立协程执行。
 package ipc
 
 import (
@@ -10,6 +11,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
+// configMethod 判断请求方法是否属于配置/外围 I/O 类，这类方法会放入受限并发池异步执行以免阻塞主事件循环。
 func configMethod(name string) bool {
 	switch name {
 	case "cli.list", "cli.save", "cli.remove", "bot.team.worktree", "schedule.list", "schedule.save", "schedule.due", "git.workspace", "storage.info", "storage.clean", "project.paths", "agent.get", "agent.set", "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set", "workspace.root.set":
@@ -19,6 +21,7 @@ func configMethod(name string) bool {
 	}
 }
 
+// respondConfig 在独立协程中执行配置类请求，释放并发槽位并将响应投递回主循环统一写出。
 func (s *Server) respondConfig(ctx context.Context, req request, reply response) {
 	defer s.pending.Done()
 	defer func() { <-s.slots }()
@@ -34,6 +37,7 @@ func (s *Server) respondConfig(ctx context.Context, req request, reply response)
 	}
 }
 
+// requestConfig 分发并执行配置、提供商探测、CLI 检测、Git 工作区及定时任务等具体业务请求。
 func (s *Server) requestConfig(ctx context.Context, req request) (any, error) {
 	switch req.Method {
 	case "cli.list":

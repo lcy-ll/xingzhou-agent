@@ -1,8 +1,11 @@
+/** 新建 Bot 独立弹窗，用于从侧栏快速选择项目、名称与模型并打开新 Bot 会话。 */
+
 import { useEffect, useState, type FormEvent } from 'react';
 import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
 import { BotModelFields } from './BotModelFields';
 import './projectBots.css';
 
+/** 新建 Bot 弹窗属性。 */
 interface Props {
   projects: ProjectRecord[];
   models: ModelInfo[];
@@ -41,6 +44,7 @@ export function NewBotDialog({
     return () => window.removeEventListener('keydown', escape);
   }, [busy, close]);
 
+  // 提交表单创建 Bot 会话并在成功后立即跳转打开
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !projectId || !modelId) return;

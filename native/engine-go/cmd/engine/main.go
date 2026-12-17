@@ -1,3 +1,4 @@
+// 行舟 Go 独立引擎入口：解析命令行运行模式、初始化存储与任务服务，并启动 stdio IPC 协议服务。
 package main
 
 import (
@@ -25,6 +26,7 @@ func main() {
 	}
 }
 
+// run 按运行模式（core 真实持久化引擎或 mock 演示引擎）组装依赖并运行 IPC 主循环，退出前优雅回收任务。
 func run() error {
 	mode := flag.String("mode", "core", "运行模式，可选 core（live）或 mock")
 	dataDir := flag.String("data-dir", os.Getenv("XINGZHOU_DATA_DIR"), "真实引擎的资料目录")

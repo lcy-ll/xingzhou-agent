@@ -1,3 +1,4 @@
+// Wails 桌面外壳控制器：桥接底层 Go 引擎协议调用、本地文件操作与界面外观偏好持久化。
 package main
 
 import (
@@ -54,6 +55,7 @@ type App struct {
 // SetEditorDirty 让系统关窗操作知道编辑器中有未保存的内容。
 func (a *App) SetEditorDirty(dirty bool) { a.editorDirty.Store(dirty) }
 
+// beforeClose 在关闭窗口前检查编辑器是否有未保存改动，必要时弹出确认对话框。
 func (a *App) beforeClose(ctx context.Context) bool {
 	if !a.editorDirty.Load() {
 		return false
@@ -79,6 +81,7 @@ func NewApp(engineBin, mode, dataDir string) *App {
 	}
 }
 
+// startup 在 Wails 应用启动时拉起 Go 引擎，并将引擎状态与事件转发至前端。
 func (a *App) startup(ctx context.Context) {
 	err := a.startEngine(ctx, nil, bridge.Callbacks{
 		OnConnected: func(hello json.RawMessage) {
@@ -105,6 +108,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 }
 
+// startEngine 定位引擎二进制并创建桥接客户端，完成进程启动与协议握手。
 func (a *App) startEngine(ctx context.Context, extraEnv map[string]string, callbacks bridge.Callbacks) error {
 	a.ctx = ctx
 	bin, err := bridge.ResolveEngineBinary(a.engineBin)
@@ -116,6 +120,7 @@ func (a *App) startEngine(ctx context.Context, extraEnv map[string]string, callb
 	return err
 }
 
+// shutdown 在应用退出时依次关闭所有内置终端会话与底层引擎进程。
 func (a *App) shutdown(_ context.Context) {
 	a.terminalMu.Lock()
 	manager := a.terminals
@@ -165,6 +170,7 @@ func (a *App) EngineCall(method string, paramsJSON string) CallResponse {
 	return toCallResponse(raw, err)
 }
 
+// toCallResponse 将桥接层返回的原始结果或错误转换为前端可解析的 CallResponse。
 func toCallResponse(raw json.RawMessage, err error) CallResponse {
 	if err != nil {
 		var callErr *bridge.CallError
@@ -253,6 +259,7 @@ func (a *App) SaveTextFile(defaultName, content string) (bool, error) {
 	return true, nil
 }
 
+// resolveSafeProjectFile 校验并解析项目内的目标文件路径，防止路径穿越越界访问。
 func resolveSafeProjectFile(projectPath, relPath string) (string, error) {
 	if strings.TrimSpace(projectPath) == "" || strings.TrimSpace(relPath) == "" {
 		return "", errors.New("缺少项目路径或文件名")
@@ -276,6 +283,7 @@ func resolveSafeProjectFile(projectPath, relPath string) (string, error) {
 	return candidate, nil
 }
 
+// prefsPath 计算界面外观偏好配置文件（desktop-ui-prefs.json）的本地存储路径。
 func (a *App) prefsPath() string {
 	dir := a.dataDir
 	if dir == "" {

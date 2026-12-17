@@ -1,3 +1,4 @@
+// grep.go 实现 grep_search 的并发批量文件扫描、二进制跳过与上下文行合并输出。
 package live
 
 import (
@@ -43,9 +44,12 @@ func scanBatch(ctx context.Context, batch []grepFile, re *regexp.Regexp, lines i
 	}
 	return ctx.Err()
 }
+// scanMatches 以全局默认上限扫描单个文件中的正则命中行。
 func scanMatches(path, name string, re *regexp.Regexp, lines int) grepHits {
 	return scanLimited(path, name, re, lines, maxGrepMatches)
 }
+
+// scanLimited 跳过超大文件与二进制文件，按指定上限收集正则命中行及其可选前后上下文。
 func scanLimited(filePath, displayPath string, re *regexp.Regexp, contextLines, limit int) grepHits {
 	var hits grepHits
 	clipLine := func(s string) string {

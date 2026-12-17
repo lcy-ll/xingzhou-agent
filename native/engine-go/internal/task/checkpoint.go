@@ -1,7 +1,9 @@
+// 文件单步撤销与会话分叉回滚：支持按任务单文件撤销以及分叉会话时逆序回滚后续改动。
 package task
 
 import "xingzhou-agent/native/engine-go/internal/workspace"
 
+// UndoFile 加锁撤销指定任务对单个文件的改动，更新结果快照并追加 task.undo 事件。
 func (s *Service) UndoFile(id, path string) (Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -36,7 +38,7 @@ func (s *Service) UndoFile(id, path string) (Result, error) {
 	return r.result, err
 }
 
-// 分叉点包含当前轮。按写入的逆序撤销后续任务，遇到外部修改即停。
+// checkpoint 在持有 s.mu 下定位分叉目标轮次；若 rollback 为真则逆序撤销该轮之后的可用任务改动。
 func (s *Service) checkpoint(src *chatState, at string, rollback bool) (int, error) {
 	if at == "" {
 		return len(src.messages), nil

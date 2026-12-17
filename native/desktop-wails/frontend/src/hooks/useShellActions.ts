@@ -1,6 +1,9 @@
+/** 主壳稳定回调聚合 Hook：借助 ref 保持传给子组件的操作函数引用稳定，减少无效重渲染。 */
+
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import type { useEngine } from './useEngine';
 
+/** 将引擎与抽屉控制回调包装为引用恒定的动作集合，供侧边栏、顶栏与输入框复用。 */
 export function useShellActions(
   engine: ReturnType<typeof useEngine>,
   settings: () => void,

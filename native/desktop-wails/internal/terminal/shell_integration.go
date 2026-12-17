@@ -1,3 +1,4 @@
+// 终端 Zsh Shell 集成脚本：通过包装 ZDOTDIR 注入 OSC 钩子、Tab 补全与行内灰字建议。
 package terminal
 
 import (
@@ -86,6 +87,7 @@ if [[ -r "$XZ_WRAPPER_ZDOTDIR/zsh-autosuggestions.zsh" ]] && (( ! $+functions[_z
 fi
 `
 
+// writeZshIntegration 将包装启动脚本及内嵌的自动建议脚本写入指定临时配置目录。
 func writeZshIntegration(dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err

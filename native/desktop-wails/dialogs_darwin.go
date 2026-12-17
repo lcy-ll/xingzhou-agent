@@ -1,5 +1,6 @@
 //go:build darwin
 
+// macOS 原生文件对话框桥接：在 AppKit 主线程调度目录选择与文件保存面板并串行回传结果。
 package main
 
 /*
@@ -39,6 +40,7 @@ func runNativeDialog(start func()) (string, error) {
 	return <-ch, nil
 }
 
+// xingzhouNativeDialogResult 接收原生面板回调传回的路径并唤醒等待中的 Go 调用方。
 //export xingzhouNativeDialogResult
 func xingzhouNativeDialogResult(cpath *C.char) {
 	path := C.GoString(cpath)

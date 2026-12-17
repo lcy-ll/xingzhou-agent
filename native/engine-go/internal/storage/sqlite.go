@@ -1,3 +1,4 @@
+// SQLite 键值状态存储：提供文件排他锁保护、WAL 事务与单写者协程异步批量落盘能力。
 package storage
 
 import (
@@ -13,12 +14,14 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// Entry 表示 state 表中的一条 (kind, key) 二进制持久化记录。
 type Entry struct {
 	Kind  string
 	Key   string
 	Value []byte
 }
 
+// Key 唯一标识 state 表中的一条记录，用于去重合并与删除。
 type Key struct {
 	Kind string
 	Key  string
@@ -31,6 +34,7 @@ type writeOp struct {
 	done        chan error
 }
 
+// DB 封装单连接 SQLite 句柄、目录级文件锁以及串行批量写入协程。
 type DB struct {
 	db         *sql.DB
 	lock       *os.File
@@ -42,6 +46,7 @@ type DB struct {
 	asyncErr   error
 }
 
+// Open 对资料目录加非阻塞排他文件锁，打开或初始化 SQLite WAL 库并启动后台单写者协程。
 func Open(dir string) (*DB, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -88,8 +93,10 @@ func Open(dir string) (*DB, error) {
 	return store, nil
 }
 
+// ProfileDir 返回当前数据库所在的资料目录绝对路径。
 func (db *DB) ProfileDir() string { return db.dir }
 
+// initialize 检查库结构版本、启用 WAL/NORMAL 模式，并在新库中创建 state 表。
 func (db *DB) initialize() error {
 	var version int
 	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
@@ -130,6 +137,7 @@ func (db *DB) initialize() error {
 	return tx.Commit()
 }
 
+// runWriter 作为唯一写者循环消费 writeCh，将连续写操作批量合并提交并记录首个异步写错误。
 func (db *DB) runWriter() {
 	defer close(db.writerDone)
 	for first := range db.writeCh {
@@ -163,6 +171,7 @@ func (db *DB) runWriter() {
 	}
 }
 
+// commitBatch 在单个事务中提交一批写删操作；纯写入批次按 (kind, key) 去重以减少写放大。
 func (db *DB) commitBatch(batch []writeOp) error {
 	// 若本批全部是纯 save（最常见的流式场景），按 (kind, key) 去重只保留最新值，消除 O(n^2) 重复写盘。
 	hasDelete := false
@@ -230,12 +239,14 @@ func (db *DB) commitBatch(batch []writeOp) error {
 	return tx.Commit()
 }
 
+// lastError 并发安全地读取后台写协程记录的首个持久化错误。
 func (db *DB) lastError() error {
 	db.errMu.Lock()
 	defer db.errMu.Unlock()
 	return db.asyncErr
 }
 
+// Close 幂等关闭写队列、等待未完成落盘结束，并释放 SQLite 句柄与目录文件锁。
 func (db *DB) Close() error {
 	var closeErr error
 	db.closeOnce.Do(func() {
@@ -281,6 +292,7 @@ func (db *DB) Flush() error {
 	return <-done
 }
 
+// Load 先刷盘同步待写队列，再按插入顺序加载指定分类 kind 下的全部记录。
 func (db *DB) Load(kind string) ([]Entry, error) {
 	if err := db.Flush(); err != nil {
 		return nil, err
@@ -301,6 +313,7 @@ func (db *DB) Load(kind string) ([]Entry, error) {
 	return entries, rows.Err()
 }
 
+// Read 先刷盘同步待写队列，再按 (kind, key) 精确读取单条二进制记录。
 func (db *DB) Read(kind, key string) ([]byte, error) {
 	if err := db.Flush(); err != nil {
 		return nil, err
@@ -310,10 +323,12 @@ func (db *DB) Read(kind, key string) ([]byte, error) {
 	return data, err
 }
 
+// Delete 同步删除指定的一组 (kind, key) 记录。
 func (db *DB) Delete(keys ...Key) error {
 	return db.DeleteRecords(keys, nil)
 }
 
+// DeleteRecords 通过单写者队列同步删除指定单条键和整类 kind 集合。
 func (db *DB) DeleteRecords(keys []Key, collections []string) error {
 	if err := db.lastError(); err != nil {
 		return err

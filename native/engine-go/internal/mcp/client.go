@@ -15,32 +15,42 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
+// client 维护单个本地 MCP stdio 子进程及其 JSON-RPC 读写句柄。
 type client struct {
 	cmd *exec.Cmd
 	in  io.WriteCloser
 	out *bufio.Scanner
 	id  int
 }
+
+// Binding 将注册给模型的工具名绑定到对应的 MCP 子进程和远端原始工具名。
 type Binding struct {
 	c    *client
 	name string
 }
+
+// Session 管理单次任务内连接的所有 MCP 服务及汇总后的模型工具定义。
 type Session struct {
 	clients []*client
 	Tools   []model.Tool
 	ByName  map[string]Binding
 }
 
+// Close 关闭并清理本会话启动的所有 MCP 子进程。
 func (s *Session) Close() {
 	for _, c := range s.clients {
 		c.close()
 	}
 }
+
+// close 关闭子进程标准输入并强制结束进程，避免任务结束后残留后台进程。
 func (c *client) close() {
 	c.in.Close()
 	c.cmd.Process.Kill()
 	c.cmd.Wait()
 }
+
+// exchange 发送一条 JSON-RPC 2.0 请求并等待同 ID 响应，期间自动应答服务端 ping。
 func (c *client) exchange(method string, params any, out any) error {
 	c.id++
 	if err := json.NewEncoder(c.in).Encode(map[string]any{"jsonrpc": "2.0", "id": c.id, "method": method, "params": params}); err != nil {
@@ -75,6 +85,7 @@ func (c *client) exchange(method string, params any, out any) error {
 	}
 	return io.ErrUnexpectedEOF
 }
+// Call 通过 MCP tools/call 执行对应远端工具，优先返回结构化结果。
 func (b Binding) Call(args string) (any, error) {
 	var result struct {
 		IsError           bool
@@ -100,6 +111,7 @@ type tool struct {
 
 var invalidName = regexp.MustCompile("[^a-zA-Z0-9_-]")
 
+// Connect 启动一个本地 MCP stdio 服务并在 12 秒超时内完成握手与工具注册。
 func (s *Session) Connect(ctx context.Context, server settings.Server, dir string) error {
 	cmd := workspace.LocalTool(ctx, server.Command, server.Args...)
 	cmd.Dir = dir
@@ -139,6 +151,7 @@ func (s *Session) Connect(ctx context.Context, server settings.Server, dir strin
 	}
 	return nil
 }
+// discover 执行 MCP initialize 握手并分页拉取服务端暴露的全部工具定义。
 func (c *client) discover() ([]tool, error) {
 	var hello struct{ ProtocolVersion string }
 	params := map[string]any{"protocolVersion": "2025-06-18", "capabilities": struct{}{}, "clientInfo": map[string]string{"name": "xingzhou", "version": "1"}}

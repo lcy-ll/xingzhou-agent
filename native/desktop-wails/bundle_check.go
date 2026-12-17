@@ -1,3 +1,4 @@
+// 安装包无窗口冒烟校验：验证内嵌前端资源、包内引擎握手、密钥落盘及空档案重启恢复。
 package main
 
 import (
@@ -14,6 +15,7 @@ import (
 	"xingzhou-agent/native/desktop-wails/internal/bridge"
 )
 
+// verifyPackagedApp 执行打包后应用的端到端无窗口校验，确保空资料目录下引擎可正常启动。
 func verifyPackagedApp(app *App, assets fs.FS) error {
 	if app.mode != "core" || app.dataDir == "" || app.engineBin != "" {
 		return errors.New("安装包验证需要 core 模式和显式空资料目录，并使用包内引擎")
@@ -47,6 +49,7 @@ func verifyPackagedApp(app *App, assets fs.FS) error {
 	return checkFreshProfile(app)
 }
 
+// checkEmbeddedAssets 检查内嵌的 index.html 及其引用的 JS/CSS 静态资源是否完整非空。
 func checkEmbeddedAssets(assets fs.FS) error {
 	index, err := fs.ReadFile(assets, "frontend/dist/index.html")
 	if err != nil {
@@ -75,12 +78,14 @@ func checkEmbeddedAssets(assets fs.FS) error {
 	return nil
 }
 
+// smokeChat 是冒烟校验中用于反序列化聊天记录的精简结构体。
 type smokeChat struct {
 	ID        string `json:"id"`
 	Title     string `json:"title"`
 	ProjectID string `json:"projectId"`
 }
 
+// checkFreshProfile 在空档案下依次验证握手、密钥保存脱敏、项目/聊天/编辑器读写与重启恢复。
 func checkFreshProfile(app *App) error {
 	var hello struct {
 		ProtocolVersion int             `json:"protocolVersion"`
@@ -202,6 +207,7 @@ func checkFreshProfile(app *App) error {
 	return nil
 }
 
+// smokeCall 封装冒烟校验中的引擎方法调用，负责序列化参数并解码响应。
 func smokeCall(app *App, method string, params map[string]string, target any) error {
 	raw, err := json.Marshal(params)
 	if err != nil {
@@ -210,6 +216,7 @@ func smokeCall(app *App, method string, params map[string]string, target any) er
 	return decodeSmokeResponse(method, app.EngineCall(method, string(raw)), target)
 }
 
+// decodeSmokeResponse 检查引擎响应错误并将结果 JSON 解码到目标结构。
 func decodeSmokeResponse(method string, response CallResponse, target any) error {
 	if response.Error != nil {
 		return fmt.Errorf("%s: %w", method, response.Error)

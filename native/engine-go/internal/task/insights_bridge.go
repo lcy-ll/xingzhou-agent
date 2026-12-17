@@ -1,3 +1,4 @@
+// 上下文洞察桥接：将任务服务内存中的运行记录、Token 与工具/文件/命令数据转换为 insights 报表输入。
 package task
 
 import (

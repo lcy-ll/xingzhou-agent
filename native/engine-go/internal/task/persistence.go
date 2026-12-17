@@ -1,3 +1,4 @@
+// 任务状态持久化与恢复：负责从 SQLite 重建内存态、修复异常中断任务、同步/异步写入与优雅停机刷盘。
 package task
 
 import (
@@ -24,6 +25,7 @@ type storedRun struct {
 	EffectsTracked  bool           `json:",omitempty"`
 }
 
+// NewPersistent 创建绑定 SQLite 的任务服务，并从库中恢复项目、会话、任务、事件与协作团队状态。
 func NewPersistent(ctx context.Context, runner Runner, db *storage.DB) (*Service, error) {
 	s := New(ctx, runner)
 	s.db = db
@@ -36,6 +38,7 @@ func NewPersistent(ctx context.Context, runner Runner, db *storage.DB) (*Service
 	return s, nil
 }
 
+// loadEntries 从存储读取指定 kind 集合并逐条反序列化为目标类型后交给回调消费。
 func loadEntries[T any](db *storage.DB, kind string, consume func(string, T) error) error {
 	entries, err := db.Load(kind)
 	if err != nil {
@@ -53,6 +56,7 @@ func loadEntries[T any](db *storage.DB, kind string, consume func(string, T) err
 	return nil
 }
 
+// restore 按依赖顺序加载持久化表并校验事件序号完整性，将残留的 running/queued 任务结算为 interrupted。
 func (s *Service) restore() error {
 	if err := loadEntries(s.db, "project", func(_ string, project Project) error {
 		s.projects = append(s.projects, project)
@@ -162,6 +166,7 @@ func (s *Service) restore() error {
 	return s.storageFailure
 }
 
+// advanceID 从已恢复的 "<prefix>_<num>" 标识中推进自增序号上限，避免重启后 ID 冲突。
 func (s *Service) advanceID(id string) {
 	_, suffix, ok := strings.Cut(id, "_")
 	if ok {
@@ -178,6 +183,7 @@ type change struct {
 	value any
 }
 
+// encodeChanges 将内存变更集合编码为 SQLite Entry；若编码失败会熔断后续所有写入。
 func (s *Service) encodeChanges(changes []change) ([]storage.Entry, error) {
 	entries := make([]storage.Entry, 0, len(changes))
 	for _, item := range changes {
@@ -197,6 +203,7 @@ func (s *Service) encodeChanges(changes []change) ([]storage.Entry, error) {
 	return entries, nil
 }
 
+// save 同步将变更提交至 SQLite，失败时记录 storageFailure 熔断后续写入（调用方需持有 s.mu）。
 func (s *Service) save(changes ...change) error {
 	if s.db == nil || s.storageFailure != nil {
 		return s.storageFailure
@@ -211,6 +218,7 @@ func (s *Service) save(changes ...change) error {
 	return s.storageFailure
 }
 
+// saveAsync 将高频流式变更提交到异步批量写队列，失败时熔断后续写入（调用方需持有 s.mu）。
 func (s *Service) saveAsync(changes ...change) error {
 	if s.db == nil || s.storageFailure != nil {
 		return s.storageFailure
@@ -242,10 +250,12 @@ func (s *Service) FlushPersistence() error {
 	return nil
 }
 
+// remove 同步删除指定的一组持久化键（调用方需持有 s.mu）。
 func (s *Service) remove(keys ...storage.Key) error {
 	return s.removeRecords(keys, nil)
 }
 
+// removeRecords 同步删除指定键和整类集合，失败时熔断后续写入（调用方需持有 s.mu）。
 func (s *Service) removeRecords(keys []storage.Key, collections []string) error {
 	if s.db == nil || s.storageFailure != nil {
 		return s.storageFailure
@@ -256,6 +266,7 @@ func (s *Service) removeRecords(keys []storage.Key, collections []string) error 
 	return s.storageFailure
 }
 
+// persistEvent 按事件类型持久化任务快照、环形槽位事件与关联结果；纯增量流式事件走异步落盘。
 func (s *Service) persistEvent(run *runState, event Event, extra []change) error {
 	if s.db == nil {
 		return nil
@@ -284,12 +295,14 @@ func (s *Service) persistEvent(run *runState, event Event, extra []change) error
 	return s.save(changes...)
 }
 
+// StorageError 加锁返回当前是否存在不可恢复的持久化熔断错误。
 func (s *Service) StorageError() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.storageFailure
 }
 
+// Wait 等待所有运行中的任务工作协程退出，并刷新 SQLite 异步写队列。
 func (s *Service) Wait() {
 	s.workers.Wait()
 	if s.db != nil {

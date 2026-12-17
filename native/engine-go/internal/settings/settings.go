@@ -1,3 +1,4 @@
+// Package settings 管理模型提供商、搜索服务、默认工作目录、本地 CLI 及定时任务等全局配置。
 package settings
 
 import (
@@ -19,6 +20,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
+// Model 描述单个提供商下配置的模型元数据与推理/接口能力开关。
 type Model struct {
 	ID                string   `json:"id"`
 	Name              string   `json:"name"`
@@ -31,6 +33,7 @@ type Model struct {
 	UseResponsesAPI   bool     `json:"useResponsesApi,omitempty"`
 }
 
+// Provider 描述一个 OpenAI 兼容模型提供商的基础地址与下属模型列表。
 type Provider struct {
 	ID     string  `json:"id"`
 	Name   string  `json:"name"`
@@ -38,29 +41,34 @@ type Provider struct {
 	Models []Model `json:"models"`
 }
 
+// ProviderView 是面向前端脱敏后的提供商视图，隐藏真实 API Key 明文。
 type ProviderView struct {
 	Provider
 	HasAPIKey   bool `json:"hasApiKey"`
 	NeedsAPIKey bool `json:"needsApiKey,omitempty"`
 }
 
+// ProviderInput 是保存或更新模型提供商时的请求载荷，支持更新或显式清除密钥。
 type ProviderInput struct {
 	Provider
 	APIKey   string `json:"apiKey"`
 	ClearKey bool   `json:"clearApiKey"`
 }
 
+// ProbeInput 是探测提供商可用模型列表时的连接参数。
 type ProbeInput struct {
 	ID     string `json:"id"`
 	Base   string `json:"baseUrl"`
 	APIKey string `json:"apiKey"`
 }
 
+// Search 描述联网搜索功能的开关与服务商选择（bing 或 brave）。
 type Search struct {
 	Enabled  bool   `json:"enabled"`
 	Provider string `json:"provider"`
 }
 
+// View 汇总前端设置页所需的脱敏提供商、搜索配置与工作区路径视图。
 type View struct {
 	Providers         []ProviderView `json:"providers"`
 	Search            Search         `json:"search"`
@@ -75,6 +83,7 @@ type workspaceConfig struct {
 
 const maxProviders = 20
 
+// Store 线程安全地维护运行时全部全局设置，并负责向本地文件与 SQLite 持久化。
 type Store struct {
 	mu            sync.RWMutex
 	db            *storage.DB
@@ -90,6 +99,7 @@ type Store struct {
 	workspaceRoot string
 }
 
+// New 初始化配置存储，依次读取环境变量默认值并加载磁盘中的模型、CLI 与工作区配置。
 func New(db *storage.DB) (*Store, error) {
 	s := &Store{db: db}
 	key := os.Getenv("XINGZHOU_SEARCH_API_KEY")
@@ -204,6 +214,7 @@ func (s *Store) searchSettings() Search {
 	return s.searchDefault
 }
 
+// Get 返回当前全部全局设置的脱敏只读视图。
 func (s *Store) Get() View {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -220,6 +231,7 @@ func (s *Store) view() View {
 	return val
 }
 
+// SaveProvider 校验参数并保存提供商配置与 API Key，修改服务地址时强制要求重新确认密钥。
 func (s *Store) SaveProvider(input ProviderInput) (View, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -256,6 +268,7 @@ func (s *Store) SaveProvider(input ProviderInput) (View, error) {
 	return s.view(), nil
 }
 
+// RemoveProvider 按 ID 删除指定模型提供商并同步落盘 models.json。
 func (s *Store) RemoveProvider(id string) (View, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -270,6 +283,7 @@ func (s *Store) RemoveProvider(id string) (View, error) {
 	return s.view(), nil
 }
 
+// SetSearch 校验并持久化联网搜索开关与服务商设置。
 func (s *Store) SetSearch(value Search) (View, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -308,6 +322,7 @@ func (s *Store) saveSearch(value *Search) error {
 	return nil
 }
 
+// Models 合并已配置提供商、环境变量模型与本地 CLI 模型，返回统一可选模型列表。
 func (s *Store) Models() []task.Model {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -333,6 +348,7 @@ func (s *Store) Models() []task.Model {
 	return append(models, cliModels(s.clis)...)
 }
 
+// ModelClient 按统一模型 ID 查找对应提供商或环境变量配置，构造可直接请求的模型客户端。
 func (s *Store) ModelClient(id string) (*model.Client, Model, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -355,6 +371,7 @@ func (s *Store) ModelClient(id string) (*model.Client, Model, error) {
 	return nil, Model{}, problem("model_not_configured", "请先配置模型。")
 }
 
+// Probe 在 8 秒超时内连接指定提供商地址拉取远端模型列表，支持复用已保存密钥（地址不变时）。
 func (s *Store) Probe(ctx context.Context, input ProbeInput) ([]string, error) {
 	if strings.TrimSpace(input.Base) == "" && input.ID != "" {
 		s.mu.RLock()
@@ -403,6 +420,7 @@ func (p savedProvider) key() (string, error) {
 	return p.APIKey, nil
 }
 
+// SearchClient 按当前搜索配置构造可用的网页搜索客户端，禁用时返回 nil。
 func (s *Store) SearchClient() (*search.Client, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -423,6 +441,7 @@ func (s *Store) searchClient(value Search) (*search.Client, error) {
 	return search.New(value.Provider, endpoint, s.searchKey)
 }
 
+// validateProvider 校验提供商 ID、地址及各模型字段合法性，并规整推理等级与默认展示名。
 func validateProvider(p *Provider) (string, error) {
 	if len(p.ID) == 0 || len(p.ID) > 64 || strings.IndexFunc(p.ID, func(c rune) bool {
 		return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_')

@@ -1,14 +1,18 @@
+/** 智能体运行设置面板，配置辅助/备用模型、本地 stdio MCP 服务、存储清理与每日定时任务。 */
+
 import { useEffect, useState } from 'react';
 import { engineCall } from '../bridge';
 import { ScheduleSettings, StorageSettings } from './DesktopSettings';
 import type { ModelInfo } from '../types';
 
+/** 单个本地 stdio MCP 服务配置。 */
 interface Server {
   name: string;
   command: string;
   args: string[];
   enabled: boolean;
 }
+/** 智能体全局设置结构。 */
 interface Config {
   autoClean: boolean;
   helper: string;
@@ -16,6 +20,7 @@ interface Config {
   servers: Server[];
 }
 
+/** 智能体设置页组件。 */
 export function AgentSettings() {
   const [config, setConfig] = useState<Config>();
   const [models, setModels] = useState<ModelInfo[]>([]);
@@ -29,6 +34,7 @@ export function AgentSettings() {
       .catch((e) => setStatus(String(e)));
   }, []);
   if (!config) return <p>{status || '正在读取设置…'}</p>;
+  // 按索引局部更新指定 MCP 服务配置
   function change(index: number, data: Partial<Server>) {
     setConfig((c) => c && { ...c, servers: c.servers.map((s, i) => (i === index ? { ...s, ...data } : s)) });
     setStatus('');

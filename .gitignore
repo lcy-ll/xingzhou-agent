@@ -3,4 +3,13 @@ dist/
 coverage/
 .DS_Store
 *.log
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-*
+.env
+.env.*
+models.json
+credentials.json
 release/
+.workbuddy/

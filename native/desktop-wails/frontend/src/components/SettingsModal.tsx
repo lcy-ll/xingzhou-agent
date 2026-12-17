@@ -21,8 +21,10 @@ import {
 
 import { AgentSettings } from './AgentSettings';
 
+/** 设置弹窗左侧导航标签页类型。 */
 type SettingsTab = 'providers' | 'search' | 'general' | 'agent';
 
+/** 常用模型提供商快捷预设模板。 */
 interface ProviderPreset {
   key: string;
   label: string;
@@ -39,6 +41,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
 
 import { createDefaultModel, formatTokenLimit, ModelEditorDialog } from './ModelEditorDialog';
 
+/** 设置弹窗属性。 */
 interface SettingsModalProps {
   providerSettingsEnabled: boolean;
   uiPrefs: UiPrefs;
@@ -47,6 +50,7 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
+/** 应用全局设置弹窗，涵盖模型提供商、联网搜索、常规外观与智能体工具配置。 */
 export function SettingsModal({
   providerSettingsEnabled,
   uiPrefs,
@@ -84,11 +88,13 @@ export function SettingsModal({
   const [searchEnabled, setSearchEnabled] = useState(true);
   const [searchProvider, setSearchProvider] = useState('bing');
 
+  // 更新底栏状态提示等级与文案
   const setStatus = (level: 'info' | 'ok' | 'err', text: string) => {
     setStatusLevel(level);
     setStatusText(text);
   };
 
+  // 将指定提供商配置回填到右侧表单，未命中时重置为新建状态
   const fillProvider = useCallback((cfg: EngineConfig, targetId: string) => {
     const found = cfg.providers.find((p) => p.id === targetId);
     if (found) {
@@ -111,6 +117,7 @@ export function SettingsModal({
     setRemoteSearch('');
   }, []);
 
+  // 同步引擎配置到本地表单，并尽量保持当前选中的提供商不变
   const applyConfig = useCallback(
     (cfg: EngineConfig, preferId?: string) => {
       setConfig(cfg);
@@ -165,6 +172,7 @@ export function SettingsModal({
     return remoteModels.filter((id) => id.toLowerCase().includes(kw));
   }, [remoteModels, remoteSearch]);
 
+  // 套用常用提供商模板以快速填写新建表单
   const applyPreset = (preset: ProviderPreset) => {
     setSelectedId('');
     setDraftId(crypto.randomUUID().replaceAll('-', ''));
@@ -178,6 +186,7 @@ export function SettingsModal({
     setStatus('info', `已套用「${preset.label}」模板。模型可以手动添加，也可以从远端列表勾选。`);
   };
 
+  // 调用引擎测试提供商连通性或拉取远端模型清单
   const probe = async (method: 'provider.test' | 'provider.models') => {
     setBusy(true);
     setStatus('info', method === 'provider.test' ? '正在测试连接…' : '正在拉取远端模型列表…');
@@ -201,6 +210,7 @@ export function SettingsModal({
     }
   };
 
+  // 在当前提供商的已选模型列表中切换指定远端模型 ID
   const toggleRemoteModel = (id: string) => {
     setModels((prev) => {
       if (prev.some((m) => m.id === id)) {
@@ -210,6 +220,7 @@ export function SettingsModal({
     });
   };
 
+  // 将当前搜索过滤后的全部远端模型一键加入已选列表
   const selectAllFilteredRemote = () => {
     setModels((prev) => {
       const existing = new Set(prev.map((m) => m.id));
@@ -221,6 +232,7 @@ export function SettingsModal({
     });
   };
 
+  // 校验表单并将提供商及模型列表持久化到引擎配置
   const saveProvider = async () => {
     const trimmedName = name.trim();
     const trimmedUrl = baseUrl.trim();
@@ -268,6 +280,7 @@ export function SettingsModal({
     }
   };
 
+  // 删除当前选中的模型提供商并刷新配置
   const removeProvider = async () => {
     if (!activeProvider) return;
     setBusy(true);
@@ -283,6 +296,7 @@ export function SettingsModal({
     }
   };
 
+  // 保存联网搜索开关与搜索服务提供商配置
   const saveSearch = async () => {
     setBusy(true);
     try {
@@ -300,6 +314,7 @@ export function SettingsModal({
     }
   };
 
+  // 通过系统目录选择器设置无项目对话的默认保存根目录
   const chooseWorkspaceRoot = async () => {
     try {
       const selected = await pickDirectory();
@@ -316,6 +331,7 @@ export function SettingsModal({
     }
   };
 
+  // 清除自定义根目录，恢复为应用内置默认工作区
   const resetWorkspaceRoot = async () => {
     setBusy(true);
     try {

@@ -8,6 +8,7 @@ import { MarkdownView } from './MarkdownView';
 
 const QUICK_PROMPTS = ['详细展开讲讲', '举个具体例子', '结合当前代码解释'];
 
+/** 侧边提问抽屉属性。 */
 interface SideAskDrawerProps {
   canSend: boolean;
   isRunning: boolean;
@@ -24,6 +25,7 @@ interface SideAskDrawerProps {
   onClose: () => void;
 }
 
+/** 右侧独立“侧边提问”抽屉，支持围绕划词片段多轮追问并将结论引用回主输入框。 */
 export function SideAskDrawer({
   canSend,
   isRunning,
@@ -62,6 +64,7 @@ export function SideAskDrawer({
     el.style.height = `${Math.min(120, Math.max(36, el.scrollHeight))}px`;
   }, [draft]);
 
+  // 校验并发送当前草稿或快捷追问语句
   const submit = (textOverride?: string) => {
     const q = (textOverride ?? draft).trim();
     if (!q || !canSend || isRunning) return;

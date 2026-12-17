@@ -1,3 +1,4 @@
+// 桌面后台守护与通知文案提取：提供防休眠定时心跳，并将关键任务事件转为系统通知文本。
 package main
 
 import (
@@ -25,6 +26,7 @@ func desktopReady(ctx context.Context) {
 	}()
 }
 
+// notification 根据引擎推送的任务完成或审批请求事件生成系统通知文案，不需提醒时返回空串。
 func notification(event json.RawMessage, now time.Time) string {
 	if !bytes.Contains(event, []byte("task.finished")) && !bytes.Contains(event, []byte("approval.required")) {
 		return ""

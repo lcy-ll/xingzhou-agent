@@ -1,3 +1,4 @@
+// 任务生命周期与执行调度：负责消息发送幂等校验、异步运行任务、事件增量落盘、审批交互、取消与整任务撤销。
 package task
 
 import (
@@ -65,6 +66,7 @@ type toolData struct {
 	Removed int    `json:"removed,omitempty"`
 }
 
+// TaskSnapshot 表示单个任务在某一时刻的完整快照，供前端首次加载或事件裁剪后同步状态。
 type TaskSnapshot struct {
 	Task              Record           `json:"task"`
 	AssistantMessage  Message          `json:"assistantMessage"`
@@ -73,16 +75,19 @@ type TaskSnapshot struct {
 	PendingApproval   *ApprovalRequest `json:"pendingApproval,omitempty"`
 }
 
+// Send 加锁校验用户输入并创建新任务（相同 ClientMessageID 与输入摘要时幂等返回原任务）。
 func (s *Service) Send(input SendInput) (SendResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.sendLocked(input, nil, 0)
 }
 
+// sendLocked 在持有 s.mu 下提交普通或团队步骤任务。
 func (s *Service) sendLocked(input SendInput, team *TeamRun, stepIndex int) (SendResult, error) {
 	return s.sendLockedWithOptions(input, team, stepIndex, false)
 }
 
+// sendLockedWithOptions 在持有 s.mu 下完成参数校验、幂等去重、图片解码、状态入队并启动后台执行协程。
 func (s *Service) sendLockedWithOptions(input SendInput, team *TeamRun, stepIndex int, delegated bool) (SendResult, error) {
 	if s.runner == nil {
 		return SendResult{}, fail("unsupported", "当前引擎未启用任务执行。")
@@ -241,6 +246,7 @@ func (s *Service) sendLockedWithOptions(input SendInput, team *TeamRun, stepInde
 	return run.sendResult(), nil
 }
 
+// decodeImages 严格解码 Base64 图片并校验 MIME 嗅探结果与单张 3 MiB 大小上限。
 func decodeImages(inputs []ImageInput) ([]storedImage, int, error) {
 	blobs := make([]storedImage, 0, len(inputs))
 	total := 0
@@ -266,6 +272,7 @@ func decodeImages(inputs []ImageInput) ([]storedImage, int, error) {
 	return blobs, total, nil
 }
 
+// title 从首条用户消息首行截取最多 40 字符作为默认会话标题。
 func title(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -278,6 +285,7 @@ func title(text string) string {
 	return string(runes[:min(40, len(runes))])
 }
 
+// emptyResult 构造初始化的空任务结果对象，避免前端收到 nil 切片。
 func emptyResult(id string) Result {
 	return Result{TaskID: id, Files: []FileResult{}, Sources: []Source{}, Undo: "unavailable"}
 }
@@ -286,6 +294,7 @@ func (r *runState) sendResult() SendResult {
 	return SendResult{Task: r.record, UserMessage: *r.user, AssistantMessage: *r.assistant, LastSeq: r.lastSeq}
 }
 
+// execute 在工作协程中组装 RunInput、调用 Runner.Run 流式处理更新，并在结束时加锁结算任务状态。
 func (s *Service) execute(ctx context.Context, run *runState, scenario, reasoningEffort string, planOnly, requireApproval bool, botName string) {
 	s.mu.Lock()
 	if run.chat.active != run {
@@ -397,6 +406,7 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 	}
 }
 
+// applyUpdate 在持有 s.mu 下将 Runner 推送的单条增量更新合入内存状态并追加对应事件。
 func (s *Service) applyUpdate(run *runState, update Update) {
 	switch {
 	case update.Text != "":
@@ -446,6 +456,7 @@ func (s *Service) applyUpdate(run *runState, update Update) {
 	}
 }
 
+// appendEvent 在持有 s.mu 下按环形窗口（最多 MaxEvents 条）追加递增序号事件、持久化并唤醒订阅者。
 func (s *Service) appendEvent(run *runState, kind string, data any, extra ...change) error {
 	if len(run.events) == MaxEvents {
 		run.events = append(run.events[:0], run.events[1:]...)
@@ -467,6 +478,7 @@ func (s *Service) appendEvent(run *runState, kind string, data any, extra ...cha
 	return err
 }
 
+// finish 在持有 s.mu 下结算任务终态、耗时、撤销状态与工具步骤，并在归属团队时触发下一阶段推进。
 func (s *Service) finish(run *runState, status string, problem *Error) {
 	run.cancel()
 	run.chat.active = nil
@@ -493,6 +505,7 @@ func (s *Service) finish(run *runState, status string, problem *Error) {
 	}
 }
 
+// Cancel 加锁取消运行中的任务（持久化模式触发 ctx 取消由执行协程收尾，内存模式立即结算）。
 func (s *Service) Cancel(id string) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -510,6 +523,7 @@ func (s *Service) Cancel(id string) (Record, error) {
 	return run.record, nil
 }
 
+// requestApproval 检查会话内已放行的类别白名单，未命中时挂起任务等待用户审批决定。
 func (s *Service) requestApproval(ctx context.Context, run *runState, req ApprovalRequest) (bool, error) {
 	s.mu.Lock()
 	if run.chat.approvedCategories["*"] || (req.Category != "" && run.chat.approvedCategories[req.Category]) {
@@ -520,6 +534,7 @@ func (s *Service) requestApproval(ctx context.Context, run *runState, req Approv
 	decision, err := s.awaitChoice(ctx, run, req)
 	return decision == "allow_once" || decision == "allow_category" || decision == "allow_all", err
 }
+// awaitChoice 推送 approval.required 事件并阻塞等待用户审批/问答结果或上下文取消，随后记录 resolved 事件。
 func (s *Service) awaitChoice(ctx context.Context, run *runState, req ApprovalRequest) (string, error) {
 	s.mu.Lock()
 	req.ID = s.id("appr")
@@ -550,6 +565,7 @@ func (s *Service) awaitChoice(ctx context.Context, run *runState, req ApprovalRe
 	return decision, retErr
 }
 
+// Approve 加锁写入用户审批决定，按需更新会话级类别/全局放行缓存并唤醒等待中的执行协程。
 func (s *Service) Approve(taskID, approvalID, decision string) (map[string]any, error) {
 	switch decision {
 	case "allow_once", "allow_category", "allow_all", "deny":
@@ -586,6 +602,7 @@ func (s *Service) Approve(taskID, approvalID, decision string) (map[string]any, 
 	return map[string]any{"approvalId": reqID, "decision": decision, "approved": decision != "deny"}, nil
 }
 
+// Snapshot 加锁返回指定任务的当前状态、助手消息、事件序号窗口与待审批请求。
 func (s *Service) Snapshot(id string) (TaskSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -604,6 +621,7 @@ func (s *Service) Snapshot(id string) (TaskSnapshot, error) {
 
 func (r *runState) firstSeq() int { return r.lastSeq - len(r.events) + 1 }
 
+// Events 加锁分页拉取指定任务在 after 序号之后的事件；若游标已落出裁剪窗口则返回 event_gap 错误。
 func (s *Service) Events(id string, after, limit int) (EventPage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -632,6 +650,7 @@ func (s *Service) Events(id string, after, limit int) (EventPage, error) {
 	}, nil
 }
 
+// Result 加锁返回任务产物的深拷贝快照，并实时查询工作区撤销可用状态。
 func (s *Service) Result(id string) (Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -655,11 +674,14 @@ func (s *Service) Result(id string) (Result, error) {
 	return result, nil
 }
 
+// Undo 加锁撤销指定任务产生的全部工作区文件修改。
 func (s *Service) Undo(id string) (Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.undoLocked(id)
 }
+
+// undoLocked 在持有 s.mu 下执行整任务文件回滚并追加 task.undo 事件。
 func (s *Service) undoLocked(id string) (Result, error) {
 	run := s.runs[id]
 	if run == nil {
@@ -714,6 +736,7 @@ func (s *Service) undoLocked(id string) (Result, error) {
 	return result, nil
 }
 
+// newWorkspaceDir 若配置了自定义工作区根目录，则为新会话按日期和 ID 分配专属目录路径。
 func (s *Service) newWorkspaceDir(now time.Time, chatID string) string {
 	if configured, ok := s.runner.(interface{ WorkspaceRoot() string }); ok {
 		if root := configured.WorkspaceRoot(); root != "" {
@@ -723,6 +746,7 @@ func (s *Service) newWorkspaceDir(now time.Time, chatID string) string {
 	return ""
 }
 
+// localWorkspace 解析未绑定项目会话对应的本地独立工作区路径。
 func (s *Service) localWorkspace(chat Chat) string {
 	if chat.WorkspaceDir != "" {
 		return chat.WorkspaceDir

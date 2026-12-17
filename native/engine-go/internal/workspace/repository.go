@@ -1,3 +1,4 @@
+// Git 仓库与隔离工作树操作：提供状态/分支/暂存/提交/合并视图及多 Bot 协作 worktree 全生命周期管理。
 package workspace
 
 import (
@@ -10,9 +11,12 @@ import (
 	"unicode/utf8"
 )
 
+// GitInput 描述一次 Git 工作区面板操作的目标项目、动作名与分支/路径/提交信息参数。
 type GitInput struct {
 	ProjectID, Action, Branch, Path, Message string
 }
+
+// GitView 返回操作完成后的仓库当前分支、分支列表、变更状态与截断后的差异文本。
 type GitView struct {
 	Suggestion string      `json:"suggestion,omitempty"`
 	Branch     string      `json:"branch"`
@@ -26,7 +30,7 @@ type gitChange struct {
 	Path   string `json:"path"`
 }
 
-// 面板操作只使用明确的 Git 子命令，文件名一律按字面量处理。
+// Repository 执行受限的 Git 面板子命令（暂存、提交、切分支、快进合并、新建 worktree 等）并汇总仓库视图。
 func Repository(ctx context.Context, dir, profile string, input GitInput) (GitView, error) {
 	var view GitView
 	run := func(args ...string) (string, error) {

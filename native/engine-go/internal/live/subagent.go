@@ -1,3 +1,4 @@
+// subagent.go 实现上下文隔离的只读代码探索子 Agent（explore_codebase），控制并发槽位、轮次与超时。
 package live
 
 import (
@@ -25,6 +26,7 @@ const (
 // 全局只读探索子 Agent 并发信号量，防止模型单轮派发过多子 Agent 触发上游 429 限流。
 var subagentSem = make(chan struct{}, maxConcurrentSubagents)
 
+// exploreCodebaseTool 构造 explore_codebase 只读探索工具的 JSON Schema 声明。
 func exploreCodebaseTool() model.Tool {
 	return model.Tool{
 		Type: "function",
@@ -44,6 +46,7 @@ func exploreCodebaseTool() model.Tool {
 	}
 }
 
+// chooseSubagentOptions 为子 Agent 适度下调过高推理强度，兼顾探索速度与成本。
 func chooseSubagentOptions(selected settings.Model, parent model.StreamOptions) model.StreamOptions {
 	opts := parent
 	switch opts.ReasoningEffort {
@@ -59,6 +62,7 @@ func chooseSubagentOptions(selected settings.Model, parent model.StreamOptions) 
 	return opts
 }
 
+// runExploreSubagent 在独立上下文与并发限流下运行多轮只读检索子 Agent，汇总精炼结论回传主模型。
 func runExploreSubagent(
 	ctx context.Context,
 	client *model.Client,
@@ -226,6 +230,7 @@ func runExploreSubagent(
 	}, nil
 }
 
+// invokeReadOnlySubagentTool 在子 Agent 内执行白名单限制的只读代码检索与 Git 查询工具。
 func invokeReadOnlySubagentTool(ctx context.Context, project *task.Project, call model.Function, onRead func(string)) (any, error) {
 	var args struct {
 		Path          string `json:"path"`

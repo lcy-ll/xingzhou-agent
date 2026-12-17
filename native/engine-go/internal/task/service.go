@@ -1,3 +1,4 @@
+// 任务与会话核心服务：管理项目、会话、消息分页、分支分叉、图片存取与全局默认模型状态（内部以 mu 互斥保护）。
 package task
 
 import (
@@ -31,6 +32,7 @@ type storedImage struct {
 	bytes  []byte
 }
 
+// Service 是行舟引擎的核心状态机，持有项目、会话、任务、图片与团队的内存索引并协调持久化。
 type Service struct {
 	mu             sync.Mutex
 	ctx            context.Context
@@ -51,6 +53,7 @@ type Service struct {
 	workers        sync.WaitGroup
 }
 
+// New 创建纯内存任务服务并默认选中第一个可用模型（持久化模式请使用 NewPersistent）。
 func New(ctx context.Context, runner Runner) *Service {
 	service := &Service{
 		ctx: ctx, runner: runner, changed: make(chan struct{}, 1),
@@ -63,13 +66,16 @@ func New(ctx context.Context, runner Runner) *Service {
 	return service
 }
 
+// id 在持有 s.mu 下生成单调递增的带前缀唯一标识符。
 func (s *Service) id(prefix string) string {
 	s.nextID++
 	return fmt.Sprintf("%s_%d", prefix, s.nextID)
 }
 
+// Changed 返回容量为 1 的变更通知通道，用于唤醒 IPC 推送新任务事件。
 func (s *Service) Changed() <-chan struct{} { return s.changed }
 
+// Models 返回当前执行器暴露的全部可用模型（含本地 CLI 引擎模型）。
 func (s *Service) Models() []Model {
 	if s.runner == nil {
 		return []Model{}
@@ -77,17 +83,20 @@ func (s *Service) Models() []Model {
 	return s.runner.Models()
 }
 
+// SearchEnabled 查询底层执行器是否已启用联网搜索能力。
 func (s *Service) SearchEnabled() bool {
 	runner, ok := s.runner.(interface{ SearchEnabled() bool })
 	return ok && runner.SearchEnabled()
 }
 
+// Settings 加锁返回当前生效的默认非 CLI 模型配置。
 func (s *Service) Settings() ModelSettings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return ModelSettings{ModelID: s.activeModel()}
 }
 
+// activeModel 在持有 s.mu 下解析当前有效的默认非 CLI 模型，原选中模型不可用时回退首个模型。
 func (s *Service) activeModel() *string {
 	var first *string
 	for _, model := range s.Models() {
@@ -104,6 +113,7 @@ func (s *Service) activeModel() *string {
 	return first
 }
 
+// SetModel 加锁切换并持久化全局默认非 CLI 模型。
 func (s *Service) SetModel(modelID string) (ModelSettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -122,12 +132,14 @@ func (s *Service) SetModel(modelID string) (ModelSettings, error) {
 	return ModelSettings{}, fail("not_found", "未找到指定模型。")
 }
 
+// Projects 加锁返回已注册项目的只读副本列表。
 func (s *Service) Projects() []Project {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]Project{}, s.projects...)
 }
 
+// AddProject 加锁校验路径、解析规范目录身份并注册项目（同路径与身份时幂等返回已有记录）。
 func (s *Service) AddProject(path, name string) (Project, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -163,6 +175,7 @@ func (s *Service) AddProject(path, name string) (Project, error) {
 	return project, nil
 }
 
+// RenameProject 加锁校验名称并更新已注册项目的显示名称。
 func (s *Service) RenameProject(projectID, rawName string) (Project, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -183,6 +196,7 @@ func (s *Service) RenameProject(projectID, rawName string) (Project, error) {
 	return Project{}, fail("not_found", "未找到指定项目。")
 }
 
+// RemoveProject 加锁确认项目下无活动任务或协作后，解绑关联会话并删除项目记录。
 func (s *Service) RemoveProject(projectID string) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -224,6 +238,7 @@ func (s *Service) RemoveProject(projectID string) (map[string]any, error) {
 	return map[string]any{"removed": true, "projectId": projectID}, nil
 }
 
+// ListProjectFiles 无锁列出项目指定子目录内容（过滤 node_modules/.DS_Store 并按目录优先排序）。
 func (s *Service) ListProjectFiles(projectID, dir string) ([]workspace.DirEntry, error) {
 	s.mu.Lock()
 	project := s.project(&projectID)
@@ -289,10 +304,12 @@ func (s *Service) project(projectID *string) *Project {
 	return nil
 }
 
+// CreateChat 创建一个绑定可选项目的普通可见聊天会话。
 func (s *Service) CreateChat(projectID *string) (ChatSummary, error) {
 	return s.CreateChatWithOptions(projectID, false)
 }
 
+// CreateChatWithOptions 加锁创建普通聊天或隐藏侧边提问会话。
 func (s *Service) CreateChatWithOptions(projectID *string, hidden bool) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -306,6 +323,7 @@ func (s *Service) CreateChatWithOptions(projectID *string, hidden bool) (ChatSum
 	return s.createChatLocked(projectID, hidden, chatTitle, "")
 }
 
+// createChatLocked 在持有 s.mu 下创建并持久化新会话或项目 Bot，受纯内存容量上限约束。
 func (s *Service) createChatLocked(projectID *string, hidden bool, title, modelID string) (ChatSummary, error) {
 	if s.db == nil && len(s.chats) >= MaxStoredChats {
 		return ChatSummary{}, fail("capacity_exceeded", "当前会话进程的聊天数量已达上限。")
@@ -325,6 +343,7 @@ func (s *Service) createChatLocked(projectID *string, hidden bool, title, modelI
 	return state.summary(), nil
 }
 
+// Chat 加锁获取单个会话的摘要信息（含当前活跃任务 ID）。
 func (s *Service) Chat(chatID string) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -335,6 +354,7 @@ func (s *Service) Chat(chatID string) (ChatSummary, error) {
 	return state.summary(), nil
 }
 
+// SetProject 加锁在会话空闲时切换或清除其绑定的项目。
 func (s *Service) SetProject(chatID string, projectID *string) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -355,6 +375,7 @@ func (s *Service) SetProject(chatID string, projectID *string) (ChatSummary, err
 	return state.summary(), nil
 }
 
+// RenameChat 加锁更新会话标题并持久化。
 func (s *Service) RenameChat(chatID, rawTitle string) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -376,6 +397,7 @@ func (s *Service) RenameChat(chatID, rawTitle string) (ChatSummary, error) {
 	return state.summary(), nil
 }
 
+// SetChatPinned 加锁设置或取消会话置顶状态并持久化。
 func (s *Service) SetChatPinned(chatID string, pinned bool) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -392,6 +414,7 @@ func (s *Service) SetChatPinned(chatID string, pinned bool) (ChatSummary, error)
 	return state.summary(), nil
 }
 
+// SetChatArchived 加锁设置会话归档状态（归档时自动取消置顶）并持久化。
 func (s *Service) SetChatArchived(chatID string, archived bool) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -411,6 +434,7 @@ func (s *Service) SetChatArchived(chatID string, archived bool) (ChatSummary, er
 	return state.summary(), nil
 }
 
+// SetChatUnread 加锁设置会话未读标记并持久化。
 func (s *Service) SetChatUnread(chatID string, unread bool) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -427,8 +451,10 @@ func (s *Service) SetChatUnread(chatID string, unread bool) (ChatSummary, error)
 	return state.summary(), nil
 }
 
+// ForkChat 从会话末尾完整复制历史并创建一个新的分支会话。
 func (s *Service) ForkChat(chatID string) (ChatSummary, error) { return s.ForkAt(chatID, "", false) }
 
+// ForkAt 加锁在指定任务轮次处分叉会话，可选逆序回滚该轮之后的工作区改动，并成对复制历史消息与图片。
 func (s *Service) ForkAt(chatID, at string, rollback bool) (ChatSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -561,6 +587,7 @@ func (s *Service) readImageBytesLocked(imageID string) ([]byte, error) {
 	return nil, nil
 }
 
+// DeleteChat 加锁在会话空闲时级联删除其持久化聊天、任务、结果、事件、副作用记录及图片。
 func (s *Service) DeleteChat(chatID string) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -623,6 +650,7 @@ func (c *chatState) summary() ChatSummary {
 	return summary
 }
 
+// Chats 加锁按游标分页返回所有非隐藏会话摘要。
 func (s *Service) Chats(cursor string, limit int) (Page[ChatSummary], error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -638,6 +666,7 @@ func (s *Service) Chats(cursor string, limit int) (Page[ChatSummary], error) {
 	)
 }
 
+// Messages 加锁按游标分页返回会话消息，并在单页序列化体量超过 512 KiB 时提前截断分页。
 func (s *Service) Messages(chatID, cursor string, limit int) (Page[Message], error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -670,6 +699,7 @@ func (s *Service) Messages(chatID, cursor string, limit int) (Page[Message], err
 	return page, nil
 }
 
+// listPage 通用游标分页辅助函数，依据 cursor 定位下一页起点并构造 NextCursor。
 func listPage[T, U any](values []T, cursor string, limit int, id func(T) string, value func(T) U) (Page[U], error) {
 	size, err := pageSize(limit)
 	if err != nil {
@@ -709,6 +739,7 @@ func pageSize(size int) (int, error) {
 	return size, nil
 }
 
+// Image 按会话归属校验并读取指定图片的 Base64 数据。
 func (s *Service) Image(chatID, imageID string) (ImageData, error) {
 	s.mu.Lock()
 	image, exists := s.images[imageID]
@@ -731,7 +762,7 @@ func (s *Service) imageData(image storedImage) (ImageData, error) {
 	return ImageData{Image: image.image, DataBase64: base64.StdEncoding.EncodeToString(bytes)}, nil
 }
 
-// 单条历史由当前进程提供，方便界面启动后直接验证导航和回放。
+// SeedMock 为 mock 模式注入一条预置示例项目与已完成对话，供界面启动即刻验证回放。
 func (s *Service) SeedMock() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -1,3 +1,4 @@
+// permissions.go 判断工具调用是否需要用户显式审批，并构造可读的审批请求卡片。
 package live
 
 import (
@@ -10,6 +11,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
+// needsApproval 根据审批开关、工具类型与目标路径是否在工作区内，决定是否需要用户授权。
 func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequest, bool) {
 	if !input.RequireApproval || input.Approve == nil {
 		return nil, false
@@ -125,6 +127,7 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 	}
 }
 
+// isInsideDir 判断目标路径是否位于基准目录内部（或等于基准目录），用于区分工作区内外读取。
 func isInsideDir(base, target string) bool {
 	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(target))
 	if err != nil {

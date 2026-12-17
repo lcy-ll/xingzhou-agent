@@ -1,3 +1,4 @@
+// tool_registry.go 按任务模式、模型多模态能力与搜索配置动态装配暴露给模型的工具列表。
 package live
 
 import (
@@ -6,6 +7,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
+// exposed 检查指定工具名是否在当前轮次暴露给模型的工具白名单中。
 func exposed(name string, tools []model.Tool) bool {
 	for _, tool := range tools {
 		if tool.Function.Name == name {
@@ -15,6 +17,7 @@ func exposed(name string, tools []model.Tool) bool {
 	return false
 }
 
+// tools 根据搜索开关、视觉能力、只读计划模式与协作 Bot 配置组装本轮可用工具声明。
 func (r *Runner) tools(input task.RunInput, canSearch, supportsImage bool) []model.Tool {
 	var tools []model.Tool
 	if canSearch {
@@ -50,6 +53,7 @@ func (r *Runner) tools(input task.RunInput, canSearch, supportsImage bool) []mod
 	return tools
 }
 
+// ListDir 通过安全工作区封装列出项目指定子目录内容，供前端文件树浏览使用。
 func (r *Runner) ListDir(project task.Project, dir string) ([]workspace.DirEntry, error) {
 	if dir == "" {
 		dir = "."
@@ -61,6 +65,7 @@ func (r *Runner) ListDir(project task.Project, dir string) ([]workspace.DirEntry
 	return entries, nil
 }
 
+// definition 快速构造全部必填字符串参数的简单工具 JSON Schema 声明。
 func definition(name, description string, properties ...string) model.Tool {
 	fields := make(map[string]any, len(properties))
 	for _, key := range properties {

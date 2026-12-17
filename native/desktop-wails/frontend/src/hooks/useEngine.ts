@@ -1,7 +1,8 @@
+/** 集中状态管理 Hook：协议 v1 状态同步、35ms 流式合批、待发指令队列、工具步骤与项目管理。 */
+
 import { useChatExport } from './useChatExport';
 import { useOutputFiles } from './useOutputFiles';
 import { useProjects } from './useProjects';
-/** 集中状态管理 Hook：协议 v1 状态同步、35ms 流式合批、待发指令队列、工具步骤与项目管理。 */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -56,6 +57,7 @@ interface RetrySession {
   previous: { text: string; images: DraftImage[]; context: ComposerContext };
 }
 
+/** 输入框空的上下文默认值。 */
 export const EMPTY_COMPOSER_CONTEXT: ComposerContext = {
   references: [],
   goal: '',
@@ -63,6 +65,7 @@ export const EMPTY_COMPOSER_CONTEXT: ComposerContext = {
   quote: '',
 };
 
+/** 界面外观与交互偏好的默认配置。 */
 export const DEFAULT_UI_PREFS: UiPrefs = {
   theme: 'system',
   fontSize: 13,
@@ -74,10 +77,12 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   reasoningEffort: '',
 };
 
+/** 判断任务状态是否仍处于排队或运行中的活跃阶段。 */
 function isTaskActive(status?: string): boolean {
   return status === 'queued' || status === 'running';
 }
 
+/** 将引用文本、用户输入、任务目标与项目文件引用组装为最终发送给引擎的提示词。 */
 export function buildPromptWithContext(rawText: string, ctx: ComposerContext): string {
   const parts: string[] = [];
   if (ctx.quote?.trim()) {
@@ -102,6 +107,7 @@ export function buildPromptWithContext(rawText: string, ctx: ComposerContext): s
   return parts.join('\n\n');
 }
 
+/** 将字号、阅读宽度与主题模式同步写入文档根元素 CSS 变量。 */
 function applyPrefsToDocument(prefs: UiPrefs): void {
   const root = document.documentElement;
   root.style.setProperty('--ui-font-size', `${prefs.fontSize}px`);
@@ -110,6 +116,7 @@ function applyPrefsToDocument(prefs: UiPrefs): void {
   applyThemeMode(prefs.theme);
 }
 
+/** 桌面端核心状态总控 Hook：维护引擎连接、会话/项目/任务数据与所有用户交互动作。 */
 export function useEngine() {
   const [hello, setHello] = useState<HelloResult | null>(null);
   const [connected, setConnected] = useState(false);
@@ -172,6 +179,7 @@ export function useEngine() {
   pendingApprovalRef.current = pendingApprovalByTask;
   composerStateRef.current = { draftTextByChat, draftImagesByChat, contextByChat, retryByChat };
 
+  /** 在顶部通知条显示提示消息，非持久通知 4.5 秒后自动消失。 */
   const raiseNotice = useCallback((level: Notice['level'], message: string, persistent = false) => {
     setNotice({ level, message, persistent });
     if (noticeTimerRef.current) {
@@ -185,6 +193,7 @@ export function useEngine() {
     }
   }, []);
 
+  /** 立即关闭当前顶部通知条并清理自动消失定时器。 */
   const dismissNotice = useCallback(() => {
     if (noticeTimerRef.current) {
       window.clearTimeout(noticeTimerRef.current);
@@ -193,6 +202,7 @@ export function useEngine() {
     setNotice(null);
   }, []);
 
+  /** 将协议错误或运行时异常按严重级别转为中文通知提示。 */
   const reportError = useCallback(
     (err: unknown) => {
       if (err instanceof ProtocolError) {
@@ -213,6 +223,7 @@ export function useEngine() {
     [raiseNotice],
   );
 
+  /** 拉取并缓存指定任务的执行产物（文件 diff、搜索来源、用量与命令输出）。 */
   const fetchTaskResult = useCallback(async (taskId: string) => {
     try {
       const res = await engineCall<TaskResult>('task.result', { taskId });
@@ -225,6 +236,7 @@ export function useEngine() {
     }
   }, []);
 
+  /** 从引擎刷新单条会话元数据并同步到侧栏列表。 */
   const refreshChat = useCallback(async (chatId: string) => {
     try {
       const updated = await engineCall<ChatRecord>('chat.get', { chatId });
@@ -239,6 +251,7 @@ export function useEngine() {
     }
   }, []);
 
+  /** 订阅指定任务的增量事件流，若遇事件断层（event_gap）则自动拉取快照恢复。 */
   const subscribeTask = useCallback(async (taskId: string, afterSeq: number) => {
     try {
       await engineCall('task.subscribe', { taskId, afterSeq });
@@ -253,6 +266,7 @@ export function useEngine() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** 通过 task.get 恢复任务最新状态、助手消息、挂起审批与产物，并在活跃时重新订阅。 */
   const recoverTaskSnapshot = useCallback(
     async (chatId: string, taskId: string, subscribeIfActive: boolean) => {
       try {
@@ -290,6 +304,7 @@ export function useEngine() {
     [fetchTaskResult, subscribeTask],
   );
 
+  /** 切换当前活动会话：分页加载完整消息、清除未读并恢复最新或运行中任务状态。 */
   const selectChat = useCallback(
     async (chatId: string) => {
       flushDeltas();
@@ -340,6 +355,7 @@ export function useEngine() {
     [flushDeltas, recoverTaskSnapshot, reportError],
   );
 
+  /** 重新获取引擎握手能力与模型列表，用于设置页保存提供商后刷新可选模型。 */
   const refreshModelsAndHello = useCallback(async (nextHello?: HelloResult) => {
     try {
       const h = nextHello || (await engineHello());
@@ -361,6 +377,7 @@ export function useEngine() {
     }
   }, []);
 
+  /** 握手成功后初始化全量前端状态（项目、模型、分页会话列表并选中默认会话）。 */
   const bootstrapFromHello = useCallback(
     async (h: HelloResult) => {
       setHello(h);
@@ -681,6 +698,7 @@ export function useEngine() {
 
   // ---------- 项目与会话操作 ----------
 
+  /** 重启底层 Go 引擎并清空图片缓存，重新执行全量初始化。 */
   const handleRestartEngine = useCallback(async () => {
     setConnected(false);
     raiseNotice('info', '正在重启本地 Go 引擎…');
@@ -693,6 +711,7 @@ export function useEngine() {
     }
   }, [bootstrapFromHello, raiseNotice, reportError]);
 
+  /** 创建一条新聊天并自动设为当前活动会话，默认继承当前项目绑定。 */
   const createNewChat = useCallback(
     async (explicitProjectId?: string | null) => {
       const current = chats.find((c) => c.id === activeChatId);
@@ -710,6 +729,7 @@ export function useEngine() {
     [activeChatId, chats, reportError],
   );
 
+  /** 修改当前活动会话绑定的项目目录；尚无活动会话时自动新建。 */
   const setActiveChatProject = useCallback(
     async (projectId: string | null) => {
       const chatId = activeChatRef.current;
@@ -729,6 +749,7 @@ export function useEngine() {
 
   const {pickAndAddProject, renameProject, removeProject, revealProject, archiveProjectChats, listProjectFiles} = useProjects({chats, setChats, setProjects, setActiveChatProject, raiseNotice, reportError});
   const {renameChat, togglePinChat, toggleArchiveChat, toggleUnreadChat} = useChats(setChats, raiseNotice, reportError);
+  /** 从指定会话或任务节点分叉出一条新聊天分支并切换过去。 */
   const forkChat = useCallback(
     async (chatId: string, taskId?: string, rollback = false) => {
       try {
@@ -744,6 +765,7 @@ export function useEngine() {
   );
 
   const {copyChatPart, exportChatMarkdown} = useChatExport({messagesByChat, raiseNotice, reportError});
+  /** 删除指定会话及其本地消息与草稿缓存，并在必要时切到下一个可用会话。 */
   const deleteChat = useCallback(
     async (chatId: string) => {
       try {
@@ -773,6 +795,7 @@ export function useEngine() {
     [reportError, selectChat],
   );
 
+  /** 在指定项目下创建一个绑定专属模型的项目 Bot 会话。 */
   const createProjectBot = useCallback(async (input: { projectId: string; name: string; modelId: string }) => {
     const bot = await engineCall<ChatRecord>('bot.create', input);
     setChats((prev) => [bot, ...prev]);
@@ -780,18 +803,21 @@ export function useEngine() {
     return bot;
   }, [refreshModelsAndHello]);
 
+  /** 更改指定项目 Bot 绑定的底层模型。 */
   const setBotModel = useCallback(async (chatId: string, modelId: string) => {
     const updated = await engineCall<ChatRecord>('bot.setModel', { chatId, modelId });
     setChats((prev) => prev.map((chat) => (chat.id === updated.id ? updated : chat)));
     return updated;
   }, []);
 
+  /** 跟踪协作团队触发的 Bot 任务进度并同步其会话状态。 */
   const watchBotTask = useCallback(async (chatId: string, taskId: string) => {
     await refreshChat(chatId);
     if (activeChatRef.current === chatId) await selectChat(chatId);
     else await recoverTaskSnapshot(chatId, taskId, true);
   }, [refreshChat, selectChat, recoverTaskSnapshot]);
 
+  /** 切换当前使用的模型：Bot 会话更新 Bot 专属模型，普通会话更新全局默认模型。 */
   const selectModel = useCallback(
     async (modelId: string) => {
       try {
@@ -829,6 +855,7 @@ export function useEngine() {
     [draftKey],
   );
 
+  /** 将选中的消息文本填入当前输入框的引用区并聚焦输入框。 */
   const quoteToComposer = useCallback(
     (quoteText: string) => {
       const clean = quoteText.trim();
@@ -842,6 +869,7 @@ export function useEngine() {
     [draftKey],
   );
 
+  /** 初始化或更新右侧“侧边提问”抽屉的引用上下文，可选重置对话线程。 */
   const startSideAsk = useCallback((quote: SideQuoteContext | null, resetThread = false) => {
     if (resetThread) {
       setSideChatId(null);
@@ -853,6 +881,7 @@ export function useEngine() {
     setSideQuote(quote);
   }, []);
 
+  /** 清空侧边提问对话历史并取消其正在执行的任务。 */
   const clearSideAsk = useCallback(async () => {
     if (sideActiveTaskId) {
       try {
@@ -875,6 +904,7 @@ export function useEngine() {
     sideQuoteSentRef.current = false;
   }, [sideActiveTaskId]);
 
+  /** 在隐藏的只读规划会话中发送一条侧边提问并订阅流式回复。 */
   const sendSideAsk = useCallback(
     async (rawQuestion: string) => {
       const question = rawQuestion.trim();
@@ -954,6 +984,7 @@ export function useEngine() {
     [activeModelId, chats, raiseNotice, reasoningOverride, reportError, sideQuote, subscribeTask],
   );
 
+  /** 取消正在运行中的侧边提问任务。 */
   const cancelSideAsk = useCallback(async () => {
     if (!sideActiveTaskId) return;
     try {
@@ -967,6 +998,7 @@ export function useEngine() {
     }
   }, [reportError, sideActiveTaskId]);
 
+  /** 校验数量与单张体积上限后，向当前会话草稿追加待发送图片。 */
   const addDraftImages = useCallback(
     (incoming: DraftImage[]) => {
       const maxCount = helloRef.current?.limits.maxImagesPerMessage || 4;
@@ -991,6 +1023,7 @@ export function useEngine() {
     [draftKey, raiseNotice],
   );
 
+  /** 按本地临时 ID 从当前会话草稿中移除单张图片。 */
   const removeDraftImage = useCallback(
     (localId: string) => {
       setDraftImagesByChat((prev) => ({
@@ -1001,6 +1034,7 @@ export function useEngine() {
     [draftKey],
   );
 
+  /** 直接向引擎提交 chat.send 请求，更新消息与任务状态并启动事件订阅。 */
   const dispatchDirect = useCallback(
     async (chatId: string, rawText: string, images: DraftImage[], ctx: ComposerContext, scenario?: string, retryTaskId?: string, scheduled = false) => {
       const finalText = buildPromptWithContext(rawText, ctx);
@@ -1064,12 +1098,14 @@ export function useEngine() {
 
   dispatchDirectRef.current = dispatchDirect;
 
+  /** 向指定项目 Bot 发送一条指令并在成功后切换到该 Bot 会话。 */
   const sendBotCommand = useCallback(async (chatId: string, goal: string) => {
     const sent = await dispatchDirect(chatId, goal, [], EMPTY_COMPOSER_CONTEXT);
     if (sent) await selectChat(chatId);
     return sent;
   }, [dispatchDirect, selectChat]);
 
+  /** 新建独立聊天并立即发送首条消息，供全局快问与定时任务入口复用。 */
   const startFresh = useCallback(async (text: string, images: DraftImage[], scheduledProject?: string) => {
     const scheduled = scheduledProject !== undefined;
     const chat = await engineCall<ChatRecord>('chat.create',{projectId: scheduledProject || null});
@@ -1082,6 +1118,7 @@ export function useEngine() {
   },[dispatchDirect]);
 
 
+  /** 退出重试编辑态，将输入框还原为进入重试前暂存的原草稿内容。 */
   const restorePreviousDraft = useCallback((chatId: string, retry: RetrySession) => {
     setDraftTextByChat((prev) => ({ ...prev, [chatId]: retry.previous.text }));
     setDraftImagesByChat((prev) => ({ ...prev, [chatId]: retry.previous.images }));
@@ -1089,6 +1126,7 @@ export function useEngine() {
     setRetryByChat(({ [chatId]: _removed, ...prev }) => prev);
   }, []);
 
+  /** 取消当前会话的重试草稿状态并恢复原有未发送草稿。 */
   const cancelRetry = useCallback(() => {
     const chatId = activeChatRef.current;
     if (!chatId || sendingDraftRef.current.has(chatId)) return;
@@ -1096,6 +1134,7 @@ export function useEngine() {
     if (retry) restorePreviousDraft(chatId, retry);
   }, [restorePreviousDraft]);
 
+  /** 向正在执行的任务“插话”注入补充要求，将在下一轮推理生效。 */
   const steer = useCallback(async () => {
     const key = activeChatRef.current;
     const taskId = chats.find((chat) => chat.id === key)?.activeTaskId;
@@ -1113,6 +1152,7 @@ export function useEngine() {
     } catch (err) { reportError(err); }
   }, [chats, raiseNotice, reportError]);
 
+  /** 发送当前输入框草稿：支持重试续发、任务运行期排队补充与空状态自动建聊。 */
   const sendMessage = useCallback(
     async (scenario?: string) => {
       if (!helloRef.current?.capabilities.chatSend) {
@@ -1206,6 +1246,7 @@ export function useEngine() {
     [chats, dispatchDirect, raiseNotice, reportError, restorePreviousDraft],
   );
 
+  /** 编辑或删除当前会话待发补充指令队列中的指定条目。 */
   const updatePendingInstruction = useCallback((id: string, nextText?: string) => {
     const chatId = activeChatRef.current;
     if (!chatId) return;
@@ -1218,6 +1259,7 @@ export function useEngine() {
     });
   }, []);
 
+  /** 从引擎拉取历史任务的重试草稿与原图附件，回填至输入框以便修改重发。 */
   const retryMessage = useCallback(
     async (taskId: string) => {
       const chatId = activeChatRef.current;
@@ -1267,6 +1309,7 @@ export function useEngine() {
     [raiseNotice, reportError],
   );
 
+  /** 取消当前活动会话正在执行的任务。 */
   const cancelActiveTask = useCallback(async () => {
     const chatId = activeChatRef.current;
     if (!chatId) return;
@@ -1284,6 +1327,7 @@ export function useEngine() {
     }
   }, [chats, reportError]);
 
+  /** 撤销指定任务的全部或单个文件改动并刷新产物状态。 */
   const undoTask = useCallback(
     async (taskId: string, path?: string) => {
       try {
@@ -1297,6 +1341,7 @@ export function useEngine() {
     [raiseNotice, reportError],
   );
 
+  /** 按需从引擎加载历史消息中的图片附件，并在内存做上限 60 张的 FIFO 缓存。 */
   const loadRemoteImage = useCallback(async (chatId: string, imageId: string): Promise<string | null> => {
     const cacheKey = `${chatId}:${imageId}`;
     const cached = imageCacheRef.current.get(cacheKey);
@@ -1317,6 +1362,7 @@ export function useEngine() {
   }, []);
 
   const {updateUiPrefs,selectReasoningOverride} = useSettings(uiPrefsRef,setUiPrefs,setReasoningOverride,applyPrefsToDocument);
+  /** 向引擎提交用户对挂起工具审批或提问请求的决策结果。 */
   const resolveApproval = useCallback(
     async (taskId: string, approvalId: string, decision: ApprovalDecision) => {
       try {
@@ -1329,6 +1375,7 @@ export function useEngine() {
     [reportError],
   );
 
+  /** 切换“允许完全访问”偏好；开启时自动放行当前挂起的非提问类审批。 */
   const setFullAccess = useCallback(
     (enabled: boolean) => {
       const next = { ...uiPrefsRef.current, fullAccess: enabled };

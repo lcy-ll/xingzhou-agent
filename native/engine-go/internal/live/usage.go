@@ -1,3 +1,4 @@
+// usage.go 统计单次任务每轮模型请求的 token 用量、分类上下文估算与上下文浏览器明细。
 package live
 
 import (
@@ -12,6 +13,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
+// usageTracker 累计单次任务跨多轮请求的 token 总量与统计来源（reported/estimated/mixed）。
 type usageTracker struct {
 	value    task.Usage
 	reported int
@@ -27,6 +29,7 @@ type roundMeta struct {
 	Prunes      int
 }
 
+// record 记录单轮模型请求的真实或估算用量、耗时及上下文分布快照，并实时推送任务更新。
 func (u *usageTracker) record(messages []model.Message, tools []model.Tool, text string, calls []model.Call,
 	reported *model.Usage, meta roundMeta, emit func(task.Update)) {
 	prompt, output, total := 0, 0, 0
@@ -199,6 +202,7 @@ func estimateContext(messages []model.Message, tools []model.Tool) (task.Context
 	return c.breakdown, buildContextGroups(c)
 }
 
+// buildContextGroups 按固定分类顺序汇总上下文浏览器条目，并限制总条目数以防快照过大。
 func buildContextGroups(c *contextCollector) []task.ContextGroup {
 	const maxGroupItems = 60
 	const maxTotalItems = 90
@@ -229,6 +233,7 @@ func buildContextGroups(c *contextCollector) []task.ContextGroup {
 	return groups
 }
 
+// messageContentStats 提取消息纯文本内容并分别估算文本 token 与多模态图片占位 token。
 func messageContentStats(msg model.Message) (text string, textTokens, imageTokens, imageCount int) {
 	switch content := msg.Content.(type) {
 	case string:
@@ -255,6 +260,7 @@ type promptSection struct {
 	body  string
 }
 
+// splitPromptSections 按 Markdown 二级标题（## ）拆分系统提示词段落，便于归类统计。
 func splitPromptSections(content string) []promptSection {
 	lines := strings.Split(content, "\n")
 	sections := make([]promptSection, 0, 4)
@@ -285,6 +291,7 @@ func clipPreview(text string, limit int) string {
 	return string(runes[:limit]) + "…"
 }
 
+// estimateText 按“汉字 1 token、其他字符约 4 字符 1 token”快速估算文本 token 数。
 func estimateText(value string) int {
 	runes := utf8.RuneCountInString(value)
 	han := 0

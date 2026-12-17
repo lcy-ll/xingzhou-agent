@@ -1,8 +1,12 @@
+/** 项目多 Bot 协作状态轮询 Hook 与协作数据结构定义。 */
+
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { engineCall } from '../../bridge';
 
+/** 多 Bot 协作模式：工程流水线或并行独立评议。 */
 export type TeamMode = 'pipeline' | 'deliberate';
 
+/** 单条协作步骤的执行状态、角色、产物与复核结论。 */
 export interface TeamStep {
   id?: string;
   chatId: string;
@@ -20,6 +24,7 @@ export interface TeamStep {
   waitingApproval?: string;
 }
 
+/** 一次多 Bot 协作运行的完整快照（含返工轮次与 Worktree 状态）。 */
 export interface TeamRun {
   id: string;
   projectId: string;
@@ -38,15 +43,18 @@ export interface TeamRun {
   updatedAt?: string;
 }
 
+/** 判断一次多 Bot 协作是否仍处于活跃执行阶段。 */
 export function isActiveTeam(team: TeamRun) {
   return ['investigating', 'implementing', 'reviewing', 'deliberating'].includes(team.status);
 }
 
+/** 判断协作中是否存在等待用户审批的步骤。 */
 export function hasWaitingStep(team: TeamRun) {
   return team.steps.some((step) => step.status === 'waiting');
 }
 
 // 指挥台可以关闭，Go 继续执行。数据未变化时不触发组件重渲染，避免干扰对话流式性能。
+/** 轮询指定项目的协作列表并按快照摘要去重更新，同时自动订阅活跃步骤对应任务。 */
 export function useProjectTeams(projectId: string | null, watchTask: (chatId: string, taskId: string) => Promise<void>) {
   const [snapshot, setSnapshot] = useState<{ projectId: string; teams: TeamRun[]; error?: string }>();
   const [revision, reload] = useReducer((n: number) => n + 1, 0);

@@ -1,3 +1,4 @@
+// batch.go 负责单轮模型返回的多条工具调用的并发/串行分段调度、审批、幂等恢复与进度记录。
 package live
 
 import (
@@ -10,12 +11,14 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
+// callOutcome 记录单条工具调用执行后回传给模型的消息、可选图片注入与致命错误。
 type callOutcome struct {
 	msg model.Message
 	img *injectedImage
 	err error
 }
 
+// toolBatch 维护单次任务内工具批次执行所需的运行态、工作记忆与连续重复调用检测。
 type toolBatch struct {
 	runner      *Runner
 	input       task.RunInput
@@ -27,6 +30,7 @@ type toolBatch struct {
 	repeatCount int
 }
 
+// execute 执行单轮全部工具调用：连续免审批只读工具并发执行，其余保持原顺序并记录工作记忆与恢复回执。
 func (b *toolBatch) execute(ctx context.Context, tools []model.Tool, calls []model.Call) ([]callOutcome, error) {
 	r, input, rt, emit := b.runner, b.input, b.runtime, b.emit
 	mem, recovery := b.memory, b.recovery

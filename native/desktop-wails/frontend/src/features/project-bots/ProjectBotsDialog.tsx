@@ -1,3 +1,5 @@
+/** 项目多 Bot 协作指挥台弹窗，支持管理 Bot 花名册、发起工程协作/独立评议及查看协作历史。 */
+
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { engineCall } from '../../bridge';
 import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
@@ -6,6 +8,7 @@ import { TeamHistory } from './TeamHistory';
 import { isActiveTeam, type TeamMode, type TeamRun } from './useProjectTeams';
 import './projectBots.css';
 
+/** 多 Bot 指挥台弹窗属性。 */
 interface Props {
   project: ProjectRecord;
   bots: ChatRecord[];
@@ -24,6 +27,7 @@ interface Props {
   close: () => void;
 }
 
+/** 展示当前项目 Bot 列表、协作发令表单与历史记录的指挥台弹窗。 */
 export function ProjectBotsDialog({
   project, bots, models, teams, loadError, requireApproval,
   createBot, setBotModel, deleteBot, sendBotCommand, openBot, openSettings, onRefreshModels, reload, close,
@@ -41,6 +45,7 @@ export function ProjectBotsDialog({
   const lastRequest = useRef<{ payload: string; id: string }>(null);
   const lead = bots.find((bot) => bot.id === selectedLead) || bots[0];
   const modelId = selectedModel;
+  // 判断该 Bot 所用模型是否支持作为只读协作助手或独立评议员
   const canHelp = (bot: ChatRecord) => {
     const model = models.find((item) => item.id === bot.botModelId);
     return !bot.botModelId?.startsWith('cli:') || Boolean(model?.cliCanReview);
@@ -58,6 +63,7 @@ export function ProjectBotsDialog({
     return () => window.removeEventListener('keydown', escape);
   }, [busy, close]);
 
+  // 统一包裹异步操作以管理忙碌态与错误提示
   async function run(action: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -71,6 +77,7 @@ export function ProjectBotsDialog({
     }
   }
 
+  // 在当前项目下创建新 Bot 并自动设为主 Bot
   function addBot(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void run(async () => {
@@ -82,6 +89,7 @@ export function ProjectBotsDialog({
     });
   }
 
+  // 下发单 Bot 指令或携带幂等 requestId 启动多 Bot 协作流水线/独立评议
   function command(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!lead || !goal.trim()) return;

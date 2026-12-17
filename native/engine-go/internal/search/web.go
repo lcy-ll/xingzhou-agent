@@ -1,3 +1,4 @@
+// Package search 提供基于 Bing RSS 与 Brave API 的网页搜索客户端。
 package search
 
 import (
@@ -13,12 +14,14 @@ import (
 	"unicode"
 )
 
+// Result 表示单条清洗后的网页搜索结果。
 type Result struct {
 	Title       string `json:"title"`
 	URL         string `json:"url"`
 	Description string `json:"description"`
 }
 
+// Client 封装联网搜索服务的端点、鉴权凭据与禁止自动重定向的 HTTP 客户端。
 type Client struct {
 	endpoint *url.URL
 	key      string
@@ -26,6 +29,7 @@ type Client struct {
 	http     *http.Client
 }
 
+// New 校验搜索服务商、HTTPS 端点（本机允许 HTTP）与凭据，创建安全搜索客户端。
 func New(provider, endpoint, key string) (*Client, error) {
 	if provider != "bing" && provider != "brave" {
 		return nil, errors.New("搜索服务应为 bing 或 brave")
@@ -44,6 +48,7 @@ func New(provider, endpoint, key string) (*Client, error) {
 	}}, nil
 }
 
+// Search 执行网页搜索并对结果做协议校验、去重与上限截断（最多 5 条）。
 func (c *Client) Search(ctx context.Context, query string) ([]Result, error) {
 	query = strings.TrimSpace(query)
 	if query == "" || len(query) > 400 {
@@ -117,6 +122,7 @@ func (c *Client) Search(ctx context.Context, query string) ([]Result, error) {
 	return items, nil
 }
 
+// decodeBrave 解析 Brave Search JSON 响应中的网页结果列表。
 func decodeBrave(data []byte) ([]Result, error) {
 	var result struct {
 		Web struct {
@@ -129,6 +135,7 @@ func decodeBrave(data []byte) ([]Result, error) {
 	return result.Web.Results, nil
 }
 
+// decodeRSS 解析 Bing 搜索返回的 RSS XML 条目列表。
 func decodeRSS(data []byte) ([]Result, error) {
 	var result struct {
 		XMLName xml.Name `xml:"rss"`

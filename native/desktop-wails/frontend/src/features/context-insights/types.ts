@@ -1,5 +1,8 @@
+/** 上下文洞察面板使用的汇总统计与文件/命令/工具活动数据类型定义。 */
+
 import type { ContextStep } from '../../types';
 
+/** 会话维度的上下文轮次、token 用量、事件次数与阶段耗时汇总。 */
 export interface InsightTotals {
   tasks: number;
   requests: number;
@@ -31,6 +34,7 @@ export interface InsightTotals {
   otherMs?: number;
 }
 
+/** 单类工具在当前会话中的调用次数与失败/耗时统计。 */
 export interface InsightTool {
   name: string;
   count: number;
@@ -38,6 +42,7 @@ export interface InsightTool {
   durationMs?: number;
 }
 
+/** 单个文件在当前会话中的累计改动统计。 */
 export interface InsightFile {
   path: string;
   change: string;
@@ -47,6 +52,7 @@ export interface InsightFile {
   lastTaskId?: string;
 }
 
+/** 单条本地命令执行的摘要记录。 */
 export interface InsightCommand {
   taskId: string;
   command: string;
@@ -57,6 +63,7 @@ export interface InsightCommand {
   cancelled?: boolean;
 }
 
+/** context.insights 接口返回的完整上下文洞察快照。 */
 export interface ContextInsightsData {
   chatId: string;
   title: string;

@@ -260,12 +260,14 @@ func (m *Manager) CloseAll() {
 	}
 }
 
+// session 按 ID 查询内存中的终端会话实例。
 func (m *Manager) session(id string) *session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.sessions[id]
 }
 
+// readLoop 持续读取 PTY 输出并推送给前端，同时维护环形回放缓冲直至进程退出。
 func (m *Manager) readLoop(s *session) {
 	buf := make([]byte, 32*1024)
 	for {
@@ -309,6 +311,7 @@ func (m *Manager) readLoop(s *session) {
 	}
 }
 
+// info 线程安全地生成当前终端会话的摘要快照。
 func (s *session) info() SessionInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -318,6 +321,7 @@ func (s *session) info() SessionInfo {
 	}
 }
 
+// appendBuffer 将新输出追加到会话回放缓冲，超出上限时丢弃最旧字节。
 func (s *session) appendBuffer(chunk []byte) {
 	s.buf = append(s.buf, chunk...)
 	if len(s.buf) > maxBufferBytes {
@@ -327,6 +331,7 @@ func (s *session) appendBuffer(chunk []byte) {
 	}
 }
 
+// terminate 向终端进程组发送 SIGHUP 优雅结束，宽限超时后以 SIGKILL 兜底。
 func (s *session) terminate() {
 	s.mu.Lock()
 	alive := s.alive
@@ -348,6 +353,7 @@ func (s *session) terminate() {
 	})
 }
 
+// resolveShell 按请求值、SHELL 环境变量与系统常见路径依次挑选可执行 shell。
 func resolveShell(requested string) string {
 	candidates := []string{}
 	if strings.TrimSpace(requested) != "" {
@@ -365,6 +371,7 @@ func resolveShell(requested string) string {
 	return "/bin/sh"
 }
 
+// resolveCwd 校验并解析终端初始工作目录，无效时回退至用户主目录。
 func resolveCwd(requested string) string {
 	if strings.TrimSpace(requested) != "" {
 		cleaned := filepath.Clean(requested)
@@ -378,6 +385,7 @@ func resolveCwd(requested string) string {
 	return "/"
 }
 
+// cwdTitle 根据工作目录路径生成简短的终端标签标题。
 func cwdTitle(cwd string) string {
 	if home, err := os.UserHomeDir(); err == nil && cwd == home {
 		return "~"
@@ -389,6 +397,7 @@ func cwdTitle(cwd string) string {
 	return base
 }
 
+// buildEnv 构造 PTY 进程环境变量，补齐终端色彩、常用 PATH 及 Zsh 集成目录。
 func buildEnv(integration bool, integDir string) []string {
 	env := os.Environ()
 	set := func(key, value string) {
@@ -433,6 +442,7 @@ func buildEnv(integration bool, integDir string) []string {
 	return env
 }
 
+// containsString 判断字符串切片中是否已包含目标元素。
 func containsString(list []string, target string) bool {
 	for _, item := range list {
 		if item == target {

@@ -1,3 +1,4 @@
+// storage.go 统计用户档案目录的磁盘占用，并安全清理过期的日志、缓存与空工作区目录。
 package settings
 
 import (
@@ -11,6 +12,7 @@ import (
 	"time"
 )
 
+// StorageInfo 汇总运行环境版本与档案目录下各类数据的磁盘占用和清理字节数。
 type StorageInfo struct {
 	OS         string `json:"os"`
 	Arch       string `json:"arch"`
@@ -23,6 +25,7 @@ type StorageInfo struct {
 	Removed    int64  `json:"removed"`
 }
 
+// ProfileDir 返回当前引擎档案的本地根目录路径。
 func (s *Store) ProfileDir() string { return s.db.ProfileDir() }
 
 // 诊断包只导出汇总数字和平台，工作区有内容时绝不递归删除。

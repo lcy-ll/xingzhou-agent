@@ -1,15 +1,20 @@
+/** 模型主动提问（ask_user）交互卡片，支持单选、多选或跳过并将答案回传引擎。 */
+
 import { useState } from 'react';
 import { engineCall } from '../bridge';
 import type { ApprovalRequest } from '../types';
 
+/** 提问卡片属性。 */
 interface Props {
   request: ApprovalRequest;
   taskId: string;
   onWarn: (text: string) => void;
 }
 
+/** 展示模型向用户发起的选择题卡片并提交用户答复。 */
 export function QuestionCard({ request, taskId, onWarn }: Props) {
   const [chosen, setChosen] = useState<string[]>([]);
+  // 将用户勾选结果提交给引擎的 task.answer 接口
   async function answer(answers: string[]) {
     try {
       await engineCall('task.answer', { taskId, questionId: request.id, answers });

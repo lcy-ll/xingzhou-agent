@@ -26,6 +26,7 @@ import {
   IconTrash,
 } from './Icons';
 
+/** 左侧栏组件属性。 */
 interface SidebarProps {
   mode: string;
   connected: boolean;
@@ -56,16 +57,19 @@ interface SidebarProps {
   onOpenProjectBots?: (projectId: string) => void;
 }
 
+/** 侧栏右键菜单当前激活项状态。 */
 type ContextMenuState =
   | { kind: 'chat'; x: number; y: number; chat: ChatRecord }
   | { kind: 'project'; x: number; y: number; project: ProjectRecord }
   | null;
 
+/** 轻量重命名弹窗的目标对象。 */
 type RenameTarget =
   | { kind: 'chat'; id: string; value: string }
   | { kind: 'project'; id: string; value: string }
   | null;
 
+// 左侧栏主视图实现（通过底部 memo 导出）
 function SidebarView({
   mode,
   connected,
@@ -146,6 +150,7 @@ function SidebarView({
 
   const q = query.trim().toLowerCase();
 
+  // 判断会话标题或所属项目名是否命中当前搜索词
   const matchesQuery = (chat: ChatRecord) => {
     if (!q) return true;
     if ((chat.title || '').toLowerCase().includes(q)) return true;
@@ -170,6 +175,7 @@ function SidebarView({
     return grouped;
   }, [chats]);
 
+  // 打开会话条目右键菜单并防止溢出视口边界
   const openChatMenu = (e: React.MouseEvent, chat: ChatRecord) => {
     e.preventDefault();
     setCopySubOpen(false);
@@ -181,6 +187,7 @@ function SidebarView({
     });
   };
 
+  // 打开项目分组右键菜单并防止溢出视口边界
   const openProjectMenu = (e: React.MouseEvent, project: ProjectRecord) => {
     e.preventDefault();
     setMenu({
@@ -191,6 +198,7 @@ function SidebarView({
     });
   };
 
+  // 渲染单条会话列表项（含未读点、Bot 标签、运行态及相对时间）
   const renderChatRow = (chat: ChatRecord, showProjectSub: boolean) => {
     const selected = chat.id === activeChatId;
     const proj = showProjectSub && chat.projectId ? projectMap.get(chat.projectId) : null;
@@ -600,4 +608,5 @@ function SidebarView({
   );
 }
 
+/** 带记忆化优化的左侧导航与会话管理栏组件。 */
 export const Sidebar = memo(SidebarView);

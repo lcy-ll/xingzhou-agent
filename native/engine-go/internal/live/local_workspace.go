@@ -1,3 +1,4 @@
+// local_workspace.go 为无绑定项目的对话安全准备并校验本地聊天工作区目录。
 package live
 
 import (
@@ -9,6 +10,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
+// openLocalWorkspace 创建并规范化聊天专属工作区目录，校验符号链接防逃逸后返回项目对象。
 func (r *Runner) openLocalWorkspace(path string) (*task.Project, error) {
 	if filepath.IsAbs(path) && filepath.Clean(path) == path {
 		if err := os.MkdirAll(path, 0700); err != nil {

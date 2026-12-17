@@ -1,3 +1,4 @@
+// delegate.go 定义并执行 delegate_bot 工具，实现同项目下跨 Bot 的只读或编辑协作委派。
 package live
 
 import (
@@ -11,6 +12,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
+// delegateBotTool 构造 delegate_bot 工具的 JSON Schema 声明。
 func delegateBotTool() model.Tool {
 	return model.Tool{
 		Type: "function",
@@ -31,6 +33,7 @@ func delegateBotTool() model.Tool {
 	}
 }
 
+// runDelegateBot 校验委派参数并在只读计划模式下强制降级为只读，随后调用宿主回调执行目标 Bot。
 func runDelegateBot(ctx context.Context, input task.RunInput, rawArgs string, emit func(task.Update)) (map[string]any, error) {
 	if input.DelegateBot == nil {
 		return nil, errors.New("当前任务不支持委派项目 Bot")

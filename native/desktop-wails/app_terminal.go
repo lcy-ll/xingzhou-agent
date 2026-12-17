@@ -1,3 +1,4 @@
+// 桌面外壳内置终端绑定：向前端暴露 PTY 会话管理与命令历史补全接口。
 package main
 
 import (
@@ -11,6 +12,7 @@ import (
 	"xingzhou-agent/native/desktop-wails/internal/terminal"
 )
 
+// terminalDataDir 确定内置终端用于保存历史记录与 shell 集成脚本的数据目录。
 func (a *App) terminalDataDir() string {
 	if a.dataDir != "" {
 		return a.dataDir
@@ -25,6 +27,7 @@ func (a *App) terminalDataDir() string {
 	return filepath.Join(home, ".xingzhou-native")
 }
 
+// terminalManager 懒加载终端管理器，并将 PTY 输出与退出事件转发给 Wails 前端。
 func (a *App) terminalManager() *terminal.Manager {
 	a.terminalMu.Lock()
 	defer a.terminalMu.Unlock()

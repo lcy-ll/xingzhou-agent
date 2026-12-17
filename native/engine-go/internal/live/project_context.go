@@ -1,3 +1,4 @@
+// project_context.go 在读写项目文件时自动向上发现局部规则文件（AGENTS.md/CLAUDE.md）与工程验证命令。
 package live
 
 import (
@@ -18,6 +19,7 @@ type checkCommand struct {
 	Cwd     string   `json:"cwd"`
 }
 
+// readProjectFile 按行号分段读取项目文件，并附带当前目录对应的局部约定和推荐验证命令。
 func readProjectFile(project *task.Project, target, displayPath string, start, end int) (map[string]any, error) {
 	result, err := readLocalFileNumbered(target, start, end)
 	if err != nil {
@@ -83,6 +85,7 @@ func addProjectContext(project *task.Project, target string, result map[string]a
 	}
 }
 
+// packageChecks 解析 package.json 与锁文件，推断包管理器及可用的测试/类型检查/构建脚本。
 func packageChecks(root *os.Root, dir string) []checkCommand {
 	name := path.Join(dir, "package.json")
 	if info, err := root.Stat(name); err != nil || !info.Mode().IsRegular() {
@@ -128,6 +131,7 @@ func packageChecks(root *os.Root, dir string) []checkCommand {
 	return declaredChecks(manifest.Scripts, manager, dir)
 }
 
+// declaredChecks 从 package.json scripts 中筛选标准验证脚本（test/typecheck/check/lint/build）。
 func declaredChecks(scripts map[string]string, manager, dir string) []checkCommand {
 	var checks []checkCommand
 	for _, name := range []string{"test", "typecheck", "check", "lint", "build"} {

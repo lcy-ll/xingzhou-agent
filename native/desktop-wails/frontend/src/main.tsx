@@ -1,3 +1,5 @@
+/** 前端应用挂载入口：在根容器渲染主应用 App 与内置终端停靠栏 TerminalDock。 */
+
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';

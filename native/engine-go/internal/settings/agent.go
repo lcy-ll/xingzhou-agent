@@ -1,3 +1,4 @@
+// agent.go 管理 Agent 级扩展设置（辅助/回退模型、MCP 服务列表）及提交说明生成。
 package settings
 
 import (
@@ -11,12 +12,15 @@ import (
 	"xingzhou-agent/native/engine-go/internal/storage"
 )
 
+// Server 描述一个本地 stdio MCP 服务的名称、启动命令与启用状态。
 type Server struct {
 	Name    string   `json:"name"`
 	Command string   `json:"command"`
 	Args    []string `json:"args"`
 	Enabled bool     `json:"enabled"`
 }
+
+// Agent 保存全局 Agent 行为配置，包括自动清理、辅助模型、回退模型与 MCP 服务列表。
 type Agent struct {
 	AutoClean bool     `json:"autoClean"`
 	Helper    string   `json:"helper"`
@@ -24,6 +28,7 @@ type Agent struct {
 	Servers   []Server `json:"servers"`
 }
 
+// Agent 读取持久化存储中的 Agent 全局配置，不存在时返回零值配置。
 func (s *Store) Agent() (Agent, error) {
 	var config Agent
 	raw, err := s.db.Read("config", "agent")
@@ -39,6 +44,7 @@ func (s *Store) Agent() (Agent, error) {
 
 var serverName = regexp.MustCompile("^[a-zA-Z0-9_-]{1,24}$")
 
+// SaveAgent 校验 MCP 服务名称唯一性与启动命令后保存 Agent 全局配置。
 func (s *Store) SaveAgent(config Agent) (Agent, error) {
 	seen := map[string]bool{}
 	for _, server := range config.Servers {
@@ -54,6 +60,7 @@ func (s *Store) SaveAgent(config Agent) (Agent, error) {
 	return config, err
 }
 
+// CommitMessage 使用辅助模型（或指定模型）根据暂存 Git 差异生成一行中文提交标题。
 func (s *Store) CommitMessage(ctx context.Context, id, diff string) (string, error) {
 	cfg, err := s.Agent()
 	if err != nil {

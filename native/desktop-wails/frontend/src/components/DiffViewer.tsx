@@ -1,5 +1,8 @@
+/** Unified Diff 查看器，支持双栏行号展示与逐行行内评论回调。 */
+
 import { useState, useMemo } from 'react';
 
+/** 渲染带新旧行号的差异视图，并在传入 onComment 时允许点击代码行附加修改意见。 */
 export function DiffViewer({ diff, onComment }: { diff: string; onComment?: (line:string, note:string)=>void }) {
   const [selected, select] = useState<number>();
   const [note, setNote] = useState('');

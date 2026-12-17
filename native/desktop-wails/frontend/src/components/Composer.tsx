@@ -52,6 +52,7 @@ const MOCK_SCENARIOS = [
 import { useCompletions } from './useCompletions';
 import { PendingActions } from './PendingActions';
 
+/** 底部悬浮输入区组件属性。 */
 export interface ComposerProps {
   mode: string;
   canSend: boolean;
@@ -92,6 +93,7 @@ export interface ComposerProps {
   onCancelRetry?: () => void;
 }
 
+// 底部输入区主视图实现（通过底部 memo 导出）
 function ComposerView({
   mode,
   canSend,
@@ -186,6 +188,7 @@ function ComposerView({
     };
   }, [openMenu]);
 
+  // 读取指定项目子目录条目，供文件引用选择器展示
   const loadDirectory = useCallback(
     async (dir: string) => {
       if (!activeProject) return;
@@ -204,6 +207,7 @@ function ComposerView({
     [activeProject, onListProjectFiles],
   );
 
+  // 打开项目文件与文件夹引用选择器弹窗
   const openReferencePicker = useCallback(() => {
     if (!activeProject) {
       onWarn('请先在输入框左下角选择一个本地项目目录，再添加文件或文件夹引用。');
@@ -226,6 +230,7 @@ function ComposerView({
     return () => window.removeEventListener('keydown', onKey);
   }, [openReferencePicker]);
 
+  // 勾选或取消勾选某项项目文件/目录引用
   const toggleReference = (entry: ProjectDirEntry) => {
     const fullPath = refDir ? `${refDir}/${entry.name}` : entry.name;
     const exists = composerContext.references.some((r) => r.path === fullPath);
@@ -248,6 +253,7 @@ function ComposerView({
     return models.filter((m) => m.name.toLowerCase().includes(kw) || m.id.toLowerCase().includes(kw));
   }, [modelSearch, models]);
 
+  // 拦截剪贴板图片粘贴，转换并追加到待发图片列表
   const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = Array.from(e.clipboardData?.items || []);
     const imageFiles: File[] = [];
@@ -264,6 +270,7 @@ function ComposerView({
     if (valid.length > 0) onAddImages(valid);
   };
 
+  // 校验可发送条件后触发消息发送或模拟场景提交
   const triggerSend = () => {
     if (!canSend || !hasContent) return;
     onSend(mode === 'mock' ? scenario : undefined);
@@ -887,4 +894,5 @@ function ComposerView({
   );
 }
 
+/** 带记忆化优化的底部悬浮输入区组件。 */
 export const Composer = memo(ComposerView);

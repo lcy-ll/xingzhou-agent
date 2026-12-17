@@ -1,3 +1,4 @@
+// 桌面端主入口：解析启动参数、嵌入前端静态资源，并拉起 Wails 窗口或无窗口打包校验。
 package main
 
 import (
@@ -19,6 +20,7 @@ var assets embed.FS
 //go:embed assets/icon.png
 var appIcon []byte
 
+// main 解析命令行参数，按需执行安装包冒烟校验，否则启动 Wails 桌面主窗口。
 func main() {
 	engineBin := flag.String("engine-bin", "", "Go 引擎二进制路径")
 	mode := flag.String("mode", envOr("XINGZHOU_ENGINE_MODE", "core"), "引擎模式：core 或 mock")
@@ -81,6 +83,7 @@ func main() {
 	}
 }
 
+// envOr 读取指定环境变量，为空时返回默认值。
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v

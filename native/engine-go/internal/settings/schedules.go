@@ -1,3 +1,4 @@
+// schedules.go 管理按本地时间每日触发的定时任务配置与防重领取状态。
 package settings
 
 import (
@@ -9,6 +10,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/storage"
 )
 
+// Schedule 描述一条关联项目、每日定时执行的提示词任务及其最近触发日期。
 type Schedule struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"projectId"`
@@ -18,6 +20,7 @@ type Schedule struct {
 	Last      string `json:"last,omitempty"`
 }
 
+// schedules 从持久化存储读取当前保存的定时任务列表。
 func (s *Store) schedules() ([]Schedule, error) {
 	jobs := []Schedule{}
 	raw, err := s.db.Read("config", "schedules")

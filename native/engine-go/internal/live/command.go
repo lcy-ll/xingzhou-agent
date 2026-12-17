@@ -1,3 +1,4 @@
+// command.go 定义 run_command 工具并负责命令输出裁剪、关键报错提取与完整日志落盘。
 package live
 
 import (
@@ -46,6 +47,7 @@ var diagnosticTokens = []string{
 	"data race",
 }
 
+// commandTool 构造供模型调用的 run_command 工具 JSON Schema 定义。
 func commandTool() model.Tool {
 	tool := definition("run_command",
 		"以当前本机用户完整权限运行任意本地命令或 Shell 命令。可传可执行文件名与 args 参数数组，也可直接将完整 shell 命令传入 command（不传 args 时自动通过 zsh -c 执行）。无命令白名单、无路径或固定超时限制；超大输出会自动保留首尾与关键报错并将完整日志落盘。", "command")
@@ -57,6 +59,7 @@ func commandTool() model.Tool {
 	return tool
 }
 
+// runCommand 解析命令参数并在当前项目目录下执行本地命令，返回适合模型上下文的结果摘要。
 func (r *Runner) runCommand(ctx context.Context, input task.RunInput, arguments string, emit func(task.Update)) (any, error) {
 	var call workspace.CommandInput
 	if json.Unmarshal([]byte(arguments), &call) != nil {
@@ -73,6 +76,7 @@ func (r *Runner) runCommand(ctx context.Context, input task.RunInput, arguments 
 	return r.formatCommandResultForModel(input.ID, result), nil
 }
 
+// formatCommandResultForModel 在命令输出超过内联阈值时落盘完整日志，并向模型返回裁剪后的首尾与诊断片段。
 func (r *Runner) formatCommandResultForModel(taskID string, result workspace.CommandResult) any {
 	if len(result.Stdout)+len(result.Stderr) <= modelCommandInlineMaxBytes {
 		return result
@@ -102,6 +106,7 @@ func (r *Runner) formatCommandResultForModel(taskID string, result workspace.Com
 	return payload
 }
 
+// persistCommandLog 将超长命令的完整 stdout/stderr 写入档案 command-logs 目录供按需分段读取。
 func (r *Runner) persistCommandLog(taskID string, result workspace.CommandResult) string {
 	dir := filepath.Join(os.TempDir(), "xingzhou-command-logs")
 	if r != nil && r.profile != "" {
@@ -164,6 +169,7 @@ func compactCommandStream(raw string) (string, bool) {
 	return b.String(), true
 }
 
+// extractDiagnosticLines 从被省略的中间日志中扫描常见编译、测试及运行时报错行并去重限流。
 func extractDiagnosticLines(middle string, limit int) []string {
 	var hits []string
 	seen := make(map[string]bool)

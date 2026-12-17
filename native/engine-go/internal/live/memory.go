@@ -1,3 +1,4 @@
+// memory.go 维护单次任务的工作记忆，并在上下文逼近窗口上限时裁剪早期工具输出与压缩对话。
 package live
 
 import (
@@ -33,6 +34,7 @@ type workingMemory struct {
 	diagnostics   map[string]string
 }
 
+// newWorkingMemory 创建一个空的工作记忆实例。
 func newWorkingMemory() *workingMemory {
 	return &workingMemory{
 		filesReadSet:  make(map[string]bool),
@@ -41,6 +43,7 @@ func newWorkingMemory() *workingMemory {
 	}
 }
 
+// recordRead 去重记录本轮任务已查阅的文件路径（上限 28 个）。
 func (m *workingMemory) recordRead(path string) {
 	p := strings.TrimSpace(path)
 	if p == "" || m.filesReadSet[p] || len(m.filesRead) >= maxTrackedReadFiles {
@@ -50,6 +53,7 @@ func (m *workingMemory) recordRead(path string) {
 	m.filesRead = append(m.filesRead, p)
 }
 
+// recordModify 记录被修改文件的路径及最新变更摘要。
 func (m *workingMemory) recordModify(path, summary string) {
 	p := strings.TrimSpace(path)
 	if p == "" {
@@ -70,6 +74,7 @@ func (m *workingMemory) recordDecision(question, answer string) {
 	m.decisions = append(m.decisions, decision)
 }
 
+// recordDiagnostics 记录文件最近一次编译器诊断报错，若无错或文件已删除则清除旧记录。
 func (m *workingMemory) recordDiagnostics(path string, result map[string]any) {
 	if detail, _ := result["diagnostics"].(string); detail != "" {
 		delete(m.diagnostics, path)
@@ -81,6 +86,7 @@ func (m *workingMemory) recordDiagnostics(path string, result map[string]any) {
 	}
 }
 
+// recordCommand 滚动保留最近执行的命令、退出码与失败提示，供上下文压缩后恢复进度认知。
 func (m *workingMemory) recordCommand(res *workspace.CommandResult) {
 	if res == nil {
 		return
@@ -105,6 +111,7 @@ func (m *workingMemory) recordCommand(res *workspace.CommandResult) {
 	m.commands = append(m.commands, rec)
 }
 
+// summaryText 将工作记忆渲染为简洁的中文要点摘要，替代被压缩的早期工具对话历史。
 func (m *workingMemory) summaryText() string {
 	var b strings.Builder
 	b.WriteString("此前工具执行记录（早期工具消息已压缩）\n")
@@ -206,6 +213,7 @@ func compactConversation(messages []model.Message, tools []model.Tool, contextWi
 	return compacted, 1
 }
 
+// trimOversizedToolMessages 将除最近 keepRecent 条之外的超长工具输出精简为首尾摘录。
 func trimOversizedToolMessages(messages []model.Message, keepRecent, maxRunes int) {
 	toolIndices := make([]int, 0, len(messages))
 	for i, msg := range messages {
@@ -235,6 +243,7 @@ func trimOversizedToolMessages(messages []model.Message, keepRecent, maxRunes in
 	}
 }
 
+// clipRunes 按 Unicode 字符数安全截断字符串并在超长时附加省略号。
 func clipRunes(s string, maxChars int) string {
 	r := []rune(s)
 	if len(r) <= maxChars {

@@ -1,13 +1,17 @@
+/** 输入区上方的待处理事项区，统一承载权限审批卡片、提问卡片与排队中的补充指令。 */
+
 import { useState } from 'react';
 import type { ComposerProps } from './Composer';
 import { IconShieldAlert, IconEdit, IconClose } from './Icons';
 import { QuestionCard } from './QuestionCard';
 
+/** 待处理事项区属性（从 ComposerProps 抽取）。 */
 type Props = Pick<
   ComposerProps,
   'pendingApproval' | 'activeTaskId' | 'onWarn' | 'onResolveApproval' | 'pendingInstructions' | 'onUpdatePending'
 >;
 
+/** 渲染当前待审批权限/提问卡片以及支持行内编辑的排队补充指令列表。 */
 export function PendingActions({
   pendingApproval,
   activeTaskId,

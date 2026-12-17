@@ -1,3 +1,4 @@
+// interaction.go 定义并执行 ask_user 工具，在关键决策点向用户发起单选或多选提问。
 package live
 
 import (
@@ -8,6 +9,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
+// questionTool 构造 ask_user 工具的 JSON Schema 声明。
 func questionTool() model.Tool {
 	t := definition("ask_user", "关键选择需用户决定时提问并等待回答。给出可选项，multiple 表示可多选。", "question", "options")
 	props := t.Function.Parameters["properties"].(map[string]any)
@@ -15,6 +17,7 @@ func questionTool() model.Tool {
 	props["multiple"] = map[string]string{"type": "boolean"}
 	return t
 }
+// ask 校验问题与选项数量后通过任务回调阻塞等待用户作答。
 func ask(ctx context.Context, input task.RunInput, raw string) (string, error) {
 	var args struct {
 		Question string

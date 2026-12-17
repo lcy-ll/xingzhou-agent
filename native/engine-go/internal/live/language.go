@@ -1,3 +1,4 @@
+// language.go 集成 gopls 与嵌入式 TypeScript 脚本，为代码智能查询与编辑后即时诊断提供支持。
 package live
 
 import (
@@ -21,6 +22,7 @@ var tsQuery string
 
 const noFileDiagnostics = "当前文件未发现错误"
 
+// languageTool 构造 code_intelligence 工具的 JSON Schema 声明。
 func languageTool() model.Tool {
 	t := definition("code_intelligence", "Go、TS、TSX 编译器诊断、查找引用或跳转定义。后两项需指定从 1 开始的行列。", "path", "action")
 	props := map[string]any{
@@ -32,6 +34,7 @@ func languageTool() model.Tool {
 	return t
 }
 
+// languageQuery 按文件扩展名调用 gopls 或 node/TypeScript 服务执行诊断、查引用或跳定义（限 20 秒超时）。
 func languageQuery(ctx context.Context, target, action string, line, col int) (string, error) {
 	if action != "diagnostics" && action != "references" && action != "definition" {
 		return "", errors.New("请选择 diagnostics、references 或 definition")

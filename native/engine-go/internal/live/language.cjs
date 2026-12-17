@@ -1,4 +1,4 @@
-// 使用目标工程的 TypeScript 版本和 tsconfig，按需创建语言服务。
+// language.cjs 为 code_intelligence 提供 TypeScript/TSX 诊断、引用与定义跳转脚本，复用目标工程自身的 TypeScript 与 tsconfig。
 const path = require('node:path');
 const [file, action, line, column] = process.argv.slice(1);
 const dir = path.dirname(file);
@@ -10,6 +10,7 @@ try {
   process.exit(1);
 }
 const config = ts.findConfigFile(dir, ts.sys.fileExists);
+// 读取并解析指定 tsconfig.json，展开其包含的文件与编译选项。
 function loadConfig(configFile) {
   const result = ts.readConfigFile(configFile, ts.sys.readFile);
   if (result.error) throw new Error(ts.flattenDiagnosticMessageText(result.error.messageText, '\n'));
@@ -46,6 +47,7 @@ const service = ts.createLanguageService({
   getDefaultLibFileName: ts.getDefaultLibFilePath,
 });
 const program = service.getProgram();
+// 将字节偏移量转换为 1-based 的 "文件:行:列" 定位串。
 function location(source, start) {
   const p = source.getLineAndCharacterOfPosition(start);
   return source.fileName + ':' + (p.line + 1) + ':' + (p.character + 1);

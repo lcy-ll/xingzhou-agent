@@ -18,12 +18,14 @@ import {
 } from './terminal-bridge';
 import type { TerminalDataEvent, TerminalExitEvent, TerminalSessionInfo } from './terminal-bridge';
 
+/** 暴露给 TerminalDock 调用的终端面板命令式操作句柄。 */
 export interface TerminalPaneHandle {
   focus(): void;
   fit(): void;
   insertCommand(command: string, execute: boolean): void;
 }
 
+/** 单个终端标签页组件属性。 */
 interface TerminalPaneProps {
   session: TerminalSessionInfo;
   active: boolean;
@@ -81,6 +83,7 @@ const LIGHT_THEME = {
   brightWhite: '#8c959f',
 };
 
+/** 承载单个 xterm.js 实例的终端面板，负责 PTY 双向通信、快照去重回放与终端内搜索。 */
 export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(function TerminalPane(
   { session, active, onCwd, onExit, onRestart, onHistoryChanged },
   ref,
@@ -370,6 +373,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
     [session.id, session.integration],
   );
 
+  // 在终端缓冲区中增量向前或向后查找文本
   const runSearch = (query: string, backwards: boolean) => {
     setSearchQuery(query);
     if (!query) {
@@ -383,6 +387,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
     }
   };
 
+  // 关闭终端搜索条、清除高亮装饰并交还焦点给终端
   const closeSearch = () => {
     setSearchOpen(false);
     setSearchQuery('');

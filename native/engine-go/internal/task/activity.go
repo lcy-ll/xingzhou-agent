@@ -1,3 +1,4 @@
+// 任务活动轨迹维护：从 tool.status 事件聚合并更新工具调用步骤、终态结算与耗时恢复。
 package task
 
 import (
@@ -5,6 +6,7 @@ import (
 	"strings"
 )
 
+// trackToolStep 解析单条 tool.status 事件，合并更新对应的运行中工具步骤或追加新步骤。
 func (r *runState) trackToolStep(event Event) {
 	data, ok := event.Data.(toolData)
 	if !ok {
@@ -59,6 +61,7 @@ func (r *runState) trackToolStep(event Event) {
 	r.assistant.ToolStepCount = len(r.result.ToolSteps)
 }
 
+// settleToolSteps 在任务结束时将残留的 running 工具步骤统一结算为终止状态。
 func (r *runState) settleToolSteps(status string) {
 	for i := range r.result.ToolSteps {
 		step := &r.result.ToolSteps[i]
@@ -75,6 +78,7 @@ func (r *runState) settleToolSteps(status string) {
 	r.assistant.ToolStepCount = len(r.result.ToolSteps)
 }
 
+// restoreActivity 从持久化事件流重建工具步骤并补算已终结任务的耗时（重启恢复用）。
 func (r *runState) restoreActivity() {
 	if r.result.ToolSteps == nil {
 		for _, event := range r.events {

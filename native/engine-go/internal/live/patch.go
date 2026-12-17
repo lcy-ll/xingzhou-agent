@@ -1,3 +1,4 @@
+// patch.go 实现 apply_patch 跨文件原子补丁工具及三层渐进容错文本替换算法。
 package live
 
 import (
@@ -23,6 +24,7 @@ type patchOperation struct {
 	Edits  []fileEditHunk `json:"edits,omitempty"`
 }
 
+// applyPatchTool 构造 apply_patch 批量文件变更工具的 JSON Schema 声明。
 func applyPatchTool() model.Tool {
 	return model.Tool{
 		Type: "function",
@@ -152,6 +154,7 @@ func nonEmptyLineCount(s string) int {
 	return n
 }
 
+// replaceByNormalizedLines 按行规范化（忽略行尾空白或全部前导缩进）执行匹配与从后向前的安全替换。
 func replaceByNormalizedLines(content, oldText, newText string, replaceAll, ignoreIndent bool) (string, int, bool, error) {
 	fileLines := strings.Split(content, "\n")
 	oldLines := strings.Split(oldText, "\n")
@@ -228,6 +231,7 @@ func leadingWhitespace(s string) string {
 	return s[:i]
 }
 
+// reindentReplacement 根据文件真实首行缩进与传入片段缩进的差值，自动重排替换块缩进。
 func reindentReplacement(actualOld, givenOld, givenNew []string) []string {
 	var targetBase, givenBase string
 	for i := range givenOld {
@@ -257,6 +261,7 @@ func reindentReplacement(actualOld, givenOld, givenNew []string) []string {
 	return out
 }
 
+// closestAnchorHint 在替换失败时查找 oldText 首个有效行在原文中的相近行号，引导模型重新核对。
 func closestAnchorHint(content, oldText string) string {
 	anchor := ""
 	for _, line := range strings.Split(oldText, "\n") {
@@ -285,6 +290,7 @@ type preparedPatchOp struct {
 	fuzzy      bool
 }
 
+// runApplyPatch 先在内存中预演全部增删改操作，全部通过后再依次落盘、记录撤销基线并触发诊断。
 func (r *Runner) runApplyPatch(
 	ctx context.Context,
 	input task.RunInput,

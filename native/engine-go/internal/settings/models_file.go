@@ -1,3 +1,4 @@
+// models_file.go 负责 models.json 私有文件的安全读写、原子落盘与旧版凭据迁移。
 package settings
 
 import (
@@ -32,6 +33,7 @@ type previousSettings struct {
 	Search *Search
 }
 
+// loadProfile 加载搜索配置与 models.json 中的模型提供商列表，必要时触发旧存储迁移。
 func (s *Store) loadProfile() error {
 	var previous previousSettings
 	raw, err := s.db.Read("config", "settings")
@@ -71,6 +73,7 @@ func (s *Store) loadProfile() error {
 	return nil
 }
 
+// migrateModels 将旧版数据库配置与 credentials.json 合并迁移到统一的 models.json。
 func (s *Store) migrateModels(previous previousSettings) error {
 	if len(previous.Providers) == 0 {
 		return nil
@@ -100,6 +103,7 @@ func (s *Store) migrateModels(previous previousSettings) error {
 	return s.saveSearch(previous.Search)
 }
 
+// readPrivateJSON 以防符号链接和硬链接的方式读取当前用户私有的 JSON 文件，并强制收紧 0600 权限。
 func readPrivateJSON(path string, limit int64, target any) error {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -126,6 +130,7 @@ func readPrivateJSON(path string, limit int64, target any) error {
 	return nil
 }
 
+// saveModels 通过临时文件写入、fsync 与原子重命名持久化 models.json，防止写半截损坏。
 func (s *Store) saveModels(providers []savedProvider) error {
 	if providers == nil {
 		providers = []savedProvider{}

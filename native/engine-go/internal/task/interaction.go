@@ -1,3 +1,4 @@
+// 运行中任务交互：处理用户中途插话补充要求（Steer）以及回答 ask_user 交互问题（Answer）。
 package task
 
 import (
@@ -5,7 +6,7 @@ import (
 	"strings"
 )
 
-// 在结束检查与接收插话之间共用任务锁，避免显示接收成功后丢掉最后一句。
+// Steer 加锁向正在运行的任务追加用户补充要求并持久化事件，与任务结束检查互斥以防丢句。
 func (s *Service) Steer(id, text string) (Message, error) {
 	text = strings.TrimSpace(text)
 	s.mu.Lock()
@@ -23,6 +24,7 @@ func (s *Service) Steer(id, text string) (Message, error) {
 	return *r.user, err
 }
 
+// Answer 加锁校验用户对 ask_user 问题的选项回答，并唤醒阻塞等待中的执行协程。
 func (s *Service) Answer(id, question string, values []string) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -1,3 +1,4 @@
+// 文件差异生成：计算文件变更前后的统一 diff 预览（超过 16 KiB 自动裁剪）并统计完整增删行数。
 package workspace
 
 import (
@@ -7,12 +8,14 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 )
 
+// Diff 保存统一格式差异预览文本及未裁剪的增删行数统计。
 type Diff struct {
 	Text    string `json:"diff"`
 	Added   int    `json:"added"`
 	Removed int    `json:"removed"`
 }
 
+// DescribeDiff 基于前后文本生成带 3 行上下文的 unified diff，预览超出 16 KiB 时裁剪但统计保持精确。
 func DescribeDiff(change Change) Diff {
 	before, after := splitDiffLines(change.Before), splitDiffLines(change.After)
 	groups := difflib.NewMatcher(before, after).GetGroupedOpCodes(3)
@@ -69,6 +72,7 @@ func DescribeDiff(change Change) Diff {
 	return result
 }
 
+// splitDiffLines 按换行符切分文本并保留行尾换行，供 difflib 逐行比对。
 func splitDiffLines(text string) []string {
 	if text == "" {
 		return nil
@@ -80,6 +84,7 @@ func splitDiffLines(text string) []string {
 	return lines
 }
 
+// diffRange 将 0-based 行号区间格式化为 unified diff 区块头所需的 "起始行,行数"。
 func diffRange(start, end int) string {
 	if start == end {
 		return fmt.Sprintf("%d,0", start)

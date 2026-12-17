@@ -1,3 +1,4 @@
+// Package model 实现 OpenAI 兼容协议（Chat Completions 与 Responses API）的流式模型客户端。
 package model
 
 import (
@@ -17,17 +18,20 @@ import (
 	"time"
 )
 
+// Function 表示一次工具调用中的函数名与 JSON 参数串。
 type Function struct {
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
 }
 
+// Call 表示模型返回的单条工具调用请求。
 type Call struct {
 	ID       string   `json:"id"`
 	Type     string   `json:"type"`
 	Function Function `json:"function"`
 }
 
+// Message 表示发往或来自模型的一条对话消息，兼容多模态内容、思考链与工具往返。
 type Message struct {
 	Role             string `json:"role"`
 	Content          any    `json:"content"`
@@ -36,27 +40,32 @@ type Message struct {
 	CallID           string `json:"tool_call_id,omitempty"`
 }
 
+// Part 表示多模态用户消息中的一个文本或图片片段。
 type Part struct {
 	Type     string    `json:"type"`
 	Text     string    `json:"text,omitempty"`
 	ImageURL *ImageURL `json:"image_url,omitempty"`
 }
 
+// ImageURL 封装多模态图片片段的 URL 或 data URI。
 type ImageURL struct {
 	URL string `json:"url"`
 }
 
+// Tool 表示注册给模型的函数工具声明。
 type Tool struct {
 	Type     string         `json:"type"`
 	Function ToolDefinition `json:"function"`
 }
 
+// ToolDefinition 定义单个工具的名称、说明及 JSON Schema 参数规范。
 type ToolDefinition struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	Parameters  map[string]any `json:"parameters"`
 }
 
+// Client 封装单个 OpenAI 兼容服务商的端点、凭据及自适应流式请求能力。
 type Client struct {
 	endpoint  string
 	base      string
@@ -65,6 +74,7 @@ type Client struct {
 	omitUsage atomic.Bool
 }
 
+// DefaultBase 是默认的 OpenAI API 基础地址。
 const DefaultBase = "https://api.openai.com/v1"
 
 const streamIdleTimeout = time.Hour
@@ -75,6 +85,7 @@ var retryBaseDelay = time.Second
 
 var errStreamIdle = errors.New("连续 60 分钟未收到模型数据，连接已结束")
 
+// NormalizeBase 规范化并校验模型服务基础地址，去掉尾部路径并限制非本机必须使用 HTTPS。
 func NormalizeBase(base string) (string, error) {
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	base = strings.TrimSuffix(base, "/chat/completions")
@@ -87,6 +98,7 @@ func NormalizeBase(base string) (string, error) {
 	return parsed.String(), nil
 }
 
+// New 创建指向指定基础地址的模型客户端，并禁用自动重定向以防凭据泄露。
 func New(base, key string) (*Client, error) {
 	base, err := NormalizeBase(base)
 	if err != nil {
@@ -97,6 +109,7 @@ func New(base, key string) (*Client, error) {
 	}}, nil
 }
 
+// ListModels 请求服务商 /models 接口并返回去重排序后的可用模型 ID 列表。
 func (c *Client) ListModels(ctx context.Context) ([]string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/models", nil)
 	if err != nil {
@@ -158,6 +171,7 @@ type chunk struct {
 	} `json:"choices"`
 }
 
+// StreamProgress 描述流式生成过程中的阶段切换与进度计数（思考、回复、生成工具参数）。
 type StreamProgress struct {
 	Phase         string
 	ToolName      string
@@ -165,14 +179,18 @@ type StreamProgress struct {
 	ReasoningText string
 }
 
+// StreamOptions 指定单次流式请求的推理强度与输出 token 上限。
 type StreamOptions struct {
 	ReasoningEffort string
 	MaxOutputTokens int
 }
 
+// CacheDetails 记录提供商返回的提示词缓存命中 token 明细。
 type CacheDetails struct {
 	Cached *int `json:"cached_tokens"`
 }
+
+// Usage 表示单次模型调用返回的输入、输出及缓存命中 token 用量。
 type Usage struct {
 	Details    *CacheDetails `json:"prompt_tokens_details,omitempty"`
 	CacheHit   *int          `json:"prompt_cache_hit_tokens,omitempty"`
@@ -181,11 +199,13 @@ type Usage struct {
 	Total      int           `json:"total_tokens"`
 }
 
+// Stream 是 StreamWithProgress 的简化包装，适用于无需细分阶段进度回调的调用方。
 func (c *Client) Stream(ctx context.Context, id, effort string, messages []Message, tools []Tool, emit func(string), usage func(Usage)) (string, []Call, error) {
 	text, calls, _, err := c.StreamWithProgress(ctx, id, StreamOptions{ReasoningEffort: effort}, messages, tools, emit, usage, nil)
 	return text, calls, err
 }
 
+// StreamWithProgress 通过 Chat Completions 流式接口发送对话，支持空闲超时、stream_options 自动降级与阶段进度回调。
 func (c *Client) StreamWithProgress(ctx context.Context, id string, options StreamOptions, messages []Message, tools []Tool, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, string, error) {
 	body := map[string]any{"model": id, "messages": messages, "stream": true}
 	if len(tools) > 0 {
@@ -254,6 +274,7 @@ func (c *Client) StreamWithProgress(ctx context.Context, id string, options Stre
 	return text, calls, reasoning, err
 }
 
+// sendWithRetry 发起 JSON POST 请求并对 429/5xx 及瞬态网络错误执行指数退避重试。
 func (c *Client) sendWithRetry(ctx context.Context, endpoint string, body map[string]any, received func()) (*http.Response, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -373,13 +394,16 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// ServiceError 标记服务商限流或 5xx 不可用错误，供上层判断是否切换到备用模型。
 type ServiceError struct{ error }
 
+// CanFallback 报告该错误是否属于可触发备用模型回退的服务商不可用错误。
 func CanFallback(err error) bool {
 	var unavailable *ServiceError
 	return errors.As(err, &unavailable)
 }
 
+// formatHTTPError 将模型服务商的非 2xx HTTP 响应转为可读中文提示，并对 429/5xx 包装为 ServiceError。
 func formatHTTPError(statusCode int, body []byte) error {
 	detail := extractProviderError(body)
 	var prefix string
@@ -451,6 +475,7 @@ func (r streamActivityReader) Read(buffer []byte) (int, error) {
 	return n, err
 }
 
+// readStream 逐行解析 Chat Completions SSE 事件流，聚合文本、思考链、用量与分段工具调用。
 func readStream(reader io.Reader, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, string, error) {
 	scan := bufio.NewScanner(reader)
 	scan.Buffer(make([]byte, 4096), 1024*1024)
@@ -631,6 +656,7 @@ var (
 	errContentFiltered = errors.New("模型提供商中止了这次输出（内容过滤）。")
 )
 
+// textGate 过滤流式文本中可能跨分片出现的 <ds_safety> 尾部标记，命中后截断后续输出。
 type textGate struct {
 	tail    string
 	stopped bool

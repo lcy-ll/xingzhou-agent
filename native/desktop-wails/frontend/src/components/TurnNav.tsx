@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { plainExcerpt } from '../format';
 import type { MessageRecord } from '../types';
 
+/** 单个对话轮次的导航锚点摘要。 */
 export interface TurnMarker {
   id: string;
   index: number;
@@ -11,6 +12,7 @@ export interface TurnMarker {
   answer: string;
 }
 
+/** 从消息列表中提取每轮问答摘要，用于生成左侧轮次导航节点。 */
 export function extractTurnMarkers(messages: MessageRecord[]): TurnMarker[] {
   const turns: TurnMarker[] = [];
   for (let i = 0; i < messages.length; i += 1) {
@@ -27,12 +29,14 @@ export function extractTurnMarkers(messages: MessageRecord[]): TurnMarker[] {
   return turns;
 }
 
+/** 轮次导航条属性。 */
 interface TurnNavProps {
   turns: TurnMarker[];
   activeTurnId: string | null;
   onJump: (messageId: string) => void;
 }
 
+/** 渲染会话左侧轮次节点条及悬停预览卡片。 */
 export function TurnNav({ turns, activeTurnId, onJump }: TurnNavProps) {
   const [hovered, setHovered] = useState<TurnMarker | null>(null);
 

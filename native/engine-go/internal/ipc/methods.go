@@ -1,3 +1,4 @@
+// 核心业务 IPC 方法分发：处理版本握手、项目、会话、消息、任务控制、文件编辑与团队协作等同步路由请求。
 package ipc
 
 import (
@@ -30,6 +31,7 @@ type subscribeParams struct {
 	AfterSeq int    `json:"afterSeq"`
 }
 
+// dispatch 在 IPC 主循环内同步分发核心业务请求，要求调用前已完成 hello 协议握手。
 func (s *Server) dispatch(req request) (any, error) {
 	switch req.Method {
 	case "hello":
@@ -356,6 +358,7 @@ func (s *Server) dispatch(req request) (any, error) {
 	}
 }
 
+// hasImageModel 检查已加载模型列表中是否存在支持图像输入的模型，用于握手能力声明。
 func hasImageModel(models []task.Model) bool {
 	for _, item := range models {
 		if item.SupportsImage {
@@ -365,6 +368,7 @@ func hasImageModel(models []task.Model) bool {
 	return false
 }
 
+// taskAction 处理单任务快捷操作（查询快照、取消、取结果、整任务撤销及取消事件订阅）。
 func (s *Server) taskAction(method, id string) (any, error) {
 	switch method {
 	case "task.get":

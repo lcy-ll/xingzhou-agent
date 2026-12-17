@@ -1,3 +1,4 @@
+// 项目文件路径索引：无锁遍历项目目录收集普通文件相对路径列表（跳过常见构建与依赖目录，限 4 MiB）。
 package task
 
 import (
@@ -6,6 +7,7 @@ import (
 	"path/filepath"
 )
 
+// ProjectPaths 返回项目内可用于 @ 引用补全的普通文件相对路径清单，单次结果上限约 4 MiB。
 func (s *Service) ProjectPaths(ctx context.Context, id string) ([]string, error) {
 	s.mu.Lock()
 	p := s.project(&id)

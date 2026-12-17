@@ -1,3 +1,4 @@
+// responses.go 实现 OpenAI Responses API（/responses）的请求转换与 SSE 流式事件解析。
 package model
 
 import (
@@ -69,6 +70,7 @@ func (c *Client) StreamResponsesWithProgress(
 	return text, calls, reasoning, err
 }
 
+// buildResponsesTools 将通用函数工具声明转换为 Responses API 扁平格式。
 func buildResponsesTools(tools []Tool) []map[string]any {
 	out := make([]map[string]any, 0, len(tools))
 	for _, t := range tools {
@@ -82,6 +84,7 @@ func buildResponsesTools(tools []Tool) []map[string]any {
 	return out
 }
 
+// buildResponsesInput 将通用消息列表拆分为 Responses API 的 instructions 与 input 数组。
 func buildResponsesInput(messages []Message) (string, []any) {
 	var sysParts []string
 	input := make([]any, 0, len(messages))
@@ -202,6 +205,7 @@ type responsesEvent struct {
 	Message string `json:"message"`
 }
 
+// readResponsesStream 解析 Responses API 的 SSE 事件流，聚合文本、思考摘要、用量与工具调用。
 func readResponsesStream(reader io.Reader, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, string, error) {
 	scan := bufio.NewScanner(reader)
 	scan.Buffer(make([]byte, 4096), 1024*1024)

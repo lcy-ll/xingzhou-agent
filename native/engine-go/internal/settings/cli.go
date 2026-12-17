@@ -1,3 +1,4 @@
+// cli.go 管理已保存的本地 Agent CLI 引擎配置及其到统一模型列表的映射。
 package settings
 
 import (
@@ -12,6 +13,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
+// loadCLI 启动时从数据库恢复已配置的本地 CLI 引擎列表。
 func (s *Store) loadCLI() error {
 	raw, err := s.db.Read("config", "cli")
 	if errors.Is(err, sql.ErrNoRows) {
@@ -23,12 +25,14 @@ func (s *Store) loadCLI() error {
 	return json.Unmarshal(raw, &s.clis)
 }
 
+// CLIEngines 返回当前已配置的本地 Agent CLI 列表副本。
 func (s *Store) CLIEngines() []agentcli.Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return append([]agentcli.Config{}, s.clis...)
 }
 
+// SaveCLI 新增或按 ID 覆盖保存一个本地 CLI 引擎配置。
 func (s *Store) SaveCLI(cfg agentcli.Config) (agentcli.Config, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -49,6 +53,7 @@ func (s *Store) SaveCLI(cfg agentcli.Config) (agentcli.Config, error) {
 	return cfg, nil
 }
 
+// RemoveCLI 按 ID 删除一个本地 CLI 引擎配置并返回更新后的列表。
 func (s *Store) RemoveCLI(id string) ([]agentcli.Config, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -68,6 +73,7 @@ func (s *Store) RemoveCLI(id string) ([]agentcli.Config, error) {
 	return append([]agentcli.Config{}, s.clis...), nil
 }
 
+// CLIModel 按统一模型 ID（cli:<engineID>:<modelID>）反查对应的 CLI 引擎与模型定义。
 func (s *Store) CLIModel(id string) (agentcli.Config, agentcli.Model, bool) {
 	key, ok := strings.CutPrefix(id, "cli:")
 	if !ok {
@@ -89,6 +95,7 @@ func (s *Store) CLIModel(id string) (agentcli.Config, agentcli.Model, bool) {
 	return agentcli.Config{}, agentcli.Model{}, false
 }
 
+// cliModels 将全部本地 CLI 配置展开为前端与任务调度统一使用的 task.Model 列表。
 func cliModels(configs []agentcli.Config) []task.Model {
 	var models []task.Model
 	for _, cfg := range configs {

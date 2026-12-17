@@ -1,3 +1,4 @@
+// 演示/测试用模拟执行器：提供无外部依赖的回复、搜索、文件产物、慢响应与失败场景。
 package task
 
 import (
@@ -5,8 +6,10 @@ import (
 	"time"
 )
 
+// MockRunner 实现 Runner 接口，用于 mock 模式演示与自动化协议测试。
 type MockRunner struct{}
 
+// Models 返回模拟模式内置的视觉模型与文本模型列表。
 func (MockRunner) Models() []Model {
 	return []Model{
 		{ID: "mock-vision", Name: "模拟视觉模型", SupportsImage: true},
@@ -14,6 +17,7 @@ func (MockRunner) Models() []Model {
 	}
 }
 
+// Validate 校验模拟场景名合法性，artifact 场景要求会话已绑定项目。
 func (MockRunner) Validate(scenario string, project *string) error {
 	switch scenario {
 	case "reply", "search", "slow", "failure":
@@ -28,6 +32,7 @@ func (MockRunner) Validate(scenario string, project *string) error {
 	}
 }
 
+// Run 按预设场景流式发送模拟文本、搜索来源或产物文件事件，并响应上下文取消。
 func (MockRunner) Run(ctx context.Context, input RunInput, emit func(Update)) error {
 	scenario := input.Scenario
 	if scenario == "slow" {
@@ -64,6 +69,7 @@ func (MockRunner) Run(ctx context.Context, input RunInput, emit func(Update)) er
 	return nil
 }
 
+// pause 在等待指定时长期间监听上下文取消，超时返回 true，取消返回 false。
 func pause(ctx context.Context, wait time.Duration) bool {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()

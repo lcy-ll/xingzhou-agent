@@ -22,6 +22,7 @@ const IconTerminal = ({ className = 'ico', ...rest }: IconProps) => (
   </svg>
 );
 
+/** 顶栏终端图标按钮，监听并派发自定义事件以切换底部终端展开状态。 */
 export function TerminalHeaderButton() {
   const [open, setOpen] = useState(false);
 

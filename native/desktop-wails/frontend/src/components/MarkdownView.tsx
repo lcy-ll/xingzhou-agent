@@ -43,6 +43,7 @@ hljs.registerLanguage('svg', xml);
 hljs.registerLanguage('yaml', yaml);
 hljs.registerLanguage('yml', yaml);
 
+// 转义原始文本中的 HTML 特殊字符，防止 XSS 注入
 function escapeHtml(raw: string): string {
   return raw
     .replaceAll('&', '&amp;')
@@ -52,6 +53,7 @@ function escapeHtml(raw: string): string {
     .replaceAll("'", '&#39;');
 }
 
+// 仅放行 http/https 外链，拦截 javascript: 等危险协议
 function isSafeHref(href: string): boolean {
   try {
     const parsed = new URL(href);
@@ -98,10 +100,12 @@ const markedInstance = new Marked({
   },
 });
 
+/** Markdown 视图属性。 */
 interface MarkdownViewProps {
   text: string;
 }
 
+/** 将 Markdown 文本渲染为带语法高亮与外链拦截的安全 HTML 视图。 */
 export function MarkdownView({ text }: MarkdownViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [copiedTimer, setCopiedTimer] = useState<number | null>(null);
@@ -117,6 +121,7 @@ export function MarkdownView({ text }: MarkdownViewProps) {
     };
   }, [copiedTimer]);
 
+  // 通过事件委托处理代码块复制按钮与安全外部链接点击
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
     if (!target) return;

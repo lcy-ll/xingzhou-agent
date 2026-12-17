@@ -17,8 +17,10 @@ import {
   IconUndo,
 } from './Icons';
 
+/** 代码审查抽屉标签页类型。 */
 type ReviewTab = 'diff' | 'commands';
 
+/** 代码审查抽屉属性。 */
 interface ReviewDrawerProps {
   result: TaskResult | null;
   focus: { path: string } | null;
@@ -31,6 +33,7 @@ interface ReviewDrawerProps {
   onEdit?: (taskId: string, relPath: string) => void;
 }
 
+/** 右侧代码审查抽屉，支持按文件查看差异、行内批注、撤销改动、网页来源及命令执行日志。 */
 export function ReviewDrawer({
   result,
   focus,

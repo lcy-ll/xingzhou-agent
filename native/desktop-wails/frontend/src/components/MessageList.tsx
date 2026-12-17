@@ -22,6 +22,7 @@ import { ChangeSummary } from './ChangeSummary';
 import { TurnActivity } from './TurnActivity';
 import { TurnNav, extractTurnMarkers } from './TurnNav';
 
+/** 远程消息图片缩略图属性。 */
 interface RemoteImageThumbProps {
   chatId: string;
   meta: ImageMeta;
@@ -29,6 +30,7 @@ interface RemoteImageThumbProps {
   onPreview: (src: string, meta: ImageMeta) => void;
 }
 
+// 按需异步加载历史消息中的图片附件缩略图，点击后触发灯箱放大
 function RemoteImageThumb({ chatId, meta, loadRemoteImage, onPreview }: RemoteImageThumbProps) {
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -75,6 +77,7 @@ const TOOL_ACTION_NAMES: Record<string, string> = {
   run_command: '运行命令',
 };
 
+// 计算实时活动条的已耗时字符串
 function formatLiveDuration(startedIso?: string, nowMs = Date.now()): string {
   if (!startedIso) return '0s';
   const start = Date.parse(startedIso);
@@ -86,6 +89,7 @@ function formatLiveDuration(startedIso?: string, nowMs = Date.now()): string {
   return `${m}m ${s}s`;
 }
 
+// 任务运行期间展示的实时阶段状态条（深度思考/生成工具/执行工具/回复中）
 function LiveActivityBar({
   startedAt,
   activity,
@@ -143,6 +147,7 @@ function LiveActivityBar({
   );
 }
 
+/** 主对话消息流组件属性。 */
 interface MessageListProps {
   chatId: string | null;
   project: ProjectRecord | null;
@@ -167,6 +172,7 @@ interface MessageListProps {
   onCopiedSelection: () => void;
 }
 
+/** 主对话流列表，负责虚拟化消息渲染、吸底滚动、划词工具条、分叉重试与图片灯箱。 */
 export const MessageList = memo(function MessageList({
   chatId,
   project,
@@ -199,6 +205,7 @@ export const MessageList = memo(function MessageList({
 
   const turns = useMemo(() => extractTurnMarkers(messages), [messages]);
 
+  // 计算消息区划词选区位置并弹出引用/侧边提问/复制悬浮工具条
   const updateSelectionBar = useCallback(() => {
     const container = scrollRef.current;
     const sel = window.getSelection();
@@ -269,6 +276,7 @@ export const MessageList = memo(function MessageList({
     setActiveTurnId(turns.length > 0 ? turns[turns.length - 1].id : null);
   }, [chatId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 监听滚动位置以更新自动吸底状态及当前高亮的左侧轮次锚点
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -286,6 +294,7 @@ export const MessageList = memo(function MessageList({
     if (current) setActiveTurnId(current);
   }, [turns]);
 
+  // 平滑滚动到指定消息节点并临时暂停自动吸底
   const jumpToMessage = useCallback((messageId: string) => {
     const el = scrollRef.current;
     if (!el) return;

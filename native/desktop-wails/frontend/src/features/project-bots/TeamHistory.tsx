@@ -1,7 +1,10 @@
+/** 多 Bot 协作历史记录列表与状态文案映射，支持查看步骤详情、重试、打回返工与 Worktree 合并/丢弃。 */
+
 import { useState } from 'react';
 import type { ModelInfo } from '../../types';
 import { isActiveTeam, type TeamRun, type TeamStep } from './useProjectTeams';
 
+/** 协作整体状态的中文展示文案映射。 */
 export const TEAM_STATUS_LABELS: Record<string, string> = {
   investigating: '并行调查',
   implementing: '正在开发',
@@ -14,6 +17,7 @@ export const TEAM_STATUS_LABELS: Record<string, string> = {
   interrupted: '引擎已中断',
 };
 
+/** 协作步骤角色的中文展示文案映射。 */
 export const TEAM_ROLE_LABELS: Record<string, string> = {
   investigator: '调查',
   implementer: '开发',
@@ -21,6 +25,7 @@ export const TEAM_ROLE_LABELS: Record<string, string> = {
   deliberator: '评议',
 };
 
+/** 单个协作步骤执行状态的中文展示文案映射。 */
 export const STEP_STATUS_LABELS: Record<string, string> = {
   queued: '排队中',
   running: '执行中',
@@ -33,10 +38,12 @@ export const STEP_STATUS_LABELS: Record<string, string> = {
   unavailable: '会话已移除',
 };
 
+// 判断协作已结束后某个异常或跳过步骤是否允许单独重试
 function canRetryStep(team: TeamRun, step: TeamStep) {
   return !isActiveTeam(team) && ['failed', 'cancelled', 'interrupted', 'skipped'].includes(step.status);
 }
 
+/** 协作历史列表属性。 */
 interface Props {
   teams: TeamRun[];
   models?: ModelInfo[];
@@ -48,6 +55,7 @@ interface Props {
   worktreeAction?: (teamId: string, action: 'merge' | 'discard') => void;
 }
 
+/** 渲染项目历史协作卡片（工程流水线步骤列表与独立评议并排对比网格）。 */
 export function TeamHistory({
   teams, models = [], busy, openBot, stopTeam, retryStep, reworkTeam, worktreeAction,
 }: Props) {

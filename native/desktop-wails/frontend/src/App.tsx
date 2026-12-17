@@ -38,6 +38,7 @@ const MAX_SIDEBAR_WIDTH = 360;
 const MIN_RIGHT_WIDTH = 300;
 const MIN_CENTER_WIDTH = 360;
 
+/** 从 localStorage 读取上次保存的面板宽度，异常或无效时返回默认值。 */
 function readStoredWidth(key: string, fallback: number): number {
   try {
     const raw = window.localStorage.getItem(key);
@@ -49,6 +50,7 @@ function readStoredWidth(key: string, fallback: number): number {
   }
 }
 
+/** 将面板宽度取整持久化到 localStorage。 */
 function writeStoredWidth(key: string, value: number) {
   try {
     window.localStorage.setItem(key, String(Math.round(value)));
@@ -57,10 +59,12 @@ function writeStoredWidth(key: string, value: number) {
   }
 }
 
+/** 将数值限制在 [min, max] 区间内。 */
 function clamp(val: number, min: number, max: number): number {
   return Math.min(Math.max(val, min), Math.max(min, max));
 }
 
+/** 行舟桌面端根组件，协调侧边栏、主对话区、右侧抽屉与各类弹窗。 */
 export function App() {
   const engine = useEngine();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -149,6 +153,7 @@ export function App() {
   const maxRightAllowed = Math.max(MIN_RIGHT_WIDTH, viewportWidth - effectiveSidebarW - MIN_CENTER_WIDTH);
   const effectiveRightW = hasRightDrawer ? clamp(activeRightRaw, MIN_RIGHT_WIDTH, maxRightAllowed) : 0;
 
+  /** 启动左/右侧分割线指针拖拽，实时调整面板宽度并在松手时持久化。 */
   const startResize = useCallback(
     (side: 'left' | 'right', e: ReactPointerEvent<HTMLDivElement>) => {
       e.preventDefault();
@@ -197,6 +202,7 @@ export function App() {
     [effectiveRightW, effectiveSidebarW, rightDrawer, sidebarCollapsed],
   );
 
+  /** 双击分割线时将对应侧栏或抽屉宽度恢复为默认值。 */
   const resetPaneWidth = useCallback(
     (side: 'left' | 'right') => {
       if (side === 'left') {

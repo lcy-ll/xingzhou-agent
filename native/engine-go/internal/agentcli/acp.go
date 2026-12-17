@@ -1,3 +1,4 @@
+// acp.go 实现 ACP（Agent Client Protocol）本地 CLI 协议的会话建立、模型发现与多轮执行。
 package agentcli
 
 import (
@@ -25,6 +26,7 @@ type acpSession struct {
 	}
 }
 
+// openACP 启动 ACP 子进程并完成 initialize 握手与 session/new 会话创建。
 func openACP(ctx context.Context, cfg Config, cwd string) (*wire, acpSession, error) {
 	w, err := start(ctx, cfg, cwd)
 	if err != nil {
@@ -47,6 +49,7 @@ func openACP(ctx context.Context, cfg Config, cwd string) (*wire, acpSession, er
 	return w, session, nil
 }
 
+// modelOptions 从会话配置项或可用模型列表中提取可选模型及对应配置 ID。
 func (s acpSession) modelOptions() (string, []Model) {
 	var models []Model
 	for _, config := range s.ConfigOptions {
@@ -72,6 +75,7 @@ func (s acpSession) modelOptions() (string, []Model) {
 	return "", models
 }
 
+// acpModels 通过临时 ACP 会话探测 CLI 返回的可用模型列表。
 func acpModels(ctx context.Context, cfg Config, cwd string) ([]Model, error) {
 	w, session, err := openACP(ctx, cfg, cwd)
 	if err != nil {
@@ -82,6 +86,7 @@ func acpModels(ctx context.Context, cfg Config, cwd string) ([]Model, error) {
 	return models, nil
 }
 
+// runACP 使用 ACP 协议设置目标模型并按轮次发送指令，直至所有追加指令完成。
 func runACP(ctx context.Context, cfg Config, selected Model, input task.RunInput, emit func(task.Update)) error {
 	w, session, err := openACP(ctx, cfg, input.Project.Path)
 	if err != nil {
@@ -124,6 +129,7 @@ type acpEvents struct {
 	sessionID string
 }
 
+// accept 处理 ACP 服务端推送的流式消息、工具状态更新与权限审批请求。
 func (h acpEvents) accept(f frame) error {
 	switch f.Method {
 	case "session/update":

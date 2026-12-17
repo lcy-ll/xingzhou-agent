@@ -1,3 +1,4 @@
+// skills.go 根据用户最新请求的关键词按需注入视觉实现或根因排障专项规范，避免无关提示词膨胀。
 package live
 
 import (
@@ -6,6 +7,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
+// latestUserRequest 提取对话历史中最近一条用户消息并转为小写，用于意图关键词匹配。
 func latestUserRequest(turns []task.Turn) string {
 	for i := len(turns) - 1; i >= 0; i-- {
 		if turns[i].Role == "user" {
@@ -15,6 +17,7 @@ func latestUserRequest(turns []task.Turn) string {
 	return ""
 }
 
+// containsAnyKeyword 判断文本中是否包含任意一个候选关键词。
 func containsAnyKeyword(text string, words ...string) bool {
 	for _, word := range words {
 		if strings.Contains(text, word) {
@@ -24,6 +27,7 @@ func containsAnyKeyword(text string, words ...string) bool {
 	return false
 }
 
+// buildAdaptiveSkillPlaybooks 按请求意图按需拼装视觉实现与根因排障专项指引。
 func buildAdaptiveSkillPlaybooks(request string, supportsImage bool) string {
 	var b strings.Builder
 

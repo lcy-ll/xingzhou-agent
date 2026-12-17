@@ -1,3 +1,4 @@
+// 任务与会话文件编辑桥接：将前端 editor.* IPC 请求定位到合法项目或本地工作区并委托 workspace 执行。
 package task
 
 import (
@@ -8,6 +9,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
+// EditorInput 封装前端文件编辑器的目标会话/任务、路径、乐观锁版本、内容与撤销标识。
 type EditorInput struct {
 	ChatID   string `json:"chatId"`
 	TaskID   string `json:"taskId"`
@@ -17,6 +19,7 @@ type EditorInput struct {
 	UndoID   string `json:"undoId"`
 }
 
+// EditFile 加锁解析目标文件所在工作区并执行列目录、打开、预览差异、保存或撤销操作。
 func (s *Service) EditFile(method string, input EditorInput) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -57,6 +60,7 @@ func (s *Service) EditFile(method string, input EditorInput) (any, error) {
 	return result, nil
 }
 
+// editorLocation 在持有 s.mu 下校验会话、任务产物归属与工作区身份，返回项目根信息与安全相对路径。
 func (s *Service) editorLocation(input EditorInput) (Project, string, error) {
 	chat := s.chats[input.ChatID]
 	if chat == nil {
@@ -123,6 +127,7 @@ func (s *Service) editorLocation(input EditorInput) (Project, string, error) {
 	return project, rel, nil
 }
 
+// editorError 将底层工作区与文件系统错误映射为前端可识别的协议错误码。
 func editorError(err error) error {
 	var known *Error
 	switch {

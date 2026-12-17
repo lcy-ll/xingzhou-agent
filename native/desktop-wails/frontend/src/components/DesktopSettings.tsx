@@ -1,8 +1,11 @@
+/** 桌面端本地存储清理与每日定时任务设置子组件。 */
+
 import { useEffect, useState } from 'react';
 import { engineCall, saveTextFile } from '../bridge';
 import { formatBytes } from '../format';
 import type { ProjectRecord } from '../types';
 
+/** 本地存储占用与清理统计信息。 */
 interface StorageInfo {
   bytes: number;
   workspaces: number;
@@ -12,6 +15,7 @@ interface StorageInfo {
   removed: number;
 }
 
+/** 本地存储占用展示、过期数据清理与诊断导出卡片。 */
 export function StorageSettings({
   autoClean,
   onToggle,
@@ -21,6 +25,7 @@ export function StorageSettings({
 }) {
   const [info, setInfo] = useState<StorageInfo>();
   const [error, setError] = useState('');
+  // 查询存储统计或执行一次过期数据清理
   const load = (clean: boolean) =>
     engineCall<StorageInfo>(clean ? 'storage.clean' : 'storage.info')
       .then(setInfo)
@@ -62,6 +67,7 @@ export function StorageSettings({
   );
 }
 
+/** 每日定时任务配置项。 */
 interface Job {
   id: string;
   projectId: string;
@@ -71,6 +77,7 @@ interface Job {
   last?: string;
 }
 
+/** 每日定时任务增删改查配置区块。 */
 export function ScheduleSettings() {
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -83,6 +90,7 @@ export function ScheduleSettings() {
       .then(setProjects)
       .catch((e) => setStatus(String(e)));
   }, []);
+  // 按任务 ID 局部更新单条定时任务字段
   function update(id: string, patch: Partial<Job>) {
     setJobs((list) => list.map((j) => (j.id === id ? { ...j, ...patch } : j)));
     setStatus('');

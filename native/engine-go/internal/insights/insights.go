@@ -69,12 +69,14 @@ type Usage struct {
 	Rounds        int
 }
 
+// ToolStep 是单次工具调用的洞察输入记录。
 type ToolStep struct {
 	Name       string
 	Status     string
 	DurationMS int64
 }
 
+// File 是单次文件改动的洞察输入记录。
 type File struct {
 	Path    string
 	Change  string
@@ -82,6 +84,7 @@ type File struct {
 	Removed int
 }
 
+// Command 是单次命令执行的洞察输入记录。
 type Command struct {
 	Command    string
 	ExitCode   int
@@ -142,6 +145,7 @@ type Totals struct {
 	OtherMS             int64 `json:"otherMs"`
 }
 
+// ToolStat 是按工具名聚合后的调用次数、失败数与总耗时统计。
 type ToolStat struct {
 	Name       string `json:"name"`
 	Count      int    `json:"count"`
@@ -149,6 +153,7 @@ type ToolStat struct {
 	DurationMS int64  `json:"durationMs,omitempty"`
 }
 
+// FileStat 是按路径聚合后的文件变更行数与操作次数统计。
 type FileStat struct {
 	Path       string `json:"path"`
 	Change     string `json:"change"`
@@ -158,6 +163,7 @@ type FileStat struct {
 	LastTaskID string `json:"lastTaskId,omitempty"`
 }
 
+// CommandStat 是单条命令执行明细，附带提取出的程序名便于前端展示。
 type CommandStat struct {
 	TaskID     string `json:"taskId"`
 	Command    string `json:"command"`
@@ -333,6 +339,7 @@ func Build(in Input) Report {
 	return out
 }
 
+// commandProgram 从原始命令行首段提取简短程序名（去路径、引号并限长 32 字节）。
 func commandProgram(raw string) string {
 	fields := strings.Fields(strings.TrimSpace(raw))
 	if len(fields) == 0 {

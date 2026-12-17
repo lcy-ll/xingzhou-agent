@@ -9,9 +9,11 @@ import { IconClose, IconFile, IconRefresh, IconSearch, IconTerminal } from '../.
 import { IconInsights } from './InsightsIcon';
 import './context-insights.css';
 
+/** 洞察抽屉标签页与时间线指标类型。 */
 type InsightsTab = 'context' | 'files' | 'commands' | 'tools';
 type TimelineMetric = 'tokens' | 'time';
 
+/** 上下文分类的显示名称、色标与提示定义。 */
 interface CategoryDef {
   key: keyof ContextBreakdown;
   label: string;
@@ -48,30 +50,36 @@ const SOURCE_LABELS: Record<string, string> = {
   mixed: '实报与估算混合',
 };
 
+// 求和单步上下文结构中各分类的估算 token 数
 function breakdownSum(value?: ContextBreakdown): number {
   if (!value) return 0;
   return CATEGORIES.reduce((sum, item) => sum + (Number(value[item.key]) || 0), 0);
 }
 
+// 生成单次模型请求步骤的唯一键
 function stepKey(step: ContextStep): string {
   return `${step.taskId || ''}:${step.round}:${step.at}`;
 }
 
+// 将 ISO 时间戳格式化为 24 小时制时分秒
 function formatClock(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
+// 格式化整数数值为千分位文本
 function formatNumber(n: number): string {
   return Number.isFinite(n) ? Math.round(n).toLocaleString() : '0';
 }
 
+// 计算占比百分比文本
 function percentText(part: number, total: number): string {
   if (total <= 0) return '—';
   return `${((part / total) * 100).toFixed(1)}%`;
 }
 
+// 将毫秒耗时格式化为 ms / s / m s
 function formatDuration(ms?: number): string {
   if (!ms || ms <= 0) return '0ms';
   if (ms < 1000) return `${Math.round(ms)}ms`;
@@ -81,6 +89,7 @@ function formatDuration(ms?: number): string {
   return `${minutes}m ${seconds}s`;
 }
 
+/** 环形图单个分段数据。 */
 interface DonutSegment {
   key: string;
   label: string;
@@ -88,6 +97,7 @@ interface DonutSegment {
   color: string;
 }
 
+// 轻量 SVG 环形占比图组件，用于展示 Token 构成与耗时分布
 function Donut({ segments, centerTop, centerBottom, size = 92, thickness = 13 }: {
   segments: DonutSegment[];
   centerTop: string;
@@ -134,10 +144,12 @@ function Donut({ segments, centerTop, centerBottom, size = 92, thickness = 13 }:
   );
 }
 
+// 提取单次请求步骤的总耗时（毫秒）
 function stepDuration(step: ContextStep): number {
   return Math.max(0, Number(step.durationMs) || 0);
 }
 
+// 提取单次请求在等待/思考/回复/其他各阶段的毫秒耗时
 function stepPhase(step: ContextStep, key: 'waitMs' | 'thinkMs' | 'replyMs' | 'otherMs'): number {
   const duration = stepDuration(step);
   const wait = Math.max(0, Number(step.waitMs) || 0);
@@ -149,12 +161,14 @@ function stepPhase(step: ContextStep, key: 'waitMs' | 'thinkMs' | 'replyMs' | 'o
   return Math.max(0, duration - wait - think - reply);
 }
 
+// 安全读取汇总统计对象中的数值字段
 function totalsNumber(totals: InsightTotals | undefined, key: keyof InsightTotals): number {
   if (!totals) return 0;
   const value = totals[key];
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
+/** 上下文洞察抽屉属性。 */
 interface ContextInsightsDrawerProps {
   chatId: string | null;
   isRunning: boolean;
@@ -162,6 +176,7 @@ interface ContextInsightsDrawerProps {
   onClose: () => void;
 }
 
+/** 右侧上下文洞察抽屉主组件，轮询并展示会话级上下文构成、耗时、时间线与活动清单。 */
 export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose }: ContextInsightsDrawerProps) {
   const [tab, setTab] = useState<InsightsTab>('context');
   const [data, setData] = useState<ContextInsightsData | null>(null);
@@ -173,6 +188,7 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const requestRef = useRef(0);
 
+  // 向引擎拉取当前会话的上下文洞察数据，并通过自增代数丢弃过期响应
   const load = useCallback(
     async (showLoading = false) => {
       if (!chatId) {
@@ -302,10 +318,12 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
 
   const hasAnyData = Boolean(steps.length > 0 || totals?.requests || totals?.totalTokens);
 
+  // 切换上下文浏览器中指定分类分组的展开/收起状态
   const toggleGroup = (key: string) => {
     setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  // 渲染洞察抽屉顶部标签切换按钮
   const tabButton = (id: InsightsTab, label: string, badge?: number, Icon = IconFile) => (
     <button type="button" className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>
       <Icon className="ico sm" />

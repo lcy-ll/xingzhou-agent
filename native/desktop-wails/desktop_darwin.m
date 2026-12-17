@@ -1,9 +1,11 @@
+// macOS 原生桌面扩展：基于 Cocoa/Carbon/UserNotifications 实现后台系统通知与全局快问浮窗（⌘⌥K）。
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
 #import <UserNotifications/UserNotifications.h>
 
 extern void xzQuick(void);
 
+// xzNotify 在应用非活跃且具备合法 Bundle ID 时请求通知权限并投递系统提醒。
 void xzNotify(const char *text) {
     @autoreleasepool {
         NSString *body = [NSString stringWithUTF8String:text];
@@ -29,6 +31,7 @@ static NSRect oldFrame;
 static NSSize oldMin;
 static NSInteger oldLevel;
 
+// showQuick 响应全局热键事件，激活主窗口并临时切换为居中浮动快问窗口。
 static OSStatus showQuick(EventHandlerCallRef next, EventRef event, void *context) {
     EventHotKeyID key;
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(key), NULL, &key) != noErr ||
@@ -59,6 +62,7 @@ static OSStatus showQuick(EventHandlerCallRef next, EventRef event, void *contex
     return noErr;
 }
 
+// xzRegister 在主线程安装事件处理器并注册全局热键（⌘⌥K）。
 void xzRegister(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         EventTypeSpec type = { kEventClassKeyboard, kEventHotKeyPressed };
@@ -69,6 +73,7 @@ void xzRegister(void) {
     });
 }
 
+// xzRestore 退出快问模式，将主窗口恢复至浮动前的尺寸、位置与窗口层级。
 void xzRestore(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!quickWindow) return;

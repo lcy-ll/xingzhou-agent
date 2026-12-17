@@ -1,3 +1,4 @@
+// 失败任务续跑与原稿恢复：管理输入框原稿结构校验、失败/中断任务草稿提取与多轮重试血缘追踪。
 package task
 
 import (
@@ -7,12 +8,14 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
+// DraftReference 表示输入框中附带的单个文件或目录引用项。
 type DraftReference struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 	Kind string `json:"kind"`
 }
 
+// DraftContext 保存输入框附带的引用列表、目标说明、引文与只读计划开关。
 type DraftContext struct {
 	References []DraftReference `json:"references"`
 	Goal       string           `json:"goal"`
@@ -20,11 +23,13 @@ type DraftContext struct {
 	PlanOnly   bool             `json:"planOnly"`
 }
 
+// ComposerDraft 保存用户发送时的原始输入文本与上下文配置，供失败后还原输入框。
 type ComposerDraft struct {
 	Text    string       `json:"text"`
 	Context DraftContext `json:"context"`
 }
 
+// RetryDraft 封装返回给前端用于“编辑后继续/重试”的完整历史输入草稿。
 type RetryDraft struct {
 	TaskID   string         `json:"taskId"`
 	Project  *string        `json:"projectId"`
@@ -35,6 +40,7 @@ type RetryDraft struct {
 	Scenario string         `json:"scenario,omitempty"`
 }
 
+// RecoveryRun 向执行器传递前序失败任务已产生的文件、命令与工具副作用，避免重复执行。
 type RecoveryRun struct {
 	ID       string
 	Tracked  bool
@@ -43,8 +49,10 @@ type RecoveryRun struct {
 	Steps    []ToolStep
 }
 
+// EffectKind 返回任务副作用追踪记录在存储中的 kind 键前缀。
 func EffectKind(taskID string) string { return "effect/" + taskID }
 
+// validateComposerDraft 校验原稿序列化体积上限（4 倍单消息上限）及文件引用字段合法性。
 func validateComposerDraft(draft *ComposerDraft) error {
 	if draft == nil {
 		return nil
@@ -61,6 +69,7 @@ func validateComposerDraft(draft *ComposerDraft) error {
 	return nil
 }
 
+// retrySource 在持有 s.mu 下校验目标任务属于当前会话且处于失败、中断或取消状态。
 func (s *Service) retrySource(chat *chatState, id string) (*runState, error) {
 	run := s.runs[id]
 	if chat == nil || run == nil || run.chat != chat {
@@ -74,6 +83,7 @@ func (s *Service) retrySource(chat *chatState, id string) (*runState, error) {
 	}
 }
 
+// GetRetryDraft 加锁获取可续跑任务的原始文本、图片与原稿草稿供前端回填。
 func (s *Service) GetRetryDraft(chatID, taskID string) (RetryDraft, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -87,11 +97,12 @@ func (s *Service) GetRetryDraft(chatID, taskID string) (RetryDraft, error) {
 	}, nil
 }
 
+// sameRetryProject 比较两个可空项目 ID 指针是否指向同一项目。
 func sameRetryProject(a, b *string) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
-// 从最早一轮再次重试时，也接续后来已经执行过的尝试。
+// latestRetry 沿会话消息链追踪指定失败任务家族的最后一次重试 ID，避免丢弃中间尝试记录。
 func (s *Service) latestRetry(source *runState) string {
 	latest := source.record.ID
 	family := map[string]bool{latest: true}
@@ -108,6 +119,7 @@ func (s *Service) latestRetry(source *runState) string {
 	return latest
 }
 
+// retryHistory 逆向收集当前重试链上所有前序任务的产物与命令历史，供执行器做断点恢复。
 func (s *Service) retryHistory(run *runState) []RecoveryRun {
 	var history []RecoveryRun
 	for id := run.retryTaskID; id != ""; {

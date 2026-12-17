@@ -1,3 +1,4 @@
+// codex.go 实现 Codex CLI（app-server 模式）的模型拉取、线程执行与审批交互。
 package agentcli
 
 import (
@@ -9,6 +10,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
+// openCodex 启动 Codex app-server 子进程并完成 initialize / initialized 握手。
 func openCodex(ctx context.Context, cfg Config, cwd string) (*wire, error) {
 	w, err := start(ctx, cfg, cwd, "app-server")
 	if err != nil {
@@ -25,6 +27,7 @@ func openCodex(ctx context.Context, cfg Config, cwd string) (*wire, error) {
 	return w, nil
 }
 
+// codexModels 分页拉取 Codex 可用模型列表，过滤隐藏项并提取合法推理档位。
 func codexModels(ctx context.Context, cfg Config, cwd string) ([]Model, error) {
 	w, err := openCodex(ctx, cfg, cwd)
 	if err != nil {
@@ -64,6 +67,7 @@ func codexModels(ctx context.Context, cfg Config, cwd string) ([]Model, error) {
 	}
 }
 
+// runCodex 按审批与只读策略创建临时 Codex 线程，循环驱动每轮对话与追加指令。
 func runCodex(ctx context.Context, cfg Config, selected Model, input task.RunInput, emit func(task.Update)) error {
 	w, err := openCodex(ctx, cfg, input.Project.Path)
 	if err != nil {
@@ -117,6 +121,7 @@ type codexEvents struct {
 	done  bool
 }
 
+// accept 处理 Codex 推送的文本增量、工具完成事件、审批请求与轮次结束信号。
 func (h *codexEvents) accept(f frame) error {
 	switch f.Method {
 	case "item/agentMessage/delta":
@@ -172,6 +177,7 @@ func (h *codexEvents) accept(f frame) error {
 	return nil
 }
 
+// approve 将 Codex 的命令或文件改动审批请求转发给用户，并回传 accept/decline 决策。
 func (h *codexEvents) approve(f frame) error {
 	var details struct{ Command, Reason, Cwd, GrantRoot string }
 	if err := json.Unmarshal(f.Params, &details); err != nil {
@@ -199,6 +205,7 @@ func (h *codexEvents) approve(f frame) error {
 	return h.wire.send(fields{"id": f.ID, "result": fields{"decision": decision}})
 }
 
+// cliToolStatus 将 Codex 工具执行状态归一化为 completed 或 failed。
 func cliToolStatus(status string) string {
 	switch status {
 	case "failed", "declined":

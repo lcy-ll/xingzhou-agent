@@ -1,3 +1,5 @@
+/** 提供商模型配置编辑弹窗及 token 上限格式化/默认模型构造工具。 */
+
 import { useState } from 'react';
 import { REASONING_TIERS, type ProviderModelConfig } from '../types';
 import { IconClose } from './Icons';
@@ -22,6 +24,7 @@ function parseTokenLimit(raw: string): number {
   return Math.round(num);
 }
 
+/** 将整数 token 上限格式化为 K/M 简写用于表单展示。 */
 export function formatTokenLimit(tokens?: number): string {
   if (!tokens || tokens <= 0) return '';
   if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) return `${tokens / 1_000_000}M`;
@@ -29,6 +32,7 @@ export function formatTokenLimit(tokens?: number): string {
   return String(tokens);
 }
 
+/** 按给定模型 ID 构造一份带默认能力参数的模型配置对象。 */
 export function createDefaultModel(id: string): ProviderModelConfig {
   return {
     id,
@@ -43,6 +47,7 @@ export function createDefaultModel(id: string): ProviderModelConfig {
   };
 }
 
+/** 模型编辑弹窗属性。 */
 interface ModelEditorDialogProps {
   initial: ProviderModelConfig;
   isNew: boolean;
@@ -74,10 +79,12 @@ export function ModelEditorDialog({ initial, isNew, existingIds, onSave, onClose
 
   const allowCloseReasoning = reasoningLevels.includes('none');
 
+  // 切换某个可选思考强度档位的启用状态
   const toggleLevel = (lv: string) => {
     setReasoningLevels((prev) => (prev.includes(lv) ? prev.filter((x) => x !== lv) : [...prev, lv]));
   };
 
+  // 切换是否允许将思考强度设为 none（关闭思考）
   const toggleAllowClose = (checked: boolean) => {
     setReasoningLevels((prev) => {
       if (checked) return prev.includes('none') ? prev : [...prev, 'none'];
@@ -85,6 +92,7 @@ export function ModelEditorDialog({ initial, isNew, existingIds, onSave, onClose
     });
   };
 
+  // 校验模型 ID 唯一性并将表单字段组装后回传给父组件保存
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanId = id.trim();

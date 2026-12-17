@@ -2,8 +2,10 @@
 
 import type { SVGProps } from 'react';
 
+/** 图标 SVG 属性。 */
 type IconProps = SVGProps<SVGSVGElement>;
 
+/** 渲染三柱状“上下文洞察”入口图标。 */
 export const IconInsights = ({ className = 'ico', ...rest }: IconProps) => (
   <svg
     viewBox="0 0 20 20"

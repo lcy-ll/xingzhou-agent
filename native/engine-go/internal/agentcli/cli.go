@@ -1,3 +1,4 @@
+// Package agentcli 封装本地 Agent CLI（Codex、Pi、ACP）的自动探测、模型发现与任务执行。
 package agentcli
 
 import (
@@ -12,6 +13,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
+// Config 描述一个本地 Agent CLI 的协议类型、可执行路径及探测到的模型列表。
 type Config struct {
 	ID         string   `json:"id"`
 	Kind       string   `json:"kind"`
@@ -21,15 +23,20 @@ type Config struct {
 	Models     []Model  `json:"models"`
 }
 
+// Model 描述本地 CLI 提供的一个可选模型及其支持的推理档位。
 type Model struct {
 	ID     string   `json:"id"`
 	Name   string   `json:"name"`
 	Effort []string `json:"reasoningLevels,omitempty"`
 }
 
+// ModelID 生成引擎内部统一使用的 CLI 模型标识（格式：cli:<cfgID>:<modelID>）。
 func (cfg Config) ModelID(id string) string { return "cli:" + cfg.ID + ":" + id }
+
+// SupportsReview 报告该 CLI 协议是否支持可验证的只读审查模式。
 func (cfg Config) SupportsReview() bool     { return cfg.Kind == "codex" }
 
+// Detect 扫描 PATH 与常见安装路径，自动发现本机已安装的 Agent CLI。
 func Detect(ctx context.Context) []Config {
 	items := []Config{
 		{Kind: "codex", Name: "Codex CLI", Executable: "codex"},
@@ -62,6 +69,7 @@ func Detect(ctx context.Context) []Config {
 	return items
 }
 
+// Probe 校验配置并实际连接 CLI 探测可用模型，去重后写回配置。
 func Probe(ctx context.Context, cfg Config, cwd string) (Config, error) {
 	cfg.Name, cfg.Executable = strings.TrimSpace(cfg.Name), strings.TrimSpace(cfg.Executable)
 	if cfg.ID == "" || len(cfg.ID) > 80 || strings.ContainsAny(cfg.ID, ":/\\\r\n") ||
@@ -101,6 +109,7 @@ func Probe(ctx context.Context, cfg Config, cwd string) (Config, error) {
 	return cfg, nil
 }
 
+// Run 校验运行前提与审批策略后，按协议分发并执行一次本地 CLI 任务。
 func Run(ctx context.Context, cfg Config, selected Model, input task.RunInput, emit func(task.Update)) error {
 	if input.PlanOnly && !cfg.SupportsReview() {
 		return errors.New("此 CLI 未提供可验证的只读模式")
@@ -135,6 +144,7 @@ func Run(ctx context.Context, cfg Config, selected Model, input task.RunInput, e
 	}
 }
 
+// instruction 组合 Bot 身份、只读约束与最近对话历史，拼装首轮发给 CLI 的提示词。
 func instruction(input task.RunInput) string {
 	prompt := "在当前项目目录内完成用户指令。先定位相关代码，做局部改动，验证后报告真实结果。"
 	if input.BotName != "" {

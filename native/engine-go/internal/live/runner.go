@@ -1,3 +1,4 @@
+// Package live 实现真实模型与本地 CLI 的任务运行器，编排流式对话、工具循环、MCP、上下文压缩与故障回退。
 package live
 
 import (
@@ -24,6 +25,7 @@ const (
 	staleToolMaxRunes      = 3000
 )
 
+// Runner 封装真实任务执行所需的设置存储、工作区撤销日志与持久化数据库句柄。
 type Runner struct {
 	settings *settings.Store
 	files    *workspace.Manager
@@ -31,6 +33,7 @@ type Runner struct {
 	db       *storage.DB
 }
 
+// New 初始化真实任务运行器，加载全局配置并绑定工作区文件管理器。
 func New(db *storage.DB) (*Runner, error) {
 	config, err := settings.New(db)
 	if err != nil {
@@ -39,20 +42,25 @@ func New(db *storage.DB) (*Runner, error) {
 	return &Runner{settings: config, files: workspace.New(db), profile: db.ProfileDir(), db: db}, nil
 }
 
+// Settings 返回运行器持有的全局配置存储。
 func (r *Runner) Settings() *settings.Store { return r.settings }
 
 // WorkspaceRoot 返回设置中配置的默认保存根目录；空字符串代表内置聊天工作区。
 func (r *Runner) WorkspaceRoot() string { return r.settings.WorkspaceRoot() }
 
+// WorkspaceFiles 返回带撤销日志的项目工作区文件管理器。
 func (r *Runner) WorkspaceFiles() *workspace.Manager { return r.files }
 
+// Models 返回当前全部可用模型列表（含提供商、环境变量及本地 CLI 模型）。
 func (r *Runner) Models() []task.Model { return r.settings.Models() }
 
+// SearchEnabled 报告联网搜索功能当前是否已启用且配置可用。
 func (r *Runner) SearchEnabled() bool {
 	client, err := r.settings.SearchClient()
 	return err == nil && client != nil
 }
 
+// Validate 校验真实模式下任务启动前提：至少已配置一个模型且场景为 reply。
 func (r *Runner) Validate(scenario string, _ *string) error {
 	if len(r.Models()) == 0 {
 		return &task.Error{Code: "model_not_configured", Message: "请先配置真实模型。"}
@@ -63,6 +71,7 @@ func (r *Runner) Validate(scenario string, _ *string) error {
 	return nil
 }
 
+// ResolveProject 解析并校验用户选择的项目目录，返回规范路径与目录标识键。
 func (r *Runner) ResolveProject(path string) (string, string, error) {
 	canonical, key, err := workspace.Resolve(path)
 	if err != nil {
@@ -71,6 +80,7 @@ func (r *Runner) ResolveProject(path string) (string, string, error) {
 	return canonical, key, nil
 }
 
+// CanUndo 查询指定任务的文件操作是否处于可撤销状态。
 func (r *Runner) CanUndo(id string) (string, error) {
 	state, err := r.files.UndoState(id)
 	if err != nil {
@@ -79,6 +89,7 @@ func (r *Runner) CanUndo(id string) (string, error) {
 	return state, nil
 }
 
+// Undo 校验撤销状态并回滚指定任务对项目文件产生的修改。
 func (r *Runner) Undo(id string, project task.Project) error {
 	state, err := r.CanUndo(id)
 	if err != nil {
@@ -93,6 +104,7 @@ func (r *Runner) Undo(id string, project task.Project) error {
 	return nil
 }
 
+// Run 执行一次完整的模型或本地 CLI 任务，循环驱动流式生成、工具调用、备用回退与追加指令处理。
 func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Update)) error {
 	if cfg, selected, ok := r.settings.CLIModel(input.ModelID); ok {
 		if input.Project == nil {

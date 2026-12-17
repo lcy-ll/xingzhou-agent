@@ -1,3 +1,4 @@
+// tool_summary.go 负责只读并发安全判定、工具调用入参摘要与面向步骤卡片的输出精简。
 package live
 
 import (
@@ -11,6 +12,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
+// isParallelSafeReadTool 报告工具是否无副作用且可在同一批工具调用中自动并发执行。
 func isParallelSafeReadTool(name string) bool {
 	switch name {
 	case "code_intelligence", "list_dir", "read_file", "grep_search", "find_files", "read_image", "web_search", "git_status", "git_diff", "explore_codebase":
@@ -25,6 +27,7 @@ func compactStaleToolResults(messages []model.Message, keepRecent int) {
 	trimOversizedToolMessages(messages, keepRecent, staleToolMaxRunes)
 }
 
+// toolDetail 从工具 JSON 参数中提取单行简短定位信息（路径、模式、命令等）用于步骤卡片标题。
 func toolDetail(call model.Function) string {
 	// 只保留用户定位步骤所需的摘要，文件内容与命令参数仍由对应功能展示。
 	var args struct {
@@ -100,6 +103,7 @@ func toolDetail(call model.Function) string {
 	return string(text)
 }
 
+// summarizeStepOutput 将各工具的执行结果裁剪格式化为前端步骤详情展示文本及文件增删行数。
 func summarizeStepOutput(name string, value any, file *task.FileResult, cmd *workspace.CommandResult) (string, int, int) {
 	clip := func(s string, maxChars int) string {
 		r := []rune(strings.TrimSpace(s))

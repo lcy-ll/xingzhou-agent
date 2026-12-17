@@ -1,8 +1,11 @@
+/** 草稿图片附件转换工具：校验图片类型并转为可预览与传输的 Base64 结构。 */
+
 import type { DraftImage } from './types';
 import { arrayBufferToBase64 } from './format';
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
+/** 校验用户选择或粘贴的图片文件列表，并转换为带预览地址的草稿图片对象。 */
 export async function filesToDraftImages(files: File[]): Promise<{ valid: DraftImage[]; error?: string }> {
   const valid: DraftImage[] = [];
   let error: string | undefined;

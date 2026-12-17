@@ -1,3 +1,4 @@
+// local_files.go 提供本地路径解析、目录列表、文本读取与文件落盘等基础文件操作。
 package live
 
 import (
@@ -12,6 +13,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
+// resolveLocalPath 将相对路径、~ 路径或绝对路径统一解析为干净的本地绝对路径。
 func resolveLocalPath(project *task.Project, raw string) (string, error) {
 	p := strings.TrimSpace(raw)
 	if p == "" {
@@ -36,6 +38,7 @@ func resolveLocalPath(project *task.Project, raw string) (string, error) {
 	return filepath.Clean(filepath.Join(project.Path, p)), nil
 }
 
+// listLocalDir 读取目录项（上限 500 条），按“目录优先、名称不区分大小写”排序返回。
 func listLocalDir(target string) ([]workspace.DirEntry, error) {
 	entries, err := os.ReadDir(target)
 	if err != nil {
@@ -59,6 +62,7 @@ func listLocalDir(target string) ([]workspace.DirEntry, error) {
 	return result, nil
 }
 
+// readLocalFile 读取 UTF-8 文本文件，超限时仅返回前 256 KiB 并标记截断。
 func readLocalFile(target string) (string, bool, error) {
 	data, err := os.ReadFile(target)
 	if err != nil {
@@ -74,6 +78,7 @@ func readLocalFile(target string) (string, bool, error) {
 	return string(data), false, nil
 }
 
+// writeLocalFile 自动创建父目录并写入文件，同时返回 created/modified/unchanged 变更信息。
 func writeLocalFile(target, displayPath, text string) (workspace.Change, error) {
 	var before string
 	kind := "modified"

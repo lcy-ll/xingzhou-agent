@@ -1,3 +1,5 @@
+/** 聊天记录复制与 Markdown 导出 Hook：按需拉取消息并调用系统保存面板落盘。 */
+
 import { useCallback } from 'react';
 import { engineCall, saveTextFile } from '../bridge';
 import type { ChatRecord, Notice, MessageRecord } from '../types';
@@ -8,7 +10,9 @@ interface Options {
   reportError: (error: unknown) => void;
 }
 
+/** 提供复制会话名称/ID/全文以及导出 Markdown 文件的操作方法。 */
 export function useChatExport({ messagesByChat, raiseNotice, reportError }: Options) {
+  /** 将指定会话的消息列表拼接为标准 Markdown 文本，本地未缓存时自动向引擎拉取。 */
   const formatChatMarkdown = useCallback(
     async (chat: ChatRecord): Promise<string> => {
       let list = messagesByChat[chat.id];
@@ -32,6 +36,7 @@ export function useChatExport({ messagesByChat, raiseNotice, reportError }: Opti
     [messagesByChat],
   );
 
+  /** 按需复制会话标题、ID 或完整 Markdown 聊天记录到系统剪贴板。 */
   const copyChatPart = useCallback(
     async (chat: ChatRecord, part: 'name' | 'transcript' | 'id') => {
       try {
@@ -46,6 +51,7 @@ export function useChatExport({ messagesByChat, raiseNotice, reportError }: Opti
     [formatChatMarkdown, raiseNotice, reportError],
   );
 
+  /** 调起系统保存面板将指定会话导出为本地 Markdown 文件。 */
   const exportChatMarkdown = useCallback(
     async (chat: ChatRecord) => {
       try {

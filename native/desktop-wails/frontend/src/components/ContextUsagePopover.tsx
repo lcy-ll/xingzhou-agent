@@ -6,6 +6,7 @@ import { OpenInsightsLink } from '../features/context-insights';
 import { formatCompactTokens } from '../format';
 import type { ContextUsage, DraftImage, MessageRecord } from '../types';
 
+/** 供上下文估算组件读取当前会话消息列表的 Context。 */
 export const MessageContext = createContext<MessageRecord[]>([]);
 const SOURCE_LABELS: Record<string, string> = {
   reported: '服务商实报',
@@ -14,6 +15,7 @@ const SOURCE_LABELS: Record<string, string> = {
   live: '实时估算',
 };
 
+// 按字符类别粗略估算文本对应的 token 数
 function estimateTextTokens(text: string): number {
   if (!text) return 0;
   let cjk = 0;
@@ -29,6 +31,7 @@ function estimateTextTokens(text: string): number {
   return Math.ceil(cjk * 1.1 + other / 3.8);
 }
 
+/** 上下文用量环形按钮与浮层属性。 */
 interface ContextUsagePopoverProps {
   usage?: ContextUsage;
   contextWindow?: number;
@@ -41,6 +44,7 @@ interface ContextUsagePopoverProps {
 // 历史消息按对象复用估算，流式增量只重算变化的那一条。
 const messageCost = new WeakMap<MessageRecord, number>();
 
+/** 上下文用量环形指示按钮及点击展开的明细浮层。 */
 export function ContextUsagePopover({
   usage,
   contextWindow,

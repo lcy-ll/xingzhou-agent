@@ -1,3 +1,5 @@
+/** 输入框 @文件引用 与 /斜杠指令 自动补全 Hook 及悬浮候选菜单。 */
+
 import { useState, useEffect, type KeyboardEvent, type RefObject } from 'react';
 import type { ComposerContext, ProjectRecord } from '../types';
 import { engineCall } from '../bridge';
@@ -9,12 +11,14 @@ const commands = [
   ['/plan', '仅分析并给出实施方案'],
 ];
 
+// 顺序子序列匹配，用于模糊筛选项目文件路径
 function matches(path: string, query: string) {
   let i = 0;
   for (const c of path.toLowerCase()) if (c === query[i]) i++;
   return i === query.length;
 }
 
+/** 管理输入框中的 @文件 与 /命令 触发检测、键盘导航及补全确认。 */
 export function useCompletions(
   ref: RefObject<HTMLTextAreaElement | null>,
   text: string,
@@ -55,12 +59,14 @@ export function useCompletions(
             .slice(0, 10)
             .map((p) => [p, ''])
         : commands.filter(([name]) => name.slice(1).startsWith(query));
+  // 根据当前光标前文本提取 @ 或 / 触发词并重置高亮项
   function update(el: HTMLTextAreaElement) {
     const end = el.selectionStart;
     const value = el.value.slice(0, end).match(/(?:^|\s)(@[^\s@]*|\/[a-z]*)$/i)?.[1];
     setToken(value && end === el.selectionEnd ? { value, end } : null);
     setIndex(0);
   }
+  // 确认选中某项补全：写入文本、追加文件引用或开启仅规划模式
   function choose(i: number) {
     if (!token || !items[i]) return;
     const [path, prompt] = items[i];
@@ -74,6 +80,7 @@ export function useCompletions(
     setToken(null);
     requestAnimationFrame(() => ref.current?.setSelectionRange(start + insert.length, start + insert.length));
   }
+  // 拦截上下键、回车、Tab 与 Esc 控制补全列表，已消费则返回 true
   function handleKey(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.nativeEvent.isComposing || !items.length || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey)
       return false;

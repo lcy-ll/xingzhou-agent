@@ -1,3 +1,4 @@
+// prompt.go 组装发往模型的系统提示词，融合工程准则、项目 Bot 列表、工作区规则、场景技能与 Git 摘要。
 package live
 
 import (
@@ -14,6 +15,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
+// buildSystemPrompt 按当前任务模式、项目目录与模型能力动态构建系统提示词。
 func buildSystemPrompt(ctx context.Context, input task.RunInput, supportsImage bool) string {
 	var b strings.Builder
 	b.WriteString(`你是行舟，运行在用户本机。默认用「你」称呼用户，用简洁中文沟通，保留代码与标识符原样。
@@ -102,6 +104,7 @@ func buildSystemPrompt(ctx context.Context, input task.RunInput, supportsImage b
 	return b.String()
 }
 
+// probeGitSummary 在 400ms 超时内快速探测工作区 Git 分支名与未提交改动数量。
 func probeGitSummary(ctx context.Context, dir string) string {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 		return ""
@@ -126,6 +129,7 @@ func probeGitSummary(ctx context.Context, dir string) string {
 	return fmt.Sprintf("分支 %s（%d 项未提交改动）", branch, dirty)
 }
 
+// readWorkspaceRules 向上最多查找 3 层仓库根目录，按“根 -> 子目录”顺序读取并截断 AGENTS.md / CLAUDE.md。
 func readWorkspaceRules(dir string) string {
 	// 若当前绑定目录是仓库子目录，向上最多查找 3 层仓库根规则并按「根 -> 子目录」层级合并。
 	dirs := []string{filepath.Clean(dir)}

@@ -1,3 +1,4 @@
+// 多 Bot 团队协作控制面：提供流水线与独立评议模式启动、隔离 Worktree 生命周期、取消、单步重试、人工返工与重启恢复。
 package task
 
 import (
@@ -27,6 +28,7 @@ const (
 	maxTeamRework    = 3
 )
 
+// TeamInput 描述发起一次多 Bot 团队协作所需的项目、幂等请求 ID、目标、主/助手 Bot 与模式选项。
 type TeamInput struct {
 	ProjectID       string   `json:"projectId"`
 	RequestID       string   `json:"requestId"`
@@ -39,6 +41,7 @@ type TeamInput struct {
 	UseWorktree     bool     `json:"useWorktree,omitempty"`
 }
 
+// TeamStep 记录团队协作中单个 Bot 在某一角色与返工轮次上的执行状态、结论摘要与涉及文件。
 type TeamStep struct {
 	ID              string   `json:"id,omitempty"`
 	ChatID          string   `json:"chatId"`
@@ -56,6 +59,7 @@ type TeamStep struct {
 	WaitingApproval string   `json:"waitingApproval,omitempty"`
 }
 
+// TeamRun 表示一次完整的多 Bot 协作运行实例，包含当前阶段、返工轮次、隔离 worktree 信息与步骤列表。
 type TeamRun struct {
 	TeamInput
 	ID             string     `json:"id"`
@@ -116,6 +120,7 @@ func (team *TeamRun) activeRole() string {
 	}
 }
 
+// StartTeam 校验参数与并发约束、按需在锁外创建隔离 Git worktree，随后占锁锁定参战 Bot 并启动首阶段。
 func (s *Service) StartTeam(input TeamInput) (TeamRun, error) {
 	input.Goal = strings.TrimSpace(input.Goal)
 	mode := normalizeTeamMode(input.Mode)
@@ -262,6 +267,7 @@ func (s *Service) StartTeam(input TeamInput) (TeamRun, error) {
 	return s.teamSnapshot(team), nil
 }
 
+// findExistingTeamLocked 在持有 s.mu 下按 RequestID 检查协作指令是否已存在及参数是否冲突。
 func (s *Service) findExistingTeamLocked(input TeamInput) (TeamRun, bool, error) {
 	for _, existing := range s.teams {
 		if existing.RequestID != input.RequestID {
@@ -278,6 +284,7 @@ func (s *Service) findExistingTeamLocked(input TeamInput) (TeamRun, bool, error)
 	return TeamRun{}, false, nil
 }
 
+// validateTeamStartLocked 在持有 s.mu 下校验项目独占协作限制、活跃任务配额及参战 Bot 资格。
 func (s *Service) validateTeamStartLocked(input TeamInput) error {
 	if s.project(&input.ProjectID) == nil {
 		return fail("not_found", "未找到指定项目。")
@@ -318,6 +325,7 @@ func (s *Service) validateTeamStartLocked(input TeamInput) error {
 	return nil
 }
 
+// Teams 加锁按创建时间倒序返回指定项目最近最多 20 条团队协作快照。
 func (s *Service) Teams(projectID string) []TeamRun {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -335,6 +343,7 @@ func (s *Service) Teams(projectID string) []TeamRun {
 	return out
 }
 
+// CancelTeam 加锁中止进行中的团队协作、取消活动子任务并释放参战 Bot 占用。
 func (s *Service) CancelTeam(id string) (TeamRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -489,6 +498,7 @@ func (s *Service) TeamWorktreeAction(ctx context.Context, teamID, action string)
 	return s.teamSnapshot(team), nil
 }
 
+// reserveTeamBotsLocked 在持有 s.mu 下校验并重新锁定团队所有参战 Bot（用于重试与返工）。
 func (s *Service) reserveTeamBotsLocked(team *TeamRun) error {
 	seen := map[string]bool{}
 	for _, step := range team.Steps {
@@ -513,6 +523,7 @@ func (s *Service) reserveTeamBotsLocked(team *TeamRun) error {
 	return nil
 }
 
+// releaseTeamBotsLocked 在持有 s.mu 下解除当前团队对各参战 Bot 的占用标记。
 func (s *Service) releaseTeamBotsLocked(team *TeamRun) {
 	for _, step := range team.Steps {
 		if bot := s.chats[step.ChatID]; bot != nil && bot.teamID == team.ID {
@@ -536,6 +547,7 @@ func phaseStatusForRole(role string) string {
 	}
 }
 
+// teamSnapshot 在持有 s.mu 下结合各步骤最新任务状态、待审批信息与回复摘要生成团队只读视图。
 func (s *Service) teamSnapshot(team *TeamRun) TeamRun {
 	out := *team
 	out.Mode = team.normalizedMode()
@@ -581,7 +593,7 @@ func (s *Service) teamSnapshot(team *TeamRun) TeamRun {
 	return out
 }
 
-// 重启时保留证据和任务链接，由用户决定是否重试或发布新的指令。
+// restoreTeams 从 SQLite 恢复团队协作记录，将重启前仍处于活动阶段的团队标记为 interrupted。
 func (s *Service) restoreTeams() error {
 	return loadEntries(s.db, "team", func(_ string, team TeamRun) error {
 		s.teams[team.ID] = &team

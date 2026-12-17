@@ -1017,6 +1017,7 @@ async function test() {
   assert(q('.group-discussion-order'), '选择轮流发言后应展示发言顺序列表');
   const orderNames = () => Array.from(w.document.querySelectorAll('.group-discussion-order li strong')).map((el) => el.textContent.trim());
   assert.deepEqual(orderNames(), ['大肥鱼', 'c'], '默认发言顺序应按成员选择顺序');
+  assert(q('.group-discussion-order li .group-avatar-grid, .group-discussion-order li .group-avatar-stack'), '发言顺序列表应展示成员头像而不是文字首字');
   q('.group-discussion-order button[aria-label="下移 大肥鱼"]').click();
   await wait();
   assert.deepEqual(orderNames(), ['c', '大肥鱼'], '点击下移后应交换发言顺序');

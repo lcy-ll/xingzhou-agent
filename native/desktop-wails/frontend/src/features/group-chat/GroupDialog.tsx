@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
 import { IconClose, IconTrash } from '../../components/Icons';
-import { avatarTone } from './GroupChatView';
+import { GroupAvatarStack, avatarTone } from './GroupChatView';
 import type { GroupDiscussion, GroupInfo } from './types';
 import './groupChat.css';
 
@@ -256,7 +256,7 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
                       return (
                         <li key={botId}>
                           <span className="group-discussion-rank">{index + 1}</span>
-                          <span className="group-discussion-avatar" aria-hidden="true">{Array.from(label)[0]?.toUpperCase() || '?'}</span>
+                          <GroupAvatarStack members={[{ botId, name: label }]} size="sm" />
                           <strong>{label}</strong>
                           <span className="group-discussion-move">
                             <button

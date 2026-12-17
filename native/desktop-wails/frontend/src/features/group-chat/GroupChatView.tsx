@@ -222,6 +222,8 @@ export function GroupChatView({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const prevCountRef = useRef(0);
   const stickToBottomRef = useRef(true);
+  const isComposingRef = useRef(false);
+  const compositionEndedAtRef = useRef(0);
   const turns = useMemo(() => extractGroupMarkers(messages), [messages]);
 
   const running = useMemo(() => {
@@ -385,6 +387,8 @@ export function GroupChatView({
     setActiveTurnId(null);
     prevCountRef.current = 0;
     stickToBottomRef.current = true;
+    isComposingRef.current = false;
+    compositionEndedAtRef.current = 0;
     const host = scrollRef.current;
     if (host) host.scrollTop = host.scrollHeight;
   }, [group.id]);
@@ -486,6 +490,15 @@ export function GroupChatView({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    // 输入法组合输入期间（包括按回车确认候选词）不触发 @ 补全或发送消息。
+    const native = event.nativeEvent;
+    const isImeEvent =
+      native.isComposing ||
+      native.keyCode === 229 ||
+      event.key === 'Process' ||
+      isComposingRef.current ||
+      performance.now() - compositionEndedAtRef.current < 80;
+    if (isImeEvent) return;
     if (mention && mentionItems.length > 0) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
@@ -509,7 +522,7 @@ export function GroupChatView({
         return;
       }
     }
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       void submit();
     }
@@ -853,6 +866,13 @@ export function GroupChatView({
                     : '给群聊发消息，@ 提及 bot，可粘贴图片（Enter 发送，Shift+Enter 换行）')
             }
             onChange={(event) => handleDraftChange(event.target.value, event.target.selectionStart ?? event.target.value.length)}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+              compositionEndedAtRef.current = performance.now();
+            }}
             onKeyDown={handleKeyDown}
             onPaste={(event) => void handlePaste(event)}
           />

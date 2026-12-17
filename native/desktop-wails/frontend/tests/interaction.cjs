@@ -1032,6 +1032,20 @@ async function test() {
   assert(q('.group-discussion-badge')?.textContent.includes('c → 大肥鱼 → 2 轮') || q('.group-discussion-badge')?.textContent.includes('c → 大肥鱼'), '头部应显示讨论顺序');
   assert(q('.group-discussion-chip')?.textContent.includes('c → 大肥鱼'));
   assert.equal(q('.group-reply-anchor'), null, '讨论模式下不再显示回复对象菜单');
+  // 输入法组合输入期间按回车确认候选词，不应把群聊消息直接发送出去
+  const sendsBeforeIme = groupRequests.filter((r) => r.method === 'bot.group.send').length;
+  gArea.dispatchEvent(new w.CompositionEvent('compositionstart', { bubbles: true }));
+  await gSetText(gArea, 'agent');
+  const imeEnter = new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  Object.defineProperty(imeEnter, 'keyCode', { value: 229 });
+  gArea.dispatchEvent(imeEnter);
+  gArea.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await wait(120);
+  assert.equal(groupRequests.filter((r) => r.method === 'bot.group.send').length, sendsBeforeIme, '输入法组合输入中回车不应发送群聊消息');
+  gArea.dispatchEvent(new w.CompositionEvent('compositionend', { bubbles: true }));
+  gArea.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await wait(120);
+  assert.equal(groupRequests.filter((r) => r.method === 'bot.group.send').length, sendsBeforeIme, '组合输入刚结束时的回车也不应立即发送');
   // 讨论消息：轮次分隔线、发言位次、等待轮到发言提示
   await gSetText(gArea, '开始讨论：选 TypeScript 还是 Go？');
   q('.group-send-btn').click();

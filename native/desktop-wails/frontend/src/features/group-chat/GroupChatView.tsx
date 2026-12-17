@@ -1,9 +1,9 @@
 /** 多 Bot 群聊主视图：共享上下文消息流、流式回复展示、@ 提及自动补全与回复对象切换。 */
 
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { engineCall } from '../../bridge';
 import { MarkdownView } from '../../components/MarkdownView';
-import { IconChevronDown, IconClose, IconSend, IconSidebar, IconStop } from '../../components/Icons';
+import { IconChevronDown, IconChevronRight, IconClose, IconCopy, IconPlus, IconQuote, IconSend, IconSidebar, IconStop } from '../../components/Icons';
 import { filesToDraftImages } from '../../draftImages';
 import type { DraftImage, ImageMeta } from '../../types';
 import type { GroupDetailData, GroupMember, GroupReplyMode, GroupReplyTo, GroupTurn } from './types';
@@ -98,6 +98,24 @@ function turnStatusLabel(turn: GroupTurn): string {
 }
 
 const MAX_GROUP_IMAGES = 4;
+
+/** 回到消息顶部 / 回到最新消息使用的小箭头图标。 */
+function ArrowIcon({ dir }: { dir: 'up' | 'down' }) {
+  return (
+    <svg className="ico sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {dir === 'up' ? <path d="M10 15.5V4.5M5 9.5l5-5 5 5" /> : <path d="M10 4.5v11M5 10.5l5 5 5-5" />}
+    </svg>
+  );
+}
+
+/** 将时间戳格式化为 HH:mm。 */
+function formatClock(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
 const groupImageCache = new Map<string, string>();
 
 /** 按需加载群聊消息图片（存储归属群聊 ID），返回 data URL。 */
@@ -170,9 +188,13 @@ export function GroupChatView({
   const [localError, setLocalError] = useState('');
   const [mention, setMention] = useState<MentionState | null>(null);
   const [replyMenuOpen, setReplyMenuOpen] = useState(false);
+  const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
+  const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
+  const [showJump, setShowJump] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const replyAnchorRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const prevCountRef = useRef(0);
 
   const running = useMemo(() => {
@@ -214,15 +236,64 @@ export function GroupChatView({
     return () => window.removeEventListener('mousedown', onDown);
   }, [replyMenuOpen]);
 
-  // 消息数量增加或贴近底部时自动滚动到底部，流式文本增长时不打断向上翻阅
+  // 贴近底部时自动跟随新消息与流式文本，向上翻阅历史时不强行跳回底部
   useEffect(() => {
     const host = scrollRef.current;
     if (!host) return;
-    const grew = messages.length > prevCountRef.current;
     prevCountRef.current = messages.length;
     const nearBottom = host.scrollHeight - host.scrollTop - host.clientHeight < 160;
-    if (grew || nearBottom) host.scrollTop = host.scrollHeight;
+    if (nearBottom) {
+      host.scrollTop = host.scrollHeight;
+      setShowJump(false);
+    }
   }, [messages]);
+
+  // 监听滚动：距离底部较远时显示「回到最新消息」悬浮按钮
+  function handleScroll() {
+    const host = scrollRef.current;
+    if (!host) return;
+    setShowJump(host.scrollHeight - host.scrollTop - host.clientHeight > 180);
+  }
+
+  function jumpToLatest() {
+    const host = scrollRef.current;
+    if (host) host.scrollTop = host.scrollHeight;
+    setShowJump(false);
+  }
+
+  function jumpToMessageTop(messageId: string) {
+    const host = scrollRef.current;
+    const el = host?.querySelector(`[data-message-id="${messageId}"]`) as HTMLElement | null;
+    if (host && el) host.scrollTop = Math.max(0, (el.offsetTop || 0) - 12);
+  }
+
+  // 折叠/展开单个 Bot 回复正文（保留审批与产物文件）
+  function toggleTurnCollapsed(turnId: string) {
+    setCollapsedTurns((prev) => ({ ...prev, [turnId]: !prev[turnId] }));
+  }
+
+  // 复制 Bot 回复全文并提供短暂「已复制」反馈
+  async function copyTurnText(turn: GroupTurn) {
+    const text = turn.text || '';
+    if (!text) return;
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+      else {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        document.body.removeChild(area);
+      }
+      setCopiedTurnId(turn.id);
+      window.setTimeout(() => setCopiedTurnId((prev) => (prev === turn.id ? null : prev)), 1200);
+    } catch {
+      setLocalError('复制失败，请手动选择文本复制。');
+    }
+  }
 
   // 切换群聊时重置草稿与弹层
   useEffect(() => {
@@ -232,6 +303,9 @@ export function GroupChatView({
     setLocalError('');
     setMention(null);
     setReplyMenuOpen(false);
+    setCollapsedTurns({});
+    setCopiedTurnId(null);
+    setShowJump(false);
     prevCountRef.current = 0;
   }, [group.id]);
 
@@ -270,7 +344,21 @@ export function GroupChatView({
     });
   }
 
-  // 粘贴剪贴板图片转为待发图片草稿，最多 4 张
+  // 将选择或粘贴的图片文件转为待发图片草稿，最多 4 张
+  async function appendImages(files: File[]) {
+    if (files.length === 0) return;
+    const remaining = MAX_GROUP_IMAGES - draftImages.length;
+    if (remaining <= 0) {
+      setLocalError('一条群聊消息最多发送 4 张图片。');
+      return;
+    }
+    const { valid, error } = await filesToDraftImages(files.slice(0, remaining));
+    if (files.length > remaining) setLocalError('一条群聊消息最多发送 4 张图片，已保留前 4 张。');
+    else if (error) setLocalError(error);
+    if (valid.length > 0) setDraftImages((prev) => [...prev, ...valid].slice(0, MAX_GROUP_IMAGES));
+  }
+
+  // 拦截剪贴板图片粘贴
   async function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
     const items = Array.from(event.clipboardData?.items || []);
     const files: File[] = [];
@@ -282,15 +370,7 @@ export function GroupChatView({
     }
     if (files.length === 0) return;
     event.preventDefault();
-    const remaining = MAX_GROUP_IMAGES - draftImages.length;
-    if (remaining <= 0) {
-      setLocalError('一条群聊消息最多发送 4 张图片。');
-      return;
-    }
-    const { valid, error } = await filesToDraftImages(files.slice(0, remaining));
-    if (files.length > remaining) setLocalError('一条群聊消息最多发送 4 张图片，已保留前 4 张。');
-    else if (error) setLocalError(error);
-    if (valid.length > 0) setDraftImages((prev) => [...prev, ...valid].slice(0, MAX_GROUP_IMAGES));
+    await appendImages(files);
   }
 
   // 选择引用某条消息或某个 Bot 回复，在输入区上方展示引用条
@@ -388,7 +468,7 @@ export function GroupChatView({
         </div>
       </header>
 
-      <div className="group-chat-scroll" ref={scrollRef}>
+      <div className="group-chat-scroll" ref={scrollRef} onScroll={handleScroll}>
         <div className="group-chat-inner">
           {messages.length === 0 && !loading && (
             <div className="group-empty">
@@ -401,7 +481,7 @@ export function GroupChatView({
             </div>
           )}
           {messages.map((message) => (
-            <div className="group-msg" key={message.id}>
+            <div className="group-msg" key={message.id} data-message-id={message.id}>
               <div className="group-user-row">
                 <div className="group-user-stack">
                   {message.quote && (
@@ -433,79 +513,133 @@ export function GroupChatView({
               </div>
               {Array.isArray(message.turns) && message.turns.length > 0 && (
                 <div className="group-turns">
-                  {message.turns.map((turn) => (
-                    <article className={`group-turn st-${turn.status}`} key={turn.id}>
-                      <span className={`group-avatar av-${avatarTone(turn.botId)}`} title={turn.botName}>
-                        {avatarInitial(turn.botName)}
-                      </span>
-                      <div className="group-turn-main">
-                        <div className="group-turn-head">
-                          <strong>{turn.botName}</strong>
-                          <span className="group-turn-meta">{turnStatusLabel(turn)}</span>
-                          {turn.mentionedBy && (
-                            <small className="group-mention-by">由 {turn.mentionedBy} @ 接话</small>
-                          )}
-                          {turn.text && (
-                            <button
-                              type="button"
-                              className="group-quote-btn"
-                              onClick={() => pickQuote(message.id, turn.botName, turn.text, turn.id)}
-                            >
-                              引用
-                            </button>
-                          )}
-                        </div>
-                        {turn.text ? (
-                          <div className="group-turn-body">
-                            <MarkdownView text={turn.text} />
+                  {message.turns.map((turn) => {
+                    const collapsed = Boolean(collapsedTurns[turn.id]);
+                    return (
+                      <Fragment key={turn.id}>
+                        {turn.mentionedBy && (
+                          <div className="group-handoff-line" data-handoff="ask">
+                            <span>{turn.mentionedBy} 向 {turn.botName} 提问</span>
                           </div>
-                        ) : turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'interrupted' ? (
-                          <div className="group-turn-error-row">
-                            <p className="group-turn-error">{turn.error || turnStatusLabel(turn)}</p>
-                            {onRetryTurn && (
+                        )}
+                        {turn.readFrom && (
+                          <div className="group-handoff-line" data-handoff="read">
+                            <span>{turn.botName} 已读 {turn.readFrom} 的回复</span>
+                          </div>
+                        )}
+                        <article className={`group-turn st-${turn.status} ${collapsed ? 'collapsed' : ''}`}>
+                          <span className={`group-avatar av-${avatarTone(turn.botId)}`} title={turn.botName}>
+                            {avatarInitial(turn.botName)}
+                          </span>
+                          <div className="group-turn-main">
+                            <div className="group-turn-head">
+                              <strong>{turn.botName}</strong>
                               <button
                                 type="button"
-                                className="btn-ghost sm"
-                                onClick={() => onRetryTurn(message.id, turn.id)}
+                                className="group-turn-status-btn"
+                                onClick={() => toggleTurnCollapsed(turn.id)}
+                                title={collapsed ? '展开回复' : '收起回复'}
+                                aria-expanded={!collapsed}
                               >
-                                重试
-                              </button>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="group-turn-pending">
-                            <span className="group-typing-dots" aria-hidden="true"><i /><i /><i /></span>
-                            <span>{turn.status === 'waiting' ? '等待你的审批…' : '正在思考…'}</span>
-                          </div>
-                        )}
-                        {turn.pendingApproval && turn.taskId && (
-                          <div className="group-approval-card">
-                            <span>
-                              等待确认：{turn.pendingApproval.target || turn.pendingApproval.action || turn.pendingApproval.tool}
-                            </span>
-                            <div className="group-approval-actions">
-                              <button type="button" className="btn-primary sm" onClick={() => void onResolveApproval(turn, 'allow_once')}>
-                                允许一次
-                              </button>
-                              <button type="button" className="btn-ghost sm" onClick={() => void onResolveApproval(turn, 'deny')}>
-                                拒绝
+                                <span className="group-turn-meta">{turnStatusLabel(turn)}</span>
+                                <IconChevronRight className={`ico sm group-turn-chevron ${collapsed ? '' : 'open'}`} />
                               </button>
                             </div>
-                          </div>
-                        )}
-                        {turn.files && turn.files.length > 0 && (
-                          <div className="group-turn-files">
-                            {turn.files.map((path) => (
-                              <span key={path} className="files-pill" title={path}>{path}</span>
+                            {!collapsed && (turn.text ? (
+                              <div className="group-turn-body">
+                                <MarkdownView text={turn.text} />
+                              </div>
+                            ) : turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'interrupted' ? (
+                              <div className="group-turn-error-row">
+                                <p className="group-turn-error">{turn.error || turnStatusLabel(turn)}</p>
+                                {onRetryTurn && (
+                                  <button
+                                    type="button"
+                                    className="btn-ghost sm"
+                                    onClick={() => onRetryTurn(message.id, turn.id)}
+                                  >
+                                    重试
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="group-turn-pending">
+                                <span className="group-typing-dots" aria-hidden="true"><i /><i /><i /></span>
+                                <span>{turn.status === 'waiting' ? '等待你的审批…' : turn.status === 'queued' ? '排队等待中…' : '正在思考…'}</span>
+                              </div>
                             ))}
+                            {turn.pendingApproval && turn.taskId && (
+                              <div className="group-approval-card">
+                                <span>
+                                  等待确认：{turn.pendingApproval.target || turn.pendingApproval.action || turn.pendingApproval.tool}
+                                </span>
+                                <div className="group-approval-actions">
+                                  <button type="button" className="btn-primary sm" onClick={() => void onResolveApproval(turn, 'allow_once')}>
+                                    允许一次
+                                  </button>
+                                  <button type="button" className="btn-ghost sm" onClick={() => void onResolveApproval(turn, 'deny')}>
+                                    拒绝
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                            {turn.files && turn.files.length > 0 && (
+                              <div className="group-turn-files">
+                                {turn.files.map((path) => (
+                                  <span key={path} className="files-pill" title={path}>{path}</span>
+                                ))}
+                              </div>
+                            )}
+                            {!collapsed && turn.status === 'failed' && turn.text && turn.error && (
+                              <p className="group-turn-error">{turn.error}</p>
+                            )}
+                            <div className="group-turn-actions">
+                              {turn.text && (
+                                <button
+                                  type="button"
+                                  className="group-turn-action"
+                                  onClick={() => void copyTurnText(turn)}
+                                  title="复制回复"
+                                  aria-label="复制回复"
+                                >
+                                  <IconCopy className="ico sm" />
+                                  {copiedTurnId === turn.id && <span className="group-action-hint">已复制</span>}
+                                </button>
+                              )}
+                              {turn.text && (
+                                <button
+                                  type="button"
+                                  className="group-turn-action group-quote-btn"
+                                  onClick={() => pickQuote(message.id, turn.botName, turn.text, turn.id)}
+                                  title="引用这条回复"
+                                  aria-label="引用"
+                                >
+                                  <IconQuote className="ico sm" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="group-turn-action"
+                                onClick={() => jumpToMessageTop(message.id)}
+                                title="回到这条消息顶部"
+                                aria-label="回到这条消息顶部"
+                              >
+                                <ArrowIcon dir="up" />
+                              </button>
+                              {turn.updatedAt && (
+                                <span className="group-turn-time">{formatClock(turn.updatedAt)}</span>
+                              )}
+                            </div>
                           </div>
-                        )}
-                        {turn.status === 'failed' && turn.text && turn.error && (
-                          <p className="group-turn-error">{turn.error}</p>
-                        )}
-                      </div>
-                    </article>
-                  ))}
+                        </article>
+                      </Fragment>
+                    );
+                  })}
+                  {message.pausedAfter ? (
+                    <div className="group-handoff-line paused">
+                      <span>已自动接话 {message.pausedAfter} 次，回复可继续</span>
+                    </div>
+                  ) : null}
                 </div>
               )}
               {message.author === 'user' && (!message.turns || message.turns.length === 0) && (
@@ -518,6 +652,18 @@ export function GroupChatView({
       </div>
 
       {error && <p className="group-chat-error" role="alert">{error}</p>}
+
+      {showJump && (
+        <button
+          type="button"
+          className="group-jump-latest"
+          onClick={jumpToLatest}
+          title="回到最新消息"
+          aria-label="回到最新消息"
+        >
+          <ArrowIcon dir="down" />
+        </button>
+      )}
 
       <div className="group-composer-wrap">
         <div className="group-composer">
@@ -593,6 +739,27 @@ export function GroupChatView({
             onPaste={(event) => void handlePaste(event)}
           />
           <div className="group-composer-foot">
+            <div className="group-composer-left">
+            <button
+              type="button"
+              className="group-attach-btn"
+              onClick={() => fileInputRef.current?.click()}
+              title="添加图片（也可以直接粘贴图片）"
+              aria-label="添加图片"
+            >
+              <IconPlus className="ico sm" />
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              hidden
+              onChange={(event) => {
+                void appendImages(Array.from(event.target.files || []));
+                event.target.value = '';
+              }}
+            />
             <div className="group-reply-anchor" ref={replyAnchorRef}>
               <button
                 type="button"
@@ -643,6 +810,7 @@ export function GroupChatView({
                   </button>
                 </div>
               )}
+            </div>
             </div>
             <div className="group-composer-right">
               {running && (

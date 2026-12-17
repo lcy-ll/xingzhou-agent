@@ -730,8 +730,9 @@ async function test() {
     {
       id: 'gm1', groupId: 'gg1', author: 'user', text: '这个群可以干什么？', createdAt: '2026-12-17T14:18:00Z',
       turns: [
-        { id: 'gt1', botId: 'gb1', botName: '大肥鱼', modelId: 'gm', status: 'completed', text: '这个群就是多 bot 群聊，现在成员是我和大肥鱼和 c。', durationMs: 7000 },
-        { id: 'gt2', botId: 'gb2', botName: 'c', modelId: 'gm', status: 'completed', text: '这个群可以当作共享上下文的讨论空间。', durationMs: 16000 },
+        { id: 'gt1', botId: 'gb1', botName: '大肥鱼', modelId: 'gm', status: 'completed', text: '这个群就是多 bot 群聊，现在成员是我和大肥鱼和 c。', durationMs: 7000, updatedAt: '2026-12-17T14:18:00Z' },
+        { id: 'gt2', botId: 'gb2', botName: 'c', modelId: 'gm', status: 'completed', mentionedBy: '大肥鱼', mentionedById: 'gb1', text: '这个群可以当作共享上下文的讨论空间。', durationMs: 16000, updatedAt: '2026-12-17T14:18:10Z' },
+        { id: 'gt2r', botId: 'gb1', botName: '大肥鱼', modelId: 'gm', status: 'completed', readFrom: 'c', readFromTurnId: 'gt2', text: '好的，c 的补充我已读到，后续按这个共识推进。', durationMs: 6000, updatedAt: '2026-12-17T14:18:20Z' },
       ],
     },
     {
@@ -804,12 +805,40 @@ async function test() {
   assert(q('.group-chat-head').textContent.includes('大肥鱼'));
   assert(q('.group-chat').textContent.includes('这个群可以干什么？'));
   const gTurns = w.document.querySelectorAll('.group-turn');
-  assert.equal(gTurns.length, 4);
+  assert.equal(gTurns.length, 5);
   assert(gTurns[0].textContent.includes('大肥鱼'));
   assert(gTurns[0].textContent.includes('工作了 7s'));
   assert(gTurns[1].textContent.includes('共享上下文的讨论空间'));
-  assert(gTurns[2].textContent.includes('已取消'));
-  assert(gTurns[3].textContent.includes('正在思考'));
+  assert(gTurns[2].textContent.includes('已读 c 的回复') === false); // 分隔线独立渲染，不在回复正文里
+  assert(gTurns[3].textContent.includes('已取消'));
+  assert(gTurns[4].textContent.includes('正在思考'));
+  // 仿 Orca 接话事件分隔线：提问与已读回复
+  const handoffLines = Array.from(w.document.querySelectorAll('.group-handoff-line')).map((el) => el.textContent);
+  assert(handoffLines.includes('大肥鱼 向 c 提问'), `应显示提问分隔线，实际 ${handoffLines.join(' | ')}`);
+  assert(handoffLines.includes('大肥鱼 已读 c 的回复'), `应显示已读回复分隔线，实际 ${handoffLines.join(' | ')}`);
+  // 轮次底部操作栏：复制 / 引用 / 回到顶部 / 时间；点击耗时旁的箭头可折叠正文
+  const firstTurnActions = gTurns[0].querySelectorAll('.group-turn-action');
+  assert(firstTurnActions.length >= 3, '每条回复底部应有复制、引用、回到顶部操作');
+  assert(gTurns[0].querySelector('.group-turn-time')?.textContent.length === 5);
+  assert(gTurns[0].querySelector('.group-turn-body'), '默认展开回复正文');
+  gTurns[0].querySelector('.group-turn-status-btn').click();
+  await wait();
+  assert.equal(gTurns[0].querySelector('.group-turn-body'), null, '点击耗时箭头应折叠回复正文');
+  gTurns[0].querySelector('.group-turn-status-btn').click();
+  await wait();
+  assert(gTurns[0].querySelector('.group-turn-body'), '再次点击应重新展开');
+  // 添加图片按钮与回到底部悬浮按钮
+  assert(q('.group-attach-btn'), '输入区应有添加图片按钮');
+  const gScroller = q('.group-chat-scroll');
+  Object.defineProperty(gScroller, 'scrollHeight', { value: 1200, configurable: true });
+  Object.defineProperty(gScroller, 'clientHeight', { value: 400, configurable: true });
+  gScroller.scrollTop = 100;
+  gScroller.dispatchEvent(new w.Event('scroll'));
+  await wait();
+  assert(q('.group-jump-latest'), '向上翻阅较远时应显示回到最新消息按钮');
+  q('.group-jump-latest').click();
+  await wait();
+  assert.equal(q('.group-jump-latest'), null, '点击后应回到最新位置并隐藏按钮');
   // 回复对象菜单：列出成员、所有 bots 与仅在被提及时，选择后调用更新接口
   q('.group-reply-btn').click();
   await wait();

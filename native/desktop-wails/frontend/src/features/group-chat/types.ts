@@ -57,6 +57,10 @@ export interface GroupTurn {
   error?: string;
   durationMs?: number;
   mentionedBy?: string;
+  mentionedById?: string;
+  /** 本轮是阅读哪位成员回复后的跟进发言（界面显示「某 已读 某 的回复」）。 */
+  readFrom?: string;
+  readFromTurnId?: string;
   files?: string[];
   pendingApproval?: ApprovalRequest | null;
   createdAt?: string;
@@ -72,6 +76,8 @@ export interface GroupMessage {
   text: string;
   images?: ImageMeta[];
   quote?: GroupQuote | null;
+  /** 自动接话达到上限时的次数，界面显示暂停提示。 */
+  pausedAfter?: number;
   createdAt: string;
   turns: GroupTurn[];
 }

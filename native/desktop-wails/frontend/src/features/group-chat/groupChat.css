@@ -880,6 +880,144 @@
   cursor: pointer;
 }
 
+/* ---------- 群聊接话事件、轮次操作与回到底部（仿 Orca 群聊交互） ---------- */
+.group-chat {
+  position: relative;
+}
+.group-handoff-line {
+  display: flex;
+  justify-content: center;
+  margin: -4px 0;
+}
+.group-handoff-line span {
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--dimmer);
+  letter-spacing: 0.01em;
+}
+.group-handoff-line.paused span {
+  background: var(--hover);
+  color: var(--dim);
+}
+.group-turn-head {
+  align-items: center;
+  gap: 6px;
+}
+.group-turn-status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.group-turn-status-btn:hover {
+  background: var(--hover);
+}
+.group-turn-status-btn:hover .group-turn-meta {
+  color: var(--text);
+}
+.group-turn-chevron {
+  color: var(--dimmer);
+  transition: transform 0.15s ease;
+  flex: none;
+}
+.group-turn-chevron.open {
+  transform: rotate(90deg);
+}
+.group-turn-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 6px;
+  min-height: 22px;
+}
+.group-turn-action {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dimmer);
+  cursor: pointer;
+}
+.group-turn-action:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.group-turn-action.group-quote-btn {
+  opacity: 1;
+  padding: 3px;
+  font-size: inherit;
+}
+.group-action-hint {
+  font-size: 10.5px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.group-turn-time {
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--dimmer);
+}
+.group-turn.collapsed .group-turn-main {
+  padding-bottom: 0;
+}
+.group-jump-latest {
+  position: absolute;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  z-index: 20;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+}
+.group-jump-latest:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.group-composer-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.group-attach-btn {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+}
+.group-attach-btn:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--text);
+}
+
 /* ---------- 浅色模式适配 ---------- */
 :root[data-theme="light"] .group-composer {
   box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);

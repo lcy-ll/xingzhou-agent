@@ -238,20 +238,23 @@ func TestGroupBotMentionHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := waitGroupMessage(t, svc, group.ID, sent.ID, func(msg GroupMessage) bool {
-		return len(msg.Turns) >= 2 && allTurnsDone(msg)
+		return len(msg.Turns) >= 3 && allTurnsDone(msg)
 	})
 	if done.Turns[0].BotID != botA.ID || done.Turns[1].BotID != botB.ID {
 		t.Fatalf("期望先大肥鱼后 c 接话，实际 %+v", done.Turns)
 	}
-	if done.Turns[1].MentionedBy != "大肥鱼" {
+	if done.Turns[1].MentionedBy != "大肥鱼" || done.Turns[1].MentionedByBotID != botA.ID {
 		t.Fatalf("期望 c 的轮次记录由大肥鱼提及触发，实际 %+v", done.Turns[1])
 	}
-	// c 回复中又 @ 了大肥鱼，但大肥鱼已在本条消息回复过，不应再次触发形成循环。
+	// c 回答后触发提问者大肥鱼「已读 c 的回复」继续发言；大肥鱼再次 @c 因 c 已参与不再循环触发。
+	if done.Turns[2].BotID != botA.ID || done.Turns[2].ReadFrom != "c" || done.Turns[2].ReadFromTurnID != done.Turns[1].ID {
+		t.Fatalf("期望大肥鱼已读 c 回复后跟进发言，实际 %+v", done.Turns[2])
+	}
 	time.Sleep(80 * time.Millisecond)
 	detail, _ := svc.GroupDetail(group.ID)
 	for _, msg := range detail.Messages {
-		if msg.ID == sent.ID && len(msg.Turns) != 2 {
-			t.Fatalf("期望同一条消息内每个 Bot 至多回复一次，实际 %d 轮", len(msg.Turns))
+		if msg.ID == sent.ID && len(msg.Turns) != 3 {
+			t.Fatalf("期望提问→回答→已读回复共 3 轮且不形成循环，实际 %d 轮", len(msg.Turns))
 		}
 	}
 }

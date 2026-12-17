@@ -4329,8 +4329,8 @@ h1, h2, h3, p {
   --line: rgba(0, 0, 0, 0.08);
   --line-strong: rgba(0, 0, 0, 0.14);
   --text: #1d1d1f;
-  --dim: #3f3f46;
-  --dimmer: #666672;
+  --dim: #2f2f36;
+  --dimmer: #55555e;
   --accent: #007aff;
   --accent-strong: #0066d6;
   --accent-surface: #007aff;
@@ -4375,7 +4375,7 @@ h1, h2, h3, p {
 :root[data-theme="light"] .sidebar-search input::placeholder,
 :root[data-theme="light"] .group-composer-input::placeholder,
 :root[data-theme="light"] .side-ask-composer textarea::placeholder {
-  color: #6b6b76;
+  color: #55555e;
   opacity: 1;
 }
 

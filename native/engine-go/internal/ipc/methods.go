@@ -132,6 +132,12 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.Teams(p.ProjectID), nil
+	case "bot.team.history":
+		p, err := params[struct{ ProjectID string }](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.TeamHistory(p.ProjectID), nil
 	case "bot.team.cancel":
 		p, err := params[struct{ TeamID string }](req)
 		if err != nil {

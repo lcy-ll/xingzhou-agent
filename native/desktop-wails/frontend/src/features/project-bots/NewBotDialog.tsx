@@ -1,6 +1,7 @@
 /** 新建 Bot 独立弹窗，用于从侧栏快速选择项目、名称与模型并打开新 Bot 会话。 */
 
 import { useEffect, useState, type FormEvent } from 'react';
+import { IconBot, IconClose } from '../../components/Icons';
 import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
 import { BotModelFields } from './BotModelFields';
 import './projectBots.css';
@@ -71,12 +72,19 @@ export function NewBotDialog({
         onMouseDown={(event) => event.stopPropagation()}
         onSubmit={submit}
       >
-        <header>
-          <div>
-            <h2>新建 Bot</h2>
-            <small>创建后自动加入项目并打开会话</small>
+        <header className="bots-modal-head">
+          <div className="bots-head-title">
+            <span className="bots-header-icon" aria-hidden="true">
+              <IconBot className="ico" />
+            </span>
+            <div>
+              <h2>新建 Bot</h2>
+              <small>创建后自动加入项目并打开会话</small>
+            </div>
           </div>
-          <button type="button" className="btn-ghost sm" disabled={busy} onClick={close}>关闭</button>
+          <button type="button" className="icon-btn" disabled={busy} onClick={close} title="关闭" aria-label="关闭">
+            <IconClose />
+          </button>
         </header>
         <div className="new-bot-dialog-body">
           {projects.length === 0 ? (
@@ -112,11 +120,11 @@ export function NewBotDialog({
                 />
               </div>
               {error && <p className="bot-error" role="alert">{error}</p>}
-              <div className="project-bots-row">
+              <div className="project-bots-row bot-command-foot">
                 <small title={project?.path}>创建后显示在「{project?.name}」下并标记 Bot</small>
                 <button
                   type="submit"
-                  className="btn-primary sm"
+                  className="btn-primary"
                   disabled={busy || !projectId || !modelId || !name.trim()}
                 >
                   {busy ? '正在创建…' : '创建并打开'}

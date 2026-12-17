@@ -43,6 +43,7 @@ type Service struct {
 	chatOrder      []*chatState
 	projects       []Project
 	teams          map[string]*TeamRun
+	deletedChats   []DeletedChat
 	runs           map[string]*runState
 	images         map[string]storedImage
 	imageBytes     int
@@ -588,7 +589,8 @@ func (s *Service) readImageBytesLocked(imageID string) ([]byte, error) {
 	return nil, nil
 }
 
-// DeleteChat 加锁在会话空闲时级联删除其持久化聊天、任务、结果、事件、副作用记录及图片。
+// DeleteChat 加锁在会话空闲时级联删除其持久化聊天、任务、结果、事件、副作用记录及图片；
+// 同时把引用该会话的协作归档到历史记录并保留各步骤最终摘要，避免主屏残留「会话已移除」的旧协作。
 func (s *Service) DeleteChat(chatID string) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -598,6 +600,31 @@ func (s *Service) DeleteChat(chatID string) (map[string]any, error) {
 	}
 	if state.active != nil || state.teamID != "" {
 		return nil, fail("busy", "请先停止当前运行中的任务再删除聊天。")
+	}
+	now := time.Now().UTC()
+	archiveChanges := make([]change, 0)
+	for _, team := range s.teams {
+		if team.Archived || team.activeRole() != "" || !teamReferencesChat(team, chatID) {
+			continue
+		}
+		s.archiveTeamLocked(team, now)
+		archiveChanges = append(archiveChanges, change{"team", team.ID, *team})
+	}
+	if state.chat.ProjectID != nil && *state.chat.ProjectID != "" {
+		item := DeletedChat{
+			ChatID:    chatID,
+			Title:     state.chat.Title,
+			ProjectID: *state.chat.ProjectID,
+			ModelID:   state.chat.BotModelID,
+			DeletedAt: now,
+		}
+		s.deletedChats = append(s.deletedChats, item)
+		archiveChanges = append(archiveChanges, change{"deleted_chat", chatID, item})
+	}
+	if len(archiveChanges) > 0 {
+		if err := s.save(archiveChanges...); err != nil {
+			return nil, err
+		}
 	}
 	keys := []storage.Key{{Kind: "chat", Key: chatID}}
 	var collections []string

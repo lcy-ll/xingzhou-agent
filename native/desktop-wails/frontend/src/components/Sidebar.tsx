@@ -316,7 +316,9 @@ function SidebarView({
         ) : (
           <div className="project-tree">
             {projects.map((proj) => {
-              const projChats = (chatsByProject.get(proj.id) || []).filter(matchesQuery);
+              const allProjChats = chatsByProject.get(proj.id) || [];
+              const projChats = allProjChats.filter(matchesQuery);
+              const projBotCount = allProjChats.filter((c) => Boolean(c.botModelId)).length;
               const collapsed = Boolean((q ? searchCollapsedProjects : collapsedProjects)[proj.id]);
               const setCollapsed = q ? setSearchCollapsedProjects : setCollapsedProjects;
               return (
@@ -339,11 +341,13 @@ function SidebarView({
                     {onOpenProjectBots && (
                       <button
                         type="button"
-                        className="project-bots-entry"
-                        title={`打开「${proj.name}」的 Bot 指挥台`}
+                        className={`project-bots-entry ${projBotCount > 0 ? 'has-bots' : ''}`}
+                        title={`打开「${proj.name}」的 Bot 指挥台${projBotCount > 0 ? `（${projBotCount} 个 Bot）` : ''}`}
                         onClick={() => onOpenProjectBots(proj.id)}
                       >
-                        Bot
+                        <IconBot className="ico xs" />
+                        <span>Bot</span>
+                        {projBotCount > 0 && <em className="project-bots-count">{projBotCount}</em>}
                       </button>
                     )}
                     <button

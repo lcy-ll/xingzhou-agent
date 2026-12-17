@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"xingzhou-agent/native/engine-go/internal/storage"
 )
 
 type scriptRunner struct {
@@ -572,5 +574,146 @@ func TestTeamMessageToInterruptedStepResumesRun(t *testing.T) {
 	}
 	if plain.UserMessage.TeamBrief {
 		t.Fatal("普通会话消息不应标记 teamBrief")
+	}
+}
+
+// TestDeleteChatArchivesTeamAndRecordsHistory 验证删除 Bot 后引用它的协作归档到历史记录并保留步骤摘要，不再出现在活动列表。
+func TestDeleteChatArchivesTeamAndRecordsHistory(t *testing.T) {
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			switch input.TeamRole {
+			case teamInvestigator:
+				emit(Update{Text: "调查完成：定位在 handler.go"})
+			case teamImplementer:
+				emit(Update{Text: "开发完成：已修改 handler.go"})
+			case teamReviewer:
+				emit(Update{Text: "复核确认改动符合预期。\n结论：通过"})
+			}
+			return nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	svc := New(ctx, runner)
+	defer func() { cancel(); svc.Wait() }()
+
+	proj, err := svc.AddProject(t.TempDir(), "history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := svc.CreateBot(BotInput{Name: "指挥官", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper, err := svc.CreateBot(BotInput{Name: "开发者", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := svc.StartTeam(TeamInput{
+		ProjectID: proj.ID, RequestID: "req-history-1", Goal: "实现历史功能", LeadID: lead.ID, HelperIDs: []string{helper.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTeamStatus(t, svc, proj.ID, started.ID, func(tr TeamRun) bool { return tr.Status == "completed" })
+
+	// 删除负责开发的协作人员：协作应归档并保留步骤摘要，历史记录可查。
+	if _, err := svc.DeleteChat(helper.ID); err != nil {
+		t.Fatal(err)
+	}
+	if teams := svc.Teams(proj.ID); len(teams) != 0 {
+		t.Fatalf("期望删除 Bot 后协作不再出现在活动列表，实际 %+v", teams)
+	}
+	history := svc.TeamHistory(proj.ID)
+	if len(history.Teams) != 1 || !history.Teams[0].Archived || history.Teams[0].ID != started.ID {
+		t.Fatalf("期望历史记录包含已归档协作，实际 %+v", history.Teams)
+	}
+	if len(history.DeletedChats) != 1 || history.DeletedChats[0].ChatID != helper.ID ||
+		history.DeletedChats[0].Title != "开发者" || history.DeletedChats[0].ModelID != "m1" {
+		t.Fatalf("期望记录已删除 Bot 历史，实际 %+v", history.DeletedChats)
+	}
+	for _, step := range history.Teams[0].Steps {
+		if step.ChatID == helper.ID && step.Excerpt == "" {
+			t.Fatalf("期望归档步骤保留最终摘要，实际 %+v", step)
+		}
+	}
+	if _, err := svc.ReworkTeam(started.ID, "再改一下"); err == nil {
+		t.Fatal("期望归档协作拒绝返工")
+	}
+	if _, err := svc.RetryTeamStep(started.ID, 0); err == nil {
+		t.Fatal("期望归档协作拒绝重试")
+	}
+	if _, err := svc.AcceptTeam(started.ID); err == nil {
+		t.Fatal("期望归档协作拒绝接受结果")
+	}
+}
+
+// TestRestoreArchivesOrphanTeams 验证旧版本遗留的「参与 Bot 已删除但协作仍在活动列表」记录会在启动恢复时归档并补记删除历史。
+func TestRestoreArchivesOrphanTeams(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+	db, err := storage.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := NewPersistent(ctx, &captureRunner{}, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := svc.AddProject(t.TempDir(), "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	orphan := TeamRun{
+		TeamInput: TeamInput{ProjectID: proj.ID, Goal: "旧协作", LeadID: "chat_gone", HelperIDs: []string{"chat_gone_2"}},
+		ID:        "team_900",
+		Status:    "completed",
+		Steps: []TeamStep{
+			{ID: "step-0", ChatID: "chat_gone_2", Name: "旧开发", ModelID: "m1", Role: teamImplementer, TaskID: "task_gone_1", Status: "completed", Excerpt: "旧摘要"},
+			{ID: "step-1", ChatID: "chat_gone", Name: "旧审查", ModelID: "m1", Role: teamReviewer, TaskID: "task_gone_2", Status: "completed"},
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	svc.mu.Lock()
+	svc.teams[orphan.ID] = &orphan
+	err = svc.save(change{"team", orphan.ID, orphan})
+	svc.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Wait()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := storage.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	svc2, err := NewPersistent(ctx, &captureRunner{}, db2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc2.Wait()
+	if teams := svc2.Teams(proj.ID); len(teams) != 0 {
+		t.Fatalf("期望遗留脏协作不再出现在活动列表，实际 %+v", teams)
+	}
+	history := svc2.TeamHistory(proj.ID)
+	if len(history.Teams) != 1 || !history.Teams[0].Archived || history.Teams[0].Steps[0].Excerpt != "旧摘要" {
+		t.Fatalf("期望恢复时归档遗留协作并保留摘要，实际 %+v", history.Teams)
+	}
+	if len(history.DeletedChats) != 2 {
+		t.Fatalf("期望补记两个已删除 Bot，实际 %+v", history.DeletedChats)
+	}
+	names := map[string]string{}
+	for _, item := range history.DeletedChats {
+		names[item.ChatID] = item.Title
+	}
+	if names["chat_gone"] != "旧审查" || names["chat_gone_2"] != "旧开发" {
+		t.Fatalf("期望补记删除历史的名称来自步骤，实际 %+v", names)
 	}
 }

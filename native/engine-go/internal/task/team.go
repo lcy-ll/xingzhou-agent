@@ -59,6 +59,21 @@ type TeamStep struct {
 	WaitingApproval string   `json:"waitingApproval,omitempty"`
 }
 
+// DeletedChat 记录已删除会话（含项目 Bot）的简要信息，供指挥台历史记录查看。
+type DeletedChat struct {
+	ChatID    string    `json:"chatId"`
+	Title     string    `json:"title"`
+	ProjectID string    `json:"projectId"`
+	ModelID   string    `json:"modelId,omitempty"`
+	DeletedAt time.Time `json:"deletedAt"`
+}
+
+// TeamHistoryResult 汇总项目下已归档的协作与被删除的会话记录。
+type TeamHistoryResult struct {
+	Teams        []TeamRun     `json:"teams"`
+	DeletedChats []DeletedChat `json:"deletedChats"`
+}
+
 // TeamRun 表示一次完整的多 Bot 协作运行实例，包含当前阶段、返工轮次、隔离 worktree 信息与步骤列表。
 type TeamRun struct {
 	TeamInput
@@ -68,6 +83,8 @@ type TeamRun struct {
 	WorktreePath   string     `json:"worktreePath,omitempty"`
 	WorktreeBranch string     `json:"worktreeBranch,omitempty"`
 	WorktreeStatus string     `json:"worktreeStatus,omitempty"`
+	Archived       bool       `json:"archived,omitempty"`
+	ArchivedAt     *time.Time `json:"archivedAt,omitempty"`
 	Steps          []TeamStep `json:"steps"`
 	Error          string     `json:"error,omitempty"`
 	CreatedAt      time.Time  `json:"createdAt"`
@@ -349,7 +366,7 @@ func (s *Service) Teams(projectID string) []TeamRun {
 	defer s.mu.Unlock()
 	var matched []*TeamRun
 	for _, team := range s.teams {
-		if team.ProjectID == projectID {
+		if team.ProjectID == projectID && !team.Archived {
 			matched = append(matched, team)
 		}
 	}
@@ -359,6 +376,44 @@ func (s *Service) Teams(projectID string) []TeamRun {
 		out = append(out, s.teamSnapshot(team))
 	}
 	return out
+}
+
+// TeamHistory 返回项目下已归档的协作记录与被删除的会话记录，供指挥台历史记录查看。
+func (s *Service) TeamHistory(projectID string) TeamHistoryResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	archived := make([]*TeamRun, 0)
+	for _, team := range s.teams {
+		if team.ProjectID == projectID && team.Archived {
+			archived = append(archived, team)
+		}
+	}
+	sort.Slice(archived, func(i, j int) bool {
+		return archivedTime(archived[i]).After(archivedTime(archived[j]))
+	})
+	teams := make([]TeamRun, 0, min(len(archived), 20))
+	for _, team := range archived[:min(len(archived), 20)] {
+		teams = append(teams, s.teamSnapshot(team))
+	}
+	deleted := make([]DeletedChat, 0)
+	for _, item := range s.deletedChats {
+		if item.ProjectID == projectID {
+			deleted = append(deleted, item)
+		}
+	}
+	sort.SliceStable(deleted, func(i, j int) bool { return deleted[i].DeletedAt.After(deleted[j].DeletedAt) })
+	if len(deleted) > 50 {
+		deleted = deleted[:50]
+	}
+	return TeamHistoryResult{Teams: teams, DeletedChats: deleted}
+}
+
+// archivedTime 返回协作归档时间，旧记录缺少归档时间时退回最近更新时间用于排序。
+func archivedTime(team *TeamRun) time.Time {
+	if team.ArchivedAt != nil {
+		return *team.ArchivedAt
+	}
+	return team.UpdatedAt
 }
 
 // CancelTeam 加锁中止进行中的团队协作、取消活动子任务并释放参战 Bot 占用。
@@ -382,6 +437,9 @@ func (s *Service) RetryTeamStep(teamID string, stepIndex int) (TeamRun, error) {
 	team := s.teams[teamID]
 	if team == nil {
 		return TeamRun{}, fail("not_found", "未找到协作指令。")
+	}
+	if team.Archived {
+		return TeamRun{}, fail("invalid_params", "该协作已归档（参与 Bot 已删除），仅可在历史记录中查看。")
 	}
 	if team.activeRole() != "" {
 		return TeamRun{}, fail("busy", "协作仍在执行中，无需重试。")
@@ -430,6 +488,9 @@ func (s *Service) resumableTeamLocked(input SendInput) (*TeamRun, int, bool) {
 	var picked *TeamRun
 	pickedStep := -1
 	for _, team := range s.teams {
+		if team.Archived {
+			continue
+		}
 		switch team.Status {
 		case "interrupted", "failed", "cancelled":
 		default:
@@ -522,6 +583,9 @@ func (s *Service) AcceptTeam(teamID string) (TeamRun, error) {
 	if team == nil {
 		return TeamRun{}, fail("not_found", "未找到协作指令。")
 	}
+	if team.Archived {
+		return TeamRun{}, fail("invalid_params", "该协作已归档（参与 Bot 已删除），仅可在历史记录中查看。")
+	}
 	if team.Status != "needs_decision" {
 		return TeamRun{}, fail("invalid_params", "只有待人工决策的协作可以接受当前结果。")
 	}
@@ -545,6 +609,9 @@ func (s *Service) ReworkTeam(teamID, feedback string) (TeamRun, error) {
 	team := s.teams[teamID]
 	if team == nil {
 		return TeamRun{}, fail("not_found", "未找到协作指令。")
+	}
+	if team.Archived {
+		return TeamRun{}, fail("invalid_params", "该协作已归档（参与 Bot 已删除），仅可在历史记录中查看。")
 	}
 	if team.activeRole() != "" {
 		return TeamRun{}, fail("busy", "协作仍在执行中。")
@@ -728,9 +795,51 @@ func (s *Service) teamSnapshot(team *TeamRun) TeamRun {
 	return out
 }
 
-// restoreTeams 从 SQLite 恢复团队协作记录，将重启前仍处于活动阶段的团队标记为 interrupted。
+// teamReferencesChat 判断协作是否引用了指定会话（指挥官、协作人员或任一执行步骤）。
+func teamReferencesChat(team *TeamRun, chatID string) bool {
+	if team.LeadID == chatID || slices.Contains(team.HelperIDs, chatID) {
+		return true
+	}
+	for _, step := range team.Steps {
+		if step.ChatID == chatID {
+			return true
+		}
+	}
+	return false
+}
+
+// archiveTeamLocked 将协作标记为归档，并在任务记录被删除前保留各步骤的最终摘要与涉及文件。
+func (s *Service) archiveTeamLocked(team *TeamRun, at time.Time) {
+	team.Archived = true
+	team.ArchivedAt = &at
+	team.UpdatedAt = at
+	for i := range team.Steps {
+		run := s.runs[team.Steps[i].TaskID]
+		if run == nil {
+			continue
+		}
+		if run.assistant != nil && strings.TrimSpace(run.assistant.Text) != "" {
+			team.Steps[i].Excerpt = teamExcerpt(run.assistant.Text, 640)
+		}
+		if len(run.result.Files) > 0 {
+			files := make([]string, 0, len(run.result.Files))
+			for _, f := range run.result.Files {
+				files = append(files, f.Path)
+			}
+			team.Steps[i].Files = files
+		}
+	}
+}
+
+// restoreTeams 从 SQLite 恢复团队协作与删除历史，将重启前活动中的团队标记为 interrupted，并归档参与 Bot 已删除的历史协作。
 func (s *Service) restoreTeams() error {
-	return loadEntries(s.db, "team", func(_ string, team TeamRun) error {
+	if err := loadEntries(s.db, "deleted_chat", func(_ string, item DeletedChat) error {
+		s.deletedChats = append(s.deletedChats, item)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := loadEntries(s.db, "team", func(_ string, team TeamRun) error {
 		s.teams[team.ID] = &team
 		s.advanceID(team.ID)
 		if team.activeRole() != "" {
@@ -740,5 +849,65 @@ func (s *Service) restoreTeams() error {
 			return s.save(change{"team", team.ID, team})
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	return s.archiveOrphanTeams()
+}
+
+// archiveOrphanTeams 归档参与 Bot 已被删除的历史协作，并补记这些会话的删除历史（兼容旧版本遗留记录）。
+func (s *Service) archiveOrphanTeams() error {
+	now := time.Now().UTC()
+	known := make(map[string]bool, len(s.deletedChats))
+	for _, item := range s.deletedChats {
+		known[item.ChatID] = true
+	}
+	for _, team := range s.teams {
+		if team.Archived || team.activeRole() != "" {
+			continue
+		}
+		missing := make([]DeletedChat, 0)
+		seen := map[string]bool{}
+		consider := func(chatID string) {
+			if chatID == "" || s.chats[chatID] != nil || seen[chatID] {
+				return
+			}
+			seen[chatID] = true
+			item := DeletedChat{ChatID: chatID, ProjectID: team.ProjectID, Title: "已删除的 Bot"}
+			for _, step := range team.Steps {
+				if step.ChatID == chatID {
+					if step.Name != "" {
+						item.Title = step.Name
+					}
+					item.ModelID = step.ModelID
+					break
+				}
+			}
+			missing = append(missing, item)
+		}
+		consider(team.LeadID)
+		for _, id := range team.HelperIDs {
+			consider(id)
+		}
+		for _, step := range team.Steps {
+			consider(step.ChatID)
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		s.archiveTeamLocked(team, now)
+		changes := []change{{"team", team.ID, *team}}
+		for _, item := range missing {
+			if known[item.ChatID] {
+				continue
+			}
+			known[item.ChatID] = true
+			s.deletedChats = append(s.deletedChats, item)
+			changes = append(changes, change{"deleted_chat", item.ChatID, item})
+		}
+		if err := s.save(changes...); err != nil {
+			return err
+		}
+	}
+	return nil
 }

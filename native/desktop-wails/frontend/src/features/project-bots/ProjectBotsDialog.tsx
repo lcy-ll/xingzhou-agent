@@ -2,10 +2,12 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { engineCall } from '../../bridge';
+import { IconBot, IconClose, IconPlus } from '../../components/Icons';
 import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
 import { BotModelFields } from './BotModelFields';
+import { TeamArchiveHistory } from './TeamArchiveHistory';
 import { TeamHistory } from './TeamHistory';
-import { isActiveTeam, type TeamMode, type TeamRun } from './useProjectTeams';
+import { isActiveTeam, type TeamHistoryResult, type TeamMode, type TeamRun } from './useProjectTeams';
 import './projectBots.css';
 
 /** 多 Bot 指挥台弹窗属性。 */
@@ -45,6 +47,8 @@ export function ProjectBotsDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [editingBot, setEditingBot] = useState<{ id: string; name: string } | null>(null);
+  const [history, setHistory] = useState<TeamHistoryResult>({ teams: [], deletedChats: [] });
+  const [historyTick, setHistoryTick] = useState(0);
   const lastRequest = useRef<{ payload: string; id: string }>(null);
   const lead = bots.find((bot) => bot.id === selectedLead) || bots[0];
   const modelId = selectedModel;
@@ -57,6 +61,24 @@ export function ProjectBotsDialog({
   const activeTeams = teams.filter(isActiveTeam);
   const isBotReserved = (botId?: string) => Boolean(botId && activeTeams.some((team) => team.steps.some((step) => step.chatId === botId)));
   const leadReserved = isBotReserved(lead?.id);
+
+  useEffect(() => {
+    let live = true;
+    void engineCall<TeamHistoryResult>('bot.team.history', { projectId: project.id })
+      .then((result) => {
+        if (live) setHistory({ teams: result?.teams || [], deletedChats: result?.deletedChats || [] });
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [project.id, historyTick]);
+
+  // 刷新活动协作列表与历史记录（删除 Bot、归档或更新协作后调用）
+  function refreshAll() {
+    reload();
+    setHistoryTick((n) => n + 1);
+  }
 
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
@@ -151,18 +173,31 @@ export function ProjectBotsDialog({
   return (
     <div className="modal-backdrop" onMouseDown={() => { if (!busy) close(); }}>
       <section className="project-bots" role="dialog" aria-modal="true" aria-label="Bot 指挥台" onMouseDown={(e) => e.stopPropagation()}>
-        <header>
-          <div>
-            <h2>Bot 指挥台</h2>
-            <small title={project.path}>{project.name} · Bot 管理与协作指挥台</small>
+        <header className="bots-modal-head">
+          <div className="bots-head-title">
+            <span className="bots-header-icon" aria-hidden="true">
+              <IconBot className="ico" />
+            </span>
+            <div>
+              <h2>Bot 指挥台</h2>
+              <small title={project.path}>{project.name} · Bot 管理与协作指挥台</small>
+            </div>
           </div>
-          <button className="btn-ghost sm" disabled={busy} onClick={close}>关闭</button>
+          <button type="button" className="icon-btn" disabled={busy} onClick={close} title="关闭" aria-label="关闭">
+            <IconClose />
+          </button>
         </header>
         <div className="project-bots-body">
-          <div className="project-bots-row">
-            <h3>项目 Bot（{bots.length}）</h3>
-            <button type="button" className="btn-outline sm" onClick={() => setCreating((value) => !value)}>新建 Bot</button>
-          </div>
+          <section className="bots-section-card">
+            <div className="project-bots-row">
+              <div className="bots-section-title">
+                <h3>项目 Bot</h3>
+                <span className="bots-count-pill">{bots.length}</span>
+              </div>
+              <button type="button" className="btn-outline sm" onClick={() => setCreating((value) => !value)}>
+                {creating ? '收起表单' : (<><IconPlus className="ico sm" /><span>新建 Bot</span></>)}
+              </button>
+            </div>
           {creating && (
             <form className="bot-new" onSubmit={addBot}>
               <label>名称<input autoFocus value={name} maxLength={80} placeholder="例如 代码审查 / 架构师 / Codex 开发" onChange={(e) => setName(e.target.value)} /></label>
@@ -243,33 +278,37 @@ export function ProjectBotsDialog({
                     </select>
                     {running && <small className="bot-working">执行中</small>}
                     {reserved && <small className="bot-reserved">协作中</small>}
-                    <button
-                      type="button"
-                      className="btn-ghost sm"
-                      disabled={busy}
-                      title="编辑 Bot 名称"
-                      onClick={() => setEditingBot({ id: bot.id, name: bot.title })}
-                    >
-                      编辑
-                    </button>
-                    <button type="button" className="btn-ghost sm" onClick={() => openBot(bot.id)}>打开</button>
-                    <button
-                      type="button"
-                      className="btn-ghost sm danger-text"
-                      disabled={busy || locked}
-                      title="删除此 Bot"
+                    <div className="bot-roster-actions">
+                      <button
+                        type="button"
+                        className="btn-ghost sm"
+                        disabled={busy}
+                        title="编辑 Bot 名称"
+                        onClick={() => setEditingBot({ id: bot.id, name: bot.title })}
+                      >
+                        编辑
+                      </button>
+                      <button type="button" className="btn-outline sm" onClick={() => openBot(bot.id)}>打开</button>
+                      <button
+                        type="button"
+                        className="btn-ghost sm danger-text"
+                        disabled={busy || locked}
+                        title="删除此 Bot"
                       onClick={() => void run(async () => {
                         await deleteBot(bot.id);
                         setHelperIDs((ids) => ids.filter((id) => id !== bot.id));
+                        refreshAll();
                       })}
-                    >
-                      删除
-                    </button>
+                      >
+                        删除
+                      </button>
+                    </div>
                   </li>
                 );
               })}
             </ul>
           )}
+          </section>
 
           {lead && (
             <form className="bot-command" onSubmit={command}>
@@ -331,16 +370,18 @@ export function ProjectBotsDialog({
               {bots.length > 1 && (
                 <fieldset>
                   <legend>{mode === 'deliberate' ? '同时参与独立评议的 Bot（勾选 1–3 个，背靠背并行输出）' : '协作人员（勾选 1–3 个：并行调查 + 开发实现，第一位负责开发）'}</legend>
-                  {bots.filter((bot) => bot.id !== lead.id).map((bot) => (
-                    <label key={bot.id} className="bot-check">
-                      <input
-                        type="checkbox" checked={helperIDs.includes(bot.id)}
-                        disabled={!canHelp(bot) || (helpers.length >= 3 && !helperIDs.includes(bot.id))}
-                        onChange={(event) => setHelperIDs((ids) => event.target.checked ? [...ids, bot.id] : ids.filter((id) => id !== bot.id))}
-                      />
-                      {bot.title}{!canHelp(bot) && '（不支持只读）'}
-                    </label>
-                  ))}
+                  <div className="bot-check-list">
+                    {bots.filter((bot) => bot.id !== lead.id).map((bot) => (
+                      <label key={bot.id} className={`bot-check ${helperIDs.includes(bot.id) ? 'checked' : ''} ${!canHelp(bot) ? 'disabled' : ''}`}>
+                        <input
+                          type="checkbox" checked={helperIDs.includes(bot.id)}
+                          disabled={!canHelp(bot) || (helpers.length >= 3 && !helperIDs.includes(bot.id))}
+                          onChange={(event) => setHelperIDs((ids) => event.target.checked ? [...ids, bot.id] : ids.filter((id) => id !== bot.id))}
+                        />
+                        <span>{bot.title}{!canHelp(bot) && '（不支持只读）'}</span>
+                      </label>
+                    ))}
+                  </div>
                 </fieldset>
               )}
 
@@ -408,11 +449,11 @@ export function ProjectBotsDialog({
                 />
               </label>
 
-              <div className="project-bots-row">
-                <small>{requireApproval ? '沿用安全审批' : '沿用当前完全访问设置'}</small>
+              <div className="project-bots-row bot-command-foot">
+                <small className="bot-perm-note">{requireApproval ? '沿用安全审批' : '沿用当前完全访问设置'}</small>
                 <button
                   type="submit"
-                  className="btn-primary sm"
+                  className="btn-primary"
                   disabled={
                     busy || Boolean(lead.activeTaskId) || leadReserved || leadReadOnlyBlocked ||
                     (helpers.length > 0 && activeTeams.length > 0) || !goal.trim()
@@ -442,7 +483,15 @@ export function ProjectBotsDialog({
               void run(async () => { await engineCall('bot.team.accept', { teamId }); reload(); });
             }}
             worktreeAction={(teamId, action) => {
-              void run(async () => { await engineCall('bot.team.worktree', { teamId, action }); reload(); });
+              void run(async () => { await engineCall('bot.team.worktree', { teamId, action }); refreshAll(); });
+            }}
+          />
+          <TeamArchiveHistory
+            history={history}
+            models={models}
+            busy={busy}
+            worktreeAction={(teamId, action) => {
+              void run(async () => { await engineCall('bot.team.worktree', { teamId, action }); refreshAll(); });
             }}
           />
         </div>

@@ -102,7 +102,8 @@
 | `bot.create` | `{projectId, name, modelId}` | 带 `botModelId` 的 `Chat` |
 | `bot.setModel` | `{chatId, modelId}` | 更新后的 `Chat`，任务或协作中返回 `busy` |
 | `bot.team.start` | `{requestId, projectId, leadId, helperIds, goal, requireApproval?, mode?, maxRework?, useWorktree?}` | 协作状态。`leadId` 是指挥官（下发任务并审查验收），`helperIds` 是协作人员（并行只读调查，第一位负责开发与返工修复）。`mode` 支持 `pipeline`（默认：调查→开发→审查与自动返工）和 `deliberate`（多 Bot 并行只读独立评议）；`useWorktree:true` 在独立 Git Worktree 中执行开发与审查 |
-| `bot.team.list` | `{projectId}` | 从新到旧的协作记录（每步附带实时摘录 `excerpt`、改动文件 `files`、审查结论 `verdict` 与待审批目标） |
+| `bot.team.list` | `{projectId}` | 从新到旧的未归档协作记录（每步附带实时摘录 `excerpt`、改动文件 `files`、审查结论 `verdict` 与待审批目标）。参与 Bot 被删除的协作自动归档，不再出现在此列表 |
+| `bot.team.history` | `{projectId}` | `{teams, deletedChats}`：已归档协作（`archived:true`，保留各步骤最终摘要）与已删除 Bot/会话记录，供指挥台「历史记录」查看 |
 | `bot.team.cancel` | `{teamId}` | 停止后状态 |
 | `bot.team.retryStep` | `{teamId, stepIndex}` | 从失败/中断/停止的指定步骤单步重试并继续推进后续阶段 |
 | `bot.team.rework` | `{teamId, feedback}` | 在 `completed` 或 `needs_decision` 状态下附带人工意见追加新一轮「开发→审查」 |
@@ -112,7 +113,7 @@
 | `cli.save` | `{projectId, engine:{id, kind, name, executable, args?}}` | 配置和动态探测出的 `models:[{id,name,reasoningLevels?}]`。相同引擎 ID 刷新目录 |
 | `cli.remove` | `{id}` | 移除已保存的本地 CLI，返回剩余引擎列表 |
 
-协作状态为 `investigating`、`implementing`、`reviewing`、`deliberating`、`needs_decision`、`completed`、`failed`、`cancelled` 或 `interrupted`。每条记录包含 `steps`，其中已派发步骤有 `taskId`。指挥官（审查者）在回复末尾输出「结论：需返工」时会在 `maxRework`（默认 2，可设为 0–10 轮，0 表示不自动返工）内自动进入返工闭环，达上限后进入 `needs_decision` 由用户决策（填写意见继续返工，或接受当前结果收尾）。协作因中断、失败或停止而停留在未完成步骤时，直接给该步骤负责的 Bot 发消息会自动接回该步骤继续执行并推进后续阶段（消息文本并入步骤简报）。普通项目会话存在可用 Bot 时，引擎自动暴露 `delegate_bot` 工具供动态委派。进入 Bot 会话后用既有任务接口订阅或审批。允许一个项目同时执行一条协作指令。
+协作状态为 `investigating`、`implementing`、`reviewing`、`deliberating`、`needs_decision`、`completed`、`failed`、`cancelled` 或 `interrupted`。每条记录包含 `steps`，其中已派发步骤有 `taskId`。指挥官（审查者）在回复末尾输出「结论：需返工」时会在 `maxRework`（默认 2，可设为 0–10 轮，0 表示不自动返工）内自动进入返工闭环，达上限后进入 `needs_decision` 由用户决策（填写意见继续返工，或接受当前结果收尾）。协作因中断、失败或停止而停留在未完成步骤时，直接给该步骤负责的 Bot 发消息会自动接回该步骤继续执行并推进后续阶段（消息文本并入步骤简报）。普通项目会话存在可用 Bot 时，引擎自动暴露 `delegate_bot` 工具供动态委派。进入 Bot 会话后用既有任务接口订阅或审批。允许一个项目同时执行一条协作指令。删除 Bot（`chat.delete`）时，引用它的协作自动归档（`archived:true`、`archivedAt`）并从主屏实时协作条与 `bot.team.list` 移除，归档前会保存各步骤最终摘要；已删除会话记入 `deletedChats`。归档协作只读，不可返工、重试或接受结果，仍可合并或丢弃尚未处理的隔离 Worktree。
 
 `cli.save` 在项目工作目录启动程序，读取目录后才保存配置。支持 `codex`（自动追加 `app-server`）、`pi`（自动追加 `--mode rpc --no-session`）和 `acp`（例如 `executable:"opencode", args:["acp"]`）。普通会话仍使用 API 模型。CLI 模型由 `model.list` 返回，ID 形如 `cli:<引擎 ID>:<产品模型 ID>`，并带 `cliEngineId`。只有支持只读权限的目录项带 `cliCanReview:true`，可用于协作中的指挥官（审查）与协作人员（调查）。
 

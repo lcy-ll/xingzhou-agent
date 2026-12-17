@@ -49,17 +49,20 @@ interface Props {
   teams: TeamRun[];
   models?: ModelInfo[];
   busy: boolean;
-  openBot: (chatId: string) => void;
-  stopTeam: (teamId: string) => void;
+  openBot?: (chatId: string) => void;
+  stopTeam?: (teamId: string) => void;
   retryStep?: (teamId: string, stepIndex: number) => void;
   reworkTeam?: (teamId: string, feedback: string) => void;
   acceptTeam?: (teamId: string) => void;
   worktreeAction?: (teamId: string, action: 'merge' | 'discard') => void;
+  title?: string;
+  readOnly?: boolean;
 }
 
 /** 渲染项目历史协作卡片（工程流水线步骤列表与独立评议并排对比网格）。 */
 export function TeamHistory({
   teams, models = [], busy, openBot, stopTeam, retryStep, reworkTeam, acceptTeam, worktreeAction,
+  title = '协作记录', readOnly = false,
 }: Props) {
   const [reworkDrafts, setReworkDrafts] = useState<Record<string, string>>({});
   const [reworkOpenId, setReworkOpenId] = useState<string | null>(null);
@@ -68,13 +71,13 @@ export function TeamHistory({
   const modelName = (id?: string) => (id ? models.find((m) => m.id === id)?.name || id : '');
 
   return (
-    <section className="bot-run-list" aria-label="协作记录">
-      <h3>协作记录</h3>
+    <section className="bot-run-list" aria-label={title}>
+      <h3>{title}</h3>
       {teams.map((team, teamIdx) => {
         const active = isActiveTeam(team);
         const isDeliberate = team.mode === 'deliberate';
-        const showReworkBox = reworkOpenId === team.id || team.status === 'needs_decision';
-        const canRework = !active && !isDeliberate &&
+        const showReworkBox = !readOnly && (reworkOpenId === team.id || team.status === 'needs_decision');
+        const canRework = !readOnly && !active && !isDeliberate &&
           ['completed', 'needs_decision'].includes(team.status) &&
           (!team.worktreePath || team.worktreeStatus === 'active');
 
@@ -136,7 +139,7 @@ export function TeamHistory({
                       )}
                     </div>
                     <footer className="team-compare-foot">
-                      {step.taskId && step.status !== 'unavailable' && (
+                      {openBot && step.taskId && step.status !== 'unavailable' && (
                         <button type="button" className="btn-ghost sm" onClick={() => openBot(step.chatId)}>
                           {step.status === 'waiting' ? '处理审批' : '查看完整会话'}
                         </button>
@@ -173,7 +176,7 @@ export function TeamHistory({
                         <small className={`step-badge st-${step.status}`}>
                           {STEP_STATUS_LABELS[step.status] || step.status}
                         </small>
-                        {step.taskId && step.status !== 'unavailable' && (
+                        {openBot && step.taskId && step.status !== 'unavailable' && (
                           <button
                             type="button"
                             className={step.status === 'waiting' ? 'btn-primary sm' : 'btn-ghost sm'}
@@ -199,7 +202,7 @@ export function TeamHistory({
             )}
 
             <div className="team-run-actions">
-              {active && (
+              {active && stopTeam && (
                 <button type="button" className="btn-outline sm" disabled={busy} onClick={() => stopTeam(team.id)}>
                   停止协作
                 </button>

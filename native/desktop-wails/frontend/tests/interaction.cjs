@@ -343,7 +343,7 @@ async function test() {
   assert.deepEqual(botRequests[3], { projectId: 'p', name: '本地 CLI Bot', modelId: picked });
   console.log('local CLI registration + product model selection OK');
 
-  q('.project-bots > header .btn-ghost').click();
+  q('.project-bots > header .icon-btn').click();
   await wait();
   await press('.sidebar-actions button', '新建 Bot');
   assert(q('.new-bot-dialog'));
@@ -593,6 +593,96 @@ async function test() {
   assert.equal(openedChatId, 'latest');
   assert(q('.session-item.selected')?.textContent.includes('最新会话'));
   console.log('restore last opened chat OK');
+
+  // 历史记录：删除 Bot 后引用它的协作归档到历史记录，不再作为「会话已移除」的脏数据留在主屏与当前协作列表。
+  w.document.getElementById('root').innerHTML = '';
+  w.go.main.App.LoadUiPrefs = async () => ({ theme: 'dark', fontSize: 13, codeFontSize: 12, readingWidth: 780, sendKey: 'enter', expandToolSteps: false, fullAccess: false, reasoningEffort: '' });
+  w.go.main.App.SaveUiPrefs = async () => {};
+  const histProject = { id: 'ph', name: 'hist', path: '/hist' };
+  const histModel = { id: 'hm', name: '历史模型' };
+  const histBots = [
+    { ...chat, id: 'hb1', title: '旧开发', projectId: 'ph', botModelId: 'hm', updatedAt: '2026-01-02T00:00:00Z' },
+    { ...chat, id: 'hb2', title: '旧审查', projectId: 'ph', botModelId: 'hm', updatedAt: '2026-01-02T00:00:00Z' },
+  ];
+  const histTeams = [{
+    id: 'ht1', projectId: 'ph', goal: '旧功能', mode: 'pipeline', status: 'completed',
+    steps: [
+      { id: 'step-0', chatId: 'hb1', name: '旧开发', role: 'investigator', status: 'completed', excerpt: '调查摘要' },
+      { id: 'step-1', chatId: 'hb1', name: '旧开发', role: 'implementer', status: 'completed' },
+      { id: 'step-2', chatId: 'hb2', name: '旧审查', role: 'reviewer', status: 'completed', verdict: 'pass' },
+    ],
+  }];
+  const histDeleted = [];
+  const histDeleteCalls = [];
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'project.list') return reply([histProject]);
+    if (name === 'chat.list') return reply({ items: histBots.filter((b) => !b.deleted), nextCursor: null });
+    if (name === 'chat.get') return reply(histBots.find((b) => b.id === params.chatId));
+    if (name === 'chat.messages') return reply({ items: [], nextCursor: null });
+    if (name === 'model.list') return reply([histModel]);
+    if (name === 'model.settings.get') return reply({ modelId: 'hm' });
+    if (name === 'bot.team.list') return reply(histTeams.filter((t) => !t.archived));
+    if (name === 'bot.team.history') return reply({ teams: histTeams.filter((t) => t.archived), deletedChats: histDeleted });
+    if (name === 'chat.delete') {
+      const target = histBots.find((b) => b.id === params.chatId);
+      if (target) target.deleted = true;
+      histDeleteCalls.push(params.chatId);
+      for (const team of histTeams) {
+        if (team.archived) continue;
+        let touched = false;
+        for (const step of team.steps) {
+          if (step.chatId === params.chatId) {
+            step.status = 'unavailable';
+            touched = true;
+          }
+        }
+        if (touched) team.archived = true;
+      }
+      if (target) {
+        histDeleted.push({ chatId: target.id, title: target.title, projectId: 'ph', modelId: target.botModelId, deletedAt: '2026-12-17T14:00:00Z' });
+      }
+      return reply({ deleted: true, chatId: params.chatId });
+    }
+    return reply(fixtures[name]);
+  };
+  w.eval(bundle);
+  await wait(400);
+  assert(q('.team-live-bar')?.textContent.includes('旧功能'));
+  q('.project-bots-entry').click();
+  await wait(150);
+  assert(q('.project-bots'));
+  assert.equal(q('.bot-archive'), null);
+  // 删除第一个 Bot：协作立即归档并刷新历史记录。
+  const histRow = (title) => Array.from(w.document.querySelectorAll('.bot-roster li')).find((li) => li.textContent.includes(title));
+  Array.from(histRow('旧开发').querySelectorAll('button')).find((b) => b.textContent.trim() === '删除').click();
+  await wait(200);
+  assert.deepEqual(histDeleteCalls, ['hb1']);
+  assert(q('.bot-archive'), '删除 Bot 后应出现历史记录入口');
+  const histSummary = q('.bot-archive summary')?.textContent || '';
+  assert(histSummary.includes('历史记录'));
+  assert(histSummary.includes('已删除 Bot 1'));
+  assert(histSummary.includes('归档协作 1'));
+  const deletedRow = q('.bot-deleted-list li');
+  assert(deletedRow?.textContent.includes('旧开发'));
+  assert(deletedRow?.textContent.includes('历史模型'));
+  assert(deletedRow?.textContent.includes('删除'));
+  assert(q('.bot-archive .bot-run summary')?.textContent.includes('旧功能'));
+  assert(q('.bot-archive .bot-run summary')?.textContent.includes('协作结束'));
+  assert(q('.bot-archive .team-step-cards')?.textContent.includes('会话已移除'));
+  const archiveButtons = Array.from(w.document.querySelectorAll('.bot-archive button')).map((b) => b.textContent.trim());
+  ['重试此步', '打回返工', '查看会话', '接受当前结果', '停止协作'].forEach((label) => {
+    assert(!archiveButtons.includes(label), `归档协作不应提供「${label}」操作`);
+  });
+  assert.equal(w.document.querySelectorAll('.project-bots-body > .bot-run-list').length, 0);
+  assert.equal(q('.team-live-bar'), null, '归档后主屏协作条不应继续显示旧协作');
+  // 再删除第二个 Bot：历史记录累加已删除 Bot 数量，归档协作仍保留。
+  Array.from(histRow('旧审查').querySelectorAll('button')).find((b) => b.textContent.trim() === '删除').click();
+  await wait(200);
+  assert.deepEqual(histDeleteCalls, ['hb1', 'hb2']);
+  assert(q('.bot-archive summary')?.textContent.includes('已删除 Bot 2'));
+  assert.equal(w.document.querySelectorAll('.bot-deleted-list li').length, 2);
+  console.log('deleted bot archive history OK');
 }
 test()
   .then(() => process.exit(0))

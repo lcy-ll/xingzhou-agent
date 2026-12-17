@@ -37,10 +37,27 @@ export interface TeamRun {
   worktreePath?: string;
   worktreeBranch?: string;
   worktreeStatus?: 'active' | 'merged' | 'discarded' | '';
+  archived?: boolean;
+  archivedAt?: string;
   error?: string;
   steps: TeamStep[];
   createdAt?: string;
   updatedAt?: string;
+}
+
+/** 已删除的 Bot / 会话历史条目。 */
+export interface DeletedChatRecord {
+  chatId: string;
+  title: string;
+  projectId: string;
+  modelId?: string;
+  deletedAt?: string;
+}
+
+/** 项目历史记录：参与 Bot 被删除后归档的协作与已删除会话。 */
+export interface TeamHistoryResult {
+  teams: TeamRun[];
+  deletedChats: DeletedChatRecord[];
 }
 
 /** 判断一次多 Bot 协作是否仍处于活跃执行阶段。 */

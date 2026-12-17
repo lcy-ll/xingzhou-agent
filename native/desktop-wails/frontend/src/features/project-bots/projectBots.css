@@ -265,6 +265,21 @@
   color: var(--text);
   cursor: pointer;
 }
+.bot-rework-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+}
+.project-bots .bot-rework-limit input[type=number] {
+  width: 54px;
+  padding: 3px 6px;
+  text-align: center;
+}
+.bot-rework-limit > span:last-child {
+  color: var(--dim);
+}
 
 /* Bot 名册 */
 .bot-roster {

@@ -267,10 +267,12 @@ async function test() {
   await wait();
   q('.bot-command fieldset input').click();
   await setText(q('.bot-command textarea'), '修复分页重复加载');
+  await setText(q('.bot-rework-limit input'), '3');
+  assert.equal(q('.bot-rework-limit input').value, '3');
   await press('.bot-command button', '发令并开始协作');
   const order = botRequests[2];
-  assert.deepEqual([order.projectId, order.leadId, order.helperIds, order.goal, order.requireApproval],
-    ['p', 'bot0', ['bot1'], '修复分页重复加载', true]);
+  assert.deepEqual([order.projectId, order.leadId, order.helperIds, order.goal, order.requireApproval, order.maxRework],
+    ['p', 'bot0', ['bot1'], '修复分页重复加载', true, 3]);
   assert(q('.bot-run summary')?.textContent.includes('并行调查'));
   console.log('project bots + teamwork order OK');
 
@@ -318,6 +320,7 @@ async function test() {
   await press('.bot-command button', '开始独立评议');
   const delibOrder = botRequests.find((item) => item.mode === 'deliberate');
   assert(delibOrder && delibOrder.goal === '对比两种架构方案');
+  assert.equal(delibOrder.maxRework, undefined);
   assert(q('.team-compare-grid .team-compare-card'));
   console.log('header entry + live collaboration bar + deliberate side-by-side compare OK');
 

@@ -83,7 +83,13 @@ export function TeamHistory({
                 <i className={`team-mode-pill mode-${team.mode || 'pipeline'}`}>
                   {isDeliberate ? '独立评议' : '工程协作'}
                 </i>
-                {!!team.reworkRound && <i className="team-round-pill">返工第 {team.reworkRound} 轮</i>}
+                {!isDeliberate && (team.reworkRound || team.maxRework != null) && (
+                  <i className="team-round-pill">
+                    {team.reworkRound
+                      ? `返工第 ${team.reworkRound}${team.maxRework != null ? `/${team.maxRework}` : ''} 轮`
+                      : `自动返工上限 ${team.maxRework} 轮`}
+                  </i>
+                )}
                 {team.worktreeBranch && (
                   <i className={`team-wt-pill wt-${team.worktreeStatus || 'active'}`}>
                     {team.worktreeStatus === 'merged'

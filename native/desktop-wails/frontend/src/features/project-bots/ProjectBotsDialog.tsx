@@ -38,6 +38,7 @@ export function ProjectBotsDialog({
   const [selectedLead, setSelectedLead] = useState('');
   const [helperIDs, setHelperIDs] = useState<string[]>([]);
   const [mode, setMode] = useState<TeamMode>('pipeline');
+  const [maxRework, setMaxRework] = useState(2);
   const [useWorktree, setUseWorktree] = useState(false);
   const [goal, setGoal] = useState('');
   const [busy, setBusy] = useState(false);
@@ -109,8 +110,9 @@ export function ProjectBotsDialog({
       };
       if (mode === 'deliberate') {
         params.mode = 'deliberate';
-      } else if (useWorktree) {
-        params.useWorktree = true;
+      } else {
+        params.maxRework = maxRework;
+        if (useWorktree) params.useWorktree = true;
       }
       const payload = JSON.stringify(params);
       if (lastRequest.current?.payload !== payload) lastRequest.current = { payload, id: crypto.randomUUID() };
@@ -260,8 +262,28 @@ export function ProjectBotsDialog({
                   ) : (
                     <>
                       <small>
-                        助手并行调查 → 主 Bot {lead.title} 开发 → {helpers[0].title} 独立复核（若指出阻塞问题，自动返工最多 2 轮）。
+                        助手并行调查 → 主 Bot {lead.title} 开发 → {helpers[0].title} 独立复核（
+                        {maxRework > 0
+                          ? `若指出阻塞问题，自动返工最多 ${maxRework} 轮`
+                          : '不自动返工，复核不通过时交你决定'}
+                        ）。
                       </small>
+                      <label className="bot-rework-limit">
+                        <span>自动返工轮次</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10}
+                          step={1}
+                          value={maxRework}
+                          aria-label="自动返工轮次"
+                          onChange={(e) => {
+                            const next = Math.floor(Number(e.target.value));
+                            setMaxRework(Number.isFinite(next) ? Math.min(10, Math.max(0, next)) : 0);
+                          }}
+                        />
+                        <span>轮（0 表示不自动返工，最多 10 轮）</span>
+                      </label>
                       <label className="bot-worktree-toggle">
                         <input
                           type="checkbox"

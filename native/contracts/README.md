@@ -111,7 +111,7 @@
 | `cli.save` | `{projectId, engine:{id, kind, name, executable, args?}}` | 配置和动态探测出的 `models:[{id,name,reasoningLevels?}]`。相同引擎 ID 刷新目录 |
 | `cli.remove` | `{id}` | 移除已保存的本地 CLI，返回剩余引擎列表 |
 
-协作状态为 `investigating`、`implementing`、`reviewing`、`deliberating`、`needs_decision`、`completed`、`failed`、`cancelled` 或 `interrupted`。每条记录包含 `steps`，其中已派发步骤有 `taskId`。复核 Bot 在回复末尾输出「结论：需返工」时会在 `maxRework`（默认 2，上限 3）内自动进入返工闭环，达上限后进入 `needs_decision` 由用户决策。普通项目会话存在可用 Bot 时，引擎自动暴露 `delegate_bot` 工具供动态委派。进入 Bot 会话后用既有任务接口订阅或审批。允许一个项目同时执行一条协作指令。
+协作状态为 `investigating`、`implementing`、`reviewing`、`deliberating`、`needs_decision`、`completed`、`failed`、`cancelled` 或 `interrupted`。每条记录包含 `steps`，其中已派发步骤有 `taskId`。复核 Bot 在回复末尾输出「结论：需返工」时会在 `maxRework`（默认 2，可设为 0–10 轮，0 表示不自动返工）内自动进入返工闭环，达上限后进入 `needs_decision` 由用户决策。普通项目会话存在可用 Bot 时，引擎自动暴露 `delegate_bot` 工具供动态委派。进入 Bot 会话后用既有任务接口订阅或审批。允许一个项目同时执行一条协作指令。
 
 `cli.save` 在项目工作目录启动程序，读取目录后才保存配置。支持 `codex`（自动追加 `app-server`）、`pi`（自动追加 `--mode rpc --no-session`）和 `acp`（例如 `executable:"opencode", args:["acp"]`）。普通会话仍使用 API 模型。CLI 模型由 `model.list` 返回，ID 形如 `cli:<引擎 ID>:<产品模型 ID>`，并带 `cliEngineId`。只有支持只读权限的目录项带 `cliCanReview:true`，可作为调查和复核助手。
 

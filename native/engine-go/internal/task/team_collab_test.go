@@ -87,7 +87,7 @@ func TestTeamAutoReworkLoopAndDecisionGate(t *testing.T) {
 		Goal:      "修复边界判空",
 		LeadID:    lead.ID,
 		HelperIDs: []string{helper.ID},
-		MaxRework: 1,
+		MaxRework: reworkPtr(1),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +119,99 @@ func TestTeamAutoReworkLoopAndDecisionGate(t *testing.T) {
 	}
 	if done.Steps[6].Verdict != "pass" {
 		t.Fatalf("期望最终复核 verdict=pass，实际 %q", done.Steps[6].Verdict)
+	}
+}
+
+func reworkPtr(value int) *int { return &value }
+
+// TestTeamCustomReworkRounds 验证自定义自动返工轮次：显式 3 轮、显式 0 轮禁用，以及超出上限被拒绝。
+func TestTeamCustomReworkRounds(t *testing.T) {
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			switch input.TeamRole {
+			case teamInvestigator:
+				emit(Update{Text: "调查完成"})
+			case teamImplementer:
+				emit(Update{Text: "实现完成"})
+			case teamReviewer:
+				emit(Update{Text: "仍有阻塞问题。\n结论：需返工"})
+			}
+			return nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	svc := New(ctx, runner)
+	defer func() { cancel(); svc.Wait() }()
+
+	proj, err := svc.AddProject(t.TempDir(), "rework")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := svc.CreateBot(BotInput{Name: "开发", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper, err := svc.CreateBot(BotInput{Name: "复核", ProjectID: proj.ID, ModelID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := TeamInput{ProjectID: proj.ID, Goal: "修复边界判空", LeadID: lead.ID, HelperIDs: []string{helper.ID}}
+
+	// 显式 3 轮：首轮实现/复核后自动返工 3 轮，第 4 次复核仍失败才进入人工决策。
+	three := base
+	three.RequestID = "req-rework-3"
+	three.MaxRework = reworkPtr(3)
+	started, err := svc.StartTeam(three)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused := waitTeamStatus(t, svc, proj.ID, started.ID, func(tr TeamRun) bool {
+		return tr.Status == "needs_decision"
+	})
+	if paused.ReworkRound != 3 || len(paused.Steps) != 9 {
+		t.Fatalf("期望自动返工 3 轮（9 步），实际 reworkRound=%d steps=%d", paused.ReworkRound, len(paused.Steps))
+	}
+	if paused.effectiveMaxRework() != 3 {
+		t.Fatalf("期望生效上限为 3，实际 %d", paused.effectiveMaxRework())
+	}
+
+	// 显式 0 轮：复核第一次要求返工即进入人工决策，不追加返工步骤。
+	zero := base
+	zero.RequestID = "req-rework-0"
+	zero.MaxRework = reworkPtr(0)
+	startedZero, err := svc.StartTeam(zero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	immediate := waitTeamStatus(t, svc, proj.ID, startedZero.ID, func(tr TeamRun) bool {
+		return tr.Status == "needs_decision"
+	})
+	if immediate.ReworkRound != 0 || len(immediate.Steps) != 3 {
+		t.Fatalf("期望 0 轮返工直接进入决策门（3 步），实际 reworkRound=%d steps=%d", immediate.ReworkRound, len(immediate.Steps))
+	}
+
+	// 超出上限被明确拒绝。
+	tooMany := base
+	tooMany.RequestID = "req-rework-11"
+	tooMany.MaxRework = reworkPtr(maxTeamRework + 1)
+	if _, err := svc.StartTeam(tooMany); err == nil || ProtocolError(err).Code != "invalid_params" {
+		t.Fatalf("期望超上限返回 invalid_params，实际 %v", err)
+	}
+
+	// 同一 requestId 修改轮次应判定冲突，而不是复用旧协作。
+	conflict := three
+	conflict.MaxRework = reworkPtr(1)
+	if _, err := svc.StartTeam(conflict); err == nil || ProtocolError(err).Code != "conflict" {
+		t.Fatalf("期望同 requestId 不同轮次返回 conflict，实际 %v", err)
+	}
+
+	// 未填写 maxRework 时沿用默认 2 轮。
+	if got := teamReworkLimit(teamModePipeline, nil); got != defaultMaxRework {
+		t.Fatalf("期望默认上限 %d，实际 %d", defaultMaxRework, got)
+	}
+	if got := teamReworkLimit(teamModeDeliberate, reworkPtr(5)); got != 0 {
+		t.Fatalf("期望独立评议模式不启用返工，实际 %d", got)
 	}
 }
 

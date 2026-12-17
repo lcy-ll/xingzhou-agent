@@ -25,7 +25,7 @@ const (
 
 	maxTeamHelpers   = 3
 	defaultMaxRework = 2
-	maxTeamRework    = 3
+	maxTeamRework    = 10
 )
 
 // TeamInput 描述发起一次多 Bot 团队协作所需的项目、幂等请求 ID、目标、主/助手 Bot 与模式选项。
@@ -37,7 +37,7 @@ type TeamInput struct {
 	HelperIDs       []string `json:"helperIds"`
 	RequireApproval bool     `json:"requireApproval"`
 	Mode            string   `json:"mode,omitempty"`
-	MaxRework       int      `json:"maxRework,omitempty"`
+	MaxRework       *int     `json:"maxRework,omitempty"`
 	UseWorktree     bool     `json:"useWorktree,omitempty"`
 }
 
@@ -92,17 +92,19 @@ func (team *TeamRun) normalizedMode() string {
 	return teamModePipeline
 }
 
-func (team *TeamRun) effectiveMaxRework() int {
-	if team.normalizedMode() != teamModePipeline {
+// teamReworkLimit 解析自动返工轮次上限：未填写时用默认 2 轮，显式数值夹取到 0 至 maxTeamRework。
+func teamReworkLimit(mode string, raw *int) int {
+	if normalizeTeamMode(mode) != teamModePipeline {
 		return 0
 	}
-	if team.MaxRework < 0 {
-		return 0
-	}
-	if team.MaxRework == 0 {
+	if raw == nil {
 		return defaultMaxRework
 	}
-	return min(team.MaxRework, maxTeamRework)
+	return max(0, min(*raw, maxTeamRework))
+}
+
+func (team *TeamRun) effectiveMaxRework() int {
+	return teamReworkLimit(team.Mode, team.MaxRework)
 }
 
 func (team *TeamRun) activeRole() string {
@@ -130,6 +132,9 @@ func (s *Service) StartTeam(input TeamInput) (TeamRun, error) {
 	input.Mode = mode
 	if mode == teamModeDeliberate {
 		input.UseWorktree = false
+	}
+	if input.MaxRework != nil && (*input.MaxRework < 0 || *input.MaxRework > maxTeamRework) {
+		return TeamRun{}, fail("invalid_params", fmt.Sprintf("自动返工轮次请设置在 0 至 %d 轮之间。", maxTeamRework))
 	}
 	if input.Goal == "" || utf8.RuneCountInString(input.Goal) > 6000 ||
 		input.RequestID == "" || len(input.RequestID) > 128 ||
@@ -276,7 +281,8 @@ func (s *Service) findExistingTeamLocked(input TeamInput) (TeamRun, bool, error)
 		if existing.Goal != input.Goal || existing.ProjectID != input.ProjectID ||
 			existing.LeadID != input.LeadID || !slices.Equal(existing.HelperIDs, input.HelperIDs) ||
 			existing.RequireApproval != input.RequireApproval || existing.normalizedMode() != input.Mode ||
-			existing.UseWorktree != input.UseWorktree {
+			existing.UseWorktree != input.UseWorktree ||
+			existing.effectiveMaxRework() != teamReworkLimit(input.Mode, input.MaxRework) {
 			return TeamRun{}, true, fail("conflict", "该指令 ID 已用于另一条协作指令。")
 		}
 		return s.teamSnapshot(existing), true, nil

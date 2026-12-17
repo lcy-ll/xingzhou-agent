@@ -71,12 +71,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if text == "诊断修复":
                 steps = [m for m in messages if m["role"] == "tool"]
                 if not steps:
-                    self.calls([("apply_patch", {"operations": [
-                        {"action": "create", "path": "types.ts", "text": "export const n: number = '错';"},
+                    self.calls([("write_file", {
+                        "path": "web/types.ts",
+                        "text": "export const n: number = null;",
+                    }), ("apply_patch", {"operations": [
                         {"action": "create", "path": "types.go", "text": 'package demo\nvar N int = "错"\n'},
                     ]})])
-                elif len(steps) == 1:
-                    self.calls([("edit_file", {"path": "types.ts", "oldText": "'错'", "newText": "1"}),
+                elif len(steps) == 2:
+                    ts, go = (json.loads(m["content"]) for m in steps)
+                    assert "TS2322" in ts["diagnostics"]
+                    assert ts["scopedRules"] == ["web/AGENTS.md"]
+                    assert ts["projectChecks"] == [{"command": "pnpm", "args": ["run", "typecheck"], "cwd": "web"}]
+                    assert "types.go" in go["files"][0]["diagnostics"]
+                    self.calls([("edit_file", {"path": "web/types.ts", "oldText": "null", "newText": "1"}),
                                 ("edit_file", {"path": "types.go", "oldText": '"错"', "newText": "1"})])
                 else:
                     self.delta({"content": "已更正"}, "stop")
@@ -514,6 +521,7 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(len(self.fixture.received), 5)
         result = engine.call("task.result", {"taskId": task})
         self.assertEqual([command["exitCode"] for command in result["commands"]], [1, 0])
+        self.assertEqual(result["commands"][1]["args"], ["-q", '"fixed"', "main.go"])
         self.assertEqual((self.project / "main.go").read_text(), 'package demo\nconst status = "fixed"\n')
         events = engine.call("task.events", {"taskId": task, "afterSeq": 0, "limit": 50})["events"]
         statuses = [event["data"]["status"] for event in events
@@ -657,14 +665,20 @@ class LiveTests(unittest.TestCase):
     def test_edit_diagnostics_roundtrip(self):
         engine = self.start()
         (self.project / "go.mod").write_text("module demo\ngo 1.25\n")
+        web = self.project / "web"
+        web.mkdir()
+        (web / "AGENTS.md").write_text("变更后用包内类型检查。")
+        (web / "package.json").write_text(json.dumps({"packageManager": "pnpm@10", "scripts": {"typecheck": "tsc -b"}}))
+        (web / "tsconfig.json").write_text(json.dumps({"files": [], "references": [{"path": "./tsconfig.app.json"}]}))
+        (web / "tsconfig.app.json").write_text(json.dumps({
+            "compilerOptions": {"strict": True, "composite": True},
+            "include": ["*.ts"],
+        }))
         project = engine.call("project.add", {"path": str(self.project)})["id"]
         chat = engine.call("chat.create", {"projectId": project})["id"]
         task, _, _ = self.send(engine, chat, "诊断修复")
         self.assertEqual(engine.until_finished(task)["data"]["status"], "completed")
-        batch = json.loads(self.fixture.received[1]["messages"][-1]["content"])
-        issues = {f["path"]: f["diagnostics"] for f in batch["files"]}
-        self.assertIn("TS2322", issues["types.ts"])
-        self.assertIn("types.go", issues["types.go"])
+        self.assertEqual(len(self.fixture.received), 3)
         for msg in self.fixture.received[2]["messages"][-2:]:
             self.assertEqual(json.loads(msg["content"])["diagnostics"], "当前文件未发现错误")
 

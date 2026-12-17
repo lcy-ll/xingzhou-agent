@@ -251,11 +251,10 @@ func invokeReadOnlySubagentTool(ctx context.Context, project *task.Project, call
 	case "list_dir":
 		return listLocalDir(target)
 	case "read_file":
-		res, err := readLocalFileNumbered(target, args.StartLine, args.EndLine)
+		res, err := readProjectFile(project, target, args.Path, args.StartLine, args.EndLine)
 		if err != nil {
 			return nil, err
 		}
-		res["path"] = args.Path
 		if onRead != nil {
 			onRead(args.Path)
 		}

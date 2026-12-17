@@ -92,12 +92,6 @@ func (b *toolBatch) execute(ctx context.Context, tools []model.Tool, calls []mod
 			emit(u)
 		}
 		value, img, stepFile, invokeErr := r.invoke(ctx, input, call.Function, rt, wrappedEmit)
-		if name == "edit_file" && invokeErr == nil {
-			if edit, ok := value.(map[string]any); ok {
-				target, _ := resolveLocalPath(input.Project, fmt.Sprint(edit["path"]))
-				diagnoseEdit(ctx, target, edit)
-			}
-		}
 		state := "completed"
 		stepOut := ""
 		added, removed := 0, 0
@@ -134,6 +128,9 @@ func (b *toolBatch) execute(ctx context.Context, tools []model.Tool, calls []mod
 					}
 				}
 				mem.recordModify(p, kind)
+				if report, ok := value.(map[string]any); ok {
+					mem.recordDiagnostics(p, report)
+				}
 			}
 		case "apply_patch":
 			if invokeErr == nil {
@@ -154,6 +151,10 @@ func (b *toolBatch) execute(ctx context.Context, tools []model.Tool, calls []mod
 						}
 					}
 				}
+			}
+		case "ask_user":
+			if answer, ok := value.(string); invokeErr == nil && ok {
+				mem.recordDecision(detail, answer)
 			}
 		case "run_command":
 			if lastCmd != nil {

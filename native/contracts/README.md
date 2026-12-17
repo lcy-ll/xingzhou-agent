@@ -138,7 +138,7 @@
 
 助手消息的 `durationMs` 记录从任务创建到结束的用时，异常退出而无法确认结束时间时省略。打开历史轮次时可通过 `task.result.toolSteps` 读取步骤，参数为 `{id, name, status, at, detail?}`。步骤独立于滚动事件窗口保存。旧档案从仍在事件窗口中的记录恢复，已裁剪的历史步骤无法找回。
 
-`CommandResult` 为 `{command, cwd, purpose?, exitCode, stdout, stderr, durationMs, timedOut, cancelled, truncated}`。模型工具 `run_command` 的参数为 `{command, args?, cwd?, timeoutMs?, purpose?}`。已绑定项目时默认使用项目根目录，无项目时默认使用此聊天在档案目录下的工作区。进程退出、超时或取消时清理该命令进程组。文件工具的撤销覆盖由该工具记录的改动。
+`CommandResult` 为 `{command, args?, cwd, purpose?, exitCode, stdout, stderr, durationMs, timedOut, cancelled, truncated}`。模型工具 `run_command` 的参数为 `{command, args?, cwd?, timeoutMs?, purpose?}`。已绑定项目时默认使用项目根目录，无项目时默认使用此聊天在档案目录下的工作区。进程退出、超时或取消时清理该命令进程组。文件工具的撤销覆盖由该工具记录的改动。
 
 ## 智能体与桌面工作流扩展
 

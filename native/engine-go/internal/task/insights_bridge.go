@@ -70,7 +70,7 @@ func (s *Service) ContextInsights(chatID string) (insights.Report, error) {
 		}
 		for _, command := range run.result.Commands {
 			item.Commands = append(item.Commands, insights.Command{
-				Command: command.Command, ExitCode: command.ExitCode, DurationMS: command.DurationMS,
+				Command: command.DisplayCommand(), ExitCode: command.ExitCode, DurationMS: command.DurationMS,
 				TimedOut: command.TimedOut, Cancelled: command.Cancelled,
 			})
 		}

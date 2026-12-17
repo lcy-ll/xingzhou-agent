@@ -10,20 +10,33 @@ try {
   process.exit(1);
 }
 const config = ts.findConfigFile(dir, ts.sys.fileExists);
-let options = { jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ESNext };
-let files = [];
-if (config) {
-  const result = ts.readConfigFile(config, ts.sys.readFile);
+function loadConfig(configFile) {
+  const result = ts.readConfigFile(configFile, ts.sys.readFile);
   if (result.error) throw new Error(ts.flattenDiagnosticMessageText(result.error.messageText, '\n'));
-  const parsed = ts.parseJsonConfigFileContent(result.config, ts.sys, path.dirname(config));
-  options = parsed.options;
-  files = parsed.fileNames;
+  return ts.parseJsonConfigFileContent(result.config, ts.sys, path.dirname(configFile), undefined, configFile);
 }
+
+// 根配置可能只列出引用，真实文件的类型规则由包含它的子项目决定。
+function fileConfig(configFile, seen = new Set()) {
+  if (seen.has(configFile)) return;
+  seen.add(configFile);
+  const parsed = loadConfig(configFile);
+  if (parsed.fileNames.includes(file)) return parsed;
+  for (const ref of parsed.projectReferences || []) {
+    const child = fileConfig(ts.resolveProjectReferencePath(ref), seen);
+    if (child) return child;
+  }
+}
+
+const project = config && (fileConfig(config) || loadConfig(config));
+const options = project ? project.options : { jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ESNext };
+const files = project ? project.fileNames : [];
 if (!files.includes(file)) files.push(file);
 const service = ts.createLanguageService({
   ...ts.sys,
   getCurrentDirectory: () => dir,
   getCompilationSettings: () => options,
+  getProjectReferences: () => project ? project.projectReferences : undefined,
   getScriptFileNames: () => files,
   getScriptVersion: () => '1',
   getScriptSnapshot(name) {
@@ -47,5 +60,8 @@ if (action === 'diagnostics') {
     action === 'references'
       ? service.getReferencesAtPosition(file, offset)
       : service.getDefinitionAtPosition(file, offset);
-  for (const hit of hits || []) console.log(location(program.getSourceFile(hit.fileName), hit.textSpan.start));
+  for (const hit of hits || []) {
+    const source = program.getSourceFile(hit.fileName);
+    console.log(source ? location(source, hit.textSpan.start) : hit.fileName);
+  }
 }

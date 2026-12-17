@@ -19,6 +19,8 @@ import (
 //go:embed language.cjs
 var tsQuery string
 
+const noFileDiagnostics = "当前文件未发现错误"
+
 func languageTool() model.Tool {
 	t := definition("code_intelligence", "Go、TS、TSX 编译器诊断、查找引用或跳转定义。后两项需指定从 1 开始的行列。", "path", "action")
 	props := map[string]any{
@@ -71,7 +73,7 @@ func languageQuery(ctx context.Context, target, action string, line, col int) (s
 		return "", fmt.Errorf("语言服务调用失败 %w %s", err, result)
 	}
 	if result == "" && action == "diagnostics" {
-		result = "当前文件未发现错误"
+		result = noFileDiagnostics
 	}
 	return result, nil
 }
@@ -94,7 +96,7 @@ func diagnosePatch(ctx context.Context, project *task.Project, files []map[strin
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 2)
 	for _, file := range files {
-		if file["action"] == "deleted" || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			continue
 		}
 		target, err := resolveLocalPath(project, fmt.Sprint(file["path"]))
@@ -104,7 +106,10 @@ func diagnosePatch(ctx context.Context, project *task.Project, files []map[strin
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			diagnoseEdit(ctx, target, file)
+			addProjectContext(project, target, file)
+			if file["action"] != "deleted" && file["action"] != "unchanged" {
+				diagnoseEdit(ctx, target, file)
+			}
 		})
 	}
 	wg.Wait()

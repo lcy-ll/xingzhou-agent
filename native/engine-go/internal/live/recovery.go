@@ -129,9 +129,9 @@ func (r *Runner) loadToolRecovery(input task.RunInput) (toolRecovery, error) {
 			if err != nil {
 				continue
 			}
-			effect := toolEffect{kind: "command", target: command.Command, cwd: canonicalEffectPath(cwd)}
+			effect := toolEffect{kind: "command", target: command.Command, cwd: canonicalEffectPath(cwd), args: command.Args}
 			rememberEffect(recovery.legacyCommands, effect.key(), effectReceipt{
-				Kind: "command", Target: compactEffectText(command.Command), Cwd: effect.cwd,
+				Kind: "command", Target: compactEffectText(command.DisplayCommand()), Cwd: effect.cwd,
 				State: "recorded", Result: savedCommandResult(command),
 			})
 		}
@@ -172,6 +172,9 @@ func (r toolRecovery) match(effect toolEffect) (effectReceipt, bool) {
 		return receipt, true
 	}
 	if effect.kind == "command" {
+		if receipt, ok := r.legacyCommands[effect.key()]; ok {
+			return receipt, true
+		}
 		// 旧版命令结果未保存 args。复用同一目录下的命令记录，避免误执行。
 		effect.args = nil
 		if receipt, ok := r.legacyCommands[effect.key()]; ok {

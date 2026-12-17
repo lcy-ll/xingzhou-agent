@@ -59,7 +59,7 @@ func readFileTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "read_file",
-			Description: "读取本机文本文件并返回带行号的内容。支持相对路径、~ 或绝对路径；大文件可通过 startLine / endLine（从 1 开始）分段精确读取。",
+			Description: "读取本机文本文件并返回带行号的内容。支持相对路径、~ 或绝对路径；大文件可通过 startLine / endLine（从 1 开始）分段读取。工作区内的结果可附局部协作约定路径和项目检查命令。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

@@ -24,9 +24,16 @@ func turnNotes(r *runState) string {
 	}
 	cmds := r.result.Commands
 	for _, c := range cmds[max(0, len(cmds)-3):] {
-		if c.Purpose != "" {
-			notes = append(notes, fmt.Sprintf("命令目的 %s，退出码 %d", c.Purpose, c.ExitCode))
+		line := []rune(c.DisplayCommand())
+		command := string(line[:min(len(line), 160)])
+		state := fmt.Sprintf("退出码 %d", c.ExitCode)
+		switch {
+		case c.TimedOut:
+			state = "超时"
+		case c.Cancelled:
+			state = "取消"
 		}
+		notes = append(notes, fmt.Sprintf("命令 %s（%s）", command, state))
 	}
 	if r.record.Status != "completed" {
 		notes = append(notes, "任务状态："+r.record.Status)

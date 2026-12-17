@@ -74,7 +74,11 @@ func TestCompactConversationPreservesToolPairsAndMemory(t *testing.T) {
 	mem := newWorkingMemory()
 	mem.recordRead("internal/page.go")
 	mem.recordModify("internal/page.go", "modified +5 -2")
-	mem.recordCommand(&workspace.CommandResult{Command: "go test ./...", ExitCode: 1, Stderr: "FAIL TestPage"})
+	mem.recordCommand(&workspace.CommandResult{Command: "go", Args: []string{"test", "./...", "-run", "TestPage"}, ExitCode: 1, Stderr: "FAIL TestPage"})
+	mem.recordDecision("保留旧接口？", "保留")
+	mem.recordDiagnostics("internal/page.go", map[string]any{"diagnostics": "undefined: Page"})
+	mem.recordDiagnostics("internal/old.go", map[string]any{"diagnostics": "old error"})
+	mem.recordDiagnostics("internal/old.go", map[string]any{"diagnostics": noFileDiagnostics})
 
 	bigOutput := strings.Repeat("日志行测试内容1234567890\n", 1800)
 	msgs := []model.Message{
@@ -111,42 +115,30 @@ func TestCompactConversationPreservesToolPairsAndMemory(t *testing.T) {
 		}
 	}
 	summary, _ := compacted[2].Content.(string)
-	if compacted[2].Role != "assistant" || !strings.Contains(summary, "internal/page.go") || !strings.Contains(summary, "FAIL TestPage") {
-		t.Fatalf("工作记忆摘要缺失关键信息: %s", summary)
+	if compacted[2].Role != "assistant" || strings.Contains(summary, "old error") {
+		t.Fatalf("压缩后应保留更新后的诊断状态: %s", summary)
+	}
+	for _, need := range []string{"internal/page.go", "undefined: Page", "go test ./... -run TestPage", "FAIL TestPage", "保留旧接口？ → 保留"} {
+		if !strings.Contains(summary, need) {
+			t.Fatalf("工作记忆摘要缺失 %q: %s", need, summary)
+		}
 	}
 }
 
-func TestAdaptiveSkillPlaybooksAndTestOptOut(t *testing.T) {
-	visualNoTestInput := task.RunInput{
-		Turns: []task.Turn{
-			{Role: "user", Text: "创建一个HTML，内容是SVG绘制一个鹈鹕骑自行车的2D动画，你不需要任何测试"},
-		},
-	}
-	prompt := buildSystemPrompt(t.Context(), visualNoTestInput, true)
-	if !strings.Contains(prompt, "免测约束的正确执行") || !strings.Contains(prompt, "视觉成品自检与打磨") {
-		t.Fatalf("用户说不需要测试时仍应保留视觉成品自检要求:\n%s", prompt)
-	}
-	if strings.Contains(prompt, "极速免测直出") || strings.Contains(prompt, "严禁调用 `run_command`") {
-		t.Fatalf("免测指令不应禁止视觉渲染自查:\n%s", prompt)
-	}
-	if !strings.Contains(prompt, "preview_screenshot") {
-		t.Fatalf("视觉任务提示应要求调用 preview_screenshot 查看真实渲染:\n%s", prompt)
-	}
-	if !strings.Contains(prompt, "三层景深构图") || !strings.Contains(prompt, "2-bone IK") {
-		t.Fatalf("SVG/HTML 任务应自动挂载视觉美学与物理动效规范:\n%s", prompt)
+func TestPromptMatchesLatestTask(t *testing.T) {
+	turns := []task.Turn{{Role: "user", Text: "制作 SVG 动画，跳过测试"}}
+	visual := buildSystemPrompt(t.Context(), task.RunInput{Turns: turns}, true)
+	if !strings.Contains(visual, "preview_screenshot") || !strings.Contains(visual, "用户明确要求跳过的检查就跳过") {
+		t.Fatal("提示应允许视觉核对，并遵守当前请求的检查范围")
 	}
 
-	backendBugInput := task.RunInput{
-		Turns: []task.Turn{
-			{Role: "user", Text: "排查 internal/task/runs.go 里的锁竞争 bug 并修复"},
-		},
+	turns = append(turns, task.Turn{Role: "user", Text: "修复组件里切换标签时报错，并跑相关测试"})
+	fix := buildSystemPrompt(t.Context(), task.RunInput{Turns: turns}, true)
+	if strings.Contains(fix, "视觉实现") || strings.Contains(fix, "preview_screenshot") {
+		t.Fatal("上一轮的视觉任务不应影响当前代码修复")
 	}
-	backendPrompt := buildSystemPrompt(t.Context(), backendBugInput, true)
-	if !strings.Contains(backendPrompt, "根因排障") {
-		t.Fatalf("排障任务应自动挂载根因排障规范")
-	}
-	if strings.Contains(backendPrompt, "三层景深构图") {
-		t.Fatalf("纯后端排障任务不应注入无关的 SVG 美术规范")
+	if !strings.Contains(fix, "根因排障") || !strings.Contains(fix, "projectChecks") {
+		t.Fatal("修复提示应包含定位和验证入口")
 	}
 }
 

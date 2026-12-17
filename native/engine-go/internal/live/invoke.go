@@ -125,12 +125,8 @@ func (r *Runner) invoke(
 		entries, err := listLocalDir(target)
 		return entries, nil, nil, err
 	case "read_file":
-		res, err := readLocalFileNumbered(target, args.StartLine, args.EndLine)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		res["path"] = args.Path
-		return res, nil, nil, nil
+		res, err := readProjectFile(input.Project, target, args.Path, args.StartLine, args.EndLine)
+		return res, nil, nil, err
 	case "grep_search":
 		res, err := runGrepSearchWithContext(ctx, target, args.Pattern, args.Glob, args.CaseSensitive, args.ContextLines)
 		return res, nil, nil, err
@@ -150,6 +146,12 @@ func (r *Runner) invoke(
 		res, stepFile, err := r.applyEditFileBatch(
 			ctx, input, args.Path, target, args.OldText, args.NewText, args.ReplaceAll, args.Edits, rt.baselines, rt.baseMu, emit,
 		)
+		if err == nil {
+			addProjectContext(input.Project, target, res)
+			if stepFile != nil {
+				diagnoseEdit(ctx, target, res)
+			}
+		}
 		return res, nil, stepFile, err
 	case "write_file":
 		if args.Text == nil {
@@ -159,7 +161,12 @@ func (r *Runner) invoke(
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		return map[string]string{"path": change.Path, "change": change.Kind}, nil, stepFile, nil
+		result := map[string]any{"path": change.Path, "change": change.Kind}
+		addProjectContext(input.Project, target, result)
+		if stepFile != nil {
+			diagnoseEdit(ctx, target, result)
+		}
+		return result, nil, stepFile, nil
 	default:
 		return nil, nil, nil, errors.New("未知工具")
 	}

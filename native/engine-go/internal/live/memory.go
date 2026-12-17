@@ -29,12 +29,15 @@ type workingMemory struct {
 	filesReadSet  map[string]bool
 	filesModified map[string]string
 	commands      []commandRecord
+	decisions     []string
+	diagnostics   map[string]string
 }
 
 func newWorkingMemory() *workingMemory {
 	return &workingMemory{
 		filesReadSet:  make(map[string]bool),
 		filesModified: make(map[string]string),
+		diagnostics:   make(map[string]string),
 	}
 }
 
@@ -58,6 +61,26 @@ func (m *workingMemory) recordModify(path, summary string) {
 	m.filesModified[p] = summary
 }
 
+// 保留用户已确定的选择和仍未解决的文件诊断。
+func (m *workingMemory) recordDecision(question, answer string) {
+	decision := clipRunes(question, 140) + " → " + clipRunes(answer, 140)
+	if len(m.decisions) >= 8 {
+		m.decisions = m.decisions[1:]
+	}
+	m.decisions = append(m.decisions, decision)
+}
+
+func (m *workingMemory) recordDiagnostics(path string, result map[string]any) {
+	if detail, _ := result["diagnostics"].(string); detail != "" {
+		delete(m.diagnostics, path)
+		if detail != noFileDiagnostics {
+			m.diagnostics[path] = clipRunes(detail, 280)
+		}
+	} else if result["action"] == "deleted" {
+		delete(m.diagnostics, path)
+	}
+}
+
 func (m *workingMemory) recordCommand(res *workspace.CommandResult) {
 	if res == nil {
 		return
@@ -71,7 +94,7 @@ func (m *workingMemory) recordCommand(res *workspace.CommandResult) {
 		hint = clipRunes(strings.ReplaceAll(raw, "\n", " "), 180)
 	}
 	rec := commandRecord{
-		Command:  clipRunes(strings.TrimSpace(res.Command), 120),
+		Command:  clipRunes(strings.TrimSpace(res.DisplayCommand()), 120),
 		ExitCode: res.ExitCode,
 		TimedOut: res.TimedOut,
 		ErrHint:  hint,
@@ -96,6 +119,20 @@ func (m *workingMemory) summaryText() string {
 			items = append(items, fmt.Sprintf("%s(%s)", p, m.filesModified[p]))
 		}
 		fmt.Fprintf(&b, "- 已改动文件：%s\n", strings.Join(items, ", "))
+	}
+	if len(m.decisions) > 0 {
+		fmt.Fprintf(&b, "- 用户已确认：%s\n", strings.Join(m.decisions, "；"))
+	}
+	if len(m.diagnostics) > 0 {
+		files := make([]string, 0, len(m.diagnostics))
+		for file := range m.diagnostics {
+			files = append(files, file)
+		}
+		sort.Strings(files)
+		b.WriteString("- 最近一次文件诊断仍有报错：\n")
+		for _, file := range files[:min(len(files), 8)] {
+			fmt.Fprintf(&b, "  - %s：%s\n", file, m.diagnostics[file])
+		}
 	}
 	if len(m.filesRead) > 0 {
 		fmt.Fprintf(&b, "- 已查阅文件：%s\n", strings.Join(m.filesRead, ", "))

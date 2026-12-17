@@ -253,6 +253,7 @@ export interface ContextUsage {
 
 export interface CommandOutput {
   command: string;
+  args?: string[];
   cwd: string;
   purpose?: string;
   exitCode: number;

@@ -189,7 +189,7 @@ export function ReviewDrawer({
                 {commands.map((cmd, idx) => (
                   <div key={idx} className="command-card">
                     <div className="command-card-head">
-                      <code>{cmd.command}</code>
+                      <code>{[cmd.command, ...(cmd.args ?? [])].join(' ')}</code>
                       <span className={cmd.exitCode === 0 && !cmd.timedOut && !cmd.cancelled ? 'ok' : 'err'}>
                         {cmd.timedOut ? '超时' : cmd.cancelled ? '已取消' : `退出码 ${cmd.exitCode}`}
                         {cmd.durationMs ? ` · ${cmd.durationMs}ms` : ''}

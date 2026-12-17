@@ -44,6 +44,8 @@ func toolDetail(call model.Function) string {
 	}
 	var detail string
 	switch call.Name {
+	case "ask_user":
+		detail = args.Question
 	case "code_intelligence", "list_dir", "read_file", "write_file", "edit_file", "read_image", "preview_screenshot":
 		detail = args.Path
 	case "apply_patch":
@@ -193,7 +195,7 @@ func summarizeStepOutput(name string, value any, file *task.FileResult, cmd *wor
 			return "", 0, 0
 		}
 		var parts []string
-		parts = append(parts, fmt.Sprintf("$ %s（退出码 %d，%dms）", cmd.Command, cmd.ExitCode, cmd.DurationMS))
+		parts = append(parts, fmt.Sprintf("$ %s（退出码 %d，%dms）", cmd.DisplayCommand(), cmd.ExitCode, cmd.DurationMS))
 		if s := strings.TrimSpace(cmd.Stdout); s != "" {
 			parts = append(parts, s)
 		}

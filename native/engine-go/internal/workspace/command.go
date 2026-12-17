@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,16 +24,32 @@ type CommandInput struct {
 }
 
 type CommandResult struct {
-	Command    string `json:"command"`
-	Cwd        string `json:"cwd"`
-	Purpose    string `json:"purpose,omitempty"`
-	ExitCode   int    `json:"exitCode"`
-	Stdout     string `json:"stdout"`
-	Stderr     string `json:"stderr"`
-	DurationMS int64  `json:"durationMs"`
-	TimedOut   bool   `json:"timedOut"`
-	Cancelled  bool   `json:"cancelled"`
-	Truncated  bool   `json:"truncated"`
+	Args       []string `json:"args,omitempty"`
+	Command    string   `json:"command"`
+	Cwd        string   `json:"cwd"`
+	Purpose    string   `json:"purpose,omitempty"`
+	ExitCode   int      `json:"exitCode"`
+	Stdout     string   `json:"stdout"`
+	Stderr     string   `json:"stderr"`
+	DurationMS int64    `json:"durationMs"`
+	TimedOut   bool     `json:"timedOut"`
+	Cancelled  bool     `json:"cancelled"`
+	Truncated  bool     `json:"truncated"`
+}
+
+// DisplayCommand 复述实际执行的参数，供历史、日志和模型核对。
+func (result CommandResult) DisplayCommand() string {
+	var line strings.Builder
+	line.WriteString(result.Command)
+	for _, arg := range result.Args {
+		line.WriteByte(' ')
+		if arg == "" || strings.ContainsAny(arg, " \t\r\n\"'") {
+			line.WriteString(strconv.Quote(arg))
+		} else {
+			line.WriteString(arg)
+		}
+	}
+	return line.String()
 }
 
 var commandName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -126,7 +143,7 @@ func RunCommand(ctx context.Context, project, key string, input CommandInput) (C
 		exit = -1
 	}
 	return CommandResult{
-		Command: input.Command, Cwd: input.Cwd, Purpose: input.Purpose, ExitCode: exit,
+		Command: input.Command, Args: input.Args, Cwd: input.Cwd, Purpose: input.Purpose, ExitCode: exit,
 		Stdout: strings.ToValidUTF8(stdout.String(), "�"), Stderr: strings.ToValidUTF8(stderr.String(), "�"),
 		DurationMS: time.Since(started).Milliseconds(), TimedOut: errors.Is(runCtx.Err(), context.DeadlineExceeded),
 		Cancelled: errors.Is(runCtx.Err(), context.Canceled), Truncated: stdout.truncated || stderr.truncated,
@@ -299,7 +316,7 @@ func RunLocalCommand(ctx context.Context, baseDir string, input CommandInput) (C
 		displayCwd = cwd
 	}
 	return CommandResult{
-		Command: rawCmd, Cwd: displayCwd, Purpose: input.Purpose, ExitCode: exit,
+		Command: rawCmd, Args: input.Args, Cwd: displayCwd, Purpose: input.Purpose, ExitCode: exit,
 		Stdout: strings.ToValidUTF8(stdout.String(), ""), Stderr: strings.ToValidUTF8(stderr.String(), ""),
 		DurationMS: time.Since(started).Milliseconds(), TimedOut: errors.Is(runCtx.Err(), context.DeadlineExceeded),
 		Cancelled: errors.Is(runCtx.Err(), context.Canceled), Truncated: stdout.truncated || stderr.truncated,

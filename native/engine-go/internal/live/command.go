@@ -82,6 +82,7 @@ func (r *Runner) formatCommandResultForModel(taskID string, result workspace.Com
 	stderrView, stderrClipped := compactCommandStream(result.Stderr)
 	payload := map[string]any{
 		"command":    result.Command,
+		"args":       result.Args,
 		"cwd":        result.Cwd,
 		"exitCode":   result.ExitCode,
 		"stdout":     stdoutView,
@@ -122,7 +123,7 @@ func (r *Runner) persistCommandLog(taskID string, result workspace.CommandResult
 	name := fmt.Sprintf("%s-%d-%d.log", safeID, time.Now().Unix(), seq)
 	fullPath := filepath.Join(dir, name)
 	var b strings.Builder
-	fmt.Fprintf(&b, "$ %s\ncwd: %s\nexitCode: %d\ndurationMs: %d\n\n", result.Command, result.Cwd, result.ExitCode, result.DurationMS)
+	fmt.Fprintf(&b, "$ %s\ncwd: %s\nexitCode: %d\ndurationMs: %d\n\n", result.DisplayCommand(), result.Cwd, result.ExitCode, result.DurationMS)
 	if result.Stdout != "" {
 		b.WriteString("=== STDOUT ===\n")
 		b.WriteString(result.Stdout)

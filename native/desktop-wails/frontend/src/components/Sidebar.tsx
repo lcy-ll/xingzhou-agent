@@ -30,6 +30,7 @@ import {
 interface SidebarProps {
   mode: string;
   connected: boolean;
+  version?: string;
   chats: ChatRecord[];
   projects: ProjectRecord[];
   activeChatId: string | null;
@@ -73,6 +74,7 @@ type RenameTarget =
 function SidebarView({
   mode,
   connected,
+  version,
   chats,
   projects,
   activeChatId,
@@ -238,6 +240,7 @@ function SidebarView({
           </span>
           <span className="brand-title">行舟</span>
           <span className={`mode-chip ${connected ? '' : 'offline'}`}>{modeBadge}</span>
+          <span className="beta-chip" title={version ? `测试版 v${version}` : '测试版'}>Beta</span>
         </div>
         <button
           type="button"

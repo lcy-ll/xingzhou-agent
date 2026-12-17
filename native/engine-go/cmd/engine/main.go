@@ -17,7 +17,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
-const version = "0.3.0"
+const version = "0.4.0-beta.1"
 
 func main() {
 	if err := run(); err != nil {

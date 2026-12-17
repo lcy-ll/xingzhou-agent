@@ -238,6 +238,7 @@ export function App() {
           <Sidebar
             mode={engine.hello?.mode || 'core'}
             connected={engine.connected}
+            version={engine.hello?.engineVersion}
             chats={engine.chats}
             projects={engine.projects}
             activeChatId={engine.activeChatId}
@@ -498,6 +499,7 @@ export function App() {
       {settingsOpen && (
         <SettingsModal
           providerSettingsEnabled={Boolean(engine.connected && engine.hello?.capabilities.providerSettings)}
+          engineVersion={engine.hello?.engineVersion}
           uiPrefs={engine.uiPrefs}
           onUpdateUiPrefs={engine.updateUiPrefs}
           onEngineConfigChanged={() => engine.refreshModelsAndHello()}

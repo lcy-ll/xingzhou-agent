@@ -12,6 +12,18 @@ mkdir -p "$out_dir"
 out_dir=$(CDPATH= cd -- "$out_dir" && pwd)
 app_name="行舟"
 bundle_id="com.xingzhou.desktop"
+version_file="$native_dir/../VERSION"
+if [ ! -f "$version_file" ]; then
+  printf '未找到版本文件：%s\n' "$version_file" >&2
+  exit 1
+fi
+version=$(tr -d '[:space:]' < "$version_file")
+if [ -z "$version" ]; then
+  printf '版本文件为空：%s\n' "$version_file" >&2
+  exit 1
+fi
+# 显示版本保留测试后缀（如 0.4.0-beta.1），构建号只能是数字（转为 0.4.0.1）。
+build_version=$(printf '%s' "$version" | sed -E 's/-beta\.([0-9]+)$/.\1/; s/-.*$//')
 app_bundle="$out_dir/$app_name.app"
 identity="${XINGZHOU_MACOS_SIGN_IDENTITY:--}"
 build_dir=$(mktemp -d "$out_dir/.xingzhou-build.XXXXXX")
@@ -81,9 +93,9 @@ cat > "$staged_bundle/Contents/Info.plist" <<EOF
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.3.0</string>
+  <string>$version</string>
   <key>CFBundleVersion</key>
-  <string>0.3.0</string>
+  <string>$build_version</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
@@ -123,4 +135,4 @@ fi
 mv "$staged_bundle" "$app_bundle"
 
 size=$(du -sh "$app_bundle" | awk '{print $1}')
-printf '构建完成：%s（体积 %s，严格签名验证与空档案恢复通过）\n' "$app_bundle" "$size"
+printf '构建完成：%s（版本 v%s，体积 %s，严格签名验证与空档案恢复通过）\n' "$app_bundle" "$version" "$size"

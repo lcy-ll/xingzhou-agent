@@ -46,6 +46,7 @@ w.go = {
       EngineHello: async () =>
         reply({
           mode: 'core',
+          engineVersion: '0.4.0-beta.1',
           capabilities: { chatSend: true, chats: true, projects: true, persistence: true, modelSettings: true, projectBots: true },
           limits: {},
         }),
@@ -182,6 +183,8 @@ async function test() {
   assert(area, w.document.body.textContent.slice(0, 200));
   console.log('mounted', w.document.querySelectorAll('.msg-row:not(:empty)').length, w.renders);
   assert(w.document.body.textContent.includes('msg99'));
+  assert.equal(q('.beta-chip')?.textContent, 'Beta');
+  assert(q('.beta-chip')?.getAttribute('title').includes('0.4.0-beta.1'));
   assert(w.renders.Composer > 0 && w.renders.Sidebar > 0);
   w.renders = { Composer: 0, Sidebar: 0 };
   for (let i = 1; i <= 8; i++) {

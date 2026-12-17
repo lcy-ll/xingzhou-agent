@@ -44,6 +44,7 @@ import { createDefaultModel, formatTokenLimit, ModelEditorDialog } from './Model
 /** 设置弹窗属性。 */
 interface SettingsModalProps {
   providerSettingsEnabled: boolean;
+  engineVersion?: string;
   uiPrefs: UiPrefs;
   onUpdateUiPrefs: (next: UiPrefs) => void;
   onEngineConfigChanged: () => Promise<void>;
@@ -53,6 +54,7 @@ interface SettingsModalProps {
 /** 应用全局设置弹窗，涵盖模型提供商、联网搜索、常规外观与智能体工具配置。 */
 export function SettingsModal({
   providerSettingsEnabled,
+  engineVersion,
   uiPrefs,
   onUpdateUiPrefs,
   onEngineConfigChanged,
@@ -813,6 +815,20 @@ export function SettingsModal({
                       <span>默认展开每轮对话中的工具调用步骤</span>
                     </label>
                   </div>
+                </div>
+                <div className="settings-card">
+                  <div className="models-card-head">
+                    <div className="models-card-title">
+                      <strong>关于行舟</strong>
+                      <span>公开测试版</span>
+                    </div>
+                    <span className="beta-chip">Beta</span>
+                  </div>
+                  <div className="about-meta">
+                    <span>当前版本</span>
+                    <code>{engineVersion ? `v${engineVersion}` : '连接引擎后显示'}</code>
+                  </div>
+                  <p className="about-note">当前为测试版，功能与数据格式仍可能调整；重要项目请保留 Git 备份。</p>
                 </div>
               </div>
             )}

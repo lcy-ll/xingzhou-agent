@@ -848,7 +848,7 @@ async function test() {
   assert(gTurns[2].textContent.includes('已读 c 的回复') === false); // 分隔线独立渲染，不在回复正文里
   assert(gTurns[3].textContent.includes('已取消'));
   assert(gTurns[4].textContent.includes('正在思考'));
-  // 仿 Orca 接话事件分隔线：提问与已读回复
+  // 接话事件分隔线：提问与已读回复
   const handoffLines = Array.from(w.document.querySelectorAll('.group-handoff-line')).map((el) => el.textContent);
   assert(handoffLines.includes('大肥鱼 向 c 提问'), `应显示提问分隔线，实际 ${handoffLines.join(' | ')}`);
   assert(handoffLines.includes('大肥鱼 已读 c 的回复'), `应显示已读回复分隔线，实际 ${handoffLines.join(' | ')}`);

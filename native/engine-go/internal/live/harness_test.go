@@ -3,6 +3,9 @@ package live
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -634,5 +637,154 @@ func TestSubagentStallWatchdogDistinguishesActiveFromHung(t *testing.T) {
 	}
 	if !stalled.Load() {
 		t.Fatal("应标记 stalled=true")
+	}
+}
+
+func TestApplyPatchLocalRollbackRestoresPriorTurnEdit(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	runner, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(filePath, []byte("v0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	badPath := filepath.Join(blocker, "child.txt")
+	input := task.RunInput{ID: "task_local_prior_turn"}
+	rt := &invokeRuntime{baselines: make(map[string]localFileBaseline), baseMu: &sync.Mutex{}}
+
+	// 第 1 轮把本地文件从 v0 改为 v1（基线记录为 v0）。
+	if _, _, _, err := runner.invoke(t.Context(), input, model.Function{
+		Name:      "write_file",
+		Arguments: fmt.Sprintf(`{"path":%q,"text":"v1\n"}`, filePath),
+	}, rt, func(task.Update) {}); err != nil {
+		t.Fatalf("第 1 轮写入失败: %v", err)
+	}
+
+	// 第 2 轮 apply_patch 先把它改回 v0，再因后续操作失败触发回滚，应恢复到本批前的 v1。
+	_, _, _, err = runner.invoke(t.Context(), input, model.Function{
+		Name: "apply_patch",
+		Arguments: fmt.Sprintf(`{"operations":[`+
+			`{"action":"update","path":%q,"edits":[{"oldText":"v1","newText":"v0"}]},`+
+			`{"action":"create","path":%q,"text":"fail"}`+
+			`]}`, filePath, badPath),
+	}, rt, func(task.Update) {})
+	if err == nil {
+		t.Fatal("第 2 轮 apply_patch 应因后续路径失败而回滚")
+	}
+	if data, _ := os.ReadFile(filePath); string(data) != "v1\n" {
+		t.Fatalf("回滚后应保留第 1 轮改动 v1，实际 %q", string(data))
+	}
+}
+
+func TestApplyPatchPrecheckRejectsDuplicateDeleteAndDirCreate(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	runner, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonPath, dirKey, err := runner.ResolveProject(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepPath := filepath.Join(canonPath, "keep.txt")
+	if err := os.WriteFile(keepPath, []byte("keep\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	subDir := filepath.Join(canonPath, "subdir")
+	if err := os.Mkdir(subDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	input := task.RunInput{
+		ID:      "task_precheck_edges",
+		Project: &task.Project{ID: "p1", Name: "demo", Path: canonPath, DirectoryKey: dirKey},
+	}
+	rt := &invokeRuntime{baselines: make(map[string]localFileBaseline), baseMu: &sync.Mutex{}}
+
+	// 1. 同批重复 delete 应在阶段 1 预检即被拒绝，且不会触发阶段 2 落盘。
+	_, _, _, err = runner.invoke(t.Context(), input, model.Function{
+		Name: "apply_patch",
+		Arguments: `{"operations":[` +
+			`{"action":"delete","path":"keep.txt"},` +
+			`{"action":"delete","path":"keep.txt"}` +
+			`]}`,
+	}, rt, func(task.Update) {})
+	if err == nil || !strings.Contains(err.Error(), "目标已在同批中被删除") {
+		t.Fatalf("同批重复 delete 应在阶段 1 被拒绝，实际 err=%v", err)
+	}
+	if data, rErr := os.ReadFile(keepPath); rErr != nil || string(data) != "keep\n" {
+		t.Fatalf("阶段 1 拒绝后不应修改或删除 keep.txt: %q %v", string(data), rErr)
+	}
+
+	// 2. create 指向已有目录应在阶段 1 预检即被拒绝。
+	_, _, _, err = runner.invoke(t.Context(), input, model.Function{
+		Name: "apply_patch",
+		Arguments: `{"operations":[` +
+			`{"action":"create","path":"subdir","text":"not a dir"}` +
+			`]}`,
+	}, rt, func(task.Update) {})
+	if err == nil || !strings.Contains(err.Error(), "不能覆盖目录") {
+		t.Fatalf("create 覆盖目录应在阶段 1 被拒绝，实际 err=%v", err)
+	}
+}
+
+func TestSubagentStallAfterNarrationDoesNotMaskError(t *testing.T) {
+	origIdle, origTick := subagentIdleTimeout, subagentWatchdogTick
+	subagentIdleTimeout = 80 * time.Millisecond
+	subagentWatchdogTick = 15 * time.Millisecond
+	defer func() {
+		subagentIdleTimeout = origIdle
+		subagentWatchdogTick = origTick
+	}()
+
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			// 第 1 轮输出一句过渡语并发起只读工具调用（非 read_file，因此 filesRead 为空）。
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"我先搜索一下代码"}}]}`+"\n\n")
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"list_dir","arguments":"{\"path\":\".\"}"}}]}}]}`+"\n\n")
+			fmt.Fprint(w, `data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}`+"\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		// 第 2 轮故意挂起，等待心跳看门狗判定卡死取消请求。
+		// 先读完请求体，服务端才会在客户端断开连接时取消 r.Context()，避免 srv.Close 永久等待。
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	client, err := model.New(srv.URL, "test-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := runExploreSubagent(
+		t.Context(),
+		client,
+		settings.Model{ID: "mock"},
+		model.StreamOptions{},
+		&task.Project{Path: t.TempDir()},
+		"查找入口",
+		".",
+		func(task.Update) {},
+	)
+	if err == nil || !strings.Contains(err.Error(), "卡死已中止") {
+		t.Fatalf("第 2 轮卡死且未读文件时不应把第 1 轮过渡语当作正常结果返回: res=%+v err=%v", res, err)
 	}
 }

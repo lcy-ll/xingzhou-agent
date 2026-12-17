@@ -336,6 +336,7 @@ async function test() {
       return reply(createdChat);
     }
     if (name === 'chat.send') return { error: { code: 'internal_error', message: '模拟发送失败' } };
+    if (name === 'chat.delete') return reply({ ok: true });
     if (name === 'chat.messages') return reply({ items: [] });
     if (name === 'chat.get' && params.chatId === 'fresh') return reply(createdChat);
     return baseCall(name, raw);
@@ -352,7 +353,12 @@ async function test() {
   await wait(200);
   assert(createdChat, '应调用 chat.create 创建新会话');
   assert.equal(freshArea.value, '这段内容不能丢');
-  console.log('empty-state send failure keeps draft OK');
+  // 删除新会话回到空状态后，原 __new__ 草稿应已清空，不会幽灵回填
+  q('.session-item.selected').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  await wait();
+  await press('.context-menu button', '删除聊天');
+  assert.equal(q('textarea.composer-textarea').value, '');
+  console.log('empty-state send failure migrates and clears draft OK');
 }
 test()
   .then(() => process.exit(0))

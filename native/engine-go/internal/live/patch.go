@@ -338,9 +338,19 @@ func (r *Runner) runApplyPatch(
 			}
 			beforeText, existed := virtualContent[target]
 			if !existed && !virtualDeleted[target] {
-				if data, rErr := os.ReadFile(target); rErr == nil {
+				st, sErr := os.Stat(target)
+				if sErr == nil {
+					if st.IsDir() {
+						return nil, fmt.Errorf("第 %d 项操作不能覆盖目录 (%s)（整批未落盘）", i+1, op.Path)
+					}
+					data, rErr := os.ReadFile(target)
+					if rErr != nil {
+						return nil, fmt.Errorf("第 %d 项操作无法读取已有文件 %s: %w（整批未落盘）", i+1, op.Path, rErr)
+					}
 					existed = true
 					beforeText = string(data)
+				} else if !errors.Is(sErr, os.ErrNotExist) {
+					return nil, fmt.Errorf("第 %d 项操作无法访问 %s: %w（整批未落盘）", i+1, op.Path, sErr)
 				}
 			}
 			virtualContent[target] = *op.Text
@@ -378,6 +388,9 @@ func (r *Runner) runApplyPatch(
 				hunks: len(op.Edits), fuzzy: fuzzy,
 			})
 		case "delete":
+			if virtualDeleted[target] {
+				return nil, fmt.Errorf("第 %d 项操作 (%s) 目标已在同批中被删除（整批未落盘）", i+1, op.Path)
+			}
 			beforeText, existed := virtualContent[target]
 			if !existed {
 				st, sErr := os.Stat(target)
@@ -387,10 +400,12 @@ func (r *Runner) runApplyPatch(
 				if st.IsDir() {
 					return nil, fmt.Errorf("第 %d 项操作不能删除目录 (%s)（整批未落盘）", i+1, op.Path)
 				}
-				if data, rErr := os.ReadFile(target); rErr == nil {
-					beforeText = string(data)
-					existed = true
+				data, rErr := os.ReadFile(target)
+				if rErr != nil {
+					return nil, fmt.Errorf("第 %d 项操作无法读取待删除文件 %s: %w（整批未落盘）", i+1, op.Path, rErr)
 				}
+				beforeText = string(data)
+				existed = true
 			}
 			delete(virtualContent, target)
 			virtualDeleted[target] = true
@@ -452,8 +467,8 @@ func (r *Runner) runApplyPatch(
 			item["fuzzyMatched"] = true
 		}
 		results = append(results, item)
-		// 内容未变化的操作不会写入撤销日志，回滚时也无需处理。
-		if change.Kind != "unchanged" {
+		// 按本步是否实际改写磁盘判断是否纳入回滚，避免非项目文件回写到任务基线时因累计 Kind=="unchanged" 漏回滚。
+		if stepFile != nil {
 			applied = append(applied, p)
 		}
 	}

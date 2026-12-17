@@ -218,9 +218,6 @@ func runExploreSubagent(
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if finalAnswer != "" {
-				break
-			}
 			if stalled.Load() {
 				if len(filesRead) > 0 {
 					finalAnswer = fmt.Sprintf("探索子 Agent 连续无响应（判定为卡死已自动中止），此前已查阅 %d 个文件：%s。请基于以上路径直接核实。",
@@ -283,13 +280,15 @@ func runExploreSubagent(
 		}
 	}
 
-	if finalAnswer == "" {
-		if stalled.Load() && len(filesRead) > 0 {
-			finalAnswer = fmt.Sprintf("探索子 Agent 连续无响应（判定为卡死已自动中止），此前已查阅 %d 个文件：%s。",
+	if stalled.Load() {
+		if len(filesRead) > 0 {
+			finalAnswer = fmt.Sprintf("探索子 Agent 连续无响应（判定为卡死已自动中止），此前已查阅 %d 个文件：%s。请基于以上路径直接核实。",
 				len(filesRead), strings.Join(filesRead, ", "))
 		} else {
-			finalAnswer = "探索子 Agent 已达到探索轮次上限，尚未产出文字结论，请改用 grep_search / read_file 直接查阅。"
+			return nil, errors.New("探索子 Agent 连续无响应，判定为卡死已中止")
 		}
+	} else if finalAnswer == "" {
+		finalAnswer = "探索子 Agent 已达到探索轮次上限，尚未产出文字结论，请改用 grep_search / read_file 直接查阅。"
 	}
 	return map[string]any{
 		"summary":   clipRunes(finalAnswer, maxSubagentResultRunes),

@@ -1229,12 +1229,16 @@ export function useEngine() {
           setActiveChatId(chatId);
         }
         if (!await dispatchDirect(chatId, text, images, ctx, scenario)) {
-          // 新建会话成功但发送失败时，把「新聊天」草稿迁移到新会话，避免输入框被清空丢失内容。
+          // 新建会话成功但发送失败时，把「新聊天」草稿迁移到新会话并清空原空态键，避免旧草稿后续回填。
           if (createdChatId) {
             const target = createdChatId;
-            setDraftTextByChat((prev) => (prev[target] === undefined ? { ...prev, [target]: prev[key] || '' } : prev));
-            setDraftImagesByChat((prev) => (prev[target] === undefined ? { ...prev, [target]: prev[key] || [] } : prev));
-            setContextByChat((prev) => (prev[target] === undefined ? { ...prev, [target]: prev[key] || ctx } : prev));
+            setDraftTextByChat((prev) => ({ ...prev, [target]: prev[target] ?? prev[key] ?? '', [key]: '' }));
+            setDraftImagesByChat((prev) => ({ ...prev, [target]: prev[target] ?? prev[key] ?? [], [key]: [] }));
+            setContextByChat((prev) => ({
+              ...prev,
+              [target]: prev[target] ?? prev[key] ?? ctx,
+              [key]: EMPTY_COMPOSER_CONTEXT,
+            }));
           }
           return;
         }

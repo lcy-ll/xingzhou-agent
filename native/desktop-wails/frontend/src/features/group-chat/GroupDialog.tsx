@@ -36,18 +36,23 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
     if (withTwo) return withTwo.id;
     return '';
   };
-  const [projectId, setProjectId] = useState(() => initial?.projectId || pickDefaultProject());
+  // 编辑模式严格沿用群聊原有项目（null 表示不绑定项目），只有新建时才按现有 Bot 自动预选
+  const [projectId, setProjectId] = useState(() => (mode === 'edit' ? initial?.projectId || '' : pickDefaultProject()));
   const [name, setName] = useState(initial?.name || '');
   const [selected, setSelected] = useState<string[]>(() => initial?.memberIds || []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  // 未绑定项目时展示全部可用 Bot；绑定项目时仅展示该项目下的 Bot
-  const projectBots = useMemo(
-    () => (projectId ? availableBots.filter((bot) => bot.projectId === projectId) : availableBots),
-    [availableBots, projectId],
-  );
+  // 未绑定项目时展示全部可用 Bot；绑定项目时展示该项目下的 Bot，并保留编辑模式下已在群内的其他成员，避免已选数量与列表不一致
+  const projectBots = useMemo(() => {
+    const scoped = projectId ? availableBots.filter((bot) => bot.projectId === projectId) : availableBots;
+    if (mode !== 'edit') return scoped;
+    const extras = availableBots.filter(
+      (bot) => selected.includes(bot.id) && !scoped.some((item) => item.id === bot.id),
+    );
+    return extras.length > 0 ? [...scoped, ...extras] : scoped;
+  }, [availableBots, projectId, mode, selected]);
   const project = projects.find((p) => p.id === projectId);
   const modelName = (id?: string) => (id ? models.find((m) => m.id === id)?.name || id : '');
 

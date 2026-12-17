@@ -969,6 +969,51 @@ async function test() {
   assert.deepEqual(pureCreate && [pureCreate.projectId, pureCreate.name, pureCreate.memberIds], ['', '闲聊群', ['gb1', 'gb2']]);
   assert.equal(q('.group-dialog'), null);
   console.log('group chat without project OK');
+
+  // 编辑不绑定项目且成员来自不同项目的群聊：不应被默认项目过滤掉成员，已选数量与列表一致。
+  w.document.getElementById('root').innerHTML = '';
+  const eProject = { id: 'ep', name: 'test', path: '/Users/lcy/code/test' };
+  const eModel = { id: 'em', name: '群聊模型' };
+  const eBots = [
+    { ...chat, id: 'eb1', title: '开发者', projectId: 'ep', botModelId: 'em', updatedAt: '2026-01-01T00:00:00Z', activeTaskId: null },
+    { ...chat, id: 'eb2', title: '指挥官', projectId: 'ep', botModelId: 'em', updatedAt: '2026-01-01T00:00:00Z', activeTaskId: null },
+    { ...chat, id: 'eb3', title: '工具人 1', projectId: 'other', botModelId: 'em', updatedAt: '2026-01-01T00:00:00Z', activeTaskId: null },
+    { ...chat, id: 'eb4', title: '闲聊助手', projectId: null, botModelId: 'em', updatedAt: '2026-01-01T00:00:00Z', activeTaskId: null },
+  ];
+  const eMembers = eBots.map((bot) => ({ botId: bot.id, name: bot.title, modelId: 'em', modelName: '群聊模型' }));
+  const eGroup = {
+    id: 'eg1', projectId: null, name: '瞎扯淡群', memberIds: ['eb1', 'eb2', 'eb3', 'eb4'], replyMode: { kind: 'all' },
+    members: eMembers, latestPreview: '开发者: 大家好', latestAt: '2026-12-17T14:20:00Z',
+    running: false, createdAt: '2026-12-17T14:00:00Z', updatedAt: '2026-12-17T14:20:00Z',
+  };
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'project.list') return reply([eProject]);
+    if (name === 'chat.list') return reply({ items: eBots, nextCursor: null });
+    if (name === 'chat.get') return reply(eBots.find((b) => b.id === params.chatId) || eBots[0]);
+    if (name === 'chat.messages') return reply({ items: [], nextCursor: null });
+    if (name === 'model.list') return reply([eModel]);
+    if (name === 'model.settings.get') return reply({ modelId: 'em' });
+    if (name === 'bot.team.list') return reply([]);
+    if (name === 'bot.group.list') return reply([eGroup]);
+    if (name === 'bot.group.get') return reply({ group: eGroup, messages: [] });
+    return reply(fixtures[name]);
+  };
+  w.eval(bundle);
+  await wait(400);
+  q('.group-row').click();
+  await wait(300);
+  await press('.group-head-actions button', '管理成员');
+  assert(q('.group-dialog'));
+  assert.equal(q('.group-dialog select'), null, '编辑群聊不应出现项目下拉');
+  assert.equal(q('.group-field-static strong').textContent.trim(), '未绑定项目');
+  assert.equal(w.document.querySelectorAll('.group-member-option').length, 4, '四个成员都应显示');
+  assert.equal(w.document.querySelectorAll('.group-member-option input:checked').length, 4, '四个成员都应处于勾选状态');
+  assert(q('.group-members-field legend').textContent.includes('已选择 4 个'));
+  q('.group-dialog-head .icon-btn').click();
+  await wait();
+  assert.equal(q('.group-dialog'), null);
+  console.log('edit pure group keeps all members visible OK');
 }
 test()
   .then(() => process.exit(0))

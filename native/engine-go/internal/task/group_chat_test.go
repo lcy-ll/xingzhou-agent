@@ -849,3 +849,278 @@ func TestGroupImagePersistsAcrossRestart(t *testing.T) {
 		t.Fatal("重启后群聊消息应保留图片元数据")
 	}
 }
+
+func TestGroupDiscussionCustomOrderAndSequentialPrompts(t *testing.T) {
+	started := make(chan string, 4)
+	release := make(chan struct{})
+	var mu sync.Mutex
+	type call struct{ name, prompt string }
+	calls := make([]call, 0)
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(ctx context.Context, input RunInput, emit func(Update)) error {
+			prompt := ""
+			if len(input.Turns) > 0 {
+				prompt = input.Turns[0].Text
+			}
+			mu.Lock()
+			calls = append(calls, call{input.BotName, prompt})
+			mu.Unlock()
+			if input.BotName == "丙" {
+				started <- input.BotName
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			} else {
+				started <- input.BotName
+			}
+			text := input.BotName + " 的观点"
+			if input.BotName == "甲" {
+				// 讨论中不应因回复里的 @ 触发额外接话轮次。
+				text += "，@乙 你看呢？"
+			}
+			emit(Update{Text: text})
+			return nil
+		},
+	}
+	svc := New(context.Background(), runner)
+	botA, _ := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	botB, _ := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	botC, _ := svc.CreateBot(BotInput{Name: "丙", ModelID: "m1"})
+	group, err := svc.CreateGroup(GroupInput{
+		Name: "讨论群", MemberIDs: []string{botA.ID, botB.ID, botC.ID},
+		Discussion: &GroupDiscussion{Enabled: true, Order: []string{botC.ID, botA.ID, botB.ID}, Rounds: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !group.Discussion.Enabled || strings.Join(group.Discussion.Order, ",") != strings.Join([]string{botC.ID, botA.ID, botB.ID}, ",") || group.Discussion.Rounds != 1 {
+		t.Fatalf("期望保存自定义发言顺序，实际 %+v", group.Discussion)
+	}
+	msg, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "d-1", Text: "我们应该选哪种方案？"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !msg.Discussion || len(msg.Turns) != 3 {
+		t.Fatalf("期望按顺序生成 3 个讨论轮次，实际 %+v", msg)
+	}
+	for i, turn := range msg.Turns {
+		if turn.DiscussionRound != 1 || turn.DiscussionPosition != i+1 || turn.DiscussionTotal != 3 {
+			t.Fatalf("期望第 %d 个轮次为第 1 轮第 %d 位，实际 %+v", i+1, i+1, turn)
+		}
+	}
+	select {
+	case name := <-started:
+		if name != "丙" {
+			t.Fatalf("期望按自定义顺序首先由丙发言，实际 %s", name)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待第一位成员发言超时")
+	}
+	// 第一位尚未结束时，后两位保持排队且没有任务，顺序讨论不会并发。
+	detail, _ := svc.GroupDetail(group.ID)
+	for i := 1; i < 3; i++ {
+		turn := detail.Messages[0].Turns[i]
+		if turn.Status != "queued" || turn.TaskID != "" {
+			t.Fatalf("期望第 %d 位等待前一位结束，实际 %+v", i+1, turn)
+		}
+	}
+	select {
+	case name := <-started:
+		t.Fatalf("第一位发言结束前不应有其他成员开始，实际 %s 已启动", name)
+	case <-time.After(120 * time.Millisecond):
+	}
+	close(release)
+	for i := 0; i < 2; i++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("等待后续成员发言超时")
+		}
+	}
+	done := waitGroupMessage(t, svc, group.ID, msg.ID, allTurnsDone)
+	if len(done.Turns) != 3 {
+		t.Fatalf("讨论不应插入额外接话轮次，实际 %+v", done.Turns)
+	}
+	for i, turn := range done.Turns {
+		if turn.Status != "completed" || !strings.Contains(turn.Text, "的观点") {
+			t.Fatalf("期望第 %d 位正常完成，实际 %+v", i+1, turn)
+		}
+	}
+	if done.PausedAfter != 0 {
+		t.Fatalf("顺序讨论不应触发接话暂停提示，实际 %d", done.PausedAfter)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 3 {
+		t.Fatalf("期望按顺序发言 3 次，实际 %d 次", len(calls))
+	}
+	wantOrder := []string{"丙", "甲", "乙"}
+	for i, name := range wantOrder {
+		if calls[i].name != name {
+			t.Fatalf("期望发言顺序 %v，第 %d 位实际 %s", wantOrder, i+1, calls[i].name)
+		}
+	}
+	// 后续发言者能看到用户问题与前面成员的发言，并标明当前轮次与位次。
+	if !strings.Contains(calls[0].prompt, "我们应该选哪种方案？") || !strings.Contains(calls[0].prompt, "第 1 位发言者") {
+		t.Fatalf("第一位提示词应包含话题与首位说明，实际 %s", calls[0].prompt)
+	}
+	if !strings.Contains(calls[1].prompt, "丙 的观点") || !strings.Contains(calls[1].prompt, "第 2 位发言者") {
+		t.Fatalf("第二位提示词应包含丙的发言，实际 %s", calls[1].prompt)
+	}
+	if !strings.Contains(calls[2].prompt, "丙 的观点") || !strings.Contains(calls[2].prompt, "甲 的观点") || !strings.Contains(calls[2].prompt, "第 3 位发言者") {
+		t.Fatalf("第三位提示词应包含前面两位的发言，实际 %s", calls[2].prompt)
+	}
+}
+
+func TestGroupDiscussionRoundsContinueInOrder(t *testing.T) {
+	var mu sync.Mutex
+	order := make([]string, 0)
+	prompts := make([]string, 0)
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			prompt := ""
+			if len(input.Turns) > 0 {
+				prompt = input.Turns[0].Text
+			}
+			mu.Lock()
+			order = append(order, input.BotName)
+			prompts = append(prompts, prompt)
+			n := len(order)
+			mu.Unlock()
+			emit(Update{Text: fmt.Sprintf("%s 第%d次发言", input.BotName, n)})
+			return nil
+		},
+	}
+	svc := New(context.Background(), runner)
+	botA, _ := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	botB, _ := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	group, err := svc.CreateGroup(GroupInput{
+		Name: "两轮讨论", MemberIDs: []string{botA.ID, botB.ID},
+		Discussion: &GroupDiscussion{Enabled: true, Order: []string{botB.ID, botA.ID}, Rounds: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "r-1", Text: "两轮讨论话题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msg.Turns) != 4 {
+		t.Fatalf("期望 2 人 2 轮共 4 个轮次，实际 %d", len(msg.Turns))
+	}
+	done := waitGroupMessage(t, svc, group.ID, msg.ID, allTurnsDone)
+	for i, turn := range done.Turns {
+		wantRound := i/2 + 1
+		wantPos := i%2 + 1
+		if turn.Status != "completed" || turn.DiscussionRound != wantRound || turn.DiscussionPosition != wantPos {
+			t.Fatalf("期望第 %d 轮第 %d 位完成，实际 %+v", wantRound, wantPos, turn)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(order, "") != "乙甲乙甲" {
+		t.Fatalf("期望顺序为 乙甲乙甲，实际 %v", order)
+	}
+	// 第二轮发言应看到第一轮所有成员的结论，并标明当前是第 2 轮。
+	if !strings.Contains(prompts[2], "当前是第 2 轮") || !strings.Contains(prompts[2], "乙 第1次发言") || !strings.Contains(prompts[2], "甲 第2次发言") {
+		t.Fatalf("第二轮提示词应包含第一轮发言，实际 %s", prompts[2])
+	}
+}
+
+func TestGroupDiscussionCancelStopsRemainingTurns(t *testing.T) {
+	started := make(chan string, 2)
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(ctx context.Context, input RunInput, emit func(Update)) error {
+			started <- input.BotName
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	svc := New(context.Background(), runner)
+	botA, _ := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	botB, _ := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	group, err := svc.CreateGroup(GroupInput{
+		Name: "停止讨论", MemberIDs: []string{botA.ID, botB.ID},
+		Discussion: &GroupDiscussion{Enabled: true, Order: []string{botA.ID, botB.ID}, Rounds: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "c-1", Text: "讨论一下"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待发言开始超时")
+	}
+	detail, _ := svc.GroupDetail(group.ID)
+	runningTask := detail.Messages[0].Turns[0].TaskID
+	if runningTask == "" {
+		t.Fatal("第一位发言应带有任务 ID")
+	}
+	if _, err := svc.Cancel(runningTask); err != nil {
+		t.Fatal(err)
+	}
+	done := waitGroupMessage(t, svc, group.ID, msg.ID, allTurnsDone)
+	if done.Turns[0].Status != "cancelled" {
+		t.Fatalf("期望当前发言被取消，实际 %+v", done.Turns[0])
+	}
+	for _, turn := range done.Turns[1:] {
+		if turn.Status != "cancelled" || turn.Error != "讨论已停止" || turn.TaskID != "" {
+			t.Fatalf("期望后续轮次一并取消，实际 %+v", turn)
+		}
+	}
+}
+
+func TestGroupDiscussionUpdateValidationAndMemberSync(t *testing.T) {
+	svc := New(context.Background(), &scriptRunner{models: []Model{{ID: "m1", Name: "Model 1"}}})
+	botA, _ := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	botB, _ := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	botC, _ := svc.CreateBot(BotInput{Name: "丙", ModelID: "m1"})
+	group, err := svc.CreateGroup(GroupInput{Name: "配置群", MemberIDs: []string{botA.ID, botB.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if group.Discussion.Enabled || group.Discussion.Rounds != 1 || strings.Join(group.Discussion.Order, ",") != strings.Join([]string{botA.ID, botB.ID}, ",") {
+		t.Fatalf("期望默认关闭讨论且顺序等于成员顺序、1 轮，实际 %+v", group.Discussion)
+	}
+	if _, err := svc.UpdateGroup(GroupUpdateInput{GroupID: group.ID, Discussion: &GroupDiscussion{Enabled: true, Order: []string{botB.ID, botA.ID}, Rounds: 6}}); err == nil {
+		t.Fatal("期望超过 5 轮被拒绝")
+	}
+	if _, err := svc.UpdateGroup(GroupUpdateInput{GroupID: group.ID, Discussion: &GroupDiscussion{Enabled: true, Order: []string{botA.ID, botA.ID}}}); err == nil {
+		t.Fatal("期望重复成员被拒绝")
+	}
+	if _, err := svc.UpdateGroup(GroupUpdateInput{GroupID: group.ID, Discussion: &GroupDiscussion{Enabled: true, Order: []string{botC.ID, botA.ID}}}); err == nil {
+		t.Fatal("期望包含非成员的顺序被拒绝")
+	}
+	updated, err := svc.UpdateGroup(GroupUpdateInput{GroupID: group.ID, Discussion: &GroupDiscussion{Enabled: true, Order: []string{botB.ID, botA.ID}, Rounds: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !updated.Discussion.Enabled || updated.Discussion.Rounds != 2 || updated.Discussion.Order[0] != botB.ID || updated.Discussion.Order[1] != botA.ID {
+		t.Fatalf("期望保存讨论配置，实际 %+v", updated.Discussion)
+	}
+	// 新增成员应追加到自定义顺序末尾，已有顺序保持不变。
+	updated, err = svc.UpdateGroup(GroupUpdateInput{GroupID: group.ID, MemberIDs: []string{botA.ID, botB.ID, botC.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(updated.Discussion.Order, ",") != strings.Join([]string{botB.ID, botA.ID, botC.ID}, ",") || updated.Discussion.Rounds != 2 {
+		t.Fatalf("期望新增成员追加到顺序末尾，实际 %+v", updated.Discussion)
+	}
+	// 移除成员后顺序同步移除该成员。
+	updated, err = svc.UpdateGroup(GroupUpdateInput{GroupID: group.ID, MemberIDs: []string{botA.ID, botC.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(updated.Discussion.Order, ",") != strings.Join([]string{botA.ID, botC.ID}, ",") {
+		t.Fatalf("期望移除成员后顺序同步，实际 %+v", updated.Discussion)
+	}
+}

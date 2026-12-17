@@ -1,10 +1,10 @@
-/** 新建 / 编辑群聊弹窗：选择所属项目（可不绑定项目纯聊天）、群名与至少两个 Bot 成员，支持删除群聊。 */
+/** 新建 / 编辑群聊弹窗：选择所属项目（可不绑定项目纯聊天）、群名、成员与顺序讨论设置，支持删除群聊。 */
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
 import { IconClose, IconTrash } from '../../components/Icons';
 import { avatarTone } from './GroupChatView';
-import type { GroupInfo } from './types';
+import type { GroupDiscussion, GroupInfo } from './types';
 import './groupChat.css';
 
 /** 群聊弹窗属性。 */
@@ -15,7 +15,7 @@ interface Props {
   models: ModelInfo[];
   initial?: GroupInfo | null;
   defaultProjectId?: string | null;
-  onSave: (input: { groupId?: string; projectId: string; name: string; memberIds: string[] }) => Promise<void>;
+  onSave: (input: { groupId?: string; projectId: string; name: string; memberIds: string[]; discussion: GroupDiscussion }) => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
 }
@@ -40,6 +40,15 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
   const [projectId, setProjectId] = useState(() => (mode === 'edit' ? initial?.projectId || '' : pickDefaultProject()));
   const [name, setName] = useState(initial?.name || '');
   const [selected, setSelected] = useState<string[]>(() => initial?.memberIds || []);
+  const [discussEnabled, setDiscussEnabled] = useState(() => Boolean(initial?.discussion?.enabled));
+  const [discussRounds, setDiscussRounds] = useState(() => initial?.discussion?.rounds || 1);
+  // 发言顺序只包含当前已选成员：编辑时沿用已保存的自定义顺序，新建时默认按勾选顺序。
+  const [discussOrder, setDiscussOrder] = useState<string[]>(() => {
+    const memberIds = initial?.memberIds || [];
+    const saved = (initial?.discussion?.order || []).filter((id) => memberIds.includes(id));
+    const missing = memberIds.filter((id) => !saved.includes(id));
+    return [...saved, ...missing];
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -74,6 +83,27 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
     setSelected((ids) => (ids.includes(botId) ? ids.filter((id) => id !== botId) : [...ids, botId]));
   }
 
+  // 成员勾选变化时同步发言顺序：被移除的成员直接去掉，新勾选的成员追加到末尾。
+  useEffect(() => {
+    setDiscussOrder((prev) => {
+      const kept = prev.filter((id) => selected.includes(id));
+      const added = selected.filter((id) => !kept.includes(id));
+      if (kept.length === prev.length && added.length === 0) return prev;
+      return [...kept, ...added];
+    });
+  }, [selected]);
+
+  function moveSpeaker(botId: string, delta: number) {
+    setDiscussOrder((prev) => {
+      const index = prev.indexOf(botId);
+      const next = index + delta;
+      if (index < 0 || next < 0 || next >= prev.length) return prev;
+      const copy = [...prev];
+      [copy[index], copy[next]] = [copy[next], copy[index]];
+      return copy;
+    });
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const clean = name.trim();
@@ -85,10 +115,15 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
       setError('请至少选择 2 个 Bot 加入群聊。');
       return;
     }
+    const orderedIds = discussOrder.filter((id) => selected.includes(id));
+    const finalOrder = [...orderedIds, ...selected.filter((id) => !orderedIds.includes(id))];
     setBusy(true);
     setError('');
     try {
-      await onSave({ groupId: initial?.id, projectId, name: clean, memberIds: selected });
+      await onSave({
+        groupId: initial?.id, projectId, name: clean, memberIds: selected,
+        discussion: { enabled: discussEnabled, order: finalOrder, rounds: discussRounds },
+      });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -185,6 +220,66 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
                   );
                 })}
               </div>
+            )}
+          </fieldset>
+          <fieldset className="group-discussion-field">
+            <legend>讨论方式</legend>
+            <label className="group-discussion-toggle">
+              <input type="checkbox" checked={discussEnabled} onChange={(event) => setDiscussEnabled(event.target.checked)} />
+              <span>按顺序轮流讨论：我抛出问题，Bot 依次发言，后一位结合前面的发言继续</span>
+            </label>
+            {discussEnabled && (
+              <>
+                <div className="group-discussion-order-head">
+                  <span>发言顺序</span>
+                  <label className="group-discussion-rounds">
+                    <span>讨论轮数</span>
+                    <select value={discussRounds} onChange={(event) => setDiscussRounds(Number(event.target.value))}>
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>{n} 轮</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                {discussOrder.length < 2 ? (
+                  <p className="group-dialog-hint">请至少勾选 2 个 Bot 后再调整发言顺序。</p>
+                ) : (
+                  <ol className="group-discussion-order">
+                    {discussOrder.map((botId, index) => {
+                      const bot = availableBots.find((item) => item.id === botId);
+                      const label = bot?.title || botId;
+                      return (
+                        <li key={botId}>
+                          <span className="group-discussion-rank">{index + 1}</span>
+                          <span className="group-discussion-avatar" aria-hidden="true">{Array.from(label)[0]?.toUpperCase() || '?'}</span>
+                          <strong>{label}</strong>
+                          <span className="group-discussion-move">
+                            <button
+                              type="button"
+                              className="icon-btn sm"
+                              disabled={index === 0}
+                              onClick={() => moveSpeaker(botId, -1)}
+                              title={`上移 ${label}`}
+                              aria-label={`上移 ${label}`}
+                            >↑</button>
+                            <button
+                              type="button"
+                              className="icon-btn sm"
+                              disabled={index === discussOrder.length - 1}
+                              onClick={() => moveSpeaker(botId, 1)}
+                              title={`下移 ${label}`}
+                              aria-label={`下移 ${label}`}
+                            >↓</button>
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+                <p className="group-dialog-hint">
+                  开启后，每次在群里发消息都会按此顺序让成员轮流发言（共 {discussRounds} 轮）；后一位会看到问题和前面成员的发言，系统自动安排下一位，不再触发 @ 接话。
+                </p>
+              </>
             )}
           </fieldset>
           {error && <p className="bot-error" role="alert">{error}</p>}

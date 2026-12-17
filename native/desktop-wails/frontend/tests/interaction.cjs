@@ -403,7 +403,8 @@ async function test() {
   assert.equal(q('.new-bot-dialog'), null);
   await wait(150);
   assert(q('.session-item.selected')?.textContent.includes('闲聊助手'));
-  assert(q('.session-item.selected')?.textContent.includes('Bot'));
+  // 未绑定项目的 Bot 会话用船员头像标记（旧版为 Bot 文字标签）。
+  assert(q('.session-item.selected')?.querySelector('.session-bot-avatar') || q('.session-item.selected')?.textContent.includes('Bot'));
   console.log('create bot without project OK');
   // 切回项目内 Bot 会话，供后续项目协作界面断言使用
   Array.from(w.document.querySelectorAll('.session-item')).find((el) => el.textContent.includes('新 Bot'))?.click();
@@ -752,6 +753,7 @@ async function test() {
   ];
   const gGroup = {
     id: 'gg1', projectId: 'gp', name: 'test', memberIds: ['gb1', 'gb2'], replyMode: { kind: 'all' },
+    discussion: { enabled: false, order: ['gb1', 'gb2'], rounds: 1 },
     members: gMembers, latestPreview: 'c: 这个群可以当作共享上下文的讨论空间', latestAt: '2026-12-17T14:20:00Z',
     running: false, createdAt: '2026-12-17T14:00:00Z', updatedAt: '2026-12-17T14:20:00Z',
   };
@@ -791,18 +793,27 @@ async function test() {
     if (name === 'bot.group.get') return reply({ group: gGroup, messages: gMessages });
     if (name === 'bot.group.update') {
       groupRequests.push({ method: 'bot.group.update', ...params });
-      gGroup.replyMode = params.replyMode;
+      if (params.replyMode) gGroup.replyMode = params.replyMode;
+      if (params.discussion) gGroup.discussion = params.discussion;
       return reply(gGroup);
     }
     if (name === 'bot.group.send') {
       groupRequests.push({ method: 'bot.group.send', ...params });
+      const discussing = Boolean(gGroup.discussion?.enabled);
+      const sendTurns = discussing
+        ? [
+          { id: 'gt3d1', botId: 'gb2', botName: 'c', status: 'running', text: '', discussionRound: 1, discussionPosition: 1, discussionTotal: 2 },
+          { id: 'gt3d2', botId: 'gb1', botName: '大肥鱼', status: 'queued', text: '', discussionRound: 1, discussionPosition: 2, discussionTotal: 2 },
+        ]
+        : [{ id: 'gt3', botId: 'gb2', botName: 'c', status: 'completed', text: `c 收到：${params.text}`, durationMs: 3000 }];
       const msg = {
         id: 'gm2', groupId: 'gg1', author: 'user', text: params.text, createdAt: '2026-12-17T14:25:00Z',
+        discussion: discussing,
         quote: params.replyTo ? { messageId: params.replyTo.messageId, turnId: params.replyTo.turnId, speaker: '大肥鱼', text: '这个群就是多 bot 群聊，现在成员是我和大肥鱼和 c。' } : null,
-        turns: [{ id: 'gt3', botId: 'gb2', botName: 'c', status: 'completed', text: `c 收到：${params.text}`, durationMs: 3000 }],
+        turns: sendTurns,
       };
       gMessages.push(msg);
-      gGroup.latestPreview = `c: c 收到：${params.text}`;
+      gGroup.latestPreview = discussing ? 'c: 正在按顺序讨论' : `c: c 收到：${params.text}`;
       return reply(msg);
     }
     if (name === 'bot.group.retry') {
@@ -989,14 +1000,46 @@ async function test() {
     ['gg1', 'gm1b', 'gt-fail', true],
   );
   assert(w.document.querySelector('.group-chat').textContent.includes('c 重试成功'));
-  // 管理成员打开编辑弹窗
+  // 管理成员打开编辑弹窗：配置顺序讨论与自定义发言顺序
   await press('.group-head-actions button', '管理成员');
   assert(q('.group-dialog'));
   assert.equal(q('.group-dialog input[type="text"]').value, 'test');
   assert.equal(w.document.querySelectorAll('.group-member-option input:checked').length, 2);
-  q('.group-dialog-head .icon-btn').click();
+  assert(q('.group-discussion-toggle'), '编辑群聊弹窗应有顺序讨论开关');
+  assert.equal(q('.group-discussion-order'), null, '未开启讨论时不应展示发言顺序列表');
+  q('.group-discussion-toggle input').click();
   await wait();
+  const orderNames = () => Array.from(w.document.querySelectorAll('.group-discussion-order li strong')).map((el) => el.textContent.trim());
+  assert.deepEqual(orderNames(), ['大肥鱼', 'c'], '默认发言顺序应按成员选择顺序');
+  q('.group-discussion-order button[aria-label="下移 大肥鱼"]').click();
+  await wait();
+  assert.deepEqual(orderNames(), ['c', '大肥鱼'], '点击下移后应交换发言顺序');
+  const roundsSelect = q('.group-discussion-rounds select');
+  roundsSelect.value = '2';
+  roundsSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait();
+  await press('.group-dialog-foot-right button', '保存');
+  await wait(250);
+  const discussReq = groupRequests.filter((r) => r.method === 'bot.group.update').pop();
+  assert.deepEqual(discussReq?.discussion, { enabled: true, order: ['gb2', 'gb1'], rounds: 2 }, '保存应提交自定义顺序与轮数');
   assert.equal(q('.group-dialog'), null);
+  // 开启顺序讨论后：头部与输入区显示讨论顺序，回复对象菜单被讨论标记替代
+  assert(q('.group-discussion-badge')?.textContent.includes('c → 大肥鱼 → 2 轮') || q('.group-discussion-badge')?.textContent.includes('c → 大肥鱼'), '头部应显示讨论顺序');
+  assert(q('.group-discussion-chip')?.textContent.includes('c → 大肥鱼'));
+  assert.equal(q('.group-reply-anchor'), null, '讨论模式下不再显示回复对象菜单');
+  // 讨论消息：轮次分隔线、发言位次、等待轮到发言提示
+  await gSetText(gArea, '开始讨论：选 TypeScript 还是 Go？');
+  q('.group-send-btn').click();
+  await wait(250);
+  const discussSend = groupRequests.filter((r) => r.method === 'bot.group.send').pop();
+  assert.equal(discussSend?.text, '开始讨论：选 TypeScript 还是 Go？');
+  assert(q('.group-discussion-line')?.textContent.includes('第 1 轮讨论'));
+  assert(q('.group-discussion-line')?.textContent.includes('2 位按顺序发言'));
+  const orderChips = Array.from(w.document.querySelectorAll('.group-turn-order')).map((el) => el.textContent.trim());
+  assert(orderChips.includes('第 1 轮 · 1/2 位'));
+  assert(orderChips.includes('第 1 轮 · 2/2 位'));
+  const pendingTexts = Array.from(w.document.querySelectorAll('.group-turn-pending')).map((el) => el.textContent);
+  assert(pendingTexts.some((text) => text.includes('等待轮到发言')), `后续发言者应显示等待轮到发言，实际 ${pendingTexts.join(' | ')}`);
   // 新建群聊弹窗：填写名称并勾选两个 Bot 后创建
   q('.sidebar-group-section .section-icon-btn').click();
   await wait();

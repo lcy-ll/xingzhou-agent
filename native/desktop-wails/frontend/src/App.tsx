@@ -562,11 +562,11 @@ export function App() {
           models={engine.models}
           initial={groupDialog.mode === 'edit' ? groupDialog.group : null}
           defaultProjectId={activeProjectId}
-          onSave={async ({ groupId, projectId, name, memberIds }) => {
+          onSave={async ({ groupId, projectId, name, memberIds, discussion }) => {
             if (groupDialog.mode === 'edit' && groupId) {
-              await groups.updateGroup(groupId, { name, memberIds });
+              await groups.updateGroup(groupId, { name, memberIds, discussion });
             } else {
-              const created = await groups.createGroup({ projectId, name, memberIds });
+              const created = await groups.createGroup({ projectId, name, memberIds, discussion });
               groups.selectGroup(created.id);
             }
           }}

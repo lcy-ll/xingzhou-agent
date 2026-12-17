@@ -80,7 +80,7 @@ function formatDuration(ms?: number): string {
 function turnStatusLabel(turn: GroupTurn): string {
   switch (turn.status) {
     case 'queued':
-      return '排队中';
+      return turn.discussionRound ? '等待发言' : '排队中';
     case 'running':
       return '正在思考…';
     case 'waiting':
@@ -235,6 +235,21 @@ export function GroupChatView({
     const target = members.find((member) => member.botId === group.replyMode.botId);
     return target ? target.name : '已移除成员';
   }, [group.replyMode, members]);
+
+  const discussion = group.discussion;
+  const discussionOrderText = useMemo(() => {
+    if (!discussion?.enabled) return '';
+    const byId = new Map(members.map((member) => [member.botId, member.name]));
+    const names: string[] = [];
+    for (const id of discussion.order || []) {
+      const name = byId.get(id);
+      if (name && !names.includes(name)) names.push(name);
+    }
+    for (const member of members) {
+      if (!discussion.order?.includes(member.botId) && !names.includes(member.name)) names.push(member.name);
+    }
+    return names.join(' → ');
+  }, [discussion, members]);
 
   const mentionItems = useMemo(() => {
     if (!mention) return [];
@@ -529,6 +544,14 @@ export function GroupChatView({
           </div>
         </div>
         <div className="group-head-actions wails-no-drag">
+          {discussion?.enabled && (
+            <span
+              className="group-discussion-badge"
+              title={`按顺序轮流讨论：${discussionOrderText}${discussion.rounds > 1 ? `，共 ${discussion.rounds} 轮` : ''}`}
+            >
+              顺序讨论 · {discussionOrderText}{discussion.rounds > 1 ? ` · ${discussion.rounds} 轮` : ''}
+            </span>
+          )}
           <span className="group-member-count">成员 {members.length}</span>
           <button type="button" className="btn-outline sm" onClick={onManageMembers}>管理成员</button>
         </div>
@@ -583,6 +606,14 @@ export function GroupChatView({
                     const collapsed = Boolean(collapsedTurns[turn.id]);
                     return (
                       <Fragment key={turn.id}>
+                        {turn.discussionRound && turn.discussionPosition === 1 && (
+                          <div className="group-discussion-line" data-discussion-round={turn.discussionRound}>
+                            <span>
+                              第 {turn.discussionRound} 轮讨论
+                              {turn.discussionTotal ? ` · ${turn.discussionTotal} 位按顺序发言` : ''}
+                            </span>
+                          </div>
+                        )}
                         {turn.mentionedBy && (
                           <div className="group-handoff-line" data-handoff="ask">
                             <span>{turn.mentionedBy} 向 {turn.botName} 提问</span>
@@ -600,6 +631,11 @@ export function GroupChatView({
                           <div className="group-turn-main">
                             <div className="group-turn-head">
                               <strong>{turn.botName}</strong>
+                              {turn.discussionRound ? (
+                                <span className="group-turn-order">
+                                  第 {turn.discussionRound} 轮 · {turn.discussionPosition}/{turn.discussionTotal} 位
+                                </span>
+                              ) : null}
                               <button
                                 type="button"
                                 className="group-turn-status-btn"
@@ -631,7 +667,11 @@ export function GroupChatView({
                             ) : (
                               <div className="group-turn-pending">
                                 <span className="group-typing-dots" aria-hidden="true"><i /><i /><i /></span>
-                                <span>{turn.status === 'waiting' ? '等待你的审批…' : turn.status === 'queued' ? '排队等待中…' : '正在思考…'}</span>
+                                <span>{turn.status === 'waiting'
+                                  ? '等待你的审批…'
+                                  : turn.status === 'queued'
+                                    ? (turn.discussionRound ? '等待轮到发言…' : '排队等待中…')
+                                    : (turn.discussionRound ? '正在思考并准备发言…' : '正在思考…')}</span>
                               </div>
                             ))}
                             {turn.pendingApproval && turn.taskId && (
@@ -805,8 +845,12 @@ export function GroupChatView({
               members.length === 0
                 ? '群聊暂无可用 Bot，请先点右上角「管理成员」添加'
                 : running
-                  ? '群成员正在回复，仍可继续发消息或粘贴图片（Enter 发送，Shift+Enter 换行）…'
-                  : '给群聊发消息，@ 提及 bot，可粘贴图片（Enter 发送，Shift+Enter 换行）'
+                  ? (discussion?.enabled
+                    ? '顺序讨论进行中，仍可继续发消息或粘贴图片（Enter 发送，Shift+Enter 换行）…'
+                    : '群成员正在回复，仍可继续发消息或粘贴图片（Enter 发送，Shift+Enter 换行）…')
+                  : (discussion?.enabled
+                    ? `抛出一个问题，按顺序讨论：${discussionOrderText}（Enter 发送，Shift+Enter 换行）`
+                    : '给群聊发消息，@ 提及 bot，可粘贴图片（Enter 发送，Shift+Enter 换行）')
             }
             onChange={(event) => handleDraftChange(event.target.value, event.target.selectionStart ?? event.target.value.length)}
             onKeyDown={handleKeyDown}
@@ -834,6 +878,14 @@ export function GroupChatView({
                 event.target.value = '';
               }}
             />
+            {discussion?.enabled ? (
+              <span
+                className="group-discussion-chip"
+                title={`按顺序轮流讨论：${discussionOrderText}${discussion.rounds > 1 ? `，共 ${discussion.rounds} 轮` : ''}（可在「管理成员」中调整顺序与轮数）`}
+              >
+                讨论：{discussionOrderText}{discussion.rounds > 1 ? ` · ${discussion.rounds} 轮` : ''}
+              </span>
+            ) : (
             <div className="group-reply-anchor" ref={replyAnchorRef}>
               <button
                 type="button"
@@ -885,6 +937,7 @@ export function GroupChatView({
                 </div>
               )}
             </div>
+            )}
             </div>
             <div className="group-composer-right">
               {running && (

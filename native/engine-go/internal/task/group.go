@@ -20,6 +20,10 @@ const (
 	maxGroupMembers  = 8
 	maxGroupMessages = 200
 	maxGroupHandoffs = 3
+	// 顺序讨论：默认 1 轮、最多 5 轮；给后续发言者的讨论上下文单独设 6000 字预算，避免多轮长回复撑爆上下文。
+	defaultGroupDiscussionRounds = 1
+	maxGroupDiscussionRounds     = 5
+	groupDiscussionContextMax    = 6000
 	// 群聊上下文预算与单条截断：历史总预算 8000 字，每条用户消息截断 400 字、Bot 回复截断 500 字，避免长对话撑爆上下文。
 	groupHistoryMax      = 8000
 	groupUserExcerptMax  = 400
@@ -35,15 +39,23 @@ type GroupReplyMode struct {
 	BotID string `json:"botId,omitempty"`
 }
 
+// GroupDiscussion 表示群聊的顺序讨论设置：开启后每次用户提问按 Order 顺序轮流发言，共进行 Rounds 轮。
+type GroupDiscussion struct {
+	Enabled bool     `json:"enabled"`
+	Order   []string `json:"order"`
+	Rounds  int      `json:"rounds"`
+}
+
 // Group 表示一个多 Bot 群聊的持久化元数据。
 type Group struct {
-	ID        string         `json:"id"`
-	ProjectID *string        `json:"projectId"`
-	Name      string         `json:"name"`
-	MemberIDs []string       `json:"memberIds"`
-	ReplyMode GroupReplyMode `json:"replyMode"`
-	CreatedAt time.Time      `json:"createdAt"`
-	UpdatedAt time.Time      `json:"updatedAt"`
+	ID         string          `json:"id"`
+	ProjectID  *string         `json:"projectId"`
+	Name       string          `json:"name"`
+	MemberIDs  []string        `json:"memberIds"`
+	ReplyMode  GroupReplyMode  `json:"replyMode"`
+	Discussion GroupDiscussion `json:"discussion"`
+	CreatedAt  time.Time       `json:"createdAt"`
+	UpdatedAt  time.Time       `json:"updatedAt"`
 }
 
 // GroupMember 是群聊成员 Bot 的只读摘要。
@@ -83,6 +95,10 @@ type GroupTurn struct {
 	PendingApproval *ApprovalRequest `json:"pendingApproval,omitempty"`
 	// Reaction 为用户对该轮回复的表情反馈（单个 emoji，空字符串表示未反馈）。
 	Reaction string `json:"reaction,omitempty"`
+	// 顺序讨论中该轮次属于第几轮（从 1 开始）、第几位发言（从 1 开始）以及每轮总人数；普通群聊为 0。
+	DiscussionRound    int `json:"discussionRound,omitempty"`
+	DiscussionPosition int `json:"discussionPosition,omitempty"`
+	DiscussionTotal    int `json:"discussionTotal,omitempty"`
 	// RequireApproval 记录该轮次的审批设置，排队中的轮次在真正派发时沿用。
 	RequireApproval bool      `json:"requireApproval,omitempty"`
 	CreatedAt       time.Time `json:"createdAt"`
@@ -112,6 +128,8 @@ type GroupMessage struct {
 	Text            string      `json:"text"`
 	Images          []Image     `json:"images,omitempty"`
 	Quote           *GroupQuote `json:"quote,omitempty"`
+	// Discussion 标记这条消息触发的是一次按顺序轮流发言的讨论（轮次带 discussionRound/discussionPosition）。
+	Discussion bool `json:"discussion,omitempty"`
 	// PausedAfter 表示自动接话已达上限的次数（界面显示暂停提示，用户回复可继续）。
 	PausedAfter     int         `json:"pausedAfter,omitempty"`
 	CreatedAt       time.Time   `json:"createdAt"`
@@ -127,18 +145,20 @@ type GroupDetail struct {
 
 // GroupInput 描述创建群聊所需参数。
 type GroupInput struct {
-	ProjectID string          `json:"projectId"`
-	Name      string          `json:"name"`
-	MemberIDs []string        `json:"memberIds"`
-	ReplyMode *GroupReplyMode `json:"replyMode,omitempty"`
+	ProjectID  string           `json:"projectId"`
+	Name       string           `json:"name"`
+	MemberIDs  []string         `json:"memberIds"`
+	ReplyMode  *GroupReplyMode  `json:"replyMode,omitempty"`
+	Discussion *GroupDiscussion `json:"discussion,omitempty"`
 }
 
 // GroupUpdateInput 描述更新群聊名称、成员或回复模式的参数。
 type GroupUpdateInput struct {
-	GroupID   string          `json:"groupId"`
-	Name      *string         `json:"name,omitempty"`
-	MemberIDs []string        `json:"memberIds,omitempty"`
-	ReplyMode *GroupReplyMode `json:"replyMode,omitempty"`
+	GroupID    string           `json:"groupId"`
+	Name       *string          `json:"name,omitempty"`
+	MemberIDs  []string         `json:"memberIds,omitempty"`
+	ReplyMode  *GroupReplyMode  `json:"replyMode,omitempty"`
+	Discussion *GroupDiscussion `json:"discussion,omitempty"`
 }
 
 // GroupRetryInput 描述重试群聊某条消息中失败、已取消或已中断回复轮次的参数。
@@ -186,6 +206,92 @@ func validateGroupReplyMode(mode GroupReplyMode, memberIDs []string) (GroupReply
 	default:
 		return GroupReplyMode{}, fail("invalid_params", "不支持的群聊回复模式。")
 	}
+}
+
+// normalizeGroupDiscussion 规范化讨论配置：校验并补全发言顺序（须为当前成员排列，重复或未知成员报错），轮数限制在 1–5。
+func normalizeGroupDiscussion(raw GroupDiscussion, memberIDs []string) (GroupDiscussion, error) {
+	rounds := raw.Rounds
+	if rounds == 0 {
+		rounds = defaultGroupDiscussionRounds
+	}
+	if rounds < 1 || rounds > maxGroupDiscussionRounds {
+		return GroupDiscussion{}, fail("invalid_params", "讨论轮数须在 1 至 5 之间。")
+	}
+	order := make([]string, 0, len(memberIDs))
+	seen := make(map[string]bool, len(memberIDs))
+	for _, id := range raw.Order {
+		if id == "" {
+			continue
+		}
+		if !containsString(memberIDs, id) {
+			return GroupDiscussion{}, fail("invalid_params", "发言顺序中包含不在群聊中的 Bot。")
+		}
+		if seen[id] {
+			return GroupDiscussion{}, fail("invalid_params", "发言顺序中有重复的成员。")
+		}
+		seen[id] = true
+		order = append(order, id)
+	}
+	for _, id := range memberIDs {
+		if !seen[id] {
+			seen[id] = true
+			order = append(order, id)
+		}
+	}
+	if raw.Enabled && len(order) < 2 {
+		return GroupDiscussion{}, fail("invalid_params", "开启顺序讨论至少需要 2 个群聊成员。")
+	}
+	return GroupDiscussion{Enabled: raw.Enabled, Order: order, Rounds: rounds}, nil
+}
+
+// syncGroupDiscussion 将已有讨论顺序与最新成员列表对齐：移除离开的成员、追加新成员，并补齐默认轮数。
+func syncGroupDiscussion(discussion GroupDiscussion, memberIDs []string) GroupDiscussion {
+	rounds := discussion.Rounds
+	if rounds < 1 {
+		rounds = defaultGroupDiscussionRounds
+	}
+	if rounds > maxGroupDiscussionRounds {
+		rounds = maxGroupDiscussionRounds
+	}
+	seen := make(map[string]bool, len(memberIDs))
+	order := make([]string, 0, len(memberIDs))
+	for _, id := range discussion.Order {
+		if containsString(memberIDs, id) && !seen[id] {
+			seen[id] = true
+			order = append(order, id)
+		}
+	}
+	for _, id := range memberIDs {
+		if !seen[id] {
+			seen[id] = true
+			order = append(order, id)
+		}
+	}
+	return GroupDiscussion{Enabled: discussion.Enabled, Order: order, Rounds: rounds}
+}
+
+// groupDiscussionOrderLocked 返回按讨论顺序排列的当前可用成员：优先使用自定义顺序，缺失成员按群成员顺序补在末尾。
+func (s *Service) groupDiscussionOrderLocked(gs *groupState) []GroupMember {
+	members := s.groupMembersLocked(&gs.group)
+	byID := make(map[string]GroupMember, len(members))
+	for _, m := range members {
+		byID[m.BotID] = m
+	}
+	ordered := make([]GroupMember, 0, len(members))
+	used := make(map[string]bool, len(members))
+	for _, id := range gs.group.Discussion.Order {
+		if m, ok := byID[id]; ok && !used[id] {
+			ordered = append(ordered, m)
+			used[id] = true
+		}
+	}
+	for _, m := range members {
+		if !used[m.BotID] {
+			ordered = append(ordered, m)
+			used[m.BotID] = true
+		}
+	}
+	return ordered
 }
 
 func containsString(list []string, target string) bool {
@@ -256,10 +362,17 @@ func (s *Service) CreateGroup(input GroupInput) (GroupInfo, error) {
 			return GroupInfo{}, err
 		}
 	}
+	discussion := GroupDiscussion{Order: append([]string(nil), memberIDs...), Rounds: defaultGroupDiscussionRounds}
+	if input.Discussion != nil {
+		discussion, err = normalizeGroupDiscussion(*input.Discussion, memberIDs)
+		if err != nil {
+			return GroupInfo{}, err
+		}
+	}
 	now := time.Now().UTC()
 	group := Group{
 		ID: s.id("group"), ProjectID: projectRef, Name: name, MemberIDs: memberIDs,
-		ReplyMode: mode, CreatedAt: now, UpdatedAt: now,
+		ReplyMode: mode, Discussion: discussion, CreatedAt: now, UpdatedAt: now,
 	}
 	gs := &groupState{group: group}
 	if err := s.save(change{"group", group.ID, group}); err != nil {
@@ -310,6 +423,15 @@ func (s *Service) UpdateGroup(input GroupUpdateInput) (GroupInfo, error) {
 		next.ReplyMode = mode
 	} else if next.ReplyMode.Kind == groupReplyBot && !containsString(next.MemberIDs, next.ReplyMode.BotID) {
 		next.ReplyMode = GroupReplyMode{Kind: groupReplyMentions}
+	}
+	if input.Discussion != nil {
+		discussion, err := normalizeGroupDiscussion(*input.Discussion, next.MemberIDs)
+		if err != nil {
+			return GroupInfo{}, err
+		}
+		next.Discussion = discussion
+	} else {
+		next.Discussion = syncGroupDiscussion(next.Discussion, next.MemberIDs)
 	}
 	// 被移除成员的隐藏会话若仍在回复，先拒绝变更以避免丢失运行中的任务记录。
 	for _, botID := range removed {
@@ -447,9 +569,21 @@ func (s *Service) SendGroupMessage(input GroupSendInput) (GroupMessage, error) {
 	if len(members) == 0 {
 		return GroupMessage{}, fail("invalid_params", "群聊中暂无可用 Bot，请先添加成员。")
 	}
-	targets, err := resolveGroupTargets(text, gs.group.ReplyMode, members)
-	if err != nil {
-		return GroupMessage{}, err
+	discussing := gs.group.Discussion.Enabled
+	var targets []string
+	if !discussing {
+		var targetErr error
+		targets, targetErr = resolveGroupTargets(text, gs.group.ReplyMode, members)
+		if targetErr != nil {
+			return GroupMessage{}, targetErr
+		}
+	}
+	var discussionOrder []GroupMember
+	if discussing {
+		discussionOrder = s.groupDiscussionOrderLocked(gs)
+		if len(discussionOrder) == 0 {
+			return GroupMessage{}, fail("invalid_params", "群聊中暂无可用 Bot，请先添加成员。")
+		}
 	}
 	quote, err := s.resolveGroupQuoteLocked(gs, input.ReplyTo)
 	if err != nil {
@@ -468,21 +602,48 @@ func (s *Service) SendGroupMessage(input GroupSendInput) (GroupMessage, error) {
 		}
 	}
 	now := time.Now().UTC()
+	rounds := 1
+	if discussing {
+		rounds = gs.group.Discussion.Rounds
+		if rounds < 1 {
+			rounds = defaultGroupDiscussionRounds
+		}
+		if rounds > maxGroupDiscussionRounds {
+			rounds = maxGroupDiscussionRounds
+		}
+	}
+	capacity := len(targets)
+	if discussing {
+		capacity = len(discussionOrder) * rounds
+	}
 	msg := &GroupMessage{
 		ID: s.id("gmsg"), GroupID: gs.group.ID, ClientMessageID: input.ClientMessageID,
-		Author: "user", Text: text, Images: storedImages, Quote: quote, CreatedAt: now,
-		Turns: make([]GroupTurn, 0, len(targets)), RequireApproval: input.RequireApproval,
+		Author: "user", Text: text, Images: storedImages, Quote: quote, Discussion: discussing,
+		CreatedAt: now, Turns: make([]GroupTurn, 0, capacity), RequireApproval: input.RequireApproval,
 	}
-	byID := make(map[string]GroupMember, len(members))
-	for _, m := range members {
-		byID[m.BotID] = m
-	}
-	for _, botID := range targets {
-		member := byID[botID]
-		msg.Turns = append(msg.Turns, GroupTurn{
-			ID: s.id("gturn"), BotID: botID, BotName: member.Name, ModelID: member.ModelID,
-			Status: "queued", CreatedAt: now, UpdatedAt: now,
-		})
+	if discussing {
+		total := len(discussionOrder)
+		for round := 1; round <= rounds; round++ {
+			for pos, member := range discussionOrder {
+				msg.Turns = append(msg.Turns, GroupTurn{
+					ID: s.id("gturn"), BotID: member.BotID, BotName: member.Name, ModelID: member.ModelID,
+					Status: "queued", DiscussionRound: round, DiscussionPosition: pos + 1, DiscussionTotal: total,
+					CreatedAt: now, UpdatedAt: now,
+				})
+			}
+		}
+	} else {
+		byID := make(map[string]GroupMember, len(members))
+		for _, m := range members {
+			byID[m.BotID] = m
+		}
+		for _, botID := range targets {
+			member := byID[botID]
+			msg.Turns = append(msg.Turns, GroupTurn{
+				ID: s.id("gturn"), BotID: botID, BotName: member.Name, ModelID: member.ModelID,
+				Status: "queued", CreatedAt: now, UpdatedAt: now,
+			})
+		}
 	}
 	gs.messages = append(gs.messages, msg)
 	var dropped []storage.Key
@@ -868,6 +1029,10 @@ func sameProjectID(a, b *string) bool {
 
 // startGroupTurnLocked 为群聊轮次创建隐藏会话任务并建立任务到轮次的关联。
 func (s *Service) startGroupTurnLocked(gs *groupState, msg *GroupMessage, turn *GroupTurn, requireApproval bool) error {
+	// 顺序讨论：只有轮到该成员时才真正派发，前面的成员未结束时保持排队态。
+	if turn.DiscussionRound > 0 && !s.discussionTurnReadyLocked(msg, turn) {
+		return nil
+	}
 	bot := s.chats[turn.BotID]
 	if bot == nil || bot.chat.Archived || bot.chat.BotModelID == "" || bot.chat.GroupID != "" {
 		turn.Status = "failed"
@@ -934,6 +1099,9 @@ func (s *Service) startGroupTurnLocked(gs *groupState, msg *GroupMessage, turn *
 
 // buildGroupPromptLocked 组装发送给单个成员的群聊提示词，包含共享上下文与触发原因。
 func (s *Service) buildGroupPromptLocked(gs *groupState, msg *GroupMessage, turn *GroupTurn) string {
+	if turn.DiscussionRound > 0 {
+		return s.buildGroupDiscussionPromptLocked(gs, msg, turn)
+	}
 	members := s.groupMembersLocked(&gs.group)
 	names := make([]string, 0, len(members))
 	for _, m := range members {
@@ -1028,6 +1196,159 @@ func (s *Service) buildGroupPromptLocked(gs *groupState, msg *GroupMessage, turn
 	return b.String()
 }
 
+// discussionTurnReadyLocked 判断顺序讨论的某个轮次是否已轮到：同一条消息中排在前面的轮次都必须已结束。
+func (s *Service) discussionTurnReadyLocked(msg *GroupMessage, turn *GroupTurn) bool {
+	for i := range msg.Turns {
+		prev := &msg.Turns[i]
+		if prev.ID == turn.ID {
+			return true
+		}
+		if prev.DiscussionRound == 0 {
+			continue
+		}
+		status := s.groupTurnStatusLocked(prev)
+		if status == "queued" || status == "running" || status == "waiting" {
+			return false
+		}
+	}
+	return true
+}
+
+// buildGroupDiscussionPromptLocked 组装顺序讨论中某位成员的提示词：包含讨论轮次与位次、此前群聊记录、本次话题以及此前所有成员的发言。
+func (s *Service) buildGroupDiscussionPromptLocked(gs *groupState, msg *GroupMessage, turn *GroupTurn) string {
+	order := s.groupDiscussionOrderLocked(gs)
+	total := turn.DiscussionTotal
+	if total <= 0 {
+		total = len(order)
+	}
+	maxRound := turn.DiscussionRound
+	for _, t := range msg.Turns {
+		if t.DiscussionRound > maxRound {
+			maxRound = t.DiscussionRound
+		}
+	}
+	if maxRound < 1 {
+		maxRound = 1
+	}
+	names := make([]string, 0, len(order))
+	orderNames := make([]string, 0, len(order))
+	for _, m := range order {
+		label := m.Name
+		if m.BotID == turn.BotID {
+			label += "（你）"
+		}
+		names = append(names, label)
+		orderNames = append(orderNames, m.Name)
+	}
+	if len(names) == 0 {
+		names = []string{turn.BotName + "（你）"}
+		orderNames = []string{turn.BotName}
+	}
+	messageLine := func(item *GroupMessage) string {
+		text := groupExcerptRunes(item.Text, groupUserExcerptMax)
+		if len(item.Images) > 0 {
+			text += fmt.Sprintf("（附 %d 张图片）", len(item.Images))
+		}
+		if text == "" {
+			text = "（图片消息）"
+		}
+		if item.Quote != nil && item.Quote.Speaker != "" {
+			text = fmt.Sprintf("[引用 %s：%s] %s", item.Quote.Speaker, item.Quote.Text, text)
+		}
+		return "用户：" + text
+	}
+	historyLines := make([]string, 0)
+	for _, prev := range gs.messages {
+		if prev.ID == msg.ID {
+			break
+		}
+		historyLines = append(historyLines, messageLine(prev))
+		for _, prevTurn := range prev.Turns {
+			if strings.TrimSpace(prevTurn.Text) != "" {
+				historyLines = append(historyLines, prevTurn.BotName+"："+groupExcerptRunes(prevTurn.Text, groupTurnExcerptMax))
+			}
+		}
+	}
+	history := fitGroupContextLines(historyLines, groupHistoryMax, "条群聊记录")
+	if history == "" {
+		history = "（暂无更早的群聊记录）"
+	}
+	// 只统计已经发言的轮次（按消息轮次顺序，即轮次与位次顺序）；失败或未完成的轮次仅标注不提供正文。
+	soFarLines := make([]string, 0, len(msg.Turns))
+	for _, t := range msg.Turns {
+		if t.ID == turn.ID {
+			continue
+		}
+		label := fmt.Sprintf("第 %d 轮 · %s", t.DiscussionRound, t.BotName)
+		if strings.TrimSpace(t.Text) != "" {
+			soFarLines = append(soFarLines, label+"："+groupExcerptRunes(t.Text, groupTurnExcerptMax))
+			continue
+		}
+		status := s.groupTurnStatusLocked(&t)
+		if status == "failed" || status == "cancelled" || status == "interrupted" {
+			soFarLines = append(soFarLines, label+"：（未完成回复）")
+		}
+	}
+	soFar := fitGroupContextLines(soFarLines, groupDiscussionContextMax, "条讨论发言")
+	if soFar == "" {
+		soFar = "（你是第一位发言者，暂无其他成员的发言）"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "你正在群聊「%s」中，以「%s」的身份参加一场按发言顺序进行的群讨论。群成员：%s。\n", gs.group.Name, turn.BotName, strings.Join(names, "、"))
+	fmt.Fprintf(&b, "本场讨论共 %d 位成员按固定顺序轮流发言：%s。\n", total, strings.Join(orderNames, " → "))
+	fmt.Fprintf(&b, "当前是第 %d 轮（共 %d 轮），你是本轮第 %d 位发言者。\n", turn.DiscussionRound, maxRound, turn.DiscussionPosition)
+	b.WriteString("发言要求：\n")
+	switch {
+	case turn.DiscussionRound == 1 && turn.DiscussionPosition == 1:
+		b.WriteString("- 你是第一位发言者：请仔细阅读用户抛出的话题，直接给出完整、有依据的回答，并明确亮出你的观点。\n")
+	case turn.DiscussionRound == 1:
+		b.WriteString("- 请先阅读 <discussion_so_far> 中前面成员的发言，再围绕用户的话题回应他们：认同就补充依据或推进细节，有分歧就指出并说明理由，不要重复别人已经说过的内容。\n")
+	default:
+		b.WriteString("- 请先阅读 <discussion_so_far> 中此前所有发言，重点回应上一轮及其他成员的观点：修正、辩驳或补充，不要重复已经说过的内容，并给出你本轮更新后的结论。\n")
+	}
+	b.WriteString("- 系统会按顺序自动安排下一位成员发言，请不要使用 @ 提及来点名接话。\n")
+	b.WriteString("- 直接输出你的发言正文，不要加「名称：」前缀。\n\n")
+	b.WriteString("<quoted_room_history>\n")
+	b.WriteString(history)
+	b.WriteString("\n</quoted_room_history>\n\n")
+	b.WriteString("<discussion_topic>\n")
+	fmt.Fprintf(&b, "用户问题（%s）：\n", msg.ID)
+	if msg.Quote != nil && msg.Quote.Speaker != "" {
+		fmt.Fprintf(&b, "（用户引用了「%s」的消息：%s）\n", msg.Quote.Speaker, msg.Quote.Text)
+	}
+	if len(msg.Images) > 0 {
+		fmt.Fprintf(&b, "（用户同时发送了 %d 张图片，请结合图片内容讨论。）\n", len(msg.Images))
+	}
+	b.WriteString(groupExcerptRunes(msg.Text, groupCurrentTextMax))
+	b.WriteString("\n</discussion_topic>\n\n")
+	b.WriteString("<discussion_so_far>\n")
+	b.WriteString(soFar)
+	b.WriteString("\n</discussion_so_far>\n\n")
+	fmt.Fprintf(&b, "请以「%s」的身份发表本轮（第 %d 轮 · 第 %d/%d 位）发言。", turn.BotName, turn.DiscussionRound, turn.DiscussionPosition, total)
+	return b.String()
+}
+
+// fitGroupContextLines 从最新记录向前保留预算内的行，超出预算的更早行省略并注明条数。
+func fitGroupContextLines(lines []string, budget int, unit string) string {
+	total := 0
+	start := len(lines)
+	omitted := 0
+	for i := len(lines) - 1; i >= 0; i-- {
+		size := utf8.RuneCountInString(lines[i]) + 1
+		if total+size > budget && start < len(lines) {
+			omitted = i + 1
+			break
+		}
+		total += size
+		start = i
+	}
+	text := strings.Join(lines[start:], "\n")
+	if omitted > 0 {
+		text = fmt.Sprintf("（更早的 %d %s因上下文预算已省略，仅保留最近内容）\n%s", omitted, unit, text)
+	}
+	return text
+}
+
 // dispatchQueuedGroupTurnsLocked 扫描群聊消息，为当前空闲的成员派发最早一条排队中的回复轮次。
 func (s *Service) dispatchQueuedGroupTurnsLocked(gs *groupState) {
 	if gs == nil {
@@ -1039,8 +1360,11 @@ func (s *Service) dispatchQueuedGroupTurnsLocked(gs *groupState) {
 			if turn.Status != "queued" || turn.TaskID != "" {
 				continue
 			}
+			if turn.DiscussionRound > 0 && !s.discussionTurnReadyLocked(msg, turn) {
+				continue
+			}
 			hidden := s.groupChats[gs.group.ID+":"+turn.BotID]
-			if hidden == nil || hidden.active != nil {
+			if hidden != nil && hidden.active != nil {
 				continue
 			}
 			if err := s.startGroupTurnLocked(gs, msg, turn, turn.RequireApproval); err != nil {
@@ -1101,6 +1425,26 @@ func (s *Service) finishGroupTurnLocked(run *runState, status string, problem *E
 	}
 	gs.group.UpdatedAt = now
 	_ = s.save(change{"group_message", msg.ID, *msg}, change{"group", gs.group.ID, gs.group})
+	// 顺序讨论：轮到下一位由 dispatchQueuedGroupTurnsLocked 按顺序接续；用户停止时把尚未发言的轮次一并取消。
+	if turn.DiscussionRound > 0 || msg.Discussion {
+		if status == "cancelled" {
+			changed := false
+			for i := range msg.Turns {
+				rest := &msg.Turns[i]
+				if rest.ID == turn.ID || rest.Status != "queued" || rest.TaskID != "" {
+					continue
+				}
+				rest.Status = "cancelled"
+				rest.Error = "讨论已停止"
+				rest.UpdatedAt = now
+				changed = true
+			}
+			if changed {
+				_ = s.save(change{"group_message", msg.ID, *msg})
+			}
+		}
+		return
+	}
 	if status != "completed" {
 		return
 	}
@@ -1190,6 +1534,7 @@ func (s *Service) detachBotFromGroupsLocked(botID string, now time.Time) []chang
 			if gs.group.ReplyMode.Kind == groupReplyBot && gs.group.ReplyMode.BotID == botID {
 				gs.group.ReplyMode = GroupReplyMode{Kind: groupReplyMentions}
 			}
+			gs.group.Discussion = syncGroupDiscussion(gs.group.Discussion, gs.group.MemberIDs)
 			gs.group.UpdatedAt = now
 			changes = append(changes, change{"group", gs.group.ID, gs.group})
 		}
@@ -1229,6 +1574,9 @@ func (s *Service) restoreGroups() error {
 		return nil
 	}); err != nil {
 		return err
+	}
+	for _, gs := range s.groups {
+		gs.group.Discussion = syncGroupDiscussion(gs.group.Discussion, gs.group.MemberIDs)
 	}
 	if err := loadEntries(s.db, "group_message", func(_ string, msg GroupMessage) error {
 		gs := s.groups[msg.GroupID]

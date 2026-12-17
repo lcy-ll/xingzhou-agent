@@ -30,6 +30,13 @@ export interface GroupReplyTo {
   turnId?: string;
 }
 
+/** 群聊的顺序讨论设置：开启后每次提问按 order 顺序轮流发言，共 rounds 轮。 */
+export interface GroupDiscussion {
+  enabled: boolean;
+  order: string[];
+  rounds: number;
+}
+
 /** 群聊摘要（侧栏列表与群聊头部展示）。 */
 export interface GroupInfo {
   id: string;
@@ -37,6 +44,7 @@ export interface GroupInfo {
   name: string;
   memberIds: string[];
   replyMode: GroupReplyMode;
+  discussion: GroupDiscussion;
   members: GroupMember[];
   latestPreview?: string;
   latestAt?: string;
@@ -63,6 +71,10 @@ export interface GroupTurn {
   readFromTurnId?: string;
   /** 用户对这一轮回复的表情反馈（单个 emoji，空表示未反馈）。 */
   reaction?: string;
+  /** 顺序讨论中该轮次属于第几轮、第几位发言以及每轮总人数（普通群聊为空）。 */
+  discussionRound?: number;
+  discussionPosition?: number;
+  discussionTotal?: number;
   files?: string[];
   pendingApproval?: ApprovalRequest | null;
   createdAt?: string;
@@ -78,6 +90,8 @@ export interface GroupMessage {
   text: string;
   images?: ImageMeta[];
   quote?: GroupQuote | null;
+  /** 这条消息触发的是一次按顺序轮流发言的讨论。 */
+  discussion?: boolean;
   /** 自动接话达到上限时的次数，界面显示暂停提示。 */
   pausedAfter?: number;
   createdAt: string;
@@ -95,6 +109,7 @@ export interface GroupCreateInput {
   projectId: string;
   name: string;
   memberIds: string[];
+  discussion?: GroupDiscussion;
 }
 
 /** 更新群聊参数。 */
@@ -102,4 +117,5 @@ export interface GroupUpdatePatch {
   name?: string;
   memberIds?: string[];
   replyMode?: GroupReplyMode;
+  discussion?: GroupDiscussion;
 }

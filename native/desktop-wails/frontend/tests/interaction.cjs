@@ -617,6 +617,10 @@ async function test() {
   q('.settings-entry-btn').click();
   await wait(350);
   assert(q('.settings-modal'));
+  const agentNav = Array.from(w.document.querySelectorAll('.settings-nav-item')).find((item) =>
+    item.textContent.includes('智能体与工具'),
+  );
+  assert(agentNav?.querySelector('svg'), '「智能体与工具」导航项应与其他项一样显示图标');
   assert(q('.model-autosave-hint')?.textContent.includes('自动保存'));
   await press('.models-card-actions button', '拉取模型列表');
   await wait(150);
@@ -1448,6 +1452,11 @@ async function test() {
   await wait(200);
   const agentPane = () => w.document.querySelector('.settings-pane');
   assert(agentPane()?.textContent.includes('未授权'), '初始应显示未授权');
+  const optionLabels = Array.from(agentPane().querySelectorAll('.mac-check'));
+  assert(
+    optionLabels.length >= 4 && optionLabels.every((label) => !label.style.paddingLeft),
+    '桌面/浏览器/自定义脚本选项复选框应左对齐，不应单独缩进',
+  );
   const permCallsBeforeFocus = permCalls;
   w.dispatchEvent(new w.Event('focus'));
   await wait(150);

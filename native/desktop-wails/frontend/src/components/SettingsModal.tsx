@@ -6,6 +6,7 @@ import { DEFAULT_UI_PREFS } from '../hooks/useEngine';
 import { REASONING_TIERS } from '../types';
 import type { EngineConfig, ProviderModelConfig, UiPrefs } from '../types';
 import {
+  IconBot,
   IconClose,
   IconCpu,
   IconEdit,
@@ -432,7 +433,14 @@ export function SettingsModal({
             <IconSliders />
             <span>常规</span>
           </button>
-          <button className={'settings-nav-item ' + (tab === 'agent' ? 'active' : '')} onClick={() => setTab('agent')}>智能体与工具</button>
+          <button
+            type="button"
+            className={`settings-nav-item ${tab === 'agent' ? 'active' : ''}`}
+            onClick={() => setTab('agent')}
+          >
+            <IconBot />
+            <span>智能体与工具</span>
+          </button>
         </aside>
 
         <section className="settings-content">

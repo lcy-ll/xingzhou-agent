@@ -246,7 +246,7 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
               />
               允许浏览器操控（Chrome 页面快照、点击、填写）
             </label>
-            <label className="mac-check" style={{ paddingLeft: 18 }}>
+            <label className="mac-check">
               <input
                 type="checkbox"
                 checked={browserEvalEnabled}

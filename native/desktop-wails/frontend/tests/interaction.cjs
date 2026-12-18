@@ -238,6 +238,7 @@ async function test() {
   console.log('mounted', w.document.querySelectorAll('.msg-row:not(:empty)').length, w.renders);
   assert(w.document.body.textContent.includes('msg99'));
   assert.equal(q('.beta-chip')?.textContent, 'Beta');
+  assert(!Array.from(w.document.querySelectorAll('.nav-entry-btn')).some((b) => b.textContent.includes('代码审查')), '当前对话没有改动时侧栏不应显示无效的代码审查入口');
   assert(q('.beta-chip')?.getAttribute('title').includes('0.4.0-beta.1'));
   assert(w.renders.Composer > 0 && w.renders.Sidebar > 0);
   w.renders = { Composer: 0, Sidebar: 0 };
@@ -1560,6 +1561,58 @@ async function test() {
   assert.equal(q('.scroll-latest-btn.side-ask-jump'), null, '点击后侧边提问按钮应隐藏');
   assert.equal(sideScroller.scrollTop, 1200, '侧边提问点击后应回到最新消息');
   console.log('thread and side-ask jump-latest button OK');
+
+  // 侧栏「代码审查」入口：仅当前对话有改动/命令/来源时出现，无改动时隐藏，抽屉已打开时保留以便关闭。
+  w.document.getElementById('root').innerHTML = '';
+  w.__reviewToggles = 0;
+  const sidebarHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { Sidebar } from './src/components/Sidebar';
+        const noop = () => {};
+        const base = {
+          mode: 'core', connected: true, version: 'test', chats: [], projects: [],
+          activeChatId: null, reviewOpen: false, searchInputRef: React.createRef(),
+          onNewChat: noop, onToggleReview: () => { window.__reviewToggles += 1; },
+          onSelectChat: noop, onPickAddProject: noop, onRenameProject: noop, onRemoveProject: noop,
+          onRevealProject: noop, onArchiveProjectChats: noop, onRenameChat: noop, onTogglePin: noop,
+          onToggleUnread: noop, onToggleArchive: noop, onForkChat: noop, onCopyChatPart: noop,
+          onExportChat: noop, onDeleteChat: noop, onToggleCollapse: noop, onOpenSettings: noop,
+        };
+        let root;
+        window.__mountSidebar = (reviewAvailable, reviewOpen) => {
+          if (!root) root = createRoot(document.getElementById('root'));
+          root.render(React.createElement(Sidebar, { ...base, reviewAvailable, reviewOpen }));
+        };
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(sidebarHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  const reviewNav = () => Array.from(w.document.querySelectorAll('.nav-entry-btn')).find((b) => b.textContent.includes('代码审查'));
+  w.__mountSidebar(false, false);
+  await wait(120);
+  assert.equal(reviewNav(), undefined, '无改动时侧栏不应显示代码审查入口');
+  w.__mountSidebar(true, false);
+  await wait(120);
+  assert(reviewNav(), '有改动时侧栏应显示代码审查入口');
+  assert.equal(reviewNav().title, '查看当前对话的改动、命令与网页来源');
+  reviewNav().click();
+  await wait();
+  assert.equal(w.__reviewToggles, 1, '点击入口应调用切换代码审查回调');
+  w.__mountSidebar(false, true);
+  await wait(120);
+  assert(reviewNav()?.classList.contains('active'), '抽屉已打开时即使无改动也应保留入口以便关闭');
+  console.log('sidebar review entry visibility OK');
 }
 test()
   .then(() => process.exit(0))

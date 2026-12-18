@@ -37,6 +37,7 @@ interface SidebarProps {
   projects: ProjectRecord[];
   activeChatId: string | null;
   reviewOpen: boolean;
+  reviewAvailable?: boolean;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   onNewChat: (projectId?: string | null) => void;
   onNewBot?: () => void;
@@ -90,6 +91,7 @@ function SidebarView({
   projects,
   activeChatId,
   reviewOpen,
+  reviewAvailable = false,
   searchInputRef,
   onNewChat,
   onNewBot,
@@ -316,15 +318,17 @@ function SidebarView({
           </button>
         )}
 
-        <button
-          type="button"
-          className={`nav-entry-btn ${reviewOpen ? 'active' : ''}`}
-          onClick={onToggleReview}
-          title="打开或关闭右侧代码审查抽屉"
-        >
-          <IconReview />
-          <span>代码审查</span>
-        </button>
+        {(reviewAvailable || reviewOpen) && (
+          <button
+            type="button"
+            className={`nav-entry-btn ${reviewOpen ? 'active' : ''}`}
+            onClick={onToggleReview}
+            title={reviewAvailable ? '查看当前对话的改动、命令与网页来源' : '打开或关闭右侧代码审查抽屉'}
+          >
+            <IconReview />
+            <span>代码审查</span>
+          </button>
+        )}
 
         <label className="sidebar-search">
           <IconSearch />

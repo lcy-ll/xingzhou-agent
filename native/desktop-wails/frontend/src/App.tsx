@@ -179,6 +179,15 @@ export function App() {
   const activeReviewTaskId = reviewFocus?.taskId || engine.activeTask?.id || engine.latestResult?.taskId || null;
   const activeReviewResult =
     (activeReviewTaskId ? engine.resultsByTask[activeReviewTaskId] : null) || engine.latestResult || null;
+  // 仅在当前对话确实有文件改动、命令或网页来源时才在侧栏显示「代码审查」入口，避免空聊天出现无效入口。
+  const reviewAvailable = Boolean(
+    !groupActive &&
+      engine.activeChatId &&
+      activeReviewResult &&
+      ((activeReviewResult.files?.length ?? 0) > 0 ||
+        (activeReviewResult.commands?.length ?? 0) > 0 ||
+        (activeReviewResult.sources?.length ?? 0) > 0),
+  );
 
   const reviewOpen = rightDrawer === 'review';
   const sideAskOpen = rightDrawer === 'sideAsk';
@@ -301,6 +310,7 @@ export function App() {
             projects={engine.projects}
             activeChatId={engine.activeChatId}
             reviewOpen={reviewOpen}
+            reviewAvailable={reviewAvailable}
             searchInputRef={searchInputRef}
             onNewChat={startNewChat}
             onNewBot={botsEnabled ? openNewBot : undefined}

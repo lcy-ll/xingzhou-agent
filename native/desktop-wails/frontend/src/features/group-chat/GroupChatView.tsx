@@ -759,8 +759,12 @@ export function GroupChatView({
                                 <MarkdownView text={turn.text} />
                               </div>
                             ) : turn.status === 'skipped' ? (
-                              <p style={{ margin: '5px 0 0', fontSize: 11.5, color: 'var(--dimmer)', overflowWrap: 'anywhere' }}>
-                                前面成员已达成共识，本席位无需继续发言
+                              // skipped 目前只由引擎共识提前收口写入（finishGroupTurnLocked 收口循环 rest.Status = "skipped"），
+                              // 引擎不在 turn.error 里重复原因，文案按消息级 discussionOutcome 取，避免前端替引擎猜原因。
+                              <p className="group-turn-skip-note">
+                                {message.discussionOutcome === 'consensus'
+                                  ? '全员已在此前轮次达成一致，本轮不再重复发言'
+                                  : '本轮讨论已收口，本席位无需继续发言'}
                               </p>
                             ) : turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'interrupted' ? (
                               <div className="group-turn-error-row">

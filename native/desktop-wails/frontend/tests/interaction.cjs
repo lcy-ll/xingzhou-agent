@@ -1197,6 +1197,37 @@ async function test() {
   assert(q('.group-discussion-outcome')?.textContent.includes('讨论已结束'));
   assert(q('.group-discussion-outcome')?.textContent.includes('讨论已由用户结束'));
   assert.equal(discussionControlBtn('结束讨论'), undefined, '结束讨论后不应再显示讨论控制按钮');
+  // 共识提前收口：跳过席位展示按消息级 discussionOutcome 取文案，不依赖 turn.error
+  gGroup.running = true;
+  gMessages.push(
+    {
+      id: 'gm-skip-consensus', groupId: 'gg1', author: 'user', text: '共识跳过测试', createdAt: '2026-12-17T14:30:00Z',
+      discussion: true, discussionOutcome: 'consensus', conclusion: '全员同意提案 P1',
+      turns: [
+        { id: 'gt-skip-1', botId: 'gb1', botName: '大肥鱼', status: 'skipped', text: '', discussionRound: 1, discussionPosition: 1, discussionTotal: 2 },
+        { id: 'gt-skip-2', botId: 'gb2', botName: 'c', status: 'skipped', text: '', discussionRound: 1, discussionPosition: 2, discussionTotal: 2 },
+      ],
+    },
+    {
+      id: 'gm-skip-fallback', groupId: 'gg1', author: 'user', text: '收口跳过兜底测试', createdAt: '2026-12-17T14:30:10Z',
+      turns: [
+        { id: 'gt-skip-3', botId: 'gb1', botName: '大肥鱼', status: 'skipped', text: '' },
+      ],
+    },
+  );
+  await wait(1700);
+  gGroup.running = false;
+  const skipNotes = Array.from(w.document.querySelectorAll('.group-turn-skip-note')).map((el) => el.textContent.trim());
+  assert.deepEqual(
+    skipNotes,
+    [
+      '全员已在此前轮次达成一致，本轮不再重复发言',
+      '全员已在此前轮次达成一致，本轮不再重复发言',
+      '本轮讨论已收口，本席位无需继续发言',
+    ],
+    `共识跳过席位应按消息结论展示中性文案，实际 ${skipNotes.join(' | ')}`,
+  );
+  assert.equal(q('.group-turn.st-skipped .group-turn-error'), null, '跳过席位不应按错误样式展示');
   // 侧栏群聊右键菜单：重命名、管理成员与带确认的删除群聊
   const openGroupContextMenu = async () => {
     q('.group-row').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 90, clientY: 180 }));

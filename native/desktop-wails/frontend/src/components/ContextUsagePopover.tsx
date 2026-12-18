@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from "react";
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { OpenInsightsLink } from '../features/context-insights';
+import { OpenInsightsLink } from '../features/context-insights/OpenInsightsLink';
 import { formatCompactTokens } from '../format';
 import type { ContextUsage, DraftImage, MessageRecord } from '../types';
 

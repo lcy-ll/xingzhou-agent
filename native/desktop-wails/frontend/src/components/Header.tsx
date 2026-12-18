@@ -3,8 +3,8 @@
 import { GitPanel } from './GitPanel';
 import { handleTitlebarDoubleClick } from '../bridge';
 import type { ChatRecord, ProjectRecord, TaskInfo } from '../types';
-import { InsightsHeaderButton } from '../features/context-insights';
-import { TerminalHeaderButton } from '../features/terminal';
+import { InsightsHeaderButton } from '../features/context-insights/InsightsHeaderButton';
+import { TerminalHeaderButton } from '../features/terminal/TerminalHeaderButton';
 import { IconBot, IconFolder, IconReview, IconSideAsk, IconSidebar } from './Icons';
 
 const STATUS_LABELS: Record<string, string> = {

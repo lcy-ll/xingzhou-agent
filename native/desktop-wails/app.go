@@ -212,7 +212,7 @@ func (a *App) OpenProjectFile(projectPath, relPath string) error {
 		return err
 	}
 	if goruntime.GOOS == "darwin" {
-		return exec.Command("/usr/bin/open", target).Start()
+		return startAndReap("/usr/bin/open", target)
 	}
 	runtime.BrowserOpenURL(a.ctx, "file://"+target)
 	return nil
@@ -225,9 +225,9 @@ func (a *App) RevealProjectFile(projectPath, relPath string) error {
 		return err
 	}
 	if goruntime.GOOS == "darwin" {
-		return exec.Command("/usr/bin/open", "-R", target).Start()
+		return startAndReap("/usr/bin/open", "-R", target)
 	}
-	return exec.Command("xdg-open", filepath.Dir(target)).Start()
+	return startAndReap("xdg-open", filepath.Dir(target))
 }
 
 // RevealDirectory 在 macOS Finder 中打开指定项目目录。
@@ -240,9 +240,19 @@ func (a *App) RevealDirectory(dirPath string) error {
 		return errors.New("项目目录不存在")
 	}
 	if goruntime.GOOS == "darwin" {
-		return exec.Command("/usr/bin/open", cleaned).Start()
+		return startAndReap("/usr/bin/open", cleaned)
 	}
-	return exec.Command("xdg-open", cleaned).Start()
+	return startAndReap("xdg-open", cleaned)
+}
+
+// startAndReap 启动外部命令并在后台回收子进程，避免长期运行的应用堆积僵尸进程。
+func startAndReap(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 // SaveTextFile 调起系统保存对话框导出 Markdown 聊天记录。
@@ -281,7 +291,16 @@ func resolveSafeProjectFile(projectPath, relPath string) (string, error) {
 	if _, err := os.Stat(candidate); err != nil {
 		return "", fmt.Errorf("未在项目目录中找到文件：%s", relPath)
 	}
-	return candidate, nil
+	// 解析目标文件的符号链接后再做一次边界校验，防止项目内 symlink 指向项目外绕过限制。
+	realCandidate, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", fmt.Errorf("无法解析项目文件路径：%s", relPath)
+	}
+	realRel, err := filepath.Rel(rootReal, realCandidate)
+	if err != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(os.PathSeparator)) || filepath.IsAbs(realRel) {
+		return "", errors.New("文件路径超出当前项目目录")
+	}
+	return realCandidate, nil
 }
 
 // prefsPath 计算界面外观偏好配置文件（desktop-ui-prefs.json）的本地存储路径。

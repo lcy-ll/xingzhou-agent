@@ -80,11 +80,12 @@ export function useGroups(enabled: boolean) {
       if (!silent) setError(err instanceof Error ? err.message : String(err));
       return null;
     } finally {
-      if (seq === detailSeqRef.current && !silent) setLoading(false);
+      if (seq === detailSeqRef.current) setLoading(false);
     }
   }, []);
 
   const selectGroup = useCallback((groupId: string) => {
+    const sameGroup = activeRef.current === groupId;
     detailSeqRef.current++;
     setActiveGroupId(groupId);
     activeRef.current = groupId;
@@ -92,7 +93,8 @@ export function useGroups(enabled: boolean) {
     setError('');
     setLoading(true);
     writeLastGroupId(groupId);
-    void fetchDetail(groupId);
+    // 切换群聊时由详情轮询 useEffect 负责首次非静默拉取；重复点击当前群聊时主动刷新一次。
+    if (sameGroup) void fetchDetail(groupId);
   }, [fetchDetail]);
 
   const clearActiveGroup = useCallback(() => {
@@ -123,7 +125,7 @@ export function useGroups(enabled: boolean) {
     }
   }, [enabled, groups, selectGroup]);
 
-  // 当前群聊详情轮询：有 Bot 正在回复时加快刷新，以便展示流式文本与完成状态
+  // 当前群聊详情轮询：首次拉取走非静默加载态，随后有 Bot 正在回复时加快刷新，以便展示流式文本与完成状态
   useEffect(() => {
     if (!enabled || !activeGroupId) return;
     let live = true;
@@ -134,7 +136,10 @@ export function useGroups(enabled: boolean) {
       if (!live) return;
       timer = window.setTimeout(() => void tick(), res?.group?.running ? 420 : 1500);
     };
-    void tick();
+    void fetchDetail(activeGroupId, false).then((res) => {
+      if (!live) return;
+      timer = window.setTimeout(() => void tick(), res?.group?.running ? 420 : 1500);
+    });
     return () => {
       live = false;
       if (timer !== undefined) window.clearTimeout(timer);

@@ -142,7 +142,10 @@ func RunCommand(ctx context.Context, project, key string, input CommandInput) (C
 	err = cmd.Wait()
 	// 父进程先退出或子进程继续持有输出管道时，也清理同一进程组。
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	exit := cmd.ProcessState.ExitCode()
+	exit := -1
+	if cmd.ProcessState != nil {
+		exit = cmd.ProcessState.ExitCode()
+	}
 	if errors.Is(err, exec.ErrWaitDelay) && exit == 0 {
 		exit = -1
 	}

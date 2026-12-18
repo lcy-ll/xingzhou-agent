@@ -72,7 +72,7 @@ func (r *Runner) saveLongMemory(scope, kind, text string) (longMemory, error) {
 		Text:      text,
 		CreatedAt: time.Now().UTC(),
 	}
-	all, err := r.listLongMemories("")
+	all, err := r.listAllLongMemories()
 	if err != nil {
 		return longMemory{}, err
 	}
@@ -96,8 +96,8 @@ func (r *Runner) saveLongMemory(scope, kind, text string) (longMemory, error) {
 	return mem, nil
 }
 
-// listLongMemories 读取全部记忆；scope 非空时只返回全局与该项目范围的条目，最新在前。
-func (r *Runner) listLongMemories(scope string) ([]longMemory, error) {
+// listAllLongMemories 读取全部记忆（含所有项目范围），最新在前，仅用于去重与总量上限统计。
+func (r *Runner) listAllLongMemories() ([]longMemory, error) {
 	entries, err := r.db.Load(longMemoryKind)
 	if err != nil {
 		return nil, err
@@ -108,12 +108,25 @@ func (r *Runner) listLongMemories(scope string) ([]longMemory, error) {
 		if json.Unmarshal(entry.Value, &mem) != nil || mem.Text == "" {
 			continue
 		}
-		if scope != "" && mem.Scope != "" && mem.Scope != scope {
+		out = append(out, mem)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+// listLongMemories 读取当前范围可见的记忆：全局条目加该项目条目；scope 为空时只返回全局条目。
+func (r *Runner) listLongMemories(scope string) ([]longMemory, error) {
+	all, err := r.listAllLongMemories()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]longMemory, 0, len(all))
+	for _, mem := range all {
+		if mem.Scope != "" && mem.Scope != scope {
 			continue
 		}
 		out = append(out, mem)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
 }
 

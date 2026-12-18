@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -104,7 +105,11 @@ func New(base, key string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	transport.TLSHandshakeTimeout = 10 * time.Second
 	return &Client{endpoint: base + "/chat/completions", base: base, key: key, http: &http.Client{
+		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }
@@ -340,9 +345,29 @@ func (c *Client) sendBytes(ctx context.Context, endpoint string, payload []byte)
 		if errors.As(err, &timeout) && timeout.Timeout() {
 			return nil, errors.New("连接模型服务超时")
 		}
+		if retryableTransportCause(err) {
+			return nil, &transientConnectError{err: err}
+		}
 		return nil, errors.New("无法连接模型服务")
 	}
 	return response, nil
+}
+
+// transientConnectError 保留可重试的底层连接错误，同时对外保持统一的用户可读提示。
+type transientConnectError struct{ err error }
+
+func (e *transientConnectError) Error() string { return "无法连接模型服务" }
+func (e *transientConnectError) Unwrap() error { return e.err }
+
+// retryableTransportCause 判断底层网络错误是否属于连接重置、管道断开等可重试瞬态故障。
+func retryableTransportCause(err error) bool {
+	for _, target := range []error{syscall.ECONNRESET, syscall.ECONNABORTED, syscall.EPIPE, io.ErrUnexpectedEOF, io.EOF} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection reset") || strings.Contains(msg, "unexpected eof") || strings.Contains(msg, "broken pipe")
 }
 
 func isRetryableStatus(code int) bool {
@@ -356,6 +381,10 @@ func isRetryableStatus(code int) bool {
 func isRetryableNetError(err error) bool {
 	if err == nil {
 		return false
+	}
+	var transient *transientConnectError
+	if errors.As(err, &transient) {
+		return true
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "超时") || strings.Contains(msg, "timeout") || strings.Contains(msg, "reset")

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -137,5 +139,37 @@ func waitForStream(ctx context.Context, delay time.Duration) error {
 		return context.Cause(ctx)
 	case <-timer.C:
 		return nil
+	}
+}
+
+func TestStreamRetriesOnConnectionReset(t *testing.T) {
+	prevDelay := retryBaseDelay
+	retryBaseDelay = 5 * time.Millisecond
+	t.Cleanup(func() { retryBaseDelay = prevDelay })
+
+	client, err := New("https://example.com/v1", "sk-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	client.http.Transport = streamTransport(func(req *http.Request) (*http.Response, error) {
+		req.Body.Close()
+		attempts++
+		if attempts == 1 {
+			return nil, &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+		}
+		sse := "data: {\"choices\":[{\"delta\":{\"content\":\"重试成功\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}, nil
+	})
+	text, _, err := client.Stream(t.Context(), "test-model", "", []Message{{Role: "user", Content: "hello"}}, nil, func(string) {}, func(Usage) {})
+	if err != nil {
+		t.Fatalf("连接重置后应重试成功，实际错误: %v", err)
+	}
+	if text != "重试成功" || attempts != 2 {
+		t.Fatalf("重试结果异常：文本 %q，请求次数 %d", text, attempts)
 	}
 }

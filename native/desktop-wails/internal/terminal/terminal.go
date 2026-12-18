@@ -244,7 +244,7 @@ func (m *Manager) Close(id string) error {
 	return nil
 }
 
-// CloseAll 关闭所有终端会话（应用退出时调用）。
+// CloseAll 关闭所有终端会话（应用退出时调用）；先广播 SIGHUP 等待宽限期，再同步强杀残留会话。
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
 	m.closed = true
@@ -256,7 +256,25 @@ func (m *Manager) CloseAll() {
 	m.order = nil
 	m.mu.Unlock()
 	for _, s := range list {
-		s.terminate()
+		s.hangup()
+	}
+	// 宽限期按整批等待，而不是为每个会话串行累加。
+	deadline := time.Now().Add(shutdownGraceMS * time.Millisecond)
+	for {
+		allDone := true
+		for _, s := range list {
+			if s.aliveNow() {
+				allDone = false
+				break
+			}
+		}
+		if allDone || !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, s := range list {
+		s.kill()
 	}
 }
 
@@ -331,26 +349,42 @@ func (s *session) appendBuffer(chunk []byte) {
 	}
 }
 
-// terminate 向终端进程组发送 SIGHUP 优雅结束，宽限超时后以 SIGKILL 兜底。
-func (s *session) terminate() {
+// aliveNow 返回会话当前的存活状态。
+func (s *session) aliveNow() bool {
 	s.mu.Lock()
-	alive := s.alive
-	cmd := s.cmd
+	defer s.mu.Unlock()
+	return s.alive
+}
+
+// sendSignal 向会话进程组发送信号；进程已退出时忽略。
+func (s *session) sendSignal(sig syscall.Signal) {
+	s.mu.Lock()
+	alive, cmd := s.alive, s.cmd
 	s.mu.Unlock()
 	if !alive || cmd == nil || cmd.Process == nil {
 		return
 	}
-	pid := cmd.Process.Pid
-	// 子进程是独立会话组，先发 SIGHUP 给整个进程组，再兜底 SIGKILL。
-	_ = syscall.Kill(-pid, syscall.SIGHUP)
-	time.AfterFunc(shutdownGraceMS*time.Millisecond, func() {
-		s.mu.Lock()
-		still := s.alive
-		s.mu.Unlock()
-		if still {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-		}
-	})
+	_ = syscall.Kill(-cmd.Process.Pid, sig)
+}
+
+// hangup 向终端进程组发送 SIGHUP 请求优雅退出。
+func (s *session) hangup() { s.sendSignal(syscall.SIGHUP) }
+
+// kill 在宽限期结束后对仍存活的终端进程组发送 SIGKILL。
+func (s *session) kill() {
+	if s.aliveNow() {
+		s.sendSignal(syscall.SIGKILL)
+	}
+}
+
+// terminate 向终端进程组发送 SIGHUP 优雅结束，等待宽限期后以 SIGKILL 兜底。
+func (s *session) terminate() {
+	s.hangup()
+	deadline := time.Now().Add(shutdownGraceMS * time.Millisecond)
+	for s.aliveNow() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.kill()
 }
 
 // resolveShell 按请求值、SHELL 环境变量与系统常见路径依次挑选可执行 shell。

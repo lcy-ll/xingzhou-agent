@@ -17,7 +17,7 @@ func TestRenderSoulDefaultsAndOverrides(t *testing.T) {
 			t.Fatalf("灵魂缺少 %q", want)
 		}
 	}
-	for _, reject := range []string{"老大", "亲手做的", "性子沉稳"} {
+	for _, reject := range []string{"老大", "亲手做的", "性子沉稳", "remember", "recall_memory"} {
 		if strings.Contains(soul, reject) {
 			t.Fatalf("默认灵魂不应包含个人称呼或作者偏好 %q", reject)
 		}
@@ -55,6 +55,12 @@ func TestLongMemoryRoundTrip(t *testing.T) {
 	}
 	if other := r.memoryPromptText("/tmp/other"); strings.Contains(other, "改完必须跑测试") {
 		t.Fatal("项目记忆不应串到其他项目")
+	}
+	if global := r.memoryPromptText(""); strings.Contains(global, "改完必须跑测试") || !strings.Contains(global, "用户不接受绑卡") {
+		t.Fatalf("未指定项目时应只注入全局记忆，实际：%s", global)
+	}
+	if leaked, _ := r.searchLongMemories("", "跑测试"); len(leaked) != 0 {
+		t.Fatalf("未指定项目时 recall 不应检索到项目记忆：%v", leaked)
 	}
 	found, err := r.searchLongMemories("/tmp/proj", "绑卡")
 	if err != nil || len(found) != 1 {

@@ -699,10 +699,15 @@ func (s *Service) SendGroupMessage(input GroupSendInput) (GroupMessage, error) {
 	}
 	gs.messages = append(gs.messages, msg)
 	var dropped []storage.Key
+	var droppedImageIDs []string
 	for len(gs.messages) > maxGroupMessages {
 		old := gs.messages[0]
 		gs.messages = gs.messages[1:]
 		dropped = append(dropped, storage.Key{Kind: "group_message", Key: old.ID})
+		for _, img := range old.Images {
+			dropped = append(dropped, storage.Key{Kind: "image", Key: img.ID})
+			droppedImageIDs = append(droppedImageIDs, img.ID)
+		}
 	}
 	gs.group.UpdatedAt = now
 	changes := append([]change{{"group_message", msg.ID, *msg}, {"group", gs.group.ID, gs.group}}, imageChanges...)
@@ -713,6 +718,12 @@ func (s *Service) SendGroupMessage(input GroupSendInput) (GroupMessage, error) {
 	}
 	if len(dropped) > 0 {
 		_ = s.removeRecords(dropped, nil)
+	}
+	for _, id := range droppedImageIDs {
+		if img, ok := s.images[id]; ok {
+			s.imageBytes = max(0, s.imageBytes-len(img.bytes))
+			delete(s.images, id)
+		}
 	}
 	for i := range msg.Turns {
 		if err := s.startGroupTurnLocked(gs, msg, &msg.Turns[i], input.RequireApproval); err != nil {

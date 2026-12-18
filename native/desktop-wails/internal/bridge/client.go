@@ -63,6 +63,7 @@ type Client struct {
 	callbacks  Callbacks
 
 	mu        sync.Mutex
+	startMu   sync.Mutex
 	cmd       *exec.Cmd
 	done      chan struct{}
 	stdin     io.WriteCloser
@@ -135,8 +136,10 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// Start 启动子进程并完成协议 v1 握手。
+// Start 启动子进程并完成协议 v1 握手；并发调用串行执行，避免返回尚未赋值的握手结果。
 func (c *Client) Start(ctx context.Context) (json.RawMessage, error) {
+	c.startMu.Lock()
+	defer c.startMu.Unlock()
 	c.mu.Lock()
 	if c.cmd != nil {
 		raw := c.helloRaw
@@ -187,9 +190,12 @@ func (c *Client) Start(ctx context.Context) (json.RawMessage, error) {
 	c.stdin = stdin
 	c.mu.Unlock()
 
-	go c.readStdout(cmd, stdout)
-	go c.readStderr(stderr)
-	go c.waitExit(cmd, done)
+	// 等 stdout/stderr 读到 EOF 后再调用 cmd.Wait 回收进程，避免管道未读完时丢失尾部输出。
+	var readers sync.WaitGroup
+	readers.Add(2)
+	go c.readStdout(stdout, &readers)
+	go c.readStderr(stderr, &readers)
+	go c.waitExit(cmd, done, &readers)
 
 	helloCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -312,7 +318,8 @@ func (c *Client) callRaw(ctx context.Context, method string, params json.RawMess
 }
 
 // readStdout 持续按行读取引擎 stdout，并将每帧数据交由 handleFrame 分发。
-func (c *Client) readStdout(cmd *exec.Cmd, stdout io.Reader) {
+func (c *Client) readStdout(stdout io.Reader, readers *sync.WaitGroup) {
+	defer readers.Done()
 	reader := bufio.NewReaderSize(stdout, 256*1024)
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -326,7 +333,8 @@ func (c *Client) readStdout(cmd *exec.Cmd, stdout io.Reader) {
 }
 
 // readStderr 读取引擎 stderr 日志，缓存最近 200 行并透传给上层回调。
-func (c *Client) readStderr(stderr io.Reader) {
+func (c *Client) readStderr(stderr io.Reader, readers *sync.WaitGroup) {
+	defer readers.Done()
 	scanner := bufio.NewScanner(stderr)
 	scanner.Buffer(make([]byte, 16*1024), 256*1024)
 	for scanner.Scan() {
@@ -343,8 +351,9 @@ func (c *Client) readStderr(stderr io.Reader) {
 	}
 }
 
-// waitExit 监听子进程退出，清理连接状态、唤醒挂起请求并通知上层断连。
-func (c *Client) waitExit(cmd *exec.Cmd, done chan struct{}) {
+// waitExit 等待管道读完并回收子进程，清理连接状态、唤醒挂起请求并通知上层断连。
+func (c *Client) waitExit(cmd *exec.Cmd, done chan struct{}, readers *sync.WaitGroup) {
+	readers.Wait()
 	err := cmd.Wait()
 	close(done)
 	c.mu.Lock()

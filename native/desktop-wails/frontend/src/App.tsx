@@ -1,18 +1,15 @@
 /** 行舟主应用壳：装配三栏原生 macOS 布局（可拖拽调宽侧栏 / 主对话 / 右侧代码审查或侧边提问抽屉）、快捷键与通知条。 */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { useShellActions } from "./hooks/useShellActions";
 import { MessageContext } from './components/ContextUsagePopover';
 import { DesktopActions } from './components/DesktopActions';
 import { Composer } from './components/Composer';
-import { ContextInsightsDrawer } from './features/context-insights';
-import { FileEditor } from './components/FileEditor';
 import { Header } from './components/Header';
 import { IconClose, IconRefresh } from './components/Icons';
 import { MessageList } from './components/MessageList';
 import { ReviewDrawer } from './components/ReviewDrawer';
-import { SettingsModal } from './components/SettingsModal';
 import { SideAskDrawer } from './components/SideAskDrawer';
 import { Sidebar } from './components/Sidebar';
 import { useEngine } from './hooks/useEngine';
@@ -26,6 +23,15 @@ import { useGroups } from './features/group-chat/useGroups';
 import type { GroupInfo } from './features/group-chat/types';
 import type { EditorTarget } from './types';
 import './styles/file-review.css';
+
+// 按需加载体积较大的抽屉、编辑器与设置面板，降低首屏包体积。
+const ContextInsightsDrawer = lazy(() =>
+  import('./features/context-insights/ContextInsightsDrawer').then((m) => ({ default: m.ContextInsightsDrawer })),
+);
+const FileEditor = lazy(() => import('./components/FileEditor').then((m) => ({ default: m.FileEditor })));
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
 
 type RightDrawer = 'none' | 'review' | 'sideAsk' | 'insights';
 
@@ -484,12 +490,14 @@ export function App() {
       )}
 
       {insightsOpen && (
-        <ContextInsightsDrawer
-          chatId={engine.activeChatId}
-          isRunning={engine.isRunning}
-          revisionKey={`${engine.activeTask?.id || ''}:${engine.activeTask?.status || ''}:${engine.latestResult?.taskId || ''}:${engine.activeMessages.length}`}
-          onClose={() => setRightDrawer('none')}
-        />
+        <Suspense fallback={null}>
+          <ContextInsightsDrawer
+            chatId={engine.activeChatId}
+            isRunning={engine.isRunning}
+            revisionKey={`${engine.activeTask?.id || ''}:${engine.activeTask?.status || ''}:${engine.latestResult?.taskId || ''}:${engine.activeMessages.length}`}
+            onClose={() => setRightDrawer('none')}
+          />
+        </Suspense>
       )}
 
       {reviewOpen && (
@@ -509,7 +517,11 @@ export function App() {
         />
       )}
 
-      {editor && <FileEditor target={editor} onClose={() => setEditor(null)} />}
+      {editor && (
+        <Suspense fallback={null}>
+          <FileEditor target={editor} onClose={() => setEditor(null)} />
+        </Suspense>
+      )}
 
       {sideAskOpen && (
         <SideAskDrawer
@@ -584,14 +596,16 @@ export function App() {
         />
       )}
       {settingsOpen && (
-        <SettingsModal
-          providerSettingsEnabled={Boolean(engine.connected && engine.hello?.capabilities.providerSettings)}
-          engineVersion={engine.hello?.engineVersion}
-          uiPrefs={engine.uiPrefs}
-          onUpdateUiPrefs={engine.updateUiPrefs}
-          onEngineConfigChanged={() => engine.refreshModelsAndHello()}
-          onClose={() => setSettingsOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <SettingsModal
+            providerSettingsEnabled={Boolean(engine.connected && engine.hello?.capabilities.providerSettings)}
+            engineVersion={engine.hello?.engineVersion}
+            uiPrefs={engine.uiPrefs}
+            onUpdateUiPrefs={engine.updateUiPrefs}
+            onEngineConfigChanged={() => engine.refreshModelsAndHello()}
+            onClose={() => setSettingsOpen(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

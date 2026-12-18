@@ -11,7 +11,7 @@ import (
 	"sync"
 	"syscall"
 
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 )
 
 // Entry 表示 state 表中的一条 (kind, key) 二进制持久化记录。
@@ -43,7 +43,7 @@ type DB struct {
 	writerDone chan struct{}
 	closeOnce  sync.Once
 	errMu      sync.Mutex
-	asyncErr   error
+	fatalErr   error
 	mu         sync.RWMutex
 	closed     bool
 }
@@ -161,10 +161,11 @@ func (db *DB) runWriter() {
 			}
 		}
 		err := db.commitBatch(batch)
-		if err != nil {
+		if err != nil && fatalStorageError(err) {
+			// 仅在磁盘/库损坏等不可恢复错误时进入只读故障态；瞬时错误只回传给对应调用方，不污染全局句柄。
 			db.errMu.Lock()
-			if db.asyncErr == nil {
-				db.asyncErr = err
+			if db.fatalErr == nil {
+				db.fatalErr = err
 			}
 			db.errMu.Unlock()
 		}
@@ -173,6 +174,20 @@ func (db *DB) runWriter() {
 				op.done <- err
 			}
 		}
+	}
+}
+
+// fatalStorageError 判断错误是否属于不可恢复的库损坏、只读文件系统或磁盘 I/O 错误。
+func fatalStorageError(err error) bool {
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) {
+		return false
+	}
+	switch sqliteErr.Code() & 0xff {
+	case 8, 10, 11, 26: // SQLITE_READONLY / SQLITE_IOERR / SQLITE_CORRUPT / SQLITE_NOTADB
+		return true
+	default:
+		return false
 	}
 }
 
@@ -244,11 +259,11 @@ func (db *DB) commitBatch(batch []writeOp) error {
 	return tx.Commit()
 }
 
-// lastError 并发安全地读取后台写协程记录的首个持久化错误。
+// lastError 并发安全地读取后台写协程记录的不可恢复错误。
 func (db *DB) lastError() error {
 	db.errMu.Lock()
 	defer db.errMu.Unlock()
-	return db.asyncErr
+	return db.fatalErr
 }
 
 // Close 幂等关闭写队列、等待未完成落盘结束，并释放 SQLite 句柄与目录文件锁。

@@ -38,7 +38,7 @@ func (r *Runner) invoke(
 		rt = &invokeRuntime{}
 	}
 	if binding, ok := rt.external[call.Name]; ok {
-		v, err := binding.Call(call.Arguments)
+		v, err := binding.Call(ctx, call.Arguments)
 		return v, nil, nil, err
 	}
 	if call.Name == "ask_user" {

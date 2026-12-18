@@ -29,6 +29,17 @@ func TestResolveSafeProjectFile(t *testing.T) {
 	if _, err := resolveSafeProjectFile(root, "missing.txt"); err == nil {
 		t.Fatal("不存在的文件应返回错误")
 	}
+
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveSafeProjectFile(root, "escape.txt"); err == nil {
+		t.Fatal("指向项目外的符号链接必须被拒绝")
+	}
 }
 
 func TestUiPrefsPersistence(t *testing.T) {

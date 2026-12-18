@@ -273,9 +273,11 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
     });
 
     // ---- 订阅会话输出并回放缓冲，使用字节偏移去重避免重连时重复写入 ----
+    let alive = true;
     let loaded = false;
     const queue: TerminalDataEvent[] = [];
     const applyData = (ev: TerminalDataEvent) => {
+      if (!alive) return;
       const bytes = decodeBase64(ev.data);
       const endSeq = ev.seq;
       const startSeq = endSeq - bytes.length;
@@ -301,6 +303,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
     });
     void terminalSnapshot(session.id)
       .then((snap) => {
+        if (!alive) return;
         const bytes = decodeBase64(snap.data);
         writtenSeqRef.current = snap.seq;
         if (bytes.length > 0) term.write(bytes);
@@ -308,6 +311,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
         for (const ev of queue.splice(0)) applyData(ev);
       })
       .catch(() => {
+        if (!alive) return;
         loaded = true;
         for (const ev of queue.splice(0)) applyData(ev);
       });
@@ -330,6 +334,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(fu
     });
 
     return () => {
+      alive = false;
       cancelAnimationFrame(raf);
       observer.disconnect();
       unsubTheme();

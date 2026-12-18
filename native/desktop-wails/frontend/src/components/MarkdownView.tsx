@@ -1,6 +1,6 @@
 /** Markdown 渲染器：支持 GFM 表格、语法高亮代码块与一键复制，安全过滤外部链接。 */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Marked } from 'marked';
 import hljs from 'highlight.js/lib/core';
 import bash from 'highlight.js/lib/languages/bash';
@@ -94,6 +94,13 @@ const markedInstance = new Marked({
       const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
       return `<a href="${escapeHtml(href)}" data-external-link="${escapeHtml(href)}"${titleAttr}>${inner}</a>`;
     },
+    image({ href, title, text }: { href: string; title?: string | null; text: string }) {
+      if (!href || !isSafeHref(href)) {
+        return `<span>${escapeHtml(text || '')}</span>`;
+      }
+      const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+      return `<img src="${escapeHtml(href)}" alt="${escapeHtml(text || '')}"${titleAttr} loading="lazy" referrerpolicy="no-referrer">`;
+    },
     html({ text }: { text: string }) {
       return escapeHtml(text);
     },
@@ -108,7 +115,7 @@ interface MarkdownViewProps {
 /** 将 Markdown 文本渲染为带语法高亮与外链拦截的安全 HTML 视图。 */
 export function MarkdownView({ text }: MarkdownViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const [copiedTimer, setCopiedTimer] = useState<number | null>(null);
+  const copiedTimersRef = useRef<Set<number>>(new Set());
 
   const html = useMemo(() => {
     if (!text) return '';
@@ -116,10 +123,12 @@ export function MarkdownView({ text }: MarkdownViewProps) {
   }, [text]);
 
   useEffect(() => {
+    const timers = copiedTimersRef.current;
     return () => {
-      if (copiedTimer) window.clearTimeout(copiedTimer);
+      for (const id of timers) window.clearTimeout(id);
+      timers.clear();
     };
-  }, [copiedTimer]);
+  }, []);
 
   // 通过事件委托处理代码块复制按钮与安全外部链接点击
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -136,8 +145,9 @@ export function MarkdownView({ text }: MarkdownViewProps) {
         const id = window.setTimeout(() => {
           copyBtn.textContent = '复制';
           copyBtn.classList.remove('copied');
+          copiedTimersRef.current.delete(id);
         }, 1400);
-        setCopiedTimer(id);
+        copiedTimersRef.current.add(id);
       });
       return;
     }

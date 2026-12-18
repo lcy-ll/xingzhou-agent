@@ -72,12 +72,34 @@ func (r *Runner) invoke(
 		Query         string `json:"query"`
 		Question      string `json:"question"`
 		Staged        bool   `json:"staged"`
+		Kind          string `json:"kind"`
+		Scope         string `json:"scope"`
+		ID            string `json:"id"`
 		Width         int    `json:"width"`
 		Height        int    `json:"height"`
 		WaitMs        int    `json:"waitMs"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 		return nil, nil, nil, errors.New("工具参数无效")
+	}
+	if call.Name == "remember" {
+		if args.Text == nil {
+			return nil, nil, nil, errors.New("记忆参数缺少 text")
+		}
+		mem, err := r.saveLongMemory(memoryScope(input, args.Scope), args.Kind, *args.Text)
+		return mem, nil, nil, err
+	}
+	if call.Name == "recall_memory" {
+		scope := ""
+		if input.Project != nil {
+			scope = input.Project.Path
+		}
+		memories, err := r.searchLongMemories(scope, args.Query)
+		return memories, nil, nil, err
+	}
+	if call.Name == "forget_memory" {
+		err := r.forgetLongMemory(args.ID)
+		return map[string]any{"forgotten": args.ID}, nil, nil, err
 	}
 	if call.Name == "web_search" {
 		results, err := rt.searcher.Search(ctx, args.Query)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/storage"
 )
@@ -20,12 +21,14 @@ type Server struct {
 	Enabled bool     `json:"enabled"`
 }
 
-// Agent 保存全局 Agent 行为配置，包括自动清理、辅助模型、回退模型与 MCP 服务列表。
+// Agent 保存全局 Agent 行为配置，包括自动清理、辅助模型、回退模型、MCP 服务列表与灵魂文档变量。
 type Agent struct {
-	AutoClean bool     `json:"autoClean"`
-	Helper    string   `json:"helper"`
-	Fallback  string   `json:"fallback"`
-	Servers   []Server `json:"servers"`
+	AutoClean   bool     `json:"autoClean"`
+	Helper      string   `json:"helper"`
+	Fallback    string   `json:"fallback"`
+	Servers     []Server `json:"servers"`
+	UserAddress string   `json:"userAddress,omitempty"` // Bot 对用户的称呼，空则用灵魂文档默认值
+	Personality string   `json:"personality,omitempty"` // Bot 脾气描述，空则用灵魂文档默认值
 }
 
 // Agent 读取持久化存储中的 Agent 全局配置，不存在时返回零值配置。
@@ -46,6 +49,14 @@ var serverName = regexp.MustCompile("^[a-zA-Z0-9_-]{1,24}$")
 
 // SaveAgent 校验 MCP 服务名称唯一性与启动命令后保存 Agent 全局配置。
 func (s *Store) SaveAgent(config Agent) (Agent, error) {
+	config.UserAddress = strings.TrimSpace(config.UserAddress)
+	config.Personality = strings.TrimSpace(config.Personality)
+	if utf8.RuneCountInString(config.UserAddress) > 20 || strings.ContainsAny(config.UserAddress, "\r\n\x00") {
+		return Agent{}, problem("invalid_params", "称呼最多 20 字且不能换行。")
+	}
+	if utf8.RuneCountInString(config.Personality) > 500 {
+		return Agent{}, problem("invalid_params", "性格描述最多 500 字。")
+	}
 	seen := map[string]bool{}
 	for _, server := range config.Servers {
 		if !serverName.MatchString(server.Name) || seen[server.Name] || strings.TrimSpace(server.Command) == "" {

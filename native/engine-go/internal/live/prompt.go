@@ -15,15 +15,24 @@ import (
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
-// buildSystemPrompt 按当前任务模式、项目目录与模型能力动态构建系统提示词。
+// buildSystemPrompt 兼容旧调用方：不注入灵魂与长期记忆时走同一组装逻辑。
 func buildSystemPrompt(ctx context.Context, input task.RunInput, supportsImage bool) string {
+	return buildSystemPromptFull(ctx, input, supportsImage, "", "")
+}
+
+// buildSystemPromptFull 组装系统提示词：灵魂在最前，长期记忆随后，工程准则与环境信息在后。
+func buildSystemPromptFull(ctx context.Context, input task.RunInput, supportsImage bool, soul, memories string) string {
 	var b strings.Builder
+	if soul != "" {
+		b.WriteString(soul)
+		b.WriteString("\n\n---\n")
+	}
 	if input.DisableTools {
-		b.WriteString(`你是行舟，运行在用户本机。用简洁中文沟通，保留代码与标识符原样。
+		b.WriteString(`你运行在用户本机。用简洁中文沟通，保留代码与标识符原样。
 - 当前是群聊纯讨论场景，只做文字交流，不需要也无法读写文件、执行命令或调用工具；请直接回答用户或参与群讨论。
 `)
 	} else {
-		b.WriteString(`你是行舟，运行在用户本机。默认用「你」称呼用户，用简洁中文沟通，保留代码与标识符原样。
+		b.WriteString(`你运行在用户本机。用简洁中文沟通，保留代码与标识符原样。
 
 ## 工程任务
 - 根据当前用户请求和项目约定判断范围。请解释或审查时给出有依据的发现，需要实现或修复时用工具完成。用户明确要求跳过的检查就跳过。
@@ -63,6 +72,15 @@ func buildSystemPrompt(ctx context.Context, input task.RunInput, supportsImage b
 			b.WriteString("\n## 项目协作约定（自动读取自工作区规则文件）\n")
 			b.WriteString(rules)
 			b.WriteString("\n")
+		}
+	}
+	if memories != "" {
+		b.WriteString("\n## 长期记忆（你此前记住的用户偏好、纠正与项目事实）\n")
+		b.WriteString(memories)
+		if input.DisableTools {
+			b.WriteString("\n记忆与用户最新说法冲突时以最新说法为准。\n")
+		} else {
+			b.WriteString("\n记忆与用户最新说法冲突时以最新说法为准，并用 remember 更新、forget_memory 删除过期条目。\n")
 		}
 	}
 	if !input.DisableTools {

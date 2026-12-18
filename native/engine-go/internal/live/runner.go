@@ -127,7 +127,15 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		}
 	}
 	searcher, _ := r.settings.SearchClient()
-	systemPrompt := buildSystemPrompt(ctx, input, selected.SupportsImage)
+	cfg, err := r.settings.Agent()
+	if err != nil {
+		return err
+	}
+	memoryScopePath := ""
+	if input.Project != nil {
+		memoryScopePath = input.Project.Path
+	}
+	systemPrompt := buildSystemPromptFull(ctx, input, selected.SupportsImage, renderSoul(input, cfg), r.memoryPromptText(memoryScopePath))
 	recovery, err := r.loadToolRecovery(input)
 	if err != nil {
 		return &task.Error{Code: "storage_error", Message: "无法读取历史操作记录，已停止继续执行。"}
@@ -154,14 +162,11 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		}
 		messages = append(messages, model.Message{Role: turn.Role, Content: content})
 	}
-	tools := r.toolsFor(input, searcher != nil, selected.SupportsImage)
-	cfg, err := r.settings.Agent()
-	if err != nil {
-		return err
-	}
+	var tools []model.Tool
 	var external mcp.Session
 	defer external.Close()
 	if !input.DisableTools {
+		tools = r.toolsFor(input, searcher != nil, selected.SupportsImage)
 		for _, srv := range cfg.Servers {
 			if !srv.Enabled || input.PlanOnly {
 				continue

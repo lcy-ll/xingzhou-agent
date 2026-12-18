@@ -300,6 +300,8 @@ export function App() {
             chats={engine.chats}
             projects={engine.projects}
             activeChatId={engine.activeChatId}
+            onChangeChatProject={engine.setChatProject}
+            onPickProjectForChat={engine.pickAndAddProjectForChat}
             searchInputRef={searchInputRef}
             onNewChat={startNewChat}
             onNewBot={botsEnabled ? openNewBot : undefined}
@@ -454,7 +456,6 @@ export function App() {
           mode={engine.hello?.mode || 'core'}
           canSend={Boolean(engine.connected && engine.hello?.capabilities.chatSend)}
           isRunning={engine.isRunning}
-          projects={engine.projects}
           activeProject={engine.activeProject}
           models={engine.composerModels}
           activeModelId={engine.activeModelId}
@@ -477,8 +478,6 @@ export function App() {
           onResolveApproval={engine.resolveApproval}
           onSetFullAccess={engine.setFullAccess}
           onListProjectFiles={engine.listProjectFiles}
-          onSelectProject={engine.setActiveChatProject}
-          onPickNewProject={actions.pickProject}
           onSelectModel={engine.selectModel}
           onSelectReasoning={engine.setReasoningOverride}
           onOpenSettings={actions.openSettings}

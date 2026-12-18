@@ -9,6 +9,7 @@ interface Options {
   setChats: Dispatch<SetStateAction<ChatRecord[]>>;
   setProjects: Dispatch<SetStateAction<ProjectRecord[]>>;
   setActiveChatProject: (id: string | null) => Promise<void>;
+  setChatProject: (chatId: string, id: string | null) => Promise<void>;
   raiseNotice: (level: Notice['level'], message: string) => void;
   reportError: (error: unknown) => void;
 }
@@ -19,6 +20,7 @@ export function useProjects({
   setChats,
   setProjects,
   setActiveChatProject,
+  setChatProject,
   raiseNotice,
   reportError,
 }: Options) {
@@ -38,6 +40,22 @@ export function useProjects({
       }
     },
     [reportError, setActiveChatProject],
+  );
+
+  /** 选择本地文件夹并绑定到指定会话（右键菜单「更换文件夹」）。 */
+  const pickAndAddProjectForChat = useCallback(
+    async (chatId: string) => {
+      try {
+        const dir = await pickDirectory();
+        if (!dir) return;
+        const proj = await engineCall<ProjectRecord>('project.add', { path: dir });
+        setProjects((prev) => (prev.some((p) => p.id === proj.id) ? prev : [...prev, proj]));
+        await setChatProject(chatId, proj.id);
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [reportError, setChatProject, setProjects],
   );
 
   /** 重命名项目在侧栏中的展示名称（不改动本地目录名）。 */
@@ -107,6 +125,7 @@ export function useProjects({
 
   return {
     pickAndAddProject,
+    pickAndAddProjectForChat,
     renameProject,
     removeProject,
     revealProject,

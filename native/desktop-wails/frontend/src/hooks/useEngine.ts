@@ -745,6 +745,19 @@ export function useEngine() {
     [activeChatId, chats, reportError],
   );
 
+  /** 修改指定会话绑定的项目目录（会话执行中由引擎拒绝）。 */
+  const setChatProject = useCallback(
+    async (chatId: string, projectId: string | null) => {
+      try {
+        const updated = await engineCall<ChatRecord>('chat.setProject', { chatId, projectId });
+        setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [reportError],
+  );
+
   /** 修改当前活动会话绑定的项目目录；尚无活动会话时自动新建。 */
   const setActiveChatProject = useCallback(
     async (projectId: string | null) => {
@@ -753,17 +766,12 @@ export function useEngine() {
         await createNewChat(projectId);
         return;
       }
-      try {
-        const updated = await engineCall<ChatRecord>('chat.setProject', { chatId, projectId });
-        setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-      } catch (err) {
-        reportError(err);
-      }
+      await setChatProject(chatId, projectId);
     },
-    [createNewChat, reportError],
+    [createNewChat, setChatProject],
   );
 
-  const {pickAndAddProject, renameProject, removeProject, revealProject, archiveProjectChats, listProjectFiles} = useProjects({chats, setChats, setProjects, setActiveChatProject, raiseNotice, reportError});
+  const {pickAndAddProject, pickAndAddProjectForChat, renameProject, removeProject, revealProject, archiveProjectChats, listProjectFiles} = useProjects({chats, setChats, setProjects, setActiveChatProject, setChatProject, raiseNotice, reportError});
   const {renameChat, togglePinChat, toggleArchiveChat, toggleUnreadChat} = useChats(setChats, raiseNotice, reportError);
   /** 从指定会话或任务节点分叉出一条新聊天分支并切换过去。 */
   const forkChat = useCallback(
@@ -1541,7 +1549,9 @@ export function useEngine() {
     setBotModel,
     watchBotTask,
     sendBotCommand,
+    setChatProject,
     setActiveChatProject,
+    pickAndAddProjectForChat,
     startFresh,
     openWorktree: (project: ProjectRecord) => {
       setProjects(prev => [...prev,project]);

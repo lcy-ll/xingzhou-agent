@@ -240,6 +240,8 @@ async function test() {
   assert.equal(q('.beta-chip')?.textContent, 'Beta');
   assert(!Array.from(w.document.querySelectorAll('.nav-entry-btn')).some((b) => b.textContent.includes('代码审查')), '侧栏导航不应再出现代码审查入口');
   assert(q('button[title="切换右侧代码审查抽屉"]'), '顶栏的代码审查抽屉开关应继续保留');
+  assert.equal(q('.header-project'), null, '顶栏不应再显示项目文件夹徽标');
+  assert.equal(q('.composer-project-btn'), null, '输入区不应再显示项目文件夹切换按钮');
   assert(q('.beta-chip')?.getAttribute('title').includes('0.4.0-beta.1'));
   assert(w.renders.Composer > 0 && w.renders.Sidebar > 0);
   w.renders = { Composer: 0, Sidebar: 0 };
@@ -1563,6 +1565,77 @@ async function test() {
   assert.equal(sideScroller.scrollTop, 1200, '侧边提问点击后应回到最新消息');
   console.log('thread and side-ask jump-latest button OK');
 
+
+  // 更换文件夹入口移到侧栏会话右键菜单：列出其他项目、切回无项目与选择本地文件夹。
+  w.document.getElementById('root').innerHTML = '';
+  w.__chatProjectCalls = [];
+  w.__pickProjectCalls = [];
+  const sidebarMenuHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { Sidebar } from './src/components/Sidebar';
+        const noop = () => {};
+        const chat = { id: 'a', projectId: 'p', createdAt: '2026-01-01', title: 'test' };
+        const projects = [
+          { id: 'p', name: 'foo', path: '/foo' },
+          { id: 'p2', name: 'bar', path: '/bar' },
+        ];
+        createRoot(document.getElementById('root')).render(
+          React.createElement(Sidebar, {
+            mode: 'core', connected: true, version: 'test',
+            chats: [chat], projects, activeChatId: 'a',
+            searchInputRef: React.createRef(),
+            onNewChat: noop, onSelectChat: noop, onPickAddProject: noop,
+            onRenameProject: noop, onRemoveProject: noop, onRevealProject: noop,
+            onArchiveProjectChats: noop, onRenameChat: noop, onTogglePin: noop,
+            onToggleUnread: noop, onToggleArchive: noop, onForkChat: noop,
+            onCopyChatPart: noop, onExportChat: noop, onDeleteChat: noop,
+            onToggleCollapse: noop, onOpenSettings: noop,
+            onChangeChatProject: (chatId, projectId) => { window.__chatProjectCalls.push([chatId, projectId]); },
+            onPickProjectForChat: (chatId) => { window.__pickProjectCalls.push(chatId); },
+          }),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(sidebarMenuHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(200);
+  const chatRow = q('.session-item');
+  assert(chatRow, '项目会话应显示在侧栏中');
+  chatRow.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  await wait();
+  const folderEntry = Array.from(w.document.querySelectorAll('.context-menu button')).find((b) => b.textContent.includes('更换文件夹'));
+  assert(folderEntry, '聊天右键菜单应提供更换文件夹入口');
+  folderEntry.click();
+  await wait();
+  const submenu = q('.context-submenu-inline');
+  assert(submenu, '点击更换文件夹应展开子菜单');
+  const subButtons = Array.from(submenu.querySelectorAll('button'));
+  const subLabels = subButtons.map((b) => b.textContent.trim());
+  assert(subLabels.includes('选择本地文件夹…'), `子菜单应包含选择本地文件夹，实际 ${subLabels.join('|')}`);
+  assert(subLabels.includes('使用本地工作区（无项目）'), '已绑定项目的会话应提供切回本地工作区');
+  assert(subLabels.includes('bar') && !subLabels.includes('foo'), '子菜单应列出其他项目并排除当前项目');
+  subButtons.find((b) => b.textContent.trim() === 'bar').click();
+  await wait();
+  assert.deepEqual(Array.from(w.__chatProjectCalls[0]), ['a', 'p2'], '选择其他项目应调用 chat.setProject 绑定该会话');
+  chatRow.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  await wait();
+  Array.from(w.document.querySelectorAll('.context-menu button')).find((b) => b.textContent.includes('更换文件夹')).click();
+  await wait();
+  Array.from(w.document.querySelectorAll('.context-submenu-inline button')).find((b) => b.textContent.includes('选择本地文件夹')).click();
+  await wait();
+  assert.deepEqual(Array.from(w.__pickProjectCalls), ['a'], '选择本地文件夹应对当前右键会话调用目录选择并绑定');
+  console.log('chat context folder switch OK');
   console.log('sidebar review entry removed OK');
 }
 test()

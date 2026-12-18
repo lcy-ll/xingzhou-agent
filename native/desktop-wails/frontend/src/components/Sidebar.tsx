@@ -55,6 +55,8 @@ interface SidebarProps {
   onToggleCollapse: () => void;
   onOpenSettings: () => void;
   onOpenProjectBots?: (projectId: string) => void;
+  onChangeChatProject?: (chatId: string, projectId: string | null) => void;
+  onPickProjectForChat?: (chatId: string) => void;
   groups?: GroupInfo[];
   activeGroupId?: string | null;
   onSelectGroup?: (groupId: string) => void;
@@ -106,6 +108,8 @@ function SidebarView({
   onToggleCollapse,
   onOpenSettings,
   onOpenProjectBots,
+  onChangeChatProject,
+  onPickProjectForChat,
   groups = [],
   activeGroupId = null,
   onSelectGroup,
@@ -120,6 +124,7 @@ function SidebarView({
   const [searchCollapsedProjects, setSearchCollapsedProjects] = useState<Record<string, boolean>>({});
   const [menu, setMenu] = useState<ContextMenuState>(null);
   const [copySubOpen, setCopySubOpen] = useState(false);
+  const [projectSubOpen, setProjectSubOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget>(null);
   const [groupDeleteTarget, setGroupDeleteTarget] = useState<GroupInfo | null>(null);
   const [groupDeleteError, setGroupDeleteError] = useState('');
@@ -143,7 +148,7 @@ function SidebarView({
 
   useEffect(() => {
     if (!menu) {
-      setCopySubOpen(false);
+      setCopySubOpen(false); setProjectSubOpen(false);
       return;
     }
     const close = (e: MouseEvent) => {
@@ -206,11 +211,11 @@ function SidebarView({
   // 打开会话条目右键菜单并防止溢出视口边界
   const openChatMenu = (e: React.MouseEvent, chat: ChatRecord) => {
     e.preventDefault();
-    setCopySubOpen(false);
+    setCopySubOpen(false); setProjectSubOpen(false);
     setMenu({
       kind: 'chat',
       x: Math.min(e.clientX, window.innerWidth - 210),
-      y: Math.min(e.clientY, window.innerHeight - 310),
+      y: Math.min(e.clientY, window.innerHeight - 380),
       chat,
     });
   };
@@ -230,7 +235,7 @@ function SidebarView({
   const openGroupMenu = (e: React.MouseEvent, group: GroupInfo) => {
     e.preventDefault();
     e.stopPropagation();
-    setCopySubOpen(false);
+    setCopySubOpen(false); setProjectSubOpen(false);
     setMenu({
       kind: 'group',
       x: Math.min(e.clientX, window.innerWidth - 210),
@@ -524,10 +529,60 @@ function SidebarView({
             <IconBranch />
             <span>创建分支</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setProjectSubOpen((v) => !v);
+              setCopySubOpen(false);
+            }}
+          >
+            <IconFolder />
+            <span className="menu-flex">更换文件夹</span>
+            <IconChevronRight className="ico sm" />
+          </button>
+          {projectSubOpen && (
+            <div className="context-submenu-inline" aria-label="更换文件夹">
+              <button
+                type="button"
+                onClick={() => {
+                  onPickProjectForChat?.(menu.chat.id);
+                  setMenu(null);
+                }}
+              >
+                <span>选择本地文件夹…</span>
+              </button>
+              {menu.chat.projectId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeChatProject?.(menu.chat.id, null);
+                    setMenu(null);
+                  }}
+                >
+                  <span>使用本地工作区（无项目）</span>
+                </button>
+              )}
+              {projects
+                .filter((p) => p.id !== menu.chat.projectId)
+                .map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    title={p.path}
+                    onClick={() => {
+                      onChangeChatProject?.(menu.chat.id, p.id);
+                      setMenu(null);
+                    }}
+                  >
+                    <span>{p.name}</span>
+                  </button>
+                ))}
+            </div>
+          )}
 
           <div className="context-menu-sep" />
 
-          <button type="button" onClick={() => setCopySubOpen((v) => !v)}>
+          <button type="button" onClick={() => { setCopySubOpen((v) => !v); setProjectSubOpen(false); }}>
             <IconCopy />
             <span className="menu-flex">复制</span>
             <IconChevronRight className="ico sm" />

@@ -5,7 +5,7 @@ import { handleTitlebarDoubleClick } from '../bridge';
 import type { ChatRecord, ProjectRecord, TaskInfo } from '../types';
 import { InsightsHeaderButton } from '../features/context-insights/InsightsHeaderButton';
 import { TerminalHeaderButton } from '../features/terminal/TerminalHeaderButton';
-import { IconBot, IconFolder, IconReview, IconSideAsk, IconSidebar } from './Icons';
+import { IconBot, IconReview, IconSideAsk, IconSidebar } from './Icons';
 
 const STATUS_LABELS: Record<string, string> = {
   queued: '排队中',
@@ -73,11 +73,6 @@ export function Header({
             <IconSidebar />
           </button>
         )}
-        <span className={`header-project ${project ? 'bound' : ''}`} title={project?.path || '当前聊天未绑定项目'}>
-          <IconFolder />
-          <span>{project ? project.name : '未选项目'}</span>
-        </span>
-        <span className="header-sep" />
         <h1 className="header-title">{chat?.title || '新聊天'}</h1>
       </div>
 

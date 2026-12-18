@@ -21,7 +21,6 @@ import type {
 } from '../types';
 import { ContextUsagePopover } from './ContextUsagePopover';
 import {
-  IconChat,
   IconChevronDown,
   IconClose,
   IconCompass,
@@ -57,7 +56,6 @@ export interface ComposerProps {
   mode: string;
   canSend: boolean;
   isRunning: boolean;
-  projects: ProjectRecord[];
   activeProject: ProjectRecord | null;
   models: ModelInfo[];
   activeModelId: string | null;
@@ -80,8 +78,6 @@ export interface ComposerProps {
   onResolveApproval: (taskId: string, approvalId: string, decision: ApprovalDecision) => void;
   onSetFullAccess: (enabled: boolean) => void;
   onListProjectFiles: (projectId: string, dir: string) => Promise<ProjectDirEntry[]>;
-  onSelectProject: (projectId: string | null) => void;
-  onPickNewProject: () => void;
   onSelectModel: (modelId: string) => void;
   onSelectReasoning: (tier: ReasoningTier) => void;
   onOpenSettings: () => void;
@@ -98,7 +94,6 @@ function ComposerView({
   mode,
   canSend,
   isRunning,
-  projects,
   activeProject,
   models,
   activeModelId,
@@ -121,8 +116,6 @@ function ComposerView({
   onResolveApproval,
   onSetFullAccess,
   onListProjectFiles,
-  onSelectProject,
-  onPickNewProject,
   onSelectModel,
   onSelectReasoning,
   onOpenSettings,
@@ -141,7 +134,7 @@ function ComposerView({
   const isComposingRef = useRef(false);
   const compositionEndedAtRef = useRef(0);
 
-  const [openMenu, setOpenMenu] = useState<'project' | 'tools' | 'permission' | 'model' | 'reasoning' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'tools' | 'permission' | 'model' | 'reasoning' | null>(null);
   const [modelSearch, setModelSearch] = useState('');
   const [scenario, setScenario] = useState('reply');
 
@@ -501,66 +494,6 @@ function ComposerView({
                       <span>计划模式（只读）</span>
                       <small>{composerContext.planOnly ? '已开启：仅分析不修改文件' : '先出方案，禁止写入和跑命令'}</small>
                     </div>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* 项目目录切换（底栏轻量样式） */}
-            <div className="dropdown-anchor composer-project-anchor">
-              <button
-                type="button"
-                className={`composer-ghost-btn composer-project-btn ${activeProject ? 'bound' : ''}`}
-                onClick={() => setOpenMenu((m) => (m === 'project' ? null : 'project'))}
-                title={activeProject?.path || '使用行舟本地工作区，点击切换项目'}
-              >
-                {activeProject ? <IconFolder className="ico sm" /> : <IconChat className="ico sm" />}
-                <span className="project-label">
-                  {activeProject?.name ?? (mode === 'mock' ? '选择项目' : '本地工作区')}
-                </span>
-                <IconChevronDown className="ico chevron" />
-              </button>
-
-              {openMenu === 'project' && (
-                <div className="popover-card menu-popover up-left">
-                  <button
-                    type="button"
-                    className={`menu-row ${!activeProject ? 'chosen' : ''}`}
-                    onClick={() => {
-                      onSelectProject(null);
-                      setOpenMenu(null);
-                    }}
-                  >
-                    <span>使用本地工作区（无项目）</span>
-                  </button>
-                  {projects.length > 0 && <div className="menu-divider" />}
-                  {projects.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`menu-row ${activeProject?.id === p.id ? 'chosen' : ''}`}
-                      onClick={() => {
-                        onSelectProject(p.id);
-                        setOpenMenu(null);
-                      }}
-                    >
-                      <div className="menu-row-main">
-                        <span>{p.name}</span>
-                        <small>{p.path}</small>
-                      </div>
-                    </button>
-                  ))}
-                  <div className="menu-divider" />
-                  <button
-                    type="button"
-                    className="menu-row accent"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onPickNewProject();
-                    }}
-                  >
-                    <IconFolder />
-                    <span>选择本地项目文件夹…</span>
                   </button>
                 </div>
               )}

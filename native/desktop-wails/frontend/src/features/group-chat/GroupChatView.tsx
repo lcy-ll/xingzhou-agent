@@ -91,6 +91,30 @@ function UserAddresseeLine({ message, members }: { message: GroupMessage; member
   return <div className="group-user-target">{label}</div>;
 }
 
+/** 计算 Bot 这一轮回复面向的对象，并标出它是否继续向其他成员提问。 */
+function turnAddressee(turn: GroupTurn, message: GroupMessage): { label: string; ask: boolean } {
+  const asks: string[] = [];
+  const seen = new Set<string>();
+  const lastByBot = new Map<string, string>();
+  for (const item of message.turns || []) {
+    if (item.mentionedById) {
+      const source = lastByBot.get(item.mentionedById);
+      if (source === turn.id && item.botId !== turn.botId && !seen.has(item.botId)) {
+        seen.add(item.botId);
+        asks.push(item.botName);
+      }
+    }
+    lastByBot.set(item.botId, item.id);
+  }
+  const parts: string[] = [];
+  const replyTo = turn.mentionedBy || turn.readFrom;
+  if (replyTo) parts.push(`向 ${replyTo} 说`);
+  else if (message.discussion) parts.push('向 全体成员 说');
+  else parts.push('向 你 说');
+  if (asks.length > 0) parts.push(`向 ${asks.join('、')} 提问`);
+  return { label: parts.join(' · '), ask: asks.length > 0 };
+}
+
 /** 格式化 Bot 回复耗时。 */
 function formatDuration(ms?: number): string {
   if (ms == null || !Number.isFinite(ms)) return '';
@@ -672,6 +696,7 @@ export function GroupChatView({
                 <div className="group-turns">
                   {message.turns.map((turn) => {
                     const collapsed = Boolean(collapsedTurns[turn.id]);
+                    const addressee = turnAddressee(turn, message);
                     return (
                       <Fragment key={turn.id}>
                         {turn.discussionRound && turn.discussionPosition === 1 && (
@@ -699,6 +724,12 @@ export function GroupChatView({
                           <div className="group-turn-main">
                             <div className="group-turn-head">
                               <strong>{turn.botName}</strong>
+                              <span
+                                className={`group-turn-target ${addressee.ask ? 'is-ask' : ''}`}
+                                title={addressee.label}
+                              >
+                                {addressee.label}
+                              </span>
                               {turn.discussionRound ? (
                                 <span className="group-turn-order">
                                   第 {turn.discussionRound} 轮 · {turn.discussionPosition}/{turn.discussionTotal} 位

@@ -970,6 +970,14 @@ async function test() {
   const handoffLines = Array.from(w.document.querySelectorAll('.group-handoff-line')).map((el) => el.textContent);
   assert(handoffLines.includes('大肥鱼 向 c 提问'), `应显示提问分隔线，实际 ${handoffLines.join(' | ')}`);
   assert(handoffLines.includes('大肥鱼 已读 c 的回复'), `应显示已读回复分隔线，实际 ${handoffLines.join(' | ')}`);
+  // 每条 Bot 回复头部标注向谁说、是否继续向其他成员提问
+  const turnTargets = Array.from(w.document.querySelectorAll('.group-turn-target')).map((el) => el.textContent);
+  assert.deepEqual(
+    turnTargets,
+    ['向 你 说 · 向 c 提问', '向 大肥鱼 说', '向 c 说', '向 你 说', '向 你 说'],
+    `Bot 回复应标注对话对象，实际 ${turnTargets.join(' | ')}`,
+  );
+  assert(q('.group-turn-target.is-ask')?.textContent === '向 你 说 · 向 c 提问', '向成员提问的回复应高亮提问目标');
   // 群聊轮次表情反馈：点击表情发送 bot.group.react 并展示反馈胶囊
   const groupReactBtn = gTurns[0].querySelector('.reaction-bar .reaction-btn[aria-label="满意"]');
   assert(groupReactBtn, '群聊回复应有表情反馈条');
@@ -1152,6 +1160,11 @@ async function test() {
     Array.from(w.document.querySelectorAll('.group-user-target')).pop()?.textContent,
     '你 向 全体成员 发起讨论',
     '讨论消息应标注向全体成员发起讨论',
+  );
+  assert.deepEqual(
+    Array.from(w.document.querySelectorAll('.group-turn-target')).slice(-2).map((el) => el.textContent),
+    ['向 全体成员 说', '向 全体成员 说'],
+    '顺序讨论轮次应标注向全体成员说',
   );
   assert(q('.group-discussion-line')?.textContent.includes('第 1 轮讨论'));
   assert(q('.group-discussion-line')?.textContent.includes('2 位按顺序发言'));

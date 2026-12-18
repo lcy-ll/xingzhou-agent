@@ -1,7 +1,7 @@
 /** Markdown 渲染器：支持 GFM 表格、语法高亮代码块与一键复制，安全过滤外部链接。 */
 
 import { useEffect, useMemo, useRef } from 'react';
-import { Marked } from 'marked';
+import { Marked, type Token, type TokenizerAndRendererExtension } from 'marked';
 import hljs from 'highlight.js/lib/core';
 import bash from 'highlight.js/lib/languages/bash';
 import css from 'highlight.js/lib/languages/css';
@@ -63,6 +63,57 @@ function isSafeHref(href: string): boolean {
   }
 }
 
+const CJK_PUNCTUATION = /[\p{P}\p{S}]/u;
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+const WHITESPACE = /\s/;
+
+// 兜底处理 **加粗** 闭合定界符前是标点（如全角右括号）、后面紧跟汉字/字母时，
+// CommonMark 严格 flanking 规则拒绝闭合导致星号原样显示的问题；仅在内置规则会失败时接管。
+const cjkPunctuationStrong: TokenizerAndRendererExtension = {
+  name: 'cjkPunctuationStrong',
+  level: 'inline',
+  start(src: string) {
+    return src.indexOf('**');
+  },
+  tokenizer(src: string) {
+    if (!src.startsWith('**') || src.startsWith('***')) return;
+    const first = src[2];
+    if (!first || WHITESPACE.test(first) || CJK_PUNCTUATION.test(first)) return;
+    let cursor = 2;
+    while (cursor < src.length - 1) {
+      const close = src.indexOf('**', cursor);
+      if (close < 0) return;
+      let slashes = 0;
+      for (let i = close - 1; i >= 0 && src[i] === '\\'; i -= 1) slashes += 1;
+      if (slashes % 2 === 1) {
+        cursor = close + 2;
+        continue;
+      }
+      const before = src[close - 1];
+      const after = src[close + 2];
+      const closesNormally =
+        Boolean(before) &&
+        !WHITESPACE.test(before) &&
+        (!CJK_PUNCTUATION.test(before) || !after || WHITESPACE.test(after) || CJK_PUNCTUATION.test(after));
+      if (closesNormally) {
+        // 标准规则能正常闭合时交还内置解析器，不改变正常 Markdown 行为。
+        return;
+      }
+      if (before && CJK_PUNCTUATION.test(before) && after && WORD_CHAR.test(after) && close > 2) {
+        const inner = src.slice(2, close);
+        if (!inner.trim()) return;
+        return {
+          type: 'strong',
+          raw: src.slice(0, close + 2),
+          text: inner,
+          tokens: this.lexer.inlineTokens(inner),
+        } as Token;
+      }
+      cursor = close + 2;
+    }
+  },
+};
+
 const markedInstance = new Marked({
   gfm: true,
   breaks: true,
@@ -106,6 +157,7 @@ const markedInstance = new Marked({
     },
   },
 });
+markedInstance.use({ extensions: [cjkPunctuationStrong] });
 
 /** Markdown 视图属性。 */
 interface MarkdownViewProps {

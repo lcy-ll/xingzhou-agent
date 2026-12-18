@@ -81,6 +81,21 @@ export function ComputerPip({ active, status }: ComputerPipProps) {
     };
   }, [active]);
 
+  // 从系统设置返回行舟时立即重新探测权限，避免浮窗残留「未授权」提示。
+  useEffect(() => {
+    if (!active) return;
+    const refresh = () => setPermTick((n) => n + 1);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [active]);
+
   useEffect(() => {
     if (!active) return;
     let live = true;

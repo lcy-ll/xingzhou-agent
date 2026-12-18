@@ -33,13 +33,20 @@ interface ComputerPermissions {
   hint?: string;
 }
 
+/** AgentSettings 属性。 */
+interface AgentSettingsProps {
+  /** 重启本地引擎以刷新 macOS 权限判定并重新连接（会重新拉起引擎进程）。 */
+  onRestartEngine?: () => Promise<void>;
+}
+
 /** 智能体设置页组件。 */
-export function AgentSettings() {
+export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
   const [config, setConfig] = useState<Config>();
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [perms, setPerms] = useState<ComputerPermissions | null>(null);
   const [defaultBlocked, setDefaultBlocked] = useState<string[]>([]);
   const [checkingPerms, setCheckingPerms] = useState(false);
+  const [restartingEngine, setRestartingEngine] = useState(false);
   const [status, setStatus] = useState('');
   const [appPickerOpen, setAppPickerOpen] = useState(false);
   const [appList, setAppList] = useState<string[]>([]);
@@ -62,6 +69,38 @@ export function AgentSettings() {
       setCheckingPerms(false);
     }
   }, []);
+
+  // 从系统设置勾选授权返回行舟时自动重新检测，避免面板停留在旧状态。
+  useEffect(() => {
+    const refreshOnReturn = () => {
+      void refreshPermissions(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refreshOnReturn();
+    };
+    window.addEventListener('focus', refreshOnReturn);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', refreshOnReturn);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [refreshPermissions]);
+
+  // 重启引擎以刷新 macOS 对子进程的权限缓存，然后重新读取授权状态。
+  async function restartEngineForPermissions() {
+    if (!onRestartEngine || restartingEngine) return;
+    setRestartingEngine(true);
+    setStatus('正在重启本地引擎以应用系统授权…');
+    try {
+      await onRestartEngine();
+      await refreshPermissions(false);
+      setStatus('本地引擎已重启，已重新检测系统授权。');
+    } catch (e) {
+      setStatus(String(e));
+    } finally {
+      setRestartingEngine(false);
+    }
+  }
 
   useEffect(() => {
     engineCall<Config>('agent.get')
@@ -95,7 +134,7 @@ export function AgentSettings() {
   async function openPrivacy(kind: 'accessibility' | 'screen') {
     try {
       await engineCall('computer.openSettings', { kind });
-      setStatus('已打开 macOS 系统设置，勾选「行舟」后点击「重新检测」。');
+      setStatus('已打开 macOS 系统设置，勾选「行舟」后回到本窗口会自动重新检测，也可手动点「重新检测权限」。');
     } catch (e) {
       setStatus(String(e));
     }
@@ -249,7 +288,7 @@ export function AgentSettings() {
                 </button>
               )}
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
               <button
                 type="button"
                 className="btn-ghost sm"
@@ -268,7 +307,23 @@ export function AgentSettings() {
                   请求系统弹窗授权
                 </button>
               )}
+              {onRestartEngine && (!perms.accessibility || !perms.screenRecording) && (
+                <button
+                  type="button"
+                  className="btn-ghost sm"
+                  disabled={restartingEngine}
+                  title="重新拉起本地引擎以刷新 macOS 权限缓存，正在运行的任务可能中断"
+                  onClick={() => void restartEngineForPermissions()}
+                >
+                  {restartingEngine ? '重启中…' : '重启引擎使授权生效'}
+                </button>
+              )}
             </div>
+            {(!perms.accessibility || !perms.screenRecording) && (
+              <small style={{ color: 'var(--dim)', lineHeight: 1.5 }}>
+                若系统设置里开关已打开仍显示未授权：请把开关关闭再重新打开（旧版本打包的授权与当前签名不匹配），再点「重启引擎使授权生效」或重新打开行舟；屏幕录制授权也需重启引擎后生效。
+              </small>
+            )}
           </div>
         )}
         <div className="blocked-apps-section">

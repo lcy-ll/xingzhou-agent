@@ -65,6 +65,7 @@ interface SettingsModalProps {
   uiPrefs: UiPrefs;
   onUpdateUiPrefs: (next: UiPrefs) => void;
   onEngineConfigChanged: () => Promise<void>;
+  onRestartEngine?: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -75,6 +76,7 @@ export function SettingsModal({
   uiPrefs,
   onUpdateUiPrefs,
   onEngineConfigChanged,
+  onRestartEngine,
   onClose,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(providerSettingsEnabled ? 'providers' : 'general');
@@ -443,7 +445,7 @@ export function SettingsModal({
           </header>
 
           <div className="settings-scroll">
-            {tab === 'agent' && <AgentSettings />}
+            {tab === 'agent' && <AgentSettings onRestartEngine={onRestartEngine} />}
 
             {tab === 'providers' && (
               <div className="settings-pane">

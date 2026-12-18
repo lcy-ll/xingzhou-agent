@@ -1403,6 +1403,66 @@ async function test() {
   assert.deepEqual(eGroupDeletes, ['eg1']);
   assert.equal(q('.mini-dialog'), null);
   console.log('edit pure group keeps all members visible OK');
+
+  // 智能体设置：从系统设置授权返回后聚焦自动重检；授权未生效时可重启引擎刷新后再查。
+  w.document.getElementById('root').innerHTML = '';
+  const permResponses = [
+    { supported: true, accessibility: false, screenRecording: false, hint: '' },
+    { supported: true, accessibility: true, screenRecording: false, hint: '' },
+    { supported: true, accessibility: true, screenRecording: true, hint: '' },
+  ];
+  let permCalls = 0;
+  w.go.main.App.EngineCall = async (name) => {
+    if (name === 'agent.get') return reply({ servers: [], blockedApps: [] });
+    if (name === 'model.list') return reply([]);
+    if (name === 'schedule.list' || name === 'project.list') return reply([]);
+    if (name === 'computer.permissions') {
+      const idx = Math.min(permCalls, permResponses.length - 1);
+      permCalls += 1;
+      return reply({ permissions: permResponses[idx], defaultBlockedApps: [] });
+    }
+    return reply(undefined);
+  };
+  const harness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { AgentSettings } from './src/components/AgentSettings';
+        window.__restartCalls = 0;
+        createRoot(document.getElementById('root')).render(
+          React.createElement(AgentSettings, { onRestartEngine: async () => { window.__restartCalls += 1; } }),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(harness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(200);
+  const agentPane = () => w.document.querySelector('.settings-pane');
+  assert(agentPane()?.textContent.includes('未授权'), '初始应显示未授权');
+  const permCallsBeforeFocus = permCalls;
+  w.dispatchEvent(new w.Event('focus'));
+  await wait(150);
+  assert(permCalls > permCallsBeforeFocus, '窗口重新聚焦后应自动重新检测权限');
+  assert(agentPane()?.textContent.includes('✓ 已授权'), '授权后重新聚焦应刷新为已授权');
+  const restartPermBtn = Array.from(w.document.querySelectorAll('.settings-pane button')).find((b) =>
+    b.textContent.includes('重启引擎使授权生效'),
+  );
+  assert(restartPermBtn, '仍有未授权项时应显示重启引擎按钮');
+  restartPermBtn.click();
+  await wait(150);
+  assert.equal(w.__restartCalls, 1, '点击应调用重启引擎回调');
+  assert(!agentPane()?.textContent.includes('重启引擎使授权生效'), '重启后授权全部就绪应隐藏重启按钮');
+  assert(agentPane()?.textContent.includes('屏幕录制（视觉截屏与标号框）：✓ 已授权'));
+  console.log('agent settings permission refresh OK');
 }
 test()
   .then(() => process.exit(0))

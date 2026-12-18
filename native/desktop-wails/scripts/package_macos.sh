@@ -109,16 +109,22 @@ cat > "$staged_bundle/Contents/Info.plist" <<EOF
 EOF
 
 chmod +x "$macos_dir/$app_name" "$macos_dir/xingzhou-engine"
+# 签名：本地临时签名使用稳定的 designated requirement（按标识符判定），
+# 默认 ad-hoc 需求是 cdhash，每次重新打包都会变化，导致系统设置里已打开的
+# 辅助功能/屏幕录制授权仍被判为未授权；正式发布仍应传入 Developer ID。
 sign() {
+  bin_path="$1"
+  bin_id="$2"
   if [ "$identity" = "-" ]; then
-    codesign --force --sign - "$1"
+    codesign --force --sign - --identifier "$bin_id" \
+      -r="designated => identifier \"$bin_id\"" "$bin_path"
   else
-    codesign --force --options runtime --timestamp --sign "$identity" "$1"
+    codesign --force --options runtime --timestamp --sign "$identity" "$bin_path"
   fi
 }
 # 先签内嵌引擎，再签外层应用，任何一步失败都停止发布。
-sign "$macos_dir/xingzhou-engine"
-sign "$staged_bundle"
+sign "$macos_dir/xingzhou-engine" "com.xingzhou.desktop.engine"
+sign "$staged_bundle" "$bundle_id"
 codesign --verify --deep --strict "$staged_bundle"
 if [ "$identity" = "-" ]; then
   printf '签名模式：本地临时签名\n'

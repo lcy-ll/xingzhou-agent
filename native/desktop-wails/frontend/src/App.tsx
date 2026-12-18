@@ -622,6 +622,7 @@ export function App() {
             uiPrefs={engine.uiPrefs}
             onUpdateUiPrefs={engine.updateUiPrefs}
             onEngineConfigChanged={() => engine.refreshModelsAndHello()}
+            onRestartEngine={engine.handleRestartEngine}
             onClose={() => setSettingsOpen(false)}
           />
         </Suspense>

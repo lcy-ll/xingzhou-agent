@@ -1381,8 +1381,8 @@ func TestGroupDiscussionStructuredStanceConsensusStopsEarly(t *testing.T) {
 		t.Fatalf("期望第二位记录同意 P1，实际 %+v", done.Turns[1].Stance)
 	}
 	for _, turn := range done.Turns[2:] {
-		if turn.Status != "skipped" || turn.TaskID != "" || !strings.Contains(turn.Error, "讨论已结束") {
-			t.Fatalf("达成共识后剩余轮次应跳过且不再执行，实际 %+v", turn)
+		if turn.Status != "skipped" || turn.TaskID != "" || turn.Error != "" {
+			t.Fatalf("达成共识后剩余轮次应跳过、不再执行且不写错误原因，实际 %+v", turn)
 		}
 	}
 }

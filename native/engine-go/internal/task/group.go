@@ -2042,8 +2042,9 @@ func (s *Service) finishGroupTurnLocked(run *runState, status string, problem *E
 					if rest.ID == turn.ID || rest.Status != "queued" || rest.TaskID != "" {
 						continue
 					}
+					// 共识提前收口：skipped 状态本身即原因，检查消息级 DiscussionOutcome 即可还原，
+					// 不往 Error 里塞中性说明，避免导出、日志或新界面按 error != "" 误判为失败。
 					rest.Status = "skipped"
-					rest.Error = "讨论已结束，无需继续发言"
 					rest.UpdatedAt = now
 				}
 				_ = s.save(change{"group_message", msg.ID, *msg})

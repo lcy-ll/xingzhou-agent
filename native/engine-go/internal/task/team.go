@@ -22,10 +22,14 @@ const (
 
 	teamModePipeline   = "pipeline"
 	teamModeDeliberate = "deliberate"
+	teamStatusPaused   = "paused"
 
 	maxTeamHelpers   = 3
 	defaultMaxRework = 2
 	maxTeamRework    = 10
+	// 协作进行中用户可追加补充要求：单条最多 2000 字、最多保留 20 条。
+	maxTeamNotes     = 20
+	maxTeamNoteRunes = 2000
 )
 
 // TeamInput 描述发起一次多 Bot 团队协作所需的项目、幂等请求 ID、目标、指挥官与协作人员 Bot 及模式选项。
@@ -57,6 +61,17 @@ type TeamStep struct {
 	Excerpt         string   `json:"excerpt,omitempty"`
 	Files           []string `json:"files,omitempty"`
 	WaitingApproval string   `json:"waitingApproval,omitempty"`
+	// Stance 为独立评议成员在回复末尾声明的结构化立场（解析后从正文中移除）。
+	Stance *GroupStance `json:"stance,omitempty"`
+	// Usage 记录该步骤任务的 token 消耗与上下文峰值。
+	Usage *Usage `json:"usage,omitempty"`
+}
+
+// TeamNote 记录用户在协作进行中追加的补充要求，会随后的步骤简报与返工轮次一并传给 Bot。
+type TeamNote struct {
+	ID        string    `json:"id"`
+	Text      string    `json:"text"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // DeletedChat 记录已删除会话（含项目 Bot）的简要信息，供指挥台历史记录查看。
@@ -87,8 +102,18 @@ type TeamRun struct {
 	ArchivedAt     *time.Time `json:"archivedAt,omitempty"`
 	Steps          []TeamStep `json:"steps"`
 	Error          string     `json:"error,omitempty"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	UpdatedAt      time.Time  `json:"updatedAt"`
+	// Paused 表示已请求或处于暂停：阶段边界处不再派发下一阶段，等待恢复。
+	Paused bool `json:"paused,omitempty"`
+	// Notes 为进行中追加的补充要求，按时间顺序保留。
+	Notes []TeamNote `json:"notes,omitempty"`
+	// Outcome 记录协作结果（独立评议为 consensus / different_views；工程协作结束为 passed / needs_decision / accepted）。
+	Outcome string `json:"outcome,omitempty"`
+	// Conclusion 为协作结束时的结论摘要（评议立场汇总或审查结果摘要）。
+	Conclusion string `json:"conclusion,omitempty"`
+	// Usage 为所有步骤 token 消耗的汇总（快照时实时计算，归档时持久化）。
+	Usage     *Usage    `json:"usage,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 func normalizeTeamMode(mode string) string {
@@ -325,7 +350,7 @@ func (s *Service) validateTeamStartLocked(input TeamInput) error {
 		return fail("not_found", "未找到指定项目。")
 	}
 	for _, existing := range s.teams {
-		if existing.ProjectID == input.ProjectID && existing.activeRole() != "" {
+		if existing.ProjectID == input.ProjectID && (existing.activeRole() != "" || existing.Status == teamStatusPaused) {
 			return fail("busy", "该项目已有一条协作指令在执行。")
 		}
 	}
@@ -424,7 +449,7 @@ func (s *Service) CancelTeam(id string) (TeamRun, error) {
 	if team == nil {
 		return TeamRun{}, fail("not_found", "未找到协作指令。")
 	}
-	if team.activeRole() != "" {
+	if team.activeRole() != "" || team.Status == teamStatusPaused {
 		s.finishTeam(team, "cancelled", "")
 	}
 	return s.teamSnapshot(team), s.storageFailure
@@ -448,7 +473,7 @@ func (s *Service) RetryTeamStep(teamID string, stepIndex int) (TeamRun, error) {
 		return TeamRun{}, fail("invalid_params", "无效的协作步骤序号。")
 	}
 	for _, existing := range s.teams {
-		if existing.ProjectID == team.ProjectID && existing.activeRole() != "" {
+		if existing.ProjectID == team.ProjectID && (existing.activeRole() != "" || existing.Status == teamStatusPaused) {
 			return TeamRun{}, fail("busy", "该项目已有另一条协作指令在执行。")
 		}
 	}
@@ -459,9 +484,13 @@ func (s *Service) RetryTeamStep(teamID string, stepIndex int) (TeamRun, error) {
 	target.TaskID = ""
 	target.Status = "queued"
 	target.Verdict = ""
+	target.Stance = nil
 	target.Attempts++
 	team.ReworkRound = target.Round
 	team.Error = ""
+	team.Paused = false
+	team.Outcome = ""
+	team.Conclusion = ""
 	team.Status = phaseStatusForRole(target.Role)
 	team.UpdatedAt = time.Now().UTC()
 	if err := s.save(change{"team", team.ID, *team}); err != nil {
@@ -549,9 +578,13 @@ func (s *Service) resumeTeamWithMessageLocked(team *TeamRun, stepIndex int, inpu
 	target.TaskID = ""
 	target.Status = "queued"
 	target.Verdict = ""
+	target.Stance = nil
 	target.Attempts++
 	team.ReworkRound = target.Round
 	team.Error = ""
+	team.Paused = false
+	team.Outcome = ""
+	team.Conclusion = ""
 	team.Status = phaseStatusForRole(target.Role)
 	team.UpdatedAt = time.Now().UTC()
 	if err := s.save(change{"team", team.ID, *team}); err != nil {
@@ -590,10 +623,129 @@ func (s *Service) AcceptTeam(teamID string) (TeamRun, error) {
 		return TeamRun{}, fail("invalid_params", "只有待人工决策的协作可以接受当前结果。")
 	}
 	team.Status = "completed"
+	team.Outcome = "accepted"
+	team.Conclusion = "用户已接受当前结果。"
 	team.Error = ""
 	team.UpdatedAt = time.Now().UTC()
 	if err := s.save(change{"team", team.ID, *team}); err != nil {
 		return TeamRun{}, err
+	}
+	return s.teamSnapshot(team), nil
+}
+
+// PauseTeam 请求暂停进行中的工程协作：当前阶段继续执行到结束，之后不再自动派发下一阶段，等待恢复。
+func (s *Service) PauseTeam(teamID string) (TeamRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	team := s.teams[teamID]
+	if team == nil {
+		return TeamRun{}, fail("not_found", "未找到协作指令。")
+	}
+	if team.Archived {
+		return TeamRun{}, fail("invalid_params", "该协作已归档（参与 Bot 已删除），仅可在历史记录中查看。")
+	}
+	if team.normalizedMode() != teamModePipeline {
+		return TeamRun{}, fail("invalid_params", "独立评议各成员并行执行，暂不支持暂停。")
+	}
+	if team.Status == teamStatusPaused || team.Paused {
+		return s.teamSnapshot(team), nil
+	}
+	if team.activeRole() == "" {
+		return TeamRun{}, fail("invalid_params", "协作当前没有在执行，无法暂停。")
+	}
+	team.Paused = true
+	team.UpdatedAt = time.Now().UTC()
+	if err := s.save(change{"team", team.ID, *team}); err != nil {
+		return TeamRun{}, err
+	}
+	return s.teamSnapshot(team), nil
+}
+
+// ResumeTeam 继续已暂停或已请求暂停的协作：若当前阶段已结束，则从下一个未开始步骤重新派发并继续后续阶段。
+func (s *Service) ResumeTeam(teamID string) (TeamRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	team := s.teams[teamID]
+	if team == nil {
+		return TeamRun{}, fail("not_found", "未找到协作指令。")
+	}
+	if team.Archived {
+		return TeamRun{}, fail("invalid_params", "该协作已归档（参与 Bot 已删除），仅可在历史记录中查看。")
+	}
+	if team.Status != teamStatusPaused && !team.Paused {
+		return TeamRun{}, fail("invalid_params", "协作当前未暂停。")
+	}
+	now := time.Now().UTC()
+	if team.Status != teamStatusPaused {
+		// 当前阶段仍在执行，只需取消暂停标记，阶段结束后会照常推进。
+		team.Paused = false
+		team.UpdatedAt = now
+		if err := s.save(change{"team", team.ID, *team}); err != nil {
+			return TeamRun{}, err
+		}
+		return s.teamSnapshot(team), nil
+	}
+	idx := s.firstPendingTeamStepLocked(team)
+	team.Paused = false
+	team.UpdatedAt = now
+	if idx < 0 {
+		team.Status = "completed"
+		if err := s.save(change{"team", team.ID, *team}); err != nil {
+			return TeamRun{}, err
+		}
+		return s.teamSnapshot(team), nil
+	}
+	team.Status = phaseStatusForRole(team.Steps[idx].Role)
+	if err := s.save(change{"team", team.ID, *team}); err != nil {
+		return TeamRun{}, err
+	}
+	if err := s.startTeamPhase(team); err != nil {
+		s.finishTeam(team, "failed", ProtocolError(err).Message)
+		return s.teamSnapshot(team), s.storageFailure
+	}
+	return s.teamSnapshot(team), nil
+}
+
+// AddTeamNote 为进行中或已暂停的协作追加用户补充要求：持久化后纳入后续步骤简报，并尽量同步注入正在运行的步骤。
+func (s *Service) AddTeamNote(teamID, text string) (TeamRun, error) {
+	text = strings.TrimSpace(text)
+	if text == "" || utf8.RuneCountInString(text) > maxTeamNoteRunes {
+		return TeamRun{}, fail("invalid_params", "请填写 1 至 2000 字的补充要求。")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	team := s.teams[teamID]
+	if team == nil {
+		return TeamRun{}, fail("not_found", "未找到协作指令。")
+	}
+	if team.Archived {
+		return TeamRun{}, fail("invalid_params", "该协作已归档（参与 Bot 已删除），仅可在历史记录中查看。")
+	}
+	if team.activeRole() == "" && team.Status != teamStatusPaused {
+		return TeamRun{}, fail("invalid_params", "只有进行中或已暂停的协作可以追加要求。")
+	}
+	if len(team.Notes) >= maxTeamNotes {
+		return TeamRun{}, fail("invalid_params", "补充要求数量已达上限。")
+	}
+	now := time.Now().UTC()
+	team.Notes = append(team.Notes, TeamNote{ID: s.id("tnote"), Text: text, CreatedAt: now})
+	team.UpdatedAt = now
+	if err := s.save(change{"team", team.ID, *team}); err != nil {
+		return TeamRun{}, err
+	}
+	if team.activeRole() != "" {
+		for i := range team.Steps {
+			run := s.runs[team.Steps[i].TaskID]
+			if run == nil || run.chat.active != run || run.record.Status != "running" || run.closing || s.db == nil {
+				continue
+			}
+			if len(run.user.Text)+len(text)+20 > MaxTextBytes {
+				continue
+			}
+			run.steering = append(run.steering, text)
+			run.user.Text += "\n\n补充要求\n" + text
+			_ = s.appendEvent(run, "task.steered", map[string]string{"text": text}, change{"message", run.user.ID, *run.user})
+		}
 	}
 	return s.teamSnapshot(team), nil
 }
@@ -613,8 +765,8 @@ func (s *Service) ReworkTeam(teamID, feedback string) (TeamRun, error) {
 	if team.Archived {
 		return TeamRun{}, fail("invalid_params", "该协作已归档（参与 Bot 已删除），仅可在历史记录中查看。")
 	}
-	if team.activeRole() != "" {
-		return TeamRun{}, fail("busy", "协作仍在执行中。")
+	if team.activeRole() != "" || team.Status == teamStatusPaused {
+		return TeamRun{}, fail("busy", "协作仍在执行或暂停中，请先继续或停止。")
 	}
 	if team.normalizedMode() != teamModePipeline {
 		return TeamRun{}, fail("invalid_params", "独立评议模式不支持返工闭环。")
@@ -623,7 +775,7 @@ func (s *Service) ReworkTeam(teamID, feedback string) (TeamRun, error) {
 		return TeamRun{}, fail("invalid_params", "隔离 Worktree 已合并或清理，请发起新的协作指令。")
 	}
 	for _, existing := range s.teams {
-		if existing.ProjectID == team.ProjectID && existing.activeRole() != "" {
+		if existing.ProjectID == team.ProjectID && (existing.activeRole() != "" || existing.Status == teamStatusPaused) {
 			return TeamRun{}, fail("busy", "该项目已有另一条协作指令在执行。")
 		}
 	}
@@ -632,6 +784,9 @@ func (s *Service) ReworkTeam(teamID, feedback string) (TeamRun, error) {
 	}
 	team.ReworkRound++
 	team.Error = ""
+	team.Paused = false
+	team.Outcome = ""
+	team.Conclusion = ""
 	team.Status = "implementing"
 	s.appendReworkRoundLocked(team, feedback)
 	team.UpdatedAt = time.Now().UTC()
@@ -749,11 +904,53 @@ func phaseStatusForRole(role string) string {
 	}
 }
 
+// copyRunUsage 复制任务运行态中的 token 用量，避免快照共享可变指针。
+func copyRunUsage(run *runState) *Usage {
+	if run == nil || run.result.Usage == nil {
+		return nil
+	}
+	copied := *run.result.Usage
+	return &copied
+}
+
+// aggregateTeamUsage 汇总各步骤 token 消耗：输入/输出/总 token 与请求轮次相加，上下文占用与窗口取峰值。
+func aggregateTeamUsage(steps []TeamStep) *Usage {
+	var total Usage
+	found := false
+	for i := range steps {
+		u := steps[i].Usage
+		if u == nil {
+			continue
+		}
+		found = true
+		total.InputTokens += u.InputTokens
+		total.OutputTokens += u.OutputTokens
+		total.TotalTokens += u.TotalTokens
+		total.Rounds += u.Rounds
+		if u.ContextTokens > total.ContextTokens {
+			total.ContextTokens = u.ContextTokens
+		}
+		if u.ContextWindow > total.ContextWindow {
+			total.ContextWindow = u.ContextWindow
+		}
+	}
+	if !found {
+		return nil
+	}
+	if total.TotalTokens == 0 {
+		total.TotalTokens = total.InputTokens + total.OutputTokens
+	}
+	total.Source = "mixed"
+	total.ContextSource = "peak"
+	return &total
+}
+
 // teamSnapshot 在持有 s.mu 下结合各步骤最新任务状态、待审批信息与回复摘要生成团队只读视图。
 func (s *Service) teamSnapshot(team *TeamRun) TeamRun {
 	out := *team
 	out.Mode = team.normalizedMode()
 	out.Steps = slices.Clone(team.Steps)
+	out.Notes = slices.Clone(team.Notes)
 	for i, step := range out.Steps {
 		if step.ID == "" {
 			out.Steps[i].ID = fmt.Sprintf("step-%d", i)
@@ -776,7 +973,7 @@ func (s *Service) teamSnapshot(team *TeamRun) TeamRun {
 			out.Steps[i].Status = run.record.Status
 		case step.TaskID != "":
 			out.Steps[i].Status = "unavailable"
-		case team.activeRole() == "":
+		case team.activeRole() == "" && team.Status != teamStatusPaused:
 			out.Steps[i].Status = "skipped"
 		}
 		if run != nil {
@@ -790,8 +987,16 @@ func (s *Service) teamSnapshot(team *TeamRun) TeamRun {
 				}
 				out.Steps[i].Files = files
 			}
+			if u := copyRunUsage(run); u != nil {
+				out.Steps[i].Usage = u
+			}
+		}
+		if out.Steps[i].Stance != nil {
+			st := *out.Steps[i].Stance
+			out.Steps[i].Stance = &st
 		}
 	}
+	out.Usage = aggregateTeamUsage(out.Steps)
 	return out
 }
 
@@ -828,7 +1033,11 @@ func (s *Service) archiveTeamLocked(team *TeamRun, at time.Time) {
 			}
 			team.Steps[i].Files = files
 		}
+		if u := copyRunUsage(run); u != nil {
+			team.Steps[i].Usage = u
+		}
 	}
+	team.Usage = aggregateTeamUsage(team.Steps)
 }
 
 // restoreTeams 从 SQLite 恢复团队协作与删除历史，将重启前活动中的团队标记为 interrupted，并归档参与 Bot 已删除的历史协作。
@@ -844,6 +1053,7 @@ func (s *Service) restoreTeams() error {
 		s.advanceID(team.ID)
 		if team.activeRole() != "" {
 			team.Status = "interrupted"
+			team.Paused = false
 			team.UpdatedAt = time.Now().UTC()
 			team.Error = "引擎已重启，可查看已有结果或点击单步重试。"
 			return s.save(change{"team", team.ID, team})

@@ -473,6 +473,15 @@ export function ProjectBotsDialog({
             stopTeam={(teamId) => {
               void run(async () => { await engineCall('bot.team.cancel', { teamId }); reload(); });
             }}
+            pauseTeam={(teamId) => {
+              void run(async () => { await engineCall('bot.team.pause', { teamId }); reload(); });
+            }}
+            resumeTeam={(teamId) => {
+              void run(async () => { await engineCall('bot.team.resume', { teamId }); reload(); });
+            }}
+            noteTeam={(teamId, text) => {
+              void run(async () => { await engineCall('bot.team.note', { teamId, text }); reload(); });
+            }}
             retryStep={(teamId, stepIndex) => {
               void run(async () => { await engineCall('bot.team.retryStep', { teamId, stepIndex }); reload(); });
             }}

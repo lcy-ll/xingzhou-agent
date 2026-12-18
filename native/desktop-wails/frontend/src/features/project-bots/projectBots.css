@@ -996,6 +996,140 @@
   margin-left: auto;
 }
 
+/* ---------- 协作暂停、补充要求、立场标签、结论与用量 ---------- */
+.team-live-bar.is-paused {
+  border-color: rgba(245, 185, 82, 0.5);
+  box-shadow: 0 0 0 1px rgba(245, 185, 82, 0.14);
+}
+.team-live-dot.st-paused { background: var(--amber); }
+.team-usage-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--dimmer);
+  font-size: 10px;
+  font-style: normal;
+  line-height: 1.5;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.team-compare-tags {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: none;
+}
+.team-stance-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--dim);
+  font-size: 10px;
+  font-style: normal;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.team-stance-tag.st-propose {
+  color: var(--accent);
+  background: rgba(51, 156, 255, 0.12);
+}
+.team-stance-tag.st-agree {
+  color: var(--green);
+  background: rgba(87, 209, 130, 0.12);
+}
+.team-stance-tag.st-disagree {
+  color: var(--red);
+  background: rgba(241, 106, 99, 0.12);
+}
+.team-conclusion {
+  margin: 8px 0 4px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--dim);
+}
+.team-conclusion strong {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--text);
+  font-size: 12px;
+}
+.team-conclusion.out-consensus {
+  border-color: rgba(87, 209, 130, 0.4);
+  background: rgba(87, 209, 130, 0.07);
+}
+.team-conclusion.out-consensus strong { color: var(--green); }
+.team-conclusion.out-needs_decision {
+  border-color: rgba(245, 185, 82, 0.45);
+  background: rgba(245, 185, 82, 0.08);
+}
+.team-conclusion.out-needs_decision strong { color: var(--amber); }
+.team-conclusion p {
+  margin: 0;
+  white-space: pre-line;
+  word-break: break-word;
+}
+.team-notes {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 7px 0 2px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--dim);
+}
+.team-notes > span {
+  flex: none;
+  color: var(--dimmer);
+  font-size: 11px;
+}
+.team-notes ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.team-notes li {
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.team-note-form,
+.team-note-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.team-note-form input,
+.team-note-bar input {
+  flex: 1;
+  min-width: 170px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: 6px 9px;
+  font-size: 12px;
+}
+.team-note-form button,
+.team-note-bar button { flex: none; }
+
 /* ---------- 浅色模式适配 ---------- */
 :root[data-theme="light"] .project-bots-entry {
   background: rgba(0, 0, 0, 0.04);

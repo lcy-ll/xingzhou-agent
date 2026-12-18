@@ -170,6 +170,31 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.AcceptTeam(p.TeamID)
+	case "bot.team.pause":
+		p, err := params[struct {
+			TeamID string `json:"teamId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.PauseTeam(p.TeamID)
+	case "bot.team.resume":
+		p, err := params[struct {
+			TeamID string `json:"teamId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.ResumeTeam(p.TeamID)
+	case "bot.team.note":
+		p, err := params[struct {
+			TeamID string `json:"teamId"`
+			Text   string `json:"text"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.AddTeamNote(p.TeamID, p.Text)
 	case "bot.group.list":
 		if _, err := params[struct{}](req); err != nil {
 			return nil, err

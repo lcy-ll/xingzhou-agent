@@ -740,7 +740,7 @@ func neutralizeGroupText(text string) string {
 	if text == "" {
 		return text
 	}
-	for _, tag := range []string{"quoted_room_history", "earlier_user_messages", "discussion_topic", "discussion_so_far", "discussion_positions"} {
+	for _, tag := range []string{"quoted_room_history", "earlier_user_messages", "discussion_topic", "discussion_so_far", "discussion_positions", "team_goal", "investigation_report", "implementer_report", "review_report", "user_notes", "user_rework_feedback", "user_supplement", "delegated_task"} {
 		text = strings.ReplaceAll(text, "<"+tag, "‹"+tag)
 		text = strings.ReplaceAll(text, "</"+tag, "‹/"+tag)
 		text = strings.ReplaceAll(text, "<"+strings.ToUpper(tag), "‹"+strings.ToUpper(tag))
@@ -750,6 +750,8 @@ func neutralizeGroupText(text string) string {
 	text = strings.ReplaceAll(text, ">>>", "›››")
 	text = strings.ReplaceAll(text, "```group_stance", "ˋˋˋgroup_stance")
 	text = strings.ReplaceAll(text, "```GROUP_STANCE", "ˋˋˋGROUP_STANCE")
+	text = strings.ReplaceAll(text, "```team_stance", "ˋˋˋteam_stance")
+	text = strings.ReplaceAll(text, "```TEAM_STANCE", "ˋˋˋTEAM_STANCE")
 	return text
 }
 
@@ -1582,6 +1584,7 @@ func fitGroupContextLines(lines []string, budget int, unit string) string {
 }
 
 var groupStanceBlockRe = regexp.MustCompile("(?is)\x60\x60\x60group_stance[ \\t]*\\r?\\n?(.*?)\x60\x60\x60\\s*$")
+var teamStanceBlockRe = regexp.MustCompile("(?is)\x60\x60\x60team_stance[ \\t]*\\r?\\n?(.*?)\x60\x60\x60\\s*$")
 var groupProposalIDRe = regexp.MustCompile(`^P([0-9]{1,3})$`)
 
 // clipRunes 按字符数截断并追加省略号，不附加其他说明。
@@ -1615,8 +1618,18 @@ func normalizeProposalID(raw string) string {
 
 // parseGroupStance 从回复末尾分离 group_stance 立场代码块：格式合法返回清理后的正文与立场，缺失/格式错误只移除代码块并视为无立场。
 func parseGroupStance(text string) (string, *GroupStance) {
+	return parseStanceBlock(text, groupStanceBlockRe)
+}
+
+// parseTeamStance 从协作评议回复末尾分离 team_stance 立场代码块，规则与群聊讨论立场一致。
+func parseTeamStance(text string) (string, *GroupStance) {
+	return parseStanceBlock(text, teamStanceBlockRe)
+}
+
+// parseStanceBlock 按指定围栏正则解析回复末尾的结构化立场块；格式不合法时只剥离代码块并视为无立场。
+func parseStanceBlock(text string, blockRe *regexp.Regexp) (string, *GroupStance) {
 	trimmed := strings.TrimSpace(text)
-	loc := groupStanceBlockRe.FindStringSubmatchIndex(trimmed)
+	loc := blockRe.FindStringSubmatchIndex(trimmed)
 	if loc == nil {
 		return trimmed, nil
 	}

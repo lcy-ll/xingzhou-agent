@@ -6,6 +6,31 @@ import { engineCall } from '../../bridge';
 /** 多 Bot 协作模式：工程流水线或并行独立评议。 */
 export type TeamMode = 'pipeline' | 'deliberate';
 
+/** 协作步骤或整体累计的 token 用量。 */
+export interface TeamUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  contextTokens?: number;
+  contextWindow?: number;
+  rounds?: number;
+}
+
+/** 独立评议成员在回复末尾声明的结构化立场。 */
+export interface TeamStance {
+  kind: 'propose' | 'agree' | 'disagree' | 'abstain' | string;
+  proposalId?: string;
+  proposal?: string;
+  summary?: string;
+}
+
+/** 协作进行中用户追加的补充要求。 */
+export interface TeamNote {
+  id?: string;
+  text: string;
+  createdAt?: string;
+}
+
 /** 单条协作步骤的执行状态、角色、产物与复核结论。 */
 export interface TeamStep {
   id?: string;
@@ -22,6 +47,8 @@ export interface TeamStep {
   excerpt?: string;
   files?: string[];
   waitingApproval?: string;
+  stance?: TeamStance;
+  usage?: TeamUsage;
 }
 
 /** 一次多 Bot 协作运行的完整快照（含返工轮次与 Worktree 状态）。 */
@@ -40,6 +67,11 @@ export interface TeamRun {
   archived?: boolean;
   archivedAt?: string;
   error?: string;
+  paused?: boolean;
+  notes?: TeamNote[];
+  outcome?: string;
+  conclusion?: string;
+  usage?: TeamUsage;
   steps: TeamStep[];
   createdAt?: string;
   updatedAt?: string;
@@ -68,6 +100,19 @@ export function isActiveTeam(team: TeamRun) {
 /** 判断协作中是否存在等待用户审批的步骤。 */
 export function hasWaitingStep(team: TeamRun) {
   return team.steps.some((step) => step.status === 'waiting');
+}
+
+/** 判断协作是否处于已暂停状态（等待用户继续或停止）。 */
+export function isPausedTeam(team: TeamRun) {
+  return team.status === 'paused';
+}
+
+/** 将 token 数量格式化为紧凑的 k/M 表示。 */
+export function formatTokens(count?: number) {
+  if (!count || count <= 0) return '';
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(count >= 10_000_000 ? 0 : 1)}M`;
+  if (count >= 1000) return `${(count / 1000).toFixed(count >= 100_000 ? 0 : 1)}k`;
+  return String(count);
 }
 
 // 指挥台可以关闭，Go 继续执行。数据未变化时不触发组件重渲染，避免干扰对话流式性能。

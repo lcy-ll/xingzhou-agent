@@ -256,6 +256,7 @@ type DelegateResult struct {
 	Status  string   `json:"status"`
 	Summary string   `json:"summary"`
 	Files   []string `json:"files,omitempty"`
+	Usage   *Usage   `json:"usage,omitempty"`
 }
 
 // RunInput 是任务服务向底层 Runner 传递的单次执行上下文与全部交互回调函数集合。

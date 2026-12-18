@@ -106,6 +106,7 @@ w.go = {
             goal: params.goal,
             mode: isDeliberate ? 'deliberate' : 'pipeline',
             status: isDeliberate ? 'deliberating' : 'investigating',
+            usage: { inputTokens: 1000, outputTokens: 200, totalTokens: 1200, rounds: 2 },
             steps: isDeliberate
               ? [params.leadId, ...params.helperIds].map((id, idx) => ({
                   id: 'step-' + idx,
@@ -114,6 +115,10 @@ w.go = {
                   role: 'deliberator',
                   status: 'completed',
                   excerpt: `${botChats.find((bot) => bot.id === id).title} 的独立评议观点`,
+                  stance: idx === 0
+                    ? { kind: 'propose', proposalId: 'P1', proposal: '采用方案一', summary: '稳妥' }
+                    : { kind: 'propose', proposalId: 'P2', proposal: '采用方案二', summary: '激进' },
+                  usage: { inputTokens: 500, outputTokens: 100, totalTokens: 600, rounds: 1 },
                 }))
               : params.helperIds.map((id, idx) => ({
                   id: 'step-' + idx,
@@ -142,6 +147,29 @@ w.go = {
           const target = teams.find((item) => item.id === params.teamId);
           botRequests.push({ method: 'bot.team.accept', ...params });
           if (target) target.status = 'completed';
+          return reply(target);
+        }
+        if (name === 'bot.team.pause') {
+          const target = teams.find((item) => item.id === params.teamId);
+          botRequests.push({ method: 'bot.team.pause', ...params });
+          if (target) target.paused = true;
+          return reply(target);
+        }
+        if (name === 'bot.team.resume') {
+          const target = teams.find((item) => item.id === params.teamId);
+          botRequests.push({ method: 'bot.team.resume', ...params });
+          if (target) {
+            target.paused = false;
+            if (target.status === 'paused') target.status = 'implementing';
+          }
+          return reply(target);
+        }
+        if (name === 'bot.team.note') {
+          const target = teams.find((item) => item.id === params.teamId);
+          botRequests.push({ method: 'bot.team.note', ...params });
+          if (target) {
+            target.notes = [...(target.notes || []), { id: 'note-' + (target.notes?.length || 0), text: params.text }];
+          }
           return reply(target);
         }
         if (name === 'bot.team.list') return reply(teams);
@@ -414,6 +442,27 @@ async function test() {
   assert(q('.header-team-btn'));
   assert(q('.team-live-bar'));
   assert(q('.team-live-pills .team-step-pill'));
+  // 协作实时横幅：暂停/继续、补充要求、用量与补充要求展示
+  const livePipeline = teams.find((item) => item.mode === 'pipeline');
+  livePipeline.usage = { inputTokens: 1200, outputTokens: 300, totalTokens: 1500, rounds: 3 };
+  livePipeline.steps[0].usage = { inputTokens: 1200, outputTokens: 300, totalTokens: 1500, rounds: 3 };
+  await press('.team-live-bar button', '暂停');
+  assert.deepEqual(botRequests.filter((r) => r.method === 'bot.team.pause').map((r) => r.teamId), [livePipeline.id]);
+  await wait(250);
+  assert(Array.from(w.document.querySelectorAll('.team-live-bar button')).some((b) => b.textContent.includes('继续协作')), '暂停后应显示继续协作');
+  await press('.team-live-bar button', '继续协作');
+  assert.deepEqual(botRequests.filter((r) => r.method === 'bot.team.resume').map((r) => r.teamId), [livePipeline.id]);
+  await wait(250);
+  assert(q('.team-live-bar').textContent.includes('1.5k tokens'), '实时横幅应展示协作累计 token 用量');
+  await press('.team-live-bar button', '展开详情');
+  assert(!q('.team-notes'), '尚未追加补充要求时不应显示补充要求列表');
+  await setText(q('.team-note-bar input'), '优先保证兼容性');
+  await press('.team-note-bar button', '追加要求');
+  const noteReq = botRequests.find((r) => r.method === 'bot.team.note');
+  assert.deepEqual(noteReq && [noteReq.teamId, noteReq.text], [livePipeline.id, '优先保证兼容性']);
+  await wait(250);
+  assert(q('.team-notes')?.textContent.includes('优先保证兼容性'), '追加补充要求后应在看板显示');
+  await press('.team-live-bar button', '收起看板');
   q('.header-team-btn').click();
   await wait();
   assert(q('.project-bots'));
@@ -430,16 +479,23 @@ async function test() {
   await wait();
   assert(q('.project-bots'));
   assert(q('.team-compare-grid .team-compare-card'));
+  const stanceTags = Array.from(w.document.querySelectorAll('.team-compare-card .team-stance-tag')).map((el) => el.textContent.trim());
+  assert(stanceTags.includes('提议 P1') && stanceTags.includes('提议 P2'), `独立评议卡片应显示立场标签，实际 ${stanceTags.join(' | ')}`);
+  assert(Array.from(w.document.querySelectorAll('.team-compare-card .team-usage-pill')).some((el) => el.textContent.includes('600')), '评议卡片应显示步骤 token 用量');
   console.log('header entry + live collaboration bar + deliberate side-by-side compare OK');
 
   // 待人工决策：主屏横幅直接提供返工意见输入与接受当前结果入口。
   const pipelineTeam = teams.find((item) => item.mode === 'pipeline');
   teams[0].status = 'completed';
   pipelineTeam.status = 'needs_decision';
+  pipelineTeam.outcome = 'needs_decision';
+  pipelineTeam.conclusion = '已完成 1 轮自动返工，复核仍指出阻塞问题，等待人工决策。';
   await wait(1400);
   assert(q('.team-live-bar').textContent.includes('待人工决策'));
   await press('.team-live-bar button', '展开详情');
   assert(q('.team-decision-bar'));
+  assert(q('.team-conclusion')?.textContent.includes('待人工决策'));
+  assert(q('.team-conclusion')?.textContent.includes('已完成 1 轮自动返工'));
   await setText(q('.team-decision-bar input'), '按复核意见修复剩余问题');
   await press('.team-decision-bar button', '继续返工');
   const reworkRequest = botRequests.find((item) => item.method === 'bot.team.rework');

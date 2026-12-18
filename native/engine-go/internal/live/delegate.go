@@ -72,12 +72,16 @@ func runDelegateBot(ctx context.Context, input task.RunInput, rawArgs string, em
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	out := map[string]any{
 		"botName": res.BotName,
 		"chatId":  res.ChatID,
 		"taskId":  res.TaskID,
 		"status":  res.Status,
 		"summary": res.Summary,
 		"files":   res.Files,
-	}, nil
+	}
+	if res.Usage != nil {
+		out["usage"] = res.Usage
+	}
+	return out, nil
 }

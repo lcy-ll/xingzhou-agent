@@ -4,8 +4,8 @@ import { memo, useState } from 'react';
 import { engineCall } from '../../bridge';
 import type { ModelInfo } from '../../types';
 import { IconBot, IconClose } from '../../components/Icons';
-import { STEP_STATUS_LABELS, TEAM_ROLE_LABELS, TEAM_STATUS_LABELS } from './TeamHistory';
-import { hasWaitingStep, isActiveTeam, type TeamRun } from './useProjectTeams';
+import { STEP_STATUS_LABELS, TEAM_ROLE_LABELS, TEAM_STATUS_LABELS, teamOutcomeLabel, teamStanceLabel } from './TeamHistory';
+import { formatTokens, hasWaitingStep, isActiveTeam, isPausedTeam, type TeamRun } from './useProjectTeams';
 import './projectBots.css';
 
 /** 主界面多 Bot 实时协作横幅属性。 */
@@ -27,17 +27,21 @@ export const TeamLiveBar = memo(function TeamLiveBar({
   const [dismissedId, setDismissedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [reworkDraft, setReworkDraft] = useState('');
+  const [noteDraft, setNoteDraft] = useState('');
 
-  // 优先展示运行中、待人工决策或待合并 Worktree 的协作；否则展示最近一条（可手动关闭）。
+  // 优先展示运行中、已暂停、待人工决策或待合并 Worktree 的协作；否则展示最近一条（可手动关闭）。
   const featured =
     teams.find(isActiveTeam) ||
+    teams.find(isPausedTeam) ||
     teams.find((t) => t.status === 'needs_decision') ||
     teams.find((t) => t.worktreePath && t.worktreeStatus === 'active') ||
     teams[0];
 
   if (!featured) return null;
   const active = isActiveTeam(featured);
-  const mustShow = active || featured.status === 'needs_decision' || featured.worktreeStatus === 'active';
+  const paused = isPausedTeam(featured);
+  const pausing = active && Boolean(featured.paused);
+  const mustShow = active || paused || featured.status === 'needs_decision' || featured.worktreeStatus === 'active';
   if (!mustShow && dismissedId === featured.id) return null;
 
   const waitingStep = featured.steps.find((s) => s.status === 'waiting');
@@ -85,14 +89,25 @@ export const TeamLiveBar = memo(function TeamLiveBar({
     );
   }
 
+  // 向进行中或已暂停的协作追加补充要求
+  async function addNote() {
+    const text = noteDraft.trim();
+    if (!text) return;
+    const ok = await runAction(
+      () => engineCall('bot.team.note', { teamId: featured.id, text }).then(() => undefined),
+      '已追加补充要求，后续步骤与返工都会按此执行。',
+    );
+    if (ok) setNoteDraft('');
+  }
+
   return (
     <section
-      className={`team-live-bar ${active ? 'is-active' : ''} ${hasWaitingStep(featured) ? 'is-waiting' : ''}`}
+      className={`team-live-bar ${active ? 'is-active' : ''} ${paused ? 'is-paused' : ''} ${hasWaitingStep(featured) ? 'is-waiting' : ''}`}
       aria-label="多 Bot 实时协作状态"
     >
       <div className="team-live-head">
         <div className="team-live-meta">
-          <span className={`team-live-dot ${active ? 'pulsing' : `st-${featured.status}`}`} />
+          <span className={`team-live-dot ${active && !pausing ? 'pulsing' : `st-${featured.status}`}`} />
           <IconBot className="ico sm" />
           <span className={`team-mode-pill mode-${featured.mode || 'pipeline'}`}>
             {isDeliberate ? '独立评议' : '工程协作'}
@@ -106,6 +121,15 @@ export const TeamLiveBar = memo(function TeamLiveBar({
           {featured.worktreeBranch && featured.worktreeStatus === 'active' && (
             <span className="team-wt-pill wt-active">Worktree 隔离</span>
           )}
+          {pausing && <span className="team-round-pill">阶段结束后暂停</span>}
+          {formatTokens(featured.usage?.totalTokens) && (
+            <span
+              className="team-usage-pill"
+              title={`已累计 ${featured.usage?.totalTokens || 0} tokens（输入 ${featured.usage?.inputTokens || 0} / 输出 ${featured.usage?.outputTokens || 0}）`}
+            >
+              {formatTokens(featured.usage?.totalTokens)} tokens
+            </span>
+          )}
           <span className="team-live-goal" title={featured.goal}>{featured.goal}</span>
         </div>
 
@@ -113,6 +137,32 @@ export const TeamLiveBar = memo(function TeamLiveBar({
           {waitingStep && (
             <button type="button" className="btn-primary sm" onClick={() => openBot(waitingStep.chatId)}>
               去审批 · {waitingStep.name}
+            </button>
+          )}
+          {active && !pausing && !isDeliberate && (
+            <button
+              type="button"
+              className="btn-outline sm"
+              disabled={busy}
+              onClick={() => void runAction(
+                () => engineCall('bot.team.pause', { teamId: featured.id }).then(() => undefined),
+                '将在当前阶段结束后暂停，可随时继续。',
+              )}
+            >
+              暂停
+            </button>
+          )}
+          {(paused || pausing) && (
+            <button
+              type="button"
+              className="btn-primary sm"
+              disabled={busy}
+              onClick={() => void runAction(
+                () => engineCall('bot.team.resume', { teamId: featured.id }).then(() => undefined),
+                paused ? '已继续协作，将从下一阶段接着执行。' : '已取消暂停，将照常推进后续阶段。',
+              )}
+            >
+              继续协作
             </button>
           )}
           {!active && featured.worktreePath && featured.worktreeStatus === 'active' && (
@@ -152,7 +202,7 @@ export const TeamLiveBar = memo(function TeamLiveBar({
           <button type="button" className="btn-outline sm" onClick={openConsole}>
             指挥台
           </button>
-          {active ? (
+          {active || paused ? (
             <button
               type="button"
               className="btn-ghost sm danger-text"
@@ -226,6 +276,42 @@ export const TeamLiveBar = memo(function TeamLiveBar({
               </div>
             </div>
           )}
+          {(active || paused) && (
+            <div className="team-note-bar">
+              <input
+                type="text"
+                value={noteDraft}
+                placeholder={paused ? '追加补充要求（继续协作后随下一阶段简报生效）…' : '追加补充要求（后续步骤与返工生效，运行中的步骤同步可见）…'}
+                aria-label="协作补充要求"
+                onChange={(e) => setNoteDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && noteDraft.trim()) {
+                    e.preventDefault();
+                    void addNote();
+                  }
+                }}
+              />
+              <button type="button" className="btn-outline sm" disabled={busy || !noteDraft.trim()} onClick={() => void addNote()}>
+                追加要求
+              </button>
+            </div>
+          )}
+          {featured.notes && featured.notes.length > 0 && (
+            <div className="team-notes">
+              <span>补充要求</span>
+              <ul>
+                {featured.notes.map((note, idx) => (
+                  <li key={note.id || idx}>{note.text}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {featured.conclusion && (
+            <div className={`team-conclusion out-${featured.outcome || 'none'}`}>
+              <strong>{teamOutcomeLabel(featured.outcome)}</strong>
+              <p>{featured.conclusion}</p>
+            </div>
+          )}
           <div className={isDeliberate ? 'team-compare-grid' : 'team-stage-grid'}>
             {featured.steps.map((step, idx) => (
               <article key={step.id || `${step.chatId}-${idx}`} className={`team-compare-card st-${step.status}`}>
@@ -237,8 +323,20 @@ export const TeamLiveBar = memo(function TeamLiveBar({
                     </strong>
                     {step.modelId && <small>{modelName(step.modelId)}</small>}
                   </div>
-                  <span className={`step-badge st-${step.status}`}>
-                    {STEP_STATUS_LABELS[step.status] || step.status}
+                  <span className="team-compare-tags">
+                    {step.stance && teamStanceLabel(step.stance) && (
+                      <i className={`team-stance-tag st-${step.stance.kind}`} title={step.stance.proposal || step.stance.summary || ''}>
+                        {teamStanceLabel(step.stance)}
+                      </i>
+                    )}
+                    {formatTokens(step.usage?.totalTokens) && (
+                      <i className="team-usage-pill" title={`输入 ${step.usage?.inputTokens || 0} / 输出 ${step.usage?.outputTokens || 0} tokens`}>
+                        {formatTokens(step.usage?.totalTokens)}
+                      </i>
+                    )}
+                    <span className={`step-badge st-${step.status}`}>
+                      {STEP_STATUS_LABELS[step.status] || step.status}
+                    </span>
                   </span>
                 </header>
                 <div className="team-compare-body">
@@ -259,6 +357,11 @@ export const TeamLiveBar = memo(function TeamLiveBar({
                 <footer className="team-compare-foot">
                   {step.files && step.files.length > 0 && (
                     <span className="files-pill" title={step.files.join('\n')}>{step.files.length} 个改动文件</span>
+                  )}
+                  {formatTokens(step.usage?.totalTokens) && (
+                    <span className="team-usage-pill" title={`输入 ${step.usage?.inputTokens || 0} / 输出 ${step.usage?.outputTokens || 0} tokens`}>
+                      {formatTokens(step.usage?.totalTokens)} tokens
+                    </span>
                   )}
                   <button type="button" className="btn-ghost sm" onClick={() => openBot(step.chatId)}>
                     {step.status === 'waiting' ? '立即审批' : '进入会话'}

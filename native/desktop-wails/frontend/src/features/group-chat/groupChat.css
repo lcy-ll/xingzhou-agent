@@ -720,6 +720,12 @@
 .group-user-stack .group-user-bubble {
   max-width: 100%;
 }
+.group-user-target {
+  padding-right: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--dim);
+}
 .group-msg-quote {
   max-width: 100%;
   padding: 6px 10px;

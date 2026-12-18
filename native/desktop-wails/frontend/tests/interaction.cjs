@@ -948,6 +948,8 @@ async function test() {
   assert(q('.group-chat-head').textContent.includes('test'));
   assert(q('.group-chat-head').textContent.includes('大肥鱼'));
   assert(q('.group-chat').textContent.includes('这个群可以干什么？'));
+  const userTargets = Array.from(w.document.querySelectorAll('.group-user-target')).map((el) => el.textContent);
+  assert.deepEqual(userTargets, ['你 向 大肥鱼 说', '你 向 c 说', '你 向 大肥鱼 说'], `用户发言应标注对话对象，实际 ${userTargets.join(' | ')}`);
   assert(q('.group-chat-scroll').scrollTop > 0, `首次打开群聊应滚到最新消息，实际 scrollTop=${q('.group-chat-scroll').scrollTop}`);
   // 左侧轮次导航条：每条用户消息一个锚点，点击跳转并高亮对应轮次
   const gMarkers = Array.from(w.document.querySelectorAll('.group-chat > .turn-nav .turn-markers button'));
@@ -1146,6 +1148,11 @@ async function test() {
   await wait(250);
   const discussSend = groupRequests.filter((r) => r.method === 'bot.group.send').pop();
   assert.equal(discussSend?.text, '开始讨论：选 TypeScript 还是 Go？');
+  assert.equal(
+    Array.from(w.document.querySelectorAll('.group-user-target')).pop()?.textContent,
+    '你 向 全体成员 发起讨论',
+    '讨论消息应标注向全体成员发起讨论',
+  );
   assert(q('.group-discussion-line')?.textContent.includes('第 1 轮讨论'));
   assert(q('.group-discussion-line')?.textContent.includes('2 位按顺序发言'));
   const orderChips = Array.from(w.document.querySelectorAll('.group-turn-order')).map((el) => el.textContent.trim());

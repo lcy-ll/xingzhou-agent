@@ -69,6 +69,28 @@ export function GroupAvatarStack({ members, size = 'md' }: { members: GroupMembe
   );
 }
 
+/** 计算用户发言面向的对象：只统计首发轮次，不含 Bot 之间自动接话追加的轮次。 */
+function userAddresseeLabel(message: GroupMessage, members: GroupMember[]): string {
+  const ids = new Set<string>();
+  const names: string[] = [];
+  for (const turn of message.turns || []) {
+    if (turn.mentionedBy || turn.readFrom || ids.has(turn.botId)) continue;
+    ids.add(turn.botId);
+    names.push(turn.botName);
+  }
+  if (ids.size === 0) return '';
+  const toAll = members.length > 1 && ids.size === members.length && members.every((member) => ids.has(member.botId));
+  if (toAll) return message.discussion ? '你 向 全体成员 发起讨论' : '你 向 全体成员 说';
+  return `你 向 ${names.join('、')} 说`;
+}
+
+/** 用户消息上方显示这条发言面向的对象。 */
+function UserAddresseeLine({ message, members }: { message: GroupMessage; members: GroupMember[] }) {
+  const label = userAddresseeLabel(message, members);
+  if (!label) return null;
+  return <div className="group-user-target">{label}</div>;
+}
+
 /** 格式化 Bot 回复耗时。 */
 function formatDuration(ms?: number): string {
   if (ms == null || !Number.isFinite(ms)) return '';
@@ -618,6 +640,7 @@ export function GroupChatView({
             <div className="group-msg" key={message.id} data-message-id={message.id}>
               <div className="group-user-row">
                 <div className="group-user-stack">
+                  <UserAddresseeLine message={message} members={members} />
                   {message.quote && (
                     <div className="group-msg-quote">
                       <span>引用 {message.quote.speaker}</span>

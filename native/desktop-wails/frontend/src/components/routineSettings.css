@@ -1,0 +1,242 @@
+/* Routines 定时任务卡片：时间、重复星期、项目与最后一次运行信息。 */
+
+.routine-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.routine-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.routine-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.routine-head strong {
+  font-size: 14px;
+  color: var(--text);
+}
+
+.routine-head small {
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.routine-empty {
+  padding: 16px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  color: var(--dim);
+  font-size: 12.5px;
+  line-height: 1.65;
+  background: var(--surface, var(--bg));
+}
+
+.routine-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+}
+
+.routine-card.is-paused {
+  opacity: 0.72;
+}
+
+.routine-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.routine-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.routine-name-input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.routine-next {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent-surface, rgba(51, 156, 255, 0.12));
+  color: var(--accent);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.routine-remove {
+  flex: none;
+  color: var(--dimmer);
+}
+
+.routine-remove:hover {
+  color: var(--red);
+}
+
+.routine-switch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  cursor: pointer;
+}
+
+.routine-switch input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.routine-switch-track {
+  width: 32px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  position: relative;
+  transition: background 0.15s ease;
+}
+
+.routine-switch-track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s ease;
+}
+
+.routine-switch input:checked + .routine-switch-track {
+  background: var(--accent);
+}
+
+.routine-switch input:checked + .routine-switch-track::after {
+  transform: translateX(14px);
+}
+
+.routine-schedule-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+}
+
+.routine-time,
+.routine-project {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.routine-time input,
+.routine-project select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.routine-project {
+  flex: 1;
+  min-width: 130px;
+}
+
+.routine-weekdays {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+.routine-day-btn {
+  min-width: 26px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+.routine-day-btn:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.routine-day-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-surface, rgba(51, 156, 255, 0.12));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.routine-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.routine-prompt textarea {
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.routine-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.routine-last {
+  color: var(--dimmer);
+  font-size: 11.5px;
+}
+
+.routine-save-row {
+  align-items: center;
+}
+
+.routine-save-row small {
+  color: var(--dim);
+}

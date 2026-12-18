@@ -10,6 +10,7 @@ import {
   engineCall,
   engineHello,
   loadUiPrefs,
+  notifyNative,
   restartEngine,
   saveUiPrefs,
   subscribeEngineEvents,
@@ -74,6 +75,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   sendKey: 'enter',
   expandToolSteps: false,
   fullAccess: false,
+  notifications: true,
   reasoningEffort: '',
 };
 
@@ -617,6 +619,14 @@ export function useEngine() {
             const req = event.data as unknown as ApprovalRequest;
             if (req?.id) {
               setPendingApprovalByTask((prev) => ({ ...prev, [event.taskId]: req }));
+              if (uiPrefsRef.current.notifications !== false && (document.hidden || !document.hasFocus())) {
+                const title = req.tool === 'ask_user' ? '行舟 · 模型需要你回答' : '行舟 · 等待你的确认';
+                const body =
+                  req.tool === 'ask_user'
+                    ? req.detail || req.target || '请在对话中回答问题'
+                    : `${req.action || '请求授权'}${req.target ? `：${req.target}` : ''}`;
+                void notifyNative(title, body.slice(0, 180));
+              }
             }
             break;
           }
@@ -655,6 +665,16 @@ export function useEngine() {
             );
             setSideActiveTaskId((prev) => (prev === event.taskId ? null : prev));
             if (err) raiseNotice('error', err.message);
+            if (uiPrefsRef.current.notifications !== false && (document.hidden || !document.hasFocus())) {
+              const title = chatListRef.current.find((c) => c.id === chatId)?.title || '当前对话';
+              if (status === 'completed') {
+                void notifyNative('行舟 · 任务完成', `${title}：本轮任务已完成`);
+              } else if (status === 'failed') {
+                void notifyNative('行舟 · 任务失败', `${title}：${err?.message || '执行失败'}`);
+              } else if (status === 'interrupted') {
+                void notifyNative('行舟 · 任务中断', `${title}：运行已中断`);
+              }
+            }
             void fetchTaskResult(event.taskId);
             void refreshChat(chatId);
 
@@ -1141,6 +1161,19 @@ export function useEngine() {
     return dispatchDirect(chat.id,text,images,{references:[],goal:'',quote:'',planOnly:false},undefined,undefined,scheduled);
   },[dispatchDirect]);
 
+  /** 从设置页立即运行一条 Routine：新建会话并自动切换过去，仍按审批模式执行。 */
+  const runRoutineNow = useCallback(
+    async (text: string, projectId: string) => {
+      const chat = await engineCall<ChatRecord>('chat.create', { projectId: projectId || null });
+      setChats((prev) => [chat, ...prev]);
+      setMessagesByChat((prev) => ({ ...prev, [chat.id]: [] }));
+      preferredChatRef.current = chat.id;
+      setActiveChatId(chat.id);
+      return dispatchDirect(chat.id, text, [], { references: [], goal: '', quote: '', planOnly: false }, undefined, undefined, true);
+    },
+    [dispatchDirect],
+  );
+
 
   /** 退出重试编辑态，将输入框还原为进入重试前暂存的原草稿内容。 */
   const restorePreviousDraft = useCallback((chatId: string, retry: RetrySession) => {
@@ -1553,6 +1586,7 @@ export function useEngine() {
     setActiveChatProject,
     pickAndAddProjectForChat,
     startFresh,
+    runRoutineNow,
     openWorktree: (project: ProjectRecord) => {
       setProjects(prev => [...prev,project]);
       void createNewChat(project.id);

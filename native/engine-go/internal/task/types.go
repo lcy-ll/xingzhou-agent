@@ -150,6 +150,7 @@ type Record struct {
 	AssistantMessageID string    `json:"assistantMessageId"`
 	ModelID            string    `json:"modelId"`
 	Status             string    `json:"status"`
+	PlanOnly           bool      `json:"planOnly,omitempty"`
 	Error              *Error    `json:"error,omitempty"`
 	CreatedAt          time.Time `json:"createdAt"`
 }
@@ -238,6 +239,8 @@ type ApprovalRequest struct {
 	Category       string `json:"category"`
 	NoCache        bool   `json:"noCache,omitempty"`
 	AllowTaskGrant bool   `json:"allowTaskGrant,omitempty"`
+	// Preview 是写入/编辑/补丁审批前生成的内存差异预览（unified diff），不落盘。
+	Preview string `json:"preview,omitempty"`
 }
 
 // BotBrief 向主会话暴露同项目下可供动态委派的其他 Bot 摘要信息。
@@ -296,6 +299,22 @@ type Result struct {
 	ContextSteps []ContextStep             `json:"contextSteps,omitempty"`
 	Commands     []workspace.CommandResult `json:"commands,omitempty"`
 	ToolSteps    []ToolStep                `json:"toolSteps,omitempty"`
+}
+
+// Artifact 描述会话任务产物文件（网页、文档、表格、图片等可预览产物）的最新版本引用。
+type Artifact struct {
+	TaskID       string    `json:"taskId"`
+	ChatID       string    `json:"chatId"`
+	ProjectID    string    `json:"projectId,omitempty"`
+	Path         string    `json:"path"`
+	AbsolutePath string    `json:"absolutePath,omitempty"`
+	Title        string    `json:"title"`
+	Kind         string    `json:"kind"`
+	Change       string    `json:"change"`
+	Undone       bool      `json:"undone,omitempty"`
+	Added        int       `json:"added,omitempty"`
+	Removed      int       `json:"removed,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
 }
 
 // ToolStep 记录任务过程中单次工具调用的名称、状态、耗时、输出摘要与代码增删行数。

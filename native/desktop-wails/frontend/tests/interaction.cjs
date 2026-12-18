@@ -174,10 +174,61 @@ w.go = {
         }
         if (name === 'bot.team.list') return reply(teams);
         if (name === 'chat.get' && params.chatId !== chat.id) return reply(botChats.find((bot) => bot.id === params.chatId));
+        if (name === 'project.listFiles') {
+          if (params.dir === 'src') return reply([{ name: 'main.ts', kind: 'file' }]);
+          return reply([
+            { name: 'src', kind: 'directory' },
+            { name: 'README.md', kind: 'file' },
+          ]);
+        }
+        if (name === 'chat.artifacts') {
+          return reply([
+            {
+              taskId: 'task_a',
+              chatId: 'a',
+              projectId: 'p',
+              path: 'site/index.html',
+              absolutePath: '/fixture/site/index.html',
+              title: 'index.html',
+              kind: 'web',
+              change: 'created',
+              added: 3,
+              removed: 0,
+              createdAt: '2026-12-18T10:00:00Z',
+            },
+            {
+              taskId: 'task_a',
+              chatId: 'a',
+              projectId: 'p',
+              path: 'notes.md',
+              absolutePath: '/fixture/notes.md',
+              title: 'notes.md',
+              kind: 'doc',
+              change: 'created',
+              added: 1,
+              removed: 0,
+              createdAt: '2026-12-18T09:00:00Z',
+            },
+          ]);
+        }
+        if (name === 'computer.preview') return reply({ version: 0, changed: false });
+        if (name === 'computer.permissions') return reply({ permissions: { supported: true, accessibility: true, screenRecording: true } });
+        if (name === 'schedule.list') {
+          return reply([
+            { id: 'job_1', name: '每日巡检', projectId: 'p', time: '09:00', prompt: '巡检项目', enabled: true },
+          ]);
+        }
+        if (name === 'schedule.save') return reply(params.jobs || []);
+        if (name === 'context.insights') {
+          return reply({ chatId: 'a', title: 'test', generatedAt: '2026-12-18T10:00:00Z', steps: [], totals: { tasks: 0, requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, peakContextTokens: 0, latestContextTokens: 0, toolCalls: 0, failedToolCalls: 0, commands: 0, failedCommands: 0, changedFiles: 0 }, tools: [], files: [], commands: [] });
+        }
         return reply(fixtures[name]);
       },
       LoadUiPrefs: async () => ({}),
       CloseQuick: async () => {},
+      ReadProjectText: async () => '<h1>preview artifact</h1>',
+      Notify: async () => {},
+      SetDockBadge: async () => {},
     },
   },
 };
@@ -199,6 +250,8 @@ w.TextDecoder = TextDecoder;
 w.HTMLElement.prototype.scrollTo = function () {};
 w.HTMLElement.prototype.scrollIntoView = function () {};
 w.HTMLCanvasElement.prototype.getContext = () => null;
+w.HTMLDialogElement.prototype.showModal = function () {};
+w.HTMLDialogElement.prototype.close = function () {};
 w.renders = { Composer: 0, Sidebar: 0 };
 const wait = (ms = 80) => new Promise((resolve) => setTimeout(resolve, ms));
 async function test() {
@@ -243,6 +296,34 @@ async function test() {
   assert.equal(q('.header-project'), null, '顶栏不应再显示项目文件夹徽标');
   assert.equal(q('.composer-project-btn'), null, '输入区不应再显示项目文件夹切换按钮');
   assert(q('.beta-chip')?.getAttribute('title').includes('0.4.0-beta.1'));
+  // 统一右侧工作台：初始隐藏，顶栏按钮打开后展示八类标签、文件树与产物预览。
+  assert(q('.workbench.is-closed'), '初始应保留隐藏的工作台容器以便后续保持终端状态');
+  q('button[title="切换右侧代码审查抽屉"]').click();
+  await wait(180);
+  assert(q('.workbench:not(.is-closed)'), '点击顶栏审查按钮应打开右侧工作台');
+  const railLabels = Array.from(w.document.querySelectorAll('.workbench-tab-label')).map((el) => el.textContent);
+  for (const label of ['改动', '文件', '产物', 'Git', '终端', '提问', '洞察', '画面']) {
+    assert(railLabels.includes(label), `工作台应包含标签 ${label}，实际 ${railLabels.join('|')}`);
+  }
+  Array.from(w.document.querySelectorAll('.workbench-tab')).find((b) => b.textContent.includes('文件')).click();
+  await wait(1200);
+  assert(q('.file-tree-row .file-tree-name')?.textContent === 'src', '文件树应加载并展示项目根目录');
+  assert(q('.workbench-panel-title')?.textContent.includes('foo'), '文件树标题应显示当前项目名');
+  Array.from(w.document.querySelectorAll('.file-tree-row')).find((b) => b.textContent.includes('src')).click();
+  await wait(150);
+  assert(Array.from(w.document.querySelectorAll('.file-tree-row')).some((b) => b.textContent.includes('main.ts')), '展开目录后应懒加载子文件');
+  Array.from(w.document.querySelectorAll('.workbench-tab')).find((b) => b.textContent.includes('产物')).click();
+  await wait(1000);
+  const artifactCards = w.document.querySelectorAll('.artifact-card');
+  assert.equal(artifactCards.length, 2, '产物面板应列出网页与文档产物');
+  const previewBtn = Array.from(artifactCards[0].querySelectorAll('button')).find((b) => b.textContent.includes('预览'));
+  assert(previewBtn, '网页产物应提供内嵌预览按钮');
+  previewBtn.click();
+  await wait(400);
+  assert(q('.artifact-preview iframe')?.getAttribute('srcdoc')?.includes('preview artifact'), '网页产物应通过沙箱 iframe 渲染');
+  q('.workbench-rail-close').click();
+  await wait(100);
+  assert(q('.workbench.is-closed'), '关闭按钮应收起工作台');
   assert(w.renders.Composer > 0 && w.renders.Sidebar > 0);
   w.renders = { Composer: 0, Sidebar: 0 };
   for (let i = 1; i <= 8; i++) {
@@ -1636,6 +1717,98 @@ async function test() {
   await wait();
   assert.deepEqual(Array.from(w.__pickProjectCalls), ['a'], '选择本地文件夹应对当前右键会话调用目录选择并绑定');
   console.log('chat context folder switch OK');
+
+  // 审批卡改动前 Diff 预览：展示增删统计与差异行，不修改磁盘。
+  w.document.getElementById('root').innerHTML = '';
+  const pendingHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { PendingActions } from './src/components/PendingActions';
+        const noop = () => {};
+        const preview = '--- a/src/app.ts\\n+++ b/src/app.ts\\n@@ -1,2 +1,2 @@\\n-old line\\n+new line\\n keep';
+        createRoot(document.getElementById('root')).render(
+          React.createElement(PendingActions, {
+            pendingApproval: {
+              id: 'ap1', tool: 'edit_file', action: '编辑本地文件', target: '/tmp/app.ts',
+              detail: '目标路径：src/app.ts（12 字节）', category: 'write_file', preview,
+            },
+            activeTaskId: 'task_1', onWarn: noop, onResolveApproval: noop,
+            pendingInstructions: [], onUpdatePending: noop,
+          }),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(pendingHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(180);
+  const approvalDiff = q('.approval-diff');
+  assert(approvalDiff && approvalDiff.open, '审批卡应默认展开改动前差异预览');
+  assert(approvalDiff.textContent.includes('审批前改动预览') && approvalDiff.textContent.includes('尚未写入磁盘'));
+  assert(q('.approval-diff .diff-line.add code')?.textContent === 'new line', '预览应渲染新增行');
+  assert(q('.approval-diff .diff-line.del code')?.textContent === 'old line', '预览应渲染删除行');
+  assert(q('.approval-diff .diff-stat')?.textContent.includes('+1'), '预览应显示增删行统计');
+  console.log('approval preview diff OK');
+
+  // Routines 设置：展示卡片、切换星期、立即运行回调。
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'schedule.list') {
+      return reply([
+        { id: 'job_1', name: '每日巡检', projectId: 'p', time: '09:00', prompt: '巡检项目', enabled: true },
+      ]);
+    }
+    if (name === 'project.list') return reply([{ id: 'p', name: 'foo', path: '/fixture' }]);
+    if (name === 'schedule.save') return reply(params.jobs || []);
+    return reply(undefined);
+  };
+  w.document.getElementById('root').innerHTML = '';
+  w.__routineRuns = [];
+  const scheduleHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { ScheduleSettings } from './src/components/DesktopSettings';
+        createRoot(document.getElementById('root')).render(
+          React.createElement(ScheduleSettings, {
+            onRun: async (prompt, projectId) => { window.__routineRuns.push([prompt, projectId]); return true; },
+          }),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(scheduleHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(220);
+  assert(q('.routine-card .routine-name-input')?.value === '每日巡检', '应加载已保存的 Routine 名称');
+  assert(q('.routine-next')?.textContent.includes('09:00'), '应显示下一次运行时间');
+  const dayBtn = Array.from(w.document.querySelectorAll('.routine-day-btn')).find((b) => b.textContent === '三');
+  dayBtn.click();
+  await wait();
+  assert(!dayBtn.classList.contains('active'), '点击星期三后该天应取消选中');
+  const runBtn = Array.from(w.document.querySelectorAll('.routine-card button')).find((b) => b.textContent.includes('立即运行'));
+  assert(runBtn, 'Routine 卡片应提供立即运行按钮');
+  runBtn.click();
+  await wait(200);
+  assert.deepEqual(Array.from(w.__routineRuns[0]), ['巡检项目', 'p'], '立即运行应携带任务内容与项目 ID');
+  console.log('routines settings OK');
   console.log('sidebar review entry removed OK');
 }
 test()

@@ -541,3 +541,8 @@ body.term-resizing * {
 :root[data-theme="light"] .terminal-history-foot {
   border-top-color: rgba(0, 0, 0, 0.08);
 }
+
+/* 嵌入右侧工作台时隐藏多余装饰；未激活标签仅隐藏 DOM 不销毁终端会话。 */
+.terminal-dock.is-hidden {
+  display: none;
+}

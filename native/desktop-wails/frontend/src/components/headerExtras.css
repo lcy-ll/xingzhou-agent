@@ -1,0 +1,13 @@
+/* 顶栏状态扩展：计划模式徽标。 */
+
+.status-badge.plan-badge {
+  gap: 5px;
+  color: var(--amber, #e0af68);
+  background: rgba(224, 175, 104, 0.14);
+  border: 1px solid rgba(224, 175, 104, 0.28);
+}
+
+.status-badge.plan-badge .ico {
+  width: 13px;
+  height: 13px;
+}

@@ -9,7 +9,13 @@ import "context"
 func registerQuick(context.Context, func()) {}
 
 // notify 在非 macOS 平台上暂不发送系统通知。
-func notify(string)                 {}
+func notify(string) {}
+
+// notifyWithTitle 在非 macOS 平台上暂不发送系统通知。
+func notifyWithTitle(string, string) {}
+
+// setDockBadge 在非 macOS 平台上不设置 Dock 角标。
+func setDockBadge(int) {}
 
 // CloseQuick 在非 macOS 平台上为退出快问模式的空实现。
-func (a *App) CloseQuick()          {}
+func (a *App) CloseQuick() {}

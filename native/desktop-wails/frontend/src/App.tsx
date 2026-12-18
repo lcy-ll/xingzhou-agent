@@ -12,6 +12,7 @@ import { MessageList } from './components/MessageList';
 import { ReviewDrawer } from './components/ReviewDrawer';
 import { SideAskDrawer } from './components/SideAskDrawer';
 import { Sidebar } from './components/Sidebar';
+import { setDockBadge, openProjectFile } from './bridge';
 import { useEngine } from './hooks/useEngine';
 import { ProjectBotsDialog } from './features/project-bots/ProjectBotsDialog';
 import { NewBotDialog } from './features/project-bots/NewBotDialog';
@@ -22,6 +23,8 @@ import { GroupChatView } from './features/group-chat/GroupChatView';
 import { GroupDialog } from './features/group-chat/GroupDialog';
 import { useGroups } from './features/group-chat/useGroups';
 import type { GroupInfo } from './features/group-chat/types';
+import { Workbench } from './features/workbench/Workbench';
+import type { WorkbenchTab } from './features/workbench/Workbench';
 import type { EditorTarget } from './types';
 import './styles/file-review.css';
 
@@ -33,17 +36,38 @@ const FileEditor = lazy(() => import('./components/FileEditor').then((m) => ({ d
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
 );
-
-type RightDrawer = 'none' | 'review' | 'sideAsk' | 'insights';
+const FileTreePanel = lazy(() =>
+  import('./features/workbench/FileTreePanel').then((m) => ({ default: m.FileTreePanel })),
+);
+const ArtifactsPanel = lazy(() =>
+  import('./features/workbench/ArtifactsPanel').then((m) => ({ default: m.ArtifactsPanel })),
+);
+const GitWorkspace = lazy(() =>
+  import('./features/workbench/GitWorkspace').then((m) => ({ default: m.GitWorkspace })),
+);
+const ComputerPreviewPanel = lazy(() =>
+  import('./features/workbench/ComputerPreviewPanel').then((m) => ({ default: m.ComputerPreviewPanel })),
+);
+const TerminalDock = lazy(() =>
+  import('./features/terminal/TerminalDock').then((m) => ({ default: m.TerminalDock })),
+);
 
 const SIDEBAR_WIDTH_KEY = 'xingzhou.ui.sidebarWidth';
-const REVIEW_WIDTH_KEY = 'xingzhou.ui.reviewWidth';
-const SIDE_ASK_WIDTH_KEY = 'xingzhou.ui.sideAskWidth';
-const INSIGHTS_WIDTH_KEY = 'xingzhou.ui.insightsWidth';
+const WORKBENCH_WIDTH_KEY = 'xingzhou.ui.workbenchWidth';
+const WORKBENCH_TAB_KEY = 'xingzhou.ui.workbenchTab';
 const DEFAULT_SIDEBAR_WIDTH = 228;
-const DEFAULT_REVIEW_WIDTH = 520;
-const DEFAULT_SIDE_ASK_WIDTH = 380;
-const DEFAULT_INSIGHTS_WIDTH = 430;
+const DEFAULT_WORKBENCH_WIDTH = 580;
+const VALID_WORKBENCH_TABS: WorkbenchTab[] = ['changes', 'files', 'artifacts', 'git', 'terminal', 'ask', 'insights', 'preview'];
+
+/** 读取上次选中的工作台标签，非法值回退为「改动」。 */
+function readStoredWorkbenchTab(): WorkbenchTab {
+  try {
+    const raw = window.localStorage.getItem(WORKBENCH_TAB_KEY);
+    return VALID_WORKBENCH_TABS.includes(raw as WorkbenchTab) ? (raw as WorkbenchTab) : 'changes';
+  } catch {
+    return 'changes';
+  }
+}
 const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 360;
 const MIN_RIGHT_WIDTH = 300;
@@ -80,7 +104,9 @@ function clamp(val: number, min: number, max: number): number {
 export function App() {
   const engine = useEngine();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [rightDrawer, setRightDrawer] = useState<RightDrawer>('none');
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>(readStoredWorkbenchTab);
+  const [terminalMounted, setTerminalMounted] = useState(false);
   const [sideFocusSeq, setSideFocusSeq] = useState(0);
   const [reviewSelection, setReviewSelection] = useState<{ chatId: string | null; taskId: string; path: string } | null>(null);
   const [editor, setEditor] = useState<EditorTarget | null>(null);
@@ -115,9 +141,7 @@ export function App() {
 
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [sidebarWidth, setSidebarWidth] = useState(() => readStoredWidth(SIDEBAR_WIDTH_KEY, DEFAULT_SIDEBAR_WIDTH));
-  const [reviewWidth, setReviewWidth] = useState(() => readStoredWidth(REVIEW_WIDTH_KEY, DEFAULT_REVIEW_WIDTH));
-  const [sideAskWidth, setSideAskWidth] = useState(() => readStoredWidth(SIDE_ASK_WIDTH_KEY, DEFAULT_SIDE_ASK_WIDTH));
-  const [insightsWidth, setInsightsWidth] = useState(() => readStoredWidth(INSIGHTS_WIDTH_KEY, DEFAULT_INSIGHTS_WIDTH));
+  const [workbenchWidth, setWorkbenchWidth] = useState(() => readStoredWidth(WORKBENCH_WIDTH_KEY, DEFAULT_WORKBENCH_WIDTH));
   const [resizingSide, setResizingSide] = useState<'left' | 'right' | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -127,7 +151,77 @@ export function App() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // 全局 macOS 快捷键：⌘N 新聊天、⌘F 搜索、⌘, 设置
+  /** 切换工作台标签；再次点击当前已打开的标签会收起工作台。 */
+  const toggleWorkbenchTab = useCallback(
+    (tab: WorkbenchTab) => {
+      if (workbenchOpen && workbenchTab === tab) {
+        setWorkbenchOpen(false);
+        return;
+      }
+      setWorkbenchTab(tab);
+      setWorkbenchOpen(true);
+    },
+    [workbenchOpen, workbenchTab],
+  );
+
+  /** 打开指定工作台标签（不因重复点击收起），用于划词提问/查看文件等明确动作。 */
+  const openWorkbenchTab = useCallback((tab: WorkbenchTab) => {
+    setWorkbenchTab(tab);
+    setWorkbenchOpen(true);
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(WORKBENCH_TAB_KEY, workbenchTab);
+    } catch {
+      // 忽略受限存储错误
+    }
+    if (workbenchTab === 'terminal') setTerminalMounted(true);
+  }, [workbenchTab]);
+
+  // 与顶栏终端按钮/快捷键联动：⌘J 或自定义事件切换工作台终端标签。
+  useEffect(() => {
+    const toggleTerminal = () => {
+      setWorkbenchOpen((open) => {
+        if (open && workbenchTab === 'terminal') return false;
+        setWorkbenchTab('terminal');
+        return true;
+      });
+      setTerminalMounted(true);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        toggleTerminal();
+      }
+    };
+    const onQuery = () => {
+      window.dispatchEvent(
+        new CustomEvent('xz:terminal-state', { detail: { open: workbenchOpen && workbenchTab === 'terminal' } }),
+      );
+    };
+    const onState = () => {
+      window.dispatchEvent(
+        new CustomEvent('xz:terminal-state', { detail: { open: workbenchOpen && workbenchTab === 'terminal' } }),
+      );
+    };
+    window.addEventListener('xz:toggle-terminal', toggleTerminal);
+    window.addEventListener('xz:terminal-query', onQuery);
+    window.addEventListener('keydown', onKeyDown);
+    window.dispatchEvent(
+      new CustomEvent('xz:terminal-state', { detail: { open: workbenchOpen && workbenchTab === 'terminal' } }),
+    );
+    window.addEventListener('focus', onState);
+    return () => {
+      window.removeEventListener('xz:toggle-terminal', toggleTerminal);
+      window.removeEventListener('xz:terminal-query', onQuery);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('focus', onState);
+    };
+  }, [workbenchOpen, workbenchTab]);
+
+  // 全局 macOS 快捷键：⌘N 新聊天、⌘F 搜索、⌘, 设置、⌘J 终端
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (editor || !(e.metaKey || e.ctrlKey)) return;
@@ -150,9 +244,21 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [editor, engine]);
 
-  const actions = useShellActions(engine, () => setSettingsOpen(true), () => setRightDrawer('insights'),
-    () => setRightDrawer(d => d === 'review' ? 'none' : 'review'), () => setSidebarCollapsed(true),
-    () => setReviewSelection(null));
+  // 未读会话与待审批驱动 Dock 角标数字。
+  const unreadCount = engine.chats.filter((chat) => chat.unread).length;
+  const badgeCount = unreadCount + (engine.pendingApproval ? 1 : 0);
+  useEffect(() => {
+    void setDockBadge(badgeCount);
+  }, [badgeCount]);
+
+  const actions = useShellActions(
+    engine,
+    () => setSettingsOpen(true),
+    () => openWorkbenchTab('insights'),
+    () => toggleWorkbenchTab('changes'),
+    () => setSidebarCollapsed(true),
+    () => setReviewSelection(null),
+  );
   const clearActiveGroup = groups.clearActiveGroup;
   const selectGroup = groups.selectGroup;
   const selectChatFromSidebar = useCallback((chatId: string) => {
@@ -180,13 +286,13 @@ export function App() {
   const activeReviewResult =
     (activeReviewTaskId ? engine.resultsByTask[activeReviewTaskId] : null) || engine.latestResult || null;
 
-  const reviewOpen = rightDrawer === 'review';
-  const sideAskOpen = rightDrawer === 'sideAsk';
-  const insightsOpen = rightDrawer === 'insights';
-  const hasRightDrawer = rightDrawer !== 'none';
+  const reviewOpen = workbenchOpen && workbenchTab === 'changes';
+  const sideAskOpen = workbenchOpen && workbenchTab === 'ask';
+  const insightsOpen = workbenchOpen && workbenchTab === 'insights';
+  const hasRightDrawer = workbenchOpen;
   const editableChatId = engine.hello?.capabilities.fileEditor ? engine.activeChatId : null;
 
-  const activeRightRaw = reviewOpen ? reviewWidth : insightsOpen ? insightsWidth : sideAskWidth;
+  const activeRightRaw = workbenchWidth;
   const maxSidebarAllowed = Math.min(
     MAX_SIDEBAR_WIDTH,
     viewportWidth - MIN_CENTER_WIDTH - (hasRightDrawer ? MIN_RIGHT_WIDTH : 0),
@@ -201,23 +307,20 @@ export function App() {
       e.preventDefault();
       const startX = e.clientX;
       const startW = side === 'left' ? effectiveSidebarW : effectiveRightW;
-      const targetDrawer = rightDrawer;
       setResizingSide(side);
 
       let latestW = startW;
       const onMove = (ev: PointerEvent) => {
         const vw = window.innerWidth;
         if (side === 'left') {
-          const maxS = Math.min(MAX_SIDEBAR_WIDTH, vw - MIN_CENTER_WIDTH - (targetDrawer !== 'none' ? MIN_RIGHT_WIDTH : 0));
+          const maxS = Math.min(MAX_SIDEBAR_WIDTH, vw - MIN_CENTER_WIDTH - (workbenchOpen ? MIN_RIGHT_WIDTH : 0));
           latestW = clamp(startW + (ev.clientX - startX), MIN_SIDEBAR_WIDTH, maxS);
           setSidebarWidth(latestW);
         } else {
           const sbW = sidebarCollapsed ? 0 : effectiveSidebarW;
           const maxR = Math.max(MIN_RIGHT_WIDTH, vw - sbW - MIN_CENTER_WIDTH);
           latestW = clamp(startW - (ev.clientX - startX), MIN_RIGHT_WIDTH, maxR);
-          if (targetDrawer === 'review') setReviewWidth(latestW);
-          else if (targetDrawer === 'insights') setInsightsWidth(latestW);
-          else setSideAskWidth(latestW);
+          setWorkbenchWidth(latestW);
         }
       };
 
@@ -228,12 +331,8 @@ export function App() {
         window.removeEventListener('pointercancel', onUp);
         if (side === 'left') {
           writeStoredWidth(SIDEBAR_WIDTH_KEY, latestW);
-        } else if (targetDrawer === 'review') {
-          writeStoredWidth(REVIEW_WIDTH_KEY, latestW);
-        } else if (targetDrawer === 'sideAsk') {
-          writeStoredWidth(SIDE_ASK_WIDTH_KEY, latestW);
-        } else if (targetDrawer === 'insights') {
-          writeStoredWidth(INSIGHTS_WIDTH_KEY, latestW);
+        } else {
+          writeStoredWidth(WORKBENCH_WIDTH_KEY, latestW);
         }
       };
 
@@ -241,7 +340,7 @@ export function App() {
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     },
-    [effectiveRightW, effectiveSidebarW, rightDrawer, sidebarCollapsed],
+    [effectiveRightW, effectiveSidebarW, workbenchOpen, sidebarCollapsed],
   );
 
   /** 双击分割线时将对应侧栏或抽屉宽度恢复为默认值。 */
@@ -250,18 +349,12 @@ export function App() {
       if (side === 'left') {
         setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
         writeStoredWidth(SIDEBAR_WIDTH_KEY, DEFAULT_SIDEBAR_WIDTH);
-      } else if (rightDrawer === 'review') {
-        setReviewWidth(DEFAULT_REVIEW_WIDTH);
-        writeStoredWidth(REVIEW_WIDTH_KEY, DEFAULT_REVIEW_WIDTH);
-      } else if (rightDrawer === 'sideAsk') {
-        setSideAskWidth(DEFAULT_SIDE_ASK_WIDTH);
-        writeStoredWidth(SIDE_ASK_WIDTH_KEY, DEFAULT_SIDE_ASK_WIDTH);
-      } else if (rightDrawer === 'insights') {
-        setInsightsWidth(DEFAULT_INSIGHTS_WIDTH);
-        writeStoredWidth(INSIGHTS_WIDTH_KEY, DEFAULT_INSIGHTS_WIDTH);
+      } else {
+        setWorkbenchWidth(DEFAULT_WORKBENCH_WIDTH);
+        writeStoredWidth(WORKBENCH_WIDTH_KEY, DEFAULT_WORKBENCH_WIDTH);
       }
     },
-    [rightDrawer],
+    [],
   );
 
   const shellStyle = {
@@ -373,13 +466,14 @@ export function App() {
           reviewOpen={reviewOpen}
           sideAskOpen={sideAskOpen}
           insightsOpen={insightsOpen}
+          planMode={Boolean(engine.isRunning ? engine.activeTask?.planOnly : engine.composerContext.planOnly)}
           onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
-          onToggleReview={() => setRightDrawer((d) => (d === 'review' ? 'none' : 'review'))}
+          onToggleReview={() => toggleWorkbenchTab('changes')}
           onToggleSideAsk={() => {
-            setRightDrawer((d) => (d === 'sideAsk' ? 'none' : 'sideAsk'));
+            toggleWorkbenchTab('ask');
             setSideFocusSeq((n) => n + 1);
           }}
-          onToggleInsights={() => setRightDrawer((d) => (d === 'insights' ? 'none' : 'insights'))}
+          onToggleInsights={() => toggleWorkbenchTab('insights')}
           botCount={activeProjectBotsCount}
           teamActive={activeTeamRunning}
           teamWaiting={activeTeamWaiting}
@@ -432,7 +526,7 @@ export function App() {
           loadRemoteImage={engine.loadRemoteImage}
           onOpenReviewFile={(taskId, path) => {
             setReviewSelection({ chatId: engine.activeChatId, taskId, path });
-            setRightDrawer('review');
+            openWorkbenchTab('changes');
           }}
           onOpenProjectFile={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
           onRevealProjectFile={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
@@ -442,7 +536,7 @@ export function App() {
           onQuoteSelection={(text) => engine.quoteToComposer(text)}
           onSideAskSelection={(text, sourceText) => {
             engine.startSideAsk({ text, sourceText }, false);
-            setRightDrawer('sideAsk');
+            openWorkbenchTab('ask');
             setSideFocusSeq((n) => n + 1);
           }}
           onCopiedSelection={() => engine.raiseNotice('info', '已复制选中文本。')}
@@ -505,57 +599,115 @@ export function App() {
         />
       )}
 
-      {insightsOpen && (
-        <Suspense fallback={null}>
-          <ContextInsightsDrawer
-            chatId={engine.activeChatId}
-            isRunning={engine.isRunning}
-            revisionKey={`${engine.activeTask?.id || ''}:${engine.activeTask?.status || ''}:${engine.latestResult?.taskId || ''}:${engine.activeMessages.length}`}
-            onClose={() => setRightDrawer('none')}
+      <Workbench
+        tab={workbenchTab}
+        onSelectTab={(tab) => setWorkbenchTab(tab)}
+        onClose={() => setWorkbenchOpen(false)}
+        hidden={!workbenchOpen}
+        badges={{
+          changes: activeReviewResult?.files?.length || undefined,
+          ask: engine.sideMessages.length || undefined,
+        }}
+      >
+        {workbenchOpen && workbenchTab === 'changes' && (
+          <ReviewDrawer
+            result={activeReviewResult}
+            focus={reviewFocus}
+            onClose={() => setWorkbenchOpen(false)}
+            onUndo={engine.undoTask}
+            onComment={text => {
+              engine.setDraftText([engine.draftText,text].filter(Boolean).join('\n'));
+              engine.raiseNotice('info','返工要求已放入输入框。');
+            }}
+            onOpenLocal={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
+            onRevealFinder={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
+            onBrowse={editableChatId ? () => setEditor({ chatId: editableChatId }) : undefined}
+            onEdit={editableChatId ? (taskId, path) => setEditor({ chatId: editableChatId, taskId, path }) : undefined}
           />
-        </Suspense>
-      )}
+        )}
 
-      {reviewOpen && (
-        <ReviewDrawer
-          result={activeReviewResult}
-          focus={reviewFocus}
-          onClose={() => setRightDrawer('none')}
-          onUndo={engine.undoTask}
-          onComment={text => {
-            engine.setDraftText([engine.draftText,text].filter(Boolean).join('\n'));
-            engine.raiseNotice('info','返工要求已放入输入框。');
-          }}
-          onOpenLocal={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
-          onRevealFinder={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
-          onBrowse={editableChatId ? () => setEditor({ chatId: editableChatId }) : undefined}
-          onEdit={editableChatId ? (taskId, path) => setEditor({ chatId: editableChatId, taskId, path }) : undefined}
-        />
-      )}
+        {workbenchOpen && workbenchTab === 'files' && (
+          <Suspense fallback={null}>
+            <FileTreePanel
+              project={engine.activeProject}
+              onOpenFile={(relPath) => {
+                if (editableChatId) {
+                  setEditor({ chatId: editableChatId, path: relPath });
+                } else if (engine.activeProject) {
+                  void openProjectFile(engine.activeProject.path, relPath).catch(() => {});
+                }
+              }}
+            />
+          </Suspense>
+        )}
 
-      {editor && (
-        <Suspense fallback={null}>
-          <FileEditor target={editor} onClose={() => setEditor(null)} />
-        </Suspense>
-      )}
+        {workbenchOpen && workbenchTab === 'artifacts' && (
+          <Suspense fallback={null}>
+            <ArtifactsPanel
+              chatId={engine.activeChatId}
+              projects={engine.projects}
+              revisionKey={`${engine.activeTask?.id || ''}:${engine.activeTask?.status || ''}:${engine.latestResult?.taskId || ''}:${engine.activeMessages.length}:${engine.composerContext.planOnly ? 1 : 0}`}
+              onOpenLocal={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
+              onRevealFinder={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
+              onEdit={editableChatId ? (taskId, path) => setEditor({ chatId: editableChatId, taskId, path }) : undefined}
+            />
+          </Suspense>
+        )}
 
-      {sideAskOpen && (
-        <SideAskDrawer
-          canSend={Boolean(engine.connected && engine.hello?.capabilities.chatSend)}
-          isRunning={engine.sideIsRunning}
-          quote={engine.sideQuote}
-          messages={engine.sideMessages}
-          tasksById={engine.tasksById}
-          uiPrefs={engine.uiPrefs}
-          focusSeq={sideFocusSeq}
-          onClearQuote={() => engine.startSideAsk(null, false)}
-          onClearThread={() => void engine.clearSideAsk()}
-          onSend={(q) => void engine.sendSideAsk(q)}
-          onCancel={() => void engine.cancelSideAsk()}
-          onQuoteToMain={(text) => engine.quoteToComposer(text)}
-          onClose={() => setRightDrawer('none')}
-        />
-      )}
+        {workbenchOpen && workbenchTab === 'git' && (
+          engine.activeProject ? (
+            <Suspense fallback={null}>
+              <GitWorkspace project={engine.activeProject} onWorktree={engine.openWorktree} embedded />
+            </Suspense>
+          ) : (
+            <div className="workbench-empty">
+              <strong>当前对话未绑定项目</strong>
+              Git 操作需要先为会话绑定本地项目目录：在左侧栏右键会话选择「更换文件夹」。
+            </div>
+          )
+        )}
+
+        {terminalMounted && (
+          <Suspense fallback={null}>
+            <TerminalDock embedded active={workbenchOpen && workbenchTab === 'terminal'} />
+          </Suspense>
+        )}
+
+        {workbenchOpen && workbenchTab === 'ask' && (
+          <SideAskDrawer
+            canSend={Boolean(engine.connected && engine.hello?.capabilities.chatSend)}
+            isRunning={engine.sideIsRunning}
+            quote={engine.sideQuote}
+            messages={engine.sideMessages}
+            tasksById={engine.tasksById}
+            uiPrefs={engine.uiPrefs}
+            focusSeq={sideFocusSeq}
+            onClearQuote={() => engine.startSideAsk(null, false)}
+            onClearThread={() => void engine.clearSideAsk()}
+            onSend={(q) => void engine.sendSideAsk(q)}
+            onCancel={() => void engine.cancelSideAsk()}
+            onQuoteToMain={(text) => engine.quoteToComposer(text)}
+            onClose={() => setWorkbenchOpen(false)}
+          />
+        )}
+
+        {workbenchOpen && workbenchTab === 'insights' && (
+          <Suspense fallback={null}>
+            <ContextInsightsDrawer
+              chatId={engine.activeChatId}
+              isRunning={engine.isRunning}
+              revisionKey={`${engine.activeTask?.id || ''}:${engine.activeTask?.status || ''}:${engine.latestResult?.taskId || ''}:${engine.activeMessages.length}`}
+              onClose={() => setWorkbenchOpen(false)}
+            />
+          </Suspense>
+        )}
+
+        {workbenchOpen && workbenchTab === 'preview' && (
+          <Suspense fallback={null}>
+            <ComputerPreviewPanel />
+          </Suspense>
+        )}
+      </Workbench>
 
       {botsEnabled && botsProject && (
         <ProjectBotsDialog
@@ -620,6 +772,10 @@ export function App() {
             onUpdateUiPrefs={engine.updateUiPrefs}
             onEngineConfigChanged={() => engine.refreshModelsAndHello()}
             onRestartEngine={engine.handleRestartEngine}
+            onRunRoutine={async (prompt, projectId) => {
+              setSettingsOpen(false);
+              return engine.runRoutineNow(prompt, projectId);
+            }}
             onClose={() => setSettingsOpen(false)}
           />
         </Suspense>

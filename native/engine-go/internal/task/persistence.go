@@ -85,6 +85,7 @@ func (s *Service) restore() error {
 		run := &runState{record: saved.Record, result: emptyResult(saved.Record.ID), chat: chat, clientMessageID: saved.ClientMessageID,
 			inputHash: saved.InputHash, lastSeq: saved.LastSeq, draft: saved.Draft, retryTaskID: saved.RetryTaskID,
 			planOnly: saved.PlanOnly, scenario: saved.Scenario, effectsTracked: saved.EffectsTracked}
+		run.record.PlanOnly = saved.PlanOnly
 		s.runs[run.record.ID] = run
 		chat.sent[run.clientMessageID] = run
 		s.advanceID(run.record.ID)

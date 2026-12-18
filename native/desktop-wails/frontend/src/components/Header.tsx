@@ -5,7 +5,8 @@ import { handleTitlebarDoubleClick } from '../bridge';
 import type { ChatRecord, ProjectRecord, TaskInfo } from '../types';
 import { InsightsHeaderButton } from '../features/context-insights/InsightsHeaderButton';
 import { TerminalHeaderButton } from '../features/terminal/TerminalHeaderButton';
-import { IconBot, IconReview, IconSideAsk, IconSidebar } from './Icons';
+import { IconBot, IconCompass, IconReview, IconSideAsk, IconSidebar } from './Icons';
+import './headerExtras.css';
 
 const STATUS_LABELS: Record<string, string> = {
   queued: '排队中',
@@ -25,6 +26,7 @@ interface HeaderProps {
   reviewOpen: boolean;
   sideAskOpen: boolean;
   insightsOpen: boolean;
+  planMode?: boolean;
   onToggleSidebar: () => void;
   onToggleReview: () => void;
   onToggleSideAsk: () => void;
@@ -45,6 +47,7 @@ export function Header({
   reviewOpen,
   sideAskOpen,
   insightsOpen,
+  planMode = false,
   onToggleSidebar,
   onToggleReview,
   onToggleSideAsk,
@@ -77,6 +80,12 @@ export function Header({
       </div>
 
       <div className="header-right wails-no-drag">
+        {planMode && (
+          <span className="status-badge plan-badge" title="当前任务处于仅规划模式：只分析、出方案，不修改项目文件">
+            <IconCompass className="ico sm" />
+            计划模式
+          </span>
+        )}
         {showStatus && (
           <span className={`status-badge state-${task.status}`}>
             <i />

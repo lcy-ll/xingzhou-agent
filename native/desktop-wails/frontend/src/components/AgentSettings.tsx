@@ -37,10 +37,12 @@ interface ComputerPermissions {
 interface AgentSettingsProps {
   /** 重启本地引擎以刷新 macOS 权限判定并重新连接（会重新拉起引擎进程）。 */
   onRestartEngine?: () => Promise<void>;
+  /** 立即运行一条 Routine（设置页内保存后新建会话执行）。 */
+  onRunRoutine?: (prompt: string, projectId: string) => Promise<boolean>;
 }
 
 /** 智能体设置页组件。 */
-export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
+export function AgentSettings({ onRestartEngine, onRunRoutine }: AgentSettingsProps = {}) {
   const [config, setConfig] = useState<Config>();
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [perms, setPerms] = useState<ComputerPermissions | null>(null);
@@ -484,7 +486,7 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
         </button>
       </div>
       <small>{status}</small>
-      <ScheduleSettings />
+      <ScheduleSettings onRun={onRunRoutine} />
     </div>
   );
 }

@@ -19,6 +19,7 @@ export interface EngineCapabilities {
   fileEditor?: boolean;
   contextInsights?: boolean;
   projectBots?: boolean;
+  artifacts?: boolean;
 }
 
 /** 引擎在协议层约定的单帧、图片、文本与分页大小限制。 */
@@ -195,6 +196,7 @@ export interface TaskInfo {
   assistantMessageId: string;
   modelId: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
+  planOnly?: boolean;
   createdAt: string;
   error?: EngineError;
 }
@@ -370,6 +372,7 @@ export interface ApprovalRequest {
   category: string;
   noCache?: boolean;
   allowTaskGrant?: boolean;
+  preview?: string;
 }
 
 /** 用户对审批请求做出的授权或拒绝决策。 */
@@ -387,9 +390,26 @@ export interface UiPrefs {
   sendKey: 'enter' | 'mod-enter';
   expandToolSteps: boolean;
   fullAccess: boolean;
+  notifications: boolean;
   reasoningEffort?: ReasoningTier;
   /** 上次关闭时打开的会话 ID，用于启动时恢复原页面。 */
   lastChatId?: string;
+}
+
+/** 会话任务产生的可预览产物（网页、文档、表格、图片等）。 */
+export interface ArtifactRecord {
+  taskId: string;
+  chatId: string;
+  projectId?: string;
+  path: string;
+  absolutePath?: string;
+  title: string;
+  kind: 'web' | 'doc' | 'slide' | 'sheet' | 'image' | 'data' | 'canvas' | string;
+  change: string;
+  undone?: boolean;
+  added?: number;
+  removed?: number;
+  createdAt: string;
 }
 
 /** 顶部全局提示条的通知级别、文案与常驻标记。 */

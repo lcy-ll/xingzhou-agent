@@ -55,7 +55,7 @@ func (s *Server) dispatch(req request) (any, error) {
 				"modelSettings": canSend, "search": mock || s.service.SearchEnabled(), "fileResults": true, "undo": true,
 				"persistence": !mock, "realExecution": !mock,
 				"providerSettings": s.config != nil, "tokenUsage": !mock, "commandExecution": !mock,
-				"fileEditor": !mock, "contextInsights": true, "projectBots": !mock,
+				"fileEditor": !mock, "contextInsights": true, "projectBots": !mock, "artifacts": true,
 			},
 			"limits": map[string]int{
 				"maxFrameBytes": MaxFrameBytes, "maxImagesPerMessage": task.MaxImages,
@@ -356,6 +356,12 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.Messages(p.ChatID, p.Cursor, p.Limit)
+	case "chat.artifacts":
+		p, err := params[chatParams](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Artifacts(p.ChatID)
 	case "chat.send":
 		p, err := params[task.SendInput](req)
 		if err != nil {

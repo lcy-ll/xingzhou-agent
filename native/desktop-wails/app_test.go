@@ -46,7 +46,7 @@ func TestUiPrefsPersistence(t *testing.T) {
 	dir := t.TempDir()
 	app := NewApp("", "core", dir)
 	def := app.LoadUiPrefs()
-	if def.Theme != "system" || def.FontSize != 13 || def.CodeFontSize != 12 || def.ReadingWidth != 780 || def.SendKey != "enter" || def.ExpandToolSteps || def.FullAccess {
+	if def.Theme != "system" || def.FontSize != 13 || def.CodeFontSize != 12 || def.ReadingWidth != 780 || def.SendKey != "enter" || def.ExpandToolSteps || def.FullAccess || !def.Notifications {
 		t.Fatalf("默认外观偏好异常: %+v", def)
 	}
 
@@ -58,6 +58,7 @@ func TestUiPrefsPersistence(t *testing.T) {
 		SendKey:         "mod-enter",
 		ExpandToolSteps: true,
 		FullAccess:      true,
+		Notifications:   true,
 		ReasoningEffort: "xhigh",
 		LastChatID:      "chat_last_opened",
 	}
@@ -67,6 +68,27 @@ func TestUiPrefsPersistence(t *testing.T) {
 	loaded := app.LoadUiPrefs()
 	if loaded != want {
 		t.Fatalf("读取已保存偏好失败: got=%+v want=%+v", loaded, want)
+	}
+}
+
+func TestReadProjectTextPreview(t *testing.T) {
+	root := t.TempDir()
+	app := NewApp("", "core", root)
+	if err := os.WriteFile(filepath.Join(root, "notes.md"), []byte("# 标题\n正文"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	text, err := app.ReadProjectText(root, "notes.md")
+	if err != nil || text != "# 标题\n正文" {
+		t.Fatalf("读取文本产物失败: %q %v", text, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "binary.bin"), []byte{0, 1, 2}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.ReadProjectText(root, "binary.bin"); err == nil {
+		t.Fatal("二进制文件应拒绝文本预览")
+	}
+	if _, err := app.ReadProjectText(root, "../outside.txt"); err == nil {
+		t.Fatal("越界路径应拒绝读取")
 	}
 }
 

@@ -5,12 +5,12 @@ import { engineCall, handleTitlebarDoubleClick } from '../../bridge';
 import { formatCompactTokens } from '../../format';
 import type { ContextBreakdown, ContextGroup, ContextStep } from '../../types';
 import type { ContextInsightsData, InsightTotals } from './types';
-import { IconClose, IconFile, IconRefresh, IconSearch, IconTerminal } from '../../components/Icons';
+import { IconClose, IconFile, IconRefresh, IconSearch, IconSparkle, IconTerminal } from '../../components/Icons';
 import { IconInsights } from './InsightsIcon';
 import './context-insights.css';
 
 /** 洞察抽屉标签页与时间线指标类型。 */
-type InsightsTab = 'context' | 'files' | 'commands' | 'tools';
+type InsightsTab = 'context' | 'files' | 'commands' | 'tools' | 'usage';
 type TimelineMetric = 'tokens' | 'time';
 
 /** 上下文分类的显示名称、色标与提示定义。 */
@@ -168,6 +168,42 @@ function totalsNumber(totals: InsightTotals | undefined, key: keyof InsightTotal
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
+/** 本地保存的模型单价配置（单位：元 / 百万 token），仅用于面板内费用估算。 */
+interface UsagePricing {
+  input: number;
+  output: number;
+}
+
+const PRICING_KEY = 'xingzhou.ui.usagePricing';
+
+// 读取已保存的单价配置，异常或缺失时回退为 0（只显示 token，不虚构费用）
+function readPricing(): UsagePricing {
+  try {
+    const raw = window.localStorage.getItem(PRICING_KEY);
+    if (!raw) return { input: 0, output: 0 };
+    const parsed = JSON.parse(raw) as Partial<UsagePricing>;
+    return {
+      input: Number.isFinite(Number(parsed.input)) && Number(parsed.input) >= 0 ? Number(parsed.input) : 0,
+      output: Number.isFinite(Number(parsed.output)) && Number(parsed.output) >= 0 ? Number(parsed.output) : 0,
+    };
+  } catch {
+    return { input: 0, output: 0 };
+  }
+}
+
+// 按输入/输出 token 与单价估算费用（元）
+function estimateCost(input: number, output: number, pricing: UsagePricing): number {
+  return (input * pricing.input + output * pricing.output) / 1_000_000;
+}
+
+// 格式化估算费用，小额保留四位小数
+function formatCost(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '—';
+  if (value < 0.01) return `¥${value.toFixed(4)}`;
+  if (value < 1) return `¥${value.toFixed(3)}`;
+  return `¥${value.toFixed(2)}`;
+}
+
 /** 上下文洞察抽屉属性。 */
 interface ContextInsightsDrawerProps {
   chatId: string | null;
@@ -186,7 +222,16 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
   const [timelineMetric, setTimelineMetric] = useState<TimelineMetric>('tokens');
   const [timelineDelta, setTimelineDelta] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [pricing, setPricing] = useState<UsagePricing>(readPricing);
   const requestRef = useRef(0);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PRICING_KEY, JSON.stringify(pricing));
+    } catch {
+      // 忽略受限存储错误
+    }
+  }, [pricing]);
 
   // 向引擎拉取当前会话的上下文洞察数据，并通过自增代数丢弃过期响应
   const load = useCallback(
@@ -287,6 +332,23 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
     return { rows, total };
   }, [steps]);
 
+  const taskUsage = useMemo(() => {
+    const map = new Map<string, { taskId: string; rounds: number; input: number; output: number; durationMs: number }>();
+    for (const step of steps) {
+      const key = step.taskId || 'unknown';
+      const entry = map.get(key) || { taskId: key, rounds: 0, input: 0, output: 0, durationMs: 0 };
+      entry.rounds += 1;
+      entry.input += Number(step.inputTokens) || 0;
+      entry.output += Number(step.outputTokens) || 0;
+      entry.durationMs += stepDuration(step);
+      map.set(key, entry);
+    }
+    return [...map.values()].reverse();
+  }, [steps]);
+  const totalInput = totals?.inputTokens || taskUsage.reduce((sum, item) => sum + item.input, 0);
+  const totalOutput = totals?.outputTokens || taskUsage.reduce((sum, item) => sum + item.output, 0);
+  const totalCost = estimateCost(totalInput, totalOutput, pricing);
+
   const timingSegments = useMemo(() => {
     if (!totals) return [] as (DonutSegment & { ms: number })[];
     return PHASE_DEFS.map((phase) => ({
@@ -355,6 +417,7 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
         {tabButton('files', '文件', data?.files.length, IconFile)}
         {tabButton('commands', '命令', data?.commands.length, IconTerminal)}
         {tabButton('tools', '工具', data?.tools.length, IconSearch)}
+        {tabButton('usage', '用量', undefined, IconSparkle)}
       </div>
 
       <div className="review-body insights-body">
@@ -704,6 +767,91 @@ export function ContextInsightsDrawer({ chatId, isRunning, revisionKey, onClose 
                 )}
               </section>
             )}
+          </>
+        )}
+
+        {chatId && data && hasAnyData && tab === 'usage' && (
+          <>
+            <section className="insights-card">
+              <div className="insights-card-head">
+                <div>
+                  <strong>用量与费用估算</strong>
+                  <span>共 {formatNumber(totals?.requests || steps.length)} 次请求 · 输入 {formatCompactTokens(totalInput)} · 输出 {formatCompactTokens(totalOutput)}</span>
+                </div>
+                <span className="usage-source-tag">{pricing.input > 0 || pricing.output > 0 ? `估算 ${formatCost(totalCost)}` : '未配置单价'}</span>
+              </div>
+              <div className="usage-cost-grid">
+                <div className="insights-summary-item">
+                  <span>输入 Token</span>
+                  <strong>{formatNumber(totalInput)}</strong>
+                </div>
+                <div className="insights-summary-item">
+                  <span>输出 Token</span>
+                  <strong>{formatNumber(totalOutput)}</strong>
+                </div>
+                <div className="insights-summary-item">
+                  <span>累计 Token</span>
+                  <strong>{formatNumber(totals?.totalTokens || totalInput + totalOutput)}</strong>
+                </div>
+                <div className="insights-summary-item">
+                  <span>估算费用</span>
+                  <strong>{formatCost(totalCost)}</strong>
+                </div>
+              </div>
+              <div className="usage-price-row">
+                <label>
+                  输入单价（元 / 百万 token）
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={pricing.input || ''}
+                    placeholder="例如 2"
+                    onChange={(e) => setPricing((prev) => ({ ...prev, input: Math.max(0, Number(e.target.value) || 0) }))}
+                  />
+                </label>
+                <label>
+                  输出单价（元 / 百万 token）
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={pricing.output || ''}
+                    placeholder="例如 8"
+                    onChange={(e) => setPricing((prev) => ({ ...prev, output: Math.max(0, Number(e.target.value) || 0) }))}
+                  />
+                </label>
+              </div>
+              <p className="insights-note">单价仅保存在本机，用于按当前模型价格粗略估算费用；实际账单以模型服务商为准。</p>
+            </section>
+
+            <section className="insights-card">
+              <div className="insights-card-head">
+                <div>
+                  <strong>按任务与轮次</strong>
+                  <span>逐任务汇总请求轮次、输入输出 Token 与耗时</span>
+                </div>
+              </div>
+              {taskUsage.length === 0 ? (
+                <div className="insights-empty">尚无逐轮请求记录；新产生的请求会自动按任务汇总。</div>
+              ) : (
+                <div className="usage-task-list">
+                  {taskUsage.map((item) => (
+                    <div key={item.taskId} className="usage-task-row">
+                      <div className="usage-task-main">
+                        <strong>{item.taskId === 'unknown' ? '历史请求' : item.taskId}</strong>
+                        <small>
+                          {item.rounds} 轮 · {formatCompactTokens(item.input)} 输入 · {formatCompactTokens(item.output)} 输出
+                          {item.durationMs > 0 ? ` · ${formatDuration(item.durationMs)}` : ''}
+                        </small>
+                      </div>
+                      <span className="usage-task-cost">{formatCost(estimateCost(item.input, item.output, pricing))}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <p className="insights-note">每次模型请求算一轮；同一任务下的多轮工具调用会归到同一个 taskId。</p>
+            </section>
           </>
         )}
 

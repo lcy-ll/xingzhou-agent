@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -37,6 +38,7 @@ type UiPrefs struct {
 	SendKey         string `json:"sendKey"`
 	ExpandToolSteps bool   `json:"expandToolSteps"`
 	FullAccess      bool   `json:"fullAccess"`
+	Notifications   bool   `json:"notifications"`
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 	LastChatID      string `json:"lastChatId,omitempty"`
 }
@@ -279,6 +281,51 @@ func (a *App) SaveTextFile(defaultName, content string) (bool, error) {
 	return true, nil
 }
 
+// Notify 由前端请求发送系统通知（任务完成、等待审批或模型提问）；仅当偏好开启且应用不在前台时生效。
+func (a *App) Notify(title, body string) {
+	if strings.TrimSpace(title) == "" {
+		title = "行舟"
+	}
+	notifyWithTitle(title, body)
+}
+
+// SetDockBadge 更新 Dock 图标角标数字（0 表示清除），用于提示未读会话与待处理审批。
+func (a *App) SetDockBadge(count int) {
+	if count < 0 {
+		count = 0
+	}
+	if count > 999 {
+		count = 999
+	}
+	setDockBadge(count)
+}
+
+// ReadProjectText 读取工作区内文本产物用于内嵌预览；限制 512 KiB 且仅接受合法 UTF-8。
+func (a *App) ReadProjectText(projectPath, relPath string) (string, error) {
+	target, err := resolveSafeProjectFile(projectPath, relPath)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", errors.New("不能预览目录")
+	}
+	if info.Size() > 512*1024 {
+		return "", errors.New("文件过大，请使用系统应用打开预览")
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		return "", err
+	}
+	if !utf8.Valid(data) || strings.ContainsRune(string(data), 0) {
+		return "", errors.New("二进制文件不支持文本预览")
+	}
+	return string(data), nil
+}
+
 // resolveSafeProjectFile 校验并解析项目内的目标文件路径，防止路径穿越越界访问。
 func resolveSafeProjectFile(projectPath, relPath string) (string, error) {
 	if strings.TrimSpace(projectPath) == "" || strings.TrimSpace(relPath) == "" {
@@ -339,6 +386,7 @@ func (a *App) LoadUiPrefs() UiPrefs {
 		SendKey:         "enter",
 		ExpandToolSteps: false,
 		FullAccess:      false,
+		Notifications:   true,
 	}
 	raw, err := os.ReadFile(a.prefsPath())
 	if err != nil {
@@ -352,6 +400,7 @@ func (a *App) LoadUiPrefs() UiPrefs {
 		SendKey         string `json:"sendKey"`
 		ExpandToolSteps bool   `json:"expandToolSteps"`
 		FullAccess      bool   `json:"fullAccess"`
+		Notifications   *bool  `json:"notifications"`
 		ReasoningEffort string `json:"reasoningEffort"`
 		LastChatID      string `json:"lastChatId"`
 		UiFontSize      int    `json:"ui_font_size"`
@@ -385,6 +434,9 @@ func (a *App) LoadUiPrefs() UiPrefs {
 	}
 	defaults.ExpandToolSteps = parsed.ExpandToolSteps
 	defaults.FullAccess = parsed.FullAccess
+	if parsed.Notifications != nil {
+		defaults.Notifications = *parsed.Notifications
+	}
 	switch parsed.ReasoningEffort {
 	case "", "none", "minimal", "low", "medium", "high", "xhigh":
 		defaults.ReasoningEffort = parsed.ReasoningEffort

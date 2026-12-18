@@ -225,7 +225,7 @@ func (s *Service) sendLockedWithOptions(input SendInput, team *TeamRun, stepInde
 	ctx, cancel := context.WithCancel(s.ctx)
 	run := &runState{
 		record: Record{ID: taskID, ChatID: input.ChatID, ProjectID: chat.chat.ProjectID, UserMessageID: user.ID,
-			AssistantMessageID: assistant.ID, ModelID: modelID, Status: "queued", CreatedAt: now},
+			AssistantMessageID: assistant.ID, ModelID: modelID, Status: "queued", PlanOnly: input.PlanOnly, CreatedAt: now},
 		chat: chat, user: user, assistant: assistant, inputHash: fingerprint, cancel: cancel, result: emptyResult(taskID),
 		clientMessageID: input.ClientMessageID,
 		draft:           input.Draft, retryTaskID: retryTaskID, planOnly: input.PlanOnly,

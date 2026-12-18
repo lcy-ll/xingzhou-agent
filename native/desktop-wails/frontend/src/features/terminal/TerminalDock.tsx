@@ -82,9 +82,16 @@ function ClockIcon() {
   );
 }
 
+interface TerminalDockProps {
+  /** 嵌入右侧工作台时以 active 控制显隐，不再使用底部固定停靠。 */
+  embedded?: boolean;
+  active?: boolean;
+}
+
 /** 底部停靠终端容器，负责多标签生命周期、拖拽调高、快捷键响应与命令历史检索。 */
-export function TerminalDock() {
-  const [open, setOpen] = useState(false);
+export function TerminalDock({ embedded = false, active = true }: TerminalDockProps = {}) {
+  const [open, setOpen] = useState(embedded);
+  const visible = embedded ? active : open;
   const [height, setHeight] = useState(DEFAULT_HEIGHT);
   const [tabs, setTabs] = useState<TerminalTab[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -101,6 +108,7 @@ export function TerminalDock() {
   const openRef = useRef(open);
   const initializedRef = useRef(false);
   const hydratedRef = useRef(false);
+  const everCreatedRef = useRef(false);
   tabsRef.current = tabs;
   activeIdRef.current = activeId;
   heightRef.current = height;
@@ -119,6 +127,7 @@ export function TerminalDock() {
   // 创建新的后端 PTY 会话并切换为当前激活标签
   const createTab = useCallback(async (cwd?: string) => {
     setCreating(true);
+    everCreatedRef.current = true;
     setError('');
     try {
       const current = tabsRef.current.find((tab) => tab.id === activeIdRef.current);
@@ -126,7 +135,7 @@ export function TerminalDock() {
       const tab = toTab(info);
       setTabs((prev) => [...prev, tab]);
       setActiveId(info.id);
-      setOpen(true);
+      if (!embedded) setOpen(true);
       return info;
     } catch (err) {
       setError(err instanceof Error ? err.message : '无法创建终端');
@@ -134,23 +143,24 @@ export function TerminalDock() {
     } finally {
       setCreating(false);
     }
-  }, []);
+  }, [embedded]);
 
-  // 首次挂载：恢复上次打开的标签与高度。
+  // 首次挂载：恢复上次保存的标签与高度；嵌入工作台时即使暂未选中终端也先恢复已有会话描述。
   useEffect(() => {
     if (initializedRef.current) return;
     initializedRef.current = true;
     const saved = readStored();
     if (saved) {
       setHeight(clampHeight(saved.height || DEFAULT_HEIGHT));
-      if (saved.open) {
-        setOpen(true);
-        const restoreTabs = saved.tabs.slice(0, 6);
-        if (restoreTabs.length === 0) {
-          hydratedRef.current = true;
-          void createTab();
-          return;
-        }
+      const shouldRestore = embedded || saved.open;
+      const restoreTabs = saved.tabs.slice(0, 6);
+      if (shouldRestore && restoreTabs.length === 0 && !embedded) {
+        hydratedRef.current = true;
+        void createTab();
+        return;
+      }
+      if (shouldRestore && restoreTabs.length > 0) {
+        if (!embedded) setOpen(true);
         void (async () => {
           const created: TerminalTab[] = [];
           for (const item of restoreTabs) {
@@ -163,11 +173,10 @@ export function TerminalDock() {
             }
           }
           if (created.length > 0) {
+            everCreatedRef.current = true;
             setTabs(created);
             const index = Math.min(Math.max(saved.activeIndex ?? 0, 0), created.length - 1);
             setActiveId(created[index].id);
-          } else {
-            await createTab();
           }
           hydratedRef.current = true;
         })();
@@ -175,14 +184,24 @@ export function TerminalDock() {
       }
     }
     hydratedRef.current = true;
-  }, [createTab]);
+  }, [createTab, embedded]);
 
-  // 状态同步到 CSS 变量、顶栏按钮事件与本地存储。
+  // 工作台切到终端标签时，如尚无任何标签则自动创建首个会话（用户手动关完所有标签后不再反复创建）。
   useEffect(() => {
-    window.dispatchEvent(new CustomEvent('xz:terminal-state', { detail: { open } }));
-    document.documentElement.classList.toggle('terminal-open', open);
-    document.documentElement.style.setProperty('--xz-terminal-h', `${height}px`);
-  }, [open, height]);
+    if (!embedded || !active || !hydratedRef.current) return;
+    if (tabsRef.current.length === 0 && !creating && !everCreatedRef.current) {
+      void createTab();
+    }
+  }, [embedded, active, creating, createTab, tabs.length]);
+
+  // 状态同步到 CSS 变量、顶栏按钮事件与本地存储；嵌入模式下不改动主壳高度。
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('xz:terminal-state', { detail: { open: embedded ? active : open } }));
+    if (!embedded) {
+      document.documentElement.classList.toggle('terminal-open', open);
+      document.documentElement.style.setProperty('--xz-terminal-h', `${height}px`);
+    }
+  }, [open, height, embedded, active]);
 
   useEffect(() => {
     if (!hydratedRef.current) return;
@@ -200,11 +219,12 @@ export function TerminalDock() {
 
   useEffect(
     () => () => {
+      if (embedded) return;
       document.documentElement.classList.remove('terminal-open');
       document.documentElement.style.removeProperty('--xz-terminal-h');
       document.body.classList.remove('term-resizing');
     },
-    [],
+    [embedded],
   );
 
   // 展开或收起终端面板，首次展开且无标签时自动新建一个会话
@@ -221,22 +241,24 @@ export function TerminalDock() {
   }, [createTab]);
 
   useEffect(() => {
-    const onToggle = () => toggleOpen();
+    const onToggle = () => {
+      if (!embedded) toggleOpen();
+    };
     const onQuery = () => {
-      window.dispatchEvent(new CustomEvent('xz:terminal-state', { detail: { open: openRef.current } }));
+      window.dispatchEvent(new CustomEvent('xz:terminal-state', { detail: { open: embedded ? active : openRef.current } }));
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.metaKey && !event.ctrlKey && event.key.toLowerCase() === 'j') {
+      if (!embedded && event.metaKey && !event.ctrlKey && event.key.toLowerCase() === 'j') {
         event.preventDefault();
         toggleOpen();
         return;
       }
-      if (event.ctrlKey && !event.metaKey && event.key === '`') {
+      if (!embedded && event.ctrlKey && !event.metaKey && event.key === '`') {
         event.preventDefault();
         toggleOpen();
         return;
       }
-      if (openRef.current && event.metaKey && !event.ctrlKey && event.key.toLowerCase() === 't') {
+      if (visible && event.metaKey && !event.ctrlKey && event.key.toLowerCase() === 't') {
         const target = event.target as HTMLElement | null;
         if (target?.closest('.terminal-dock')) {
           event.preventDefault();
@@ -252,7 +274,7 @@ export function TerminalDock() {
       window.removeEventListener('xz:terminal-query', onQuery);
       window.removeEventListener('keydown', onKey);
     };
-  }, [toggleOpen, createTab]);
+  }, [toggleOpen, createTab, embedded, active, visible]);
 
   // 按关键词和当前标签工作目录查询命令历史
   const loadHistory = useCallback(async (query: string) => {
@@ -280,14 +302,14 @@ export function TerminalDock() {
       const next = prev.filter((tab) => tab.id !== id);
       if (next.length === 0) {
         setActiveId(null);
-        setOpen(false);
+        if (!embedded) setOpen(false);
       } else if (activeIdRef.current === id) {
         const neighbor = next[Math.min(Math.max(index, 0), next.length - 1)];
         setActiveId(neighbor.id);
       }
       return next;
     });
-  }, []);
+  }, [embedded]);
 
   // 在原工作目录重新启动已退出的终端标签
   const restartTab = useCallback(async (id: string) => {
@@ -336,10 +358,13 @@ export function TerminalDock() {
     window.addEventListener('pointercancel', onUp);
   };
 
-  if (!open) return null;
+  if (!embedded && !open) return null;
 
   return (
-    <div className="terminal-dock" style={{ height: `${height}px` }}>
+    <div
+      className={`terminal-dock ${embedded ? 'is-embedded' : ''} ${embedded && !active ? 'is-hidden' : ''}`}
+      style={embedded ? undefined : { height: `${height}px` }}
+    >
       <div
         className="terminal-resize-handle"
         role="separator"
@@ -394,14 +419,16 @@ export function TerminalDock() {
           >
             <ClockIcon />
           </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setOpen(false)}
-            title="收起终端（会话保持运行，⌘J 重新打开）"
-          >
-            <IconClose />
-          </button>
+          {!embedded && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setOpen(false)}
+              title="收起终端（会话保持运行，⌘J 重新打开）"
+            >
+              <IconClose />
+            </button>
+          )}
         </div>
       </div>
 

@@ -9,7 +9,7 @@
 - 首条请求发 `hello`。成功回复包含 `protocolVersion`、`engineVersion`、`mode`、`capabilities` 和 `limits`。默认模式是 `core`，模拟端为 `mock`。能力为 `false` 时，界面应禁用相应入口。支持的协议目前为整数 `1`。
 - 成功响应为 `{"type":"response","id":"r1","result":{...}}`，失败响应把 `result` 换成 `"error":{"code":"…","message":"…","details":{...}}`。`details` 可省略。无法识别请求 ID 的错误使用 `id:null`。事件可在其他请求等待响应时到达。
 - 请求上限为每行 18 MiB，能够容纳四张各 3 MiB 的图片经 Base64 编码后的请求。超限属于传输错误，进程退出。写端关闭或进程终止会结束连接。进程重启后重新握手并刷新列表，清空旧进程的待响应请求。按 `persistence` 判断旧聊天、图片和任务 ID 是否可以重新打开。真实模式见[运行配置](../engine-go/README.md#启动真实引擎)。
-- `capabilities` 的键为 `projects`、`chats`、`taskEvents`、`chatSend`、`images`、`modelSettings`、`search`、`fileResults`、`undo`、`persistence`、`realExecution`、`providerSettings`、`tokenUsage` 和 `commandExecution`。`limits` 提供 `maxFrameBytes`、`maxImagesPerMessage`、`maxImageBytes`、`maxTextBytes` 和 `maxPageSize`。
+- `capabilities` 的键为 `projects`、`chats`、`taskEvents`、`chatSend`、`images`、`modelSettings`、`search`、`fileResults`、`undo`、`persistence`、`realExecution`、`providerSettings`、`tokenUsage`、`commandExecution`、`fileEditor`、`contextInsights`、`projectBots` 和 `artifacts`。`limits` 提供 `maxFrameBytes`、`maxImagesPerMessage`、`maxImageBytes`、`maxTextBytes` 和 `maxPageSize`。
 
 ## 请求方法
 
@@ -40,7 +40,7 @@
 | `model.list` | 空 | `Model[]` |
 | `model.settings.get` | 空 | `{modelId}`，无模型时值为 `null` |
 | `model.settings.set` | `{modelId}` | `{modelId}` |
-| `task.get` | `{taskId}` | `{task, assistantMessage, firstAvailableSeq, lastSeq}`，同一时刻的快照 |
+| `task.get` | `{taskId}` | `{task, assistantMessage, firstAvailableSeq, lastSeq, pendingApproval?}`，同一时刻的快照；`task.planOnly` 标识该任务是否仅规划模式 |
 | `task.retryDraft` | `{chatId, taskId}` | `{taskId, projectId, text, images, draft?, planOnly, scenario?}`，读取失败、停止或中断任务的原稿 |
 | `task.events` | `{taskId, afterSeq?, limit?}` | `{events, nextSeq, firstAvailableSeq, lastSeq, hasMore}` |
 | `task.subscribe` | `{taskId, afterSeq?}` | `{taskId, afterSeq, firstAvailableSeq, lastSeq}`，之后推送事件 |
@@ -49,6 +49,7 @@
 | `task.approve` | `{taskId, approvalId, decision}` | `{approvalId, decision, approved}`。`decision` 为 `allow_once`、`allow_category`、`allow_all`、`allow_task` 或 `deny`。电脑/浏览器操控等 `noCache:true` 审批只放行本次，即使传 `allow_category`/`allow_all` 也归一化为 `allow_once`，不写入会话缓存；`allow_task` 仅对带 `allowTaskGrant:true` 的审批有效，授权当前任务后续电脑/浏览器操控直到任务结束（不跨任务继承） |
 | `task.result` | `{taskId}` | `{taskId, files, sources, undo, usage?, contextSteps?, commands?, toolSteps?}` |
 | `context.insights` | `{chatId}` | `{chatId, title, generatedAt, steps, totals, tools, files, commands}` |
+| `chat.artifacts` | `{chatId}` | `Artifact[]`：当前会话任务产生的可预览产物（网页/文档/表格/图片/幻灯片/画布/数据），同一路径保留最新任务版本，按时间倒序；已撤销或普通源码文件不列出 |
 | `task.undo` | `{taskId}` | 更新后的任务结果。重复撤销返回同一状态 |
 
 ### 数据对象
@@ -60,7 +61,8 @@
 | `Message` | `id, role, text, images, taskId, teamBrief?, reaction?, createdAt, durationMs?, toolStepCount?`，用时和步骤数由助手消息携带；`teamBrief: true` 表示该用户消息是多 Bot 协作步骤的内部简报（界面默认折叠为摘要行）；`reaction` 为用户对消息的表情反馈 |
 | `Image` | `id, mediaType, sizeBytes` |
 | `Model` | `id, name, supportsImage, reasoningEffort?, contextWindow?` |
-| `Task` | `id, chatId, projectId, userMessageId, assistantMessageId, modelId, status, createdAt, error?` |
+| `Task` | `id, chatId, projectId, userMessageId, assistantMessageId, modelId, status, planOnly?, createdAt, error?` |
+| `Artifact` | `taskId, chatId, projectId?, path, absolutePath?, title, kind, change, undone?, added?, removed?, createdAt`。`kind` 为 `web`、`doc`、`slide`、`sheet`、`image`、`data` 或 `canvas` |
 | `File` | `path, absolutePath?, change, diff, added?, removed?`，`diff` 是统一差异预览，可能裁剪。`added` 和 `removed` 统计完整差异。`absolutePath` 为实际写入位置 |
 | `Source` | `title, url` |
 
@@ -82,7 +84,7 @@
 | `task.usage` | `Usage`，本轮模型流结束后的累计快照 |
 | `command.result` | `CommandResult`，一条项目命令的结算结果 |
 | `task.activity` | `{phase, label, tool?, detail?, bytes?}`，实时上报思考、生成工具参数与执行进度 |
-| `approval.required` | `{id, tool, action, target, detail?, category, noCache?, allowTaskGrant?}`，等待用户确认；`noCache:true` 表示不可记住同类授权且不受「允许完全访问」跳过（电脑/浏览器操控）；`allowTaskGrant:true` 表示允许用户选择「本任务内允许」 |
+| `approval.required` | `{id, tool, action, target, detail?, category, noCache?, allowTaskGrant?, preview?}`，等待用户确认；`preview` 为写入/编辑/批量补丁类审批的内存 unified diff 预览（不落盘）；`noCache:true` 表示不可记住同类授权且不受「允许完全访问」跳过（电脑/浏览器操控）；`allowTaskGrant:true` 表示允许用户选择「本任务内允许」 |
 | `approval.resolved` | `{approvalId, decision}`，审批已处理或取消 |
 | `task.finished` | `{status, error?, durationMs?, toolStepCount?}`，该次任务结束 |
 | `task.undo` | `{status:"undone"}` |
@@ -198,7 +200,7 @@
 | `agent.get` 和 `agent.set` | `{"helper":"","fallback":"","servers":[{"name":"demo","command":"/path/to/server","args":[],"enabled":false}],"autoClean":false}` | 获取或整体保存上述配置。模型 ID 使用 `model.list` 的带提供商前缀的 ID。外部服务名唯一。工具从下一任务开始生效，`autoClean` 从下次引擎启动生效。 |
 | `git.workspace` | `{"projectId":"p","action":"status"}` | 返回 `branch/branches/changes/diff`。`stage/unstage` 传 `path`，`suggest` 返回 `suggestion`，`commit` 传 `message`，`switch/merge/worktree` 传 `branch`。`worktree` 返回新项目，`merge` 只快进。Git 失败返回 `git_error`。 |
 | `storage.info` 和 `storage.clean` | `{}` | 返回 `os/arch/go/bytes/workspaces/logs/cache/expired/removed`，单位为字节。仅清理当前档案内 30 天前的命令日志、缓存和空工作区目录。 |
-| `schedule.save` | `{"jobs":[{"id":"j","projectId":"","time":"09:00","prompt":"检查今日改动","enabled":true}]}` | 全量保存，返回任务数组。空项目 ID 使用本地工作区。`schedule.list` 读取，`schedule.due` 在匹配本地时分时领取并记录日期 `last`，一天一次。 |
+| `schedule.save` | `{"jobs":[{"id":"j","name":"每日巡检","projectId":"","time":"09:00","prompt":"检查今日改动","enabled":true,"weekdays":[1,3,5]}]}` | 全量保存，返回任务数组。空项目 ID 使用本地工作区；`weekdays` 为 0（周日）…6（周六），为空表示每天。`schedule.list` 读取；`schedule.due` 在匹配本地时分、星期且当日未执行时领取，记录 `last` 与 `lastAt`，一天一次。 |
 
 `task.result.decisions` 记录交互提问的答复。辅助模型生成标题后发送 `chat.title`。`contextSteps[].cachedTokens` 与 `context.insights.steps[].cachedTokens` 只在提供商报告时出现，零命中和未报告分开处理。
 

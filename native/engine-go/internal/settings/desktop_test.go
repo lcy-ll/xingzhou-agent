@@ -55,3 +55,25 @@ func TestSchedulesAndStorage(t *testing.T) {
 		t.Fatalf("清理结果 %+v %v", info, err)
 	}
 }
+
+func TestScheduleWeekdaysAndName(t *testing.T) {
+	now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.Local) // 星期六
+	job := Schedule{ID: "r1", Name: "周六巡检", Time: "09:00", Prompt: "巡检", Enabled: true, Weekdays: []int{6}}
+	if !scheduleDue(job, "2026-12-19", now) {
+		t.Fatal("命中星期六计划应触发")
+	}
+	job.Weekdays = []int{1}
+	if scheduleDue(job, "2026-12-19", now) {
+		t.Fatal("仅星期一计划不应在星期六触发")
+	}
+	job.Weekdays = nil
+	job.Enabled = false
+	if scheduleDue(job, "2026-12-19", now) {
+		t.Fatal("停用计划不应触发")
+	}
+	job.Enabled = true
+	job.Last = "2026-12-19"
+	if scheduleDue(job, "2026-12-19", now) {
+		t.Fatal("当日已执行计划不应重复触发")
+	}
+}

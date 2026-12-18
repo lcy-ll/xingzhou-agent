@@ -4,8 +4,10 @@ package live
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/task"
 	"xingzhou-agent/native/engine-go/internal/workspace"
@@ -31,10 +33,12 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 		return nil, false
 	case "write_file", "edit_file":
 		var args struct {
-			Path    string         `json:"path"`
-			Text    string         `json:"text"`
-			NewText string         `json:"newText"`
-			Edits   []fileEditHunk `json:"edits"`
+			Path       string         `json:"path"`
+			Text       string         `json:"text"`
+			OldText    string         `json:"oldText"`
+			NewText    string         `json:"newText"`
+			ReplaceAll bool           `json:"replaceAll"`
+			Edits      []fileEditHunk `json:"edits"`
 		}
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
 		target, err := resolveLocalPath(input.Project, args.Path)
@@ -43,12 +47,16 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 		}
 		action := "写入本地文件"
 		size := len(args.Text)
+		preview := ""
 		if call.Name == "edit_file" {
 			action = "编辑本地文件"
 			size = len(args.NewText)
 			for _, h := range args.Edits {
 				size += len(h.NewText)
 			}
+			preview = previewEditFile(target, args.Path, args.OldText, args.NewText, args.ReplaceAll, args.Edits)
+		} else {
+			preview = previewWriteFile(target, args.Path, args.Text)
 		}
 		return &task.ApprovalRequest{
 			Tool:     call.Name,
@@ -56,6 +64,7 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 			Target:   target,
 			Detail:   fmt.Sprintf("目标路径：%s（%d 字节）", args.Path, size),
 			Category: "write_file",
+			Preview:  preview,
 		}, true
 	case "apply_patch":
 		var args struct {
@@ -72,6 +81,7 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 			Target:   strings.Join(paths, ", "),
 			Detail:   "将按顺序原子写入/删除上述文件",
 			Category: "write_file",
+			Preview:  previewPatchOperations(input.Project, args.Operations),
 		}, true
 	case "run_command":
 		var args workspace.CommandInput
@@ -361,4 +371,144 @@ func isInsideDir(base, target string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// previewWriteFile 在审批前读取现有文件并生成写入后的 unified diff 预览（不落盘、不修改任何状态）。
+func previewWriteFile(target, rawPath, text string) string {
+	before, existed := readPreviewFile(target)
+	if existed && before == "" && !isPlainEmptyFile(target) {
+		return ""
+	}
+	kind := "created"
+	if existed {
+		kind = "modified"
+	}
+	return describePreview(rawPath, kind, before, text)
+}
+
+// previewEditFile 在内存中套用编辑块并生成 unified diff 预览；文件不存在或无法匹配时返回空预览。
+func previewEditFile(target, rawPath, oldText, newText string, replaceAll bool, edits []fileEditHunk) string {
+	before, existed := readPreviewFile(target)
+	if !existed {
+		return ""
+	}
+	hunks := edits
+	if len(hunks) == 0 {
+		if oldText == "" {
+			return ""
+		}
+		hunks = []fileEditHunk{{OldText: oldText, NewText: newText, ReplaceAll: replaceAll}}
+	}
+	updated, _, _, err := applyHunksToText(before, hunks)
+	if err != nil {
+		return ""
+	}
+	return describePreview(rawPath, "modified", before, updated)
+}
+
+// previewPatchOperations 按顺序在内存中预演 apply_patch 的创建/修改/删除操作并拼出多文件差异预览。
+func previewPatchOperations(project *task.Project, ops []patchOperation) string {
+	if len(ops) == 0 {
+		return ""
+	}
+	virtualContent := make(map[string]string)
+	virtualDeleted := make(map[string]bool)
+	var parts []string
+	totalBytes := 0
+	for _, op := range ops {
+		target, err := resolveLocalPath(project, op.Path)
+		if err != nil {
+			continue
+		}
+		beforeText, existed := virtualContent[target]
+		if !existed && !virtualDeleted[target] {
+			beforeText, existed = readPreviewFile(target)
+		}
+		switch op.Action {
+		case "create":
+			if op.Text == nil {
+				continue
+			}
+			kind := "created"
+			before := ""
+			if existed {
+				kind = "modified"
+				before = beforeText
+			}
+			virtualContent[target] = *op.Text
+			virtualDeleted[target] = false
+			if diff := describePreview(op.Path, kind, before, *op.Text); diff != "" {
+				parts = append(parts, diff)
+				totalBytes += len(diff)
+			}
+		case "update":
+			if !existed || len(op.Edits) == 0 {
+				continue
+			}
+			updated, _, _, err := applyHunksToText(beforeText, op.Edits)
+			if err != nil {
+				continue
+			}
+			virtualContent[target] = updated
+			if diff := describePreview(op.Path, "modified", beforeText, updated); diff != "" {
+				parts = append(parts, diff)
+				totalBytes += len(diff)
+			}
+		case "delete":
+			if !existed {
+				continue
+			}
+			delete(virtualContent, target)
+			virtualDeleted[target] = true
+			if diff := describePreview(op.Path, "deleted", beforeText, ""); diff != "" {
+				parts = append(parts, diff)
+				totalBytes += len(diff)
+			}
+		}
+		if totalBytes >= 32*1024 {
+			parts = append(parts, "… 更多文件差异已省略\n")
+			break
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// readPreviewFile 读取可预览的 UTF-8 文本文件；返回是否存在。二进制、超限或目录不读取正文。
+func readPreviewFile(target string) (string, bool) {
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", false
+	}
+	if info.IsDir() || info.Size() > 2*1024*1024 {
+		return "", true
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || !utf8.Valid(data) || bytesContainsNUL(data) {
+		return "", true
+	}
+	return string(data), true
+}
+
+// isPlainEmptyFile 区分「文件存在但为空」与「二进制/超限无法预览」的已存在文件。
+func isPlainEmptyFile(target string) bool {
+	info, err := os.Stat(target)
+	return err == nil && !info.IsDir() && info.Size() == 0
+}
+
+// bytesContainsNUL 以 NUL 字节粗判二进制内容，避免把二进制文件塞进审批差异预览。
+func bytesContainsNUL(data []byte) bool {
+	for _, b := range data {
+		if b == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// describePreview 基于前后文本生成与任务结果一致的 unified diff 预览文本。
+func describePreview(rawPath, kind, before, after string) string {
+	if !utf8.ValidString(before) || !utf8.ValidString(after) {
+		return ""
+	}
+	return workspace.DescribeDiff(workspace.Change{Path: rawPath, Kind: kind, Before: before, After: after}).Text
 }

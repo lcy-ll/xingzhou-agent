@@ -2,8 +2,12 @@
 
 import { useState } from 'react';
 import type { ComposerProps } from './Composer';
+import { countDiffLines } from '../format';
+import { ChangeCount } from './ChangeSummary';
+import { DiffViewer } from './DiffViewer';
 import { IconShieldAlert, IconEdit, IconClose } from './Icons';
 import { QuestionCard } from './QuestionCard';
+import './approvalPreview.css';
 
 /** 待处理事项区属性（从 ComposerProps 抽取）。 */
 type Props = Pick<
@@ -42,6 +46,18 @@ export function PendingActions({
             </div>
             <div className="approval-target">{pendingApproval.target}</div>
             {pendingApproval.detail && <div className="approval-detail">{pendingApproval.detail}</div>}
+            {pendingApproval.preview && (
+              <details className="approval-diff" open>
+                <summary>
+                  <span>审批前改动预览</span>
+                  <ChangeCount {...countDiffLines(pendingApproval.preview)} />
+                  <small>尚未写入磁盘</small>
+                </summary>
+                <div className="approval-diff-body">
+                  <DiffViewer diff={pendingApproval.preview} />
+                </div>
+              </details>
+            )}
             {pendingApproval.noCache && (
               <div className="approval-detail">
                 {pendingApproval.allowTaskGrant

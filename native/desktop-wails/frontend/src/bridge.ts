@@ -23,6 +23,9 @@ interface WailsAppBinding {
   SaveUiPrefs(prefs: UiPrefs): Promise<void>;
   SetEditorDirty(dirty: boolean): Promise<void>;
   ToggleWindowMaximize(): Promise<void>;
+  Notify?(title: string, body: string): Promise<void>;
+  SetDockBadge?(count: number): Promise<void>;
+  ReadProjectText?(projectPath: string, relPath: string): Promise<string>;
 }
 
 interface WailsRuntime {
@@ -144,6 +147,7 @@ export async function loadUiPrefs(): Promise<UiPrefs> {
       sendKey: res.sendKey === 'mod-enter' ? 'mod-enter' : 'enter',
       expandToolSteps: Boolean(res.expandToolSteps),
       fullAccess: Boolean(res.fullAccess),
+      notifications: res.notifications !== false,
       reasoningEffort: (res.reasoningEffort || '') as UiPrefs['reasoningEffort'],
       lastChatId: res.lastChatId || '',
     };
@@ -156,6 +160,7 @@ export async function loadUiPrefs(): Promise<UiPrefs> {
       sendKey: 'enter',
       expandToolSteps: false,
       fullAccess: false,
+      notifications: true,
       reasoningEffort: '',
       lastChatId: '',
     };
@@ -220,4 +225,32 @@ export function subscribeEngineEvents(handlers: EngineEventHandlers): () => void
   return () => {
     for (const off of unsubs) off();
   };
+}
+
+
+/** 请求原生壳发送系统通知（应用在后台时由 macOS 通知中心展示）。 */
+export async function notifyNative(title: string, body: string): Promise<void> {
+  try {
+    const app = window.go?.main?.App;
+    if (app?.Notify) await app.Notify(title, body);
+  } catch {
+    // 通知失败不影响主流程
+  }
+}
+
+/** 更新 Dock 角标数字；0 表示清除。 */
+export async function setDockBadge(count: number): Promise<void> {
+  try {
+    const app = window.go?.main?.App;
+    if (app?.SetDockBadge) await app.SetDockBadge(Math.max(0, Math.round(count)));
+  } catch {
+    // 角标失败不影响主流程
+  }
+}
+
+/** 读取项目内文本文件供产物/文件预览；超限或二进制由原生壳返回错误。 */
+export async function readProjectText(projectPath: string, relPath: string): Promise<string> {
+  const app = getApp();
+  if (!app.ReadProjectText) throw new ProtocolError('unsupported', '当前桌面壳不支持文本预览。');
+  return app.ReadProjectText(projectPath, relPath);
 }

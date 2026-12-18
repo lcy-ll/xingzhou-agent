@@ -67,6 +67,7 @@ interface SettingsModalProps {
   onUpdateUiPrefs: (next: UiPrefs) => void;
   onEngineConfigChanged: () => Promise<void>;
   onRestartEngine?: () => Promise<void>;
+  onRunRoutine?: (prompt: string, projectId: string) => Promise<boolean>;
   onClose: () => void;
 }
 
@@ -78,6 +79,7 @@ export function SettingsModal({
   onUpdateUiPrefs,
   onEngineConfigChanged,
   onRestartEngine,
+  onRunRoutine,
   onClose,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(providerSettingsEnabled ? 'providers' : 'general');
@@ -453,7 +455,7 @@ export function SettingsModal({
           </header>
 
           <div className="settings-scroll">
-            {tab === 'agent' && <AgentSettings onRestartEngine={onRestartEngine} />}
+            {tab === 'agent' && <AgentSettings onRestartEngine={onRestartEngine} onRunRoutine={onRunRoutine} />}
 
             {tab === 'providers' && (
               <div className="settings-pane">
@@ -871,6 +873,16 @@ export function SettingsModal({
                         onChange={(e) => onUpdateUiPrefs({ ...uiPrefs, expandToolSteps: e.target.checked })}
                       />
                       <span>默认展开每轮对话中的工具调用步骤</span>
+                    </label>
+
+                    <label>系统通知</label>
+                    <label className="checkbox-inline">
+                      <input
+                        type="checkbox"
+                        checked={uiPrefs.notifications !== false}
+                        onChange={(e) => onUpdateUiPrefs({ ...uiPrefs, notifications: e.target.checked })}
+                      />
+                      <span>任务完成、等待审批或模型提问时发送系统通知与 Dock 角标</span>
                     </label>
                   </div>
                 </div>

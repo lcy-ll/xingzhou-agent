@@ -97,7 +97,7 @@ function turnStatusLabel(turn: GroupTurn): string {
     case 'interrupted':
       return '已中断';
     case 'skipped':
-      return '已结束';
+      return '未发言';
     default:
       return turn.status || '';
   }
@@ -704,10 +704,14 @@ export function GroupChatView({
                               <div className="group-turn-body">
                                 <MarkdownView text={turn.text} />
                               </div>
-                            ) : turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'interrupted' || turn.status === 'skipped' ? (
+                            ) : turn.status === 'skipped' ? (
+                              <p style={{ margin: '5px 0 0', fontSize: 11.5, color: 'var(--dimmer)', overflowWrap: 'anywhere' }}>
+                                前面成员已达成共识，本席位无需继续发言
+                              </p>
+                            ) : turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'interrupted' ? (
                               <div className="group-turn-error-row">
                                 <p className="group-turn-error">{turn.error || turnStatusLabel(turn)}</p>
-                                {onRetryTurn && turn.status !== 'skipped' && (
+                                {onRetryTurn && (
                                   <button
                                     type="button"
                                     className="btn-ghost sm"

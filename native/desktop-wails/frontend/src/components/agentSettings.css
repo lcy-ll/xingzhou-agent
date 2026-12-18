@@ -1,0 +1,127 @@
+/* 智能体设置：禁止操控应用选择器与标签 */
+
+.blocked-apps-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.blocked-apps-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.blocked-apps-section small {
+  color: var(--dim);
+  line-height: 1.5;
+  font-size: 11.5px;
+}
+
+.blocked-app-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 24px;
+  align-items: center;
+}
+
+.blocked-app-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 9px;
+  border-radius: 999px;
+  background: var(--hover);
+  border: 1px solid var(--line-strong);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.blocked-app-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.blocked-app-chip button:hover {
+  background: var(--active);
+  color: var(--text);
+}
+
+.blocked-apps-empty {
+  color: var(--dimmer);
+  font-size: 11.5px;
+}
+
+.blocked-app-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+}
+
+.blocked-app-picker input {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.blocked-app-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 150px;
+  overflow: auto;
+}
+
+.blocked-app-option {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.blocked-app-option:hover {
+  border-color: var(--line-strong);
+  background: var(--active);
+}
+
+.blocked-app-option.is-custom {
+  color: var(--accent);
+  border-color: rgba(76, 154, 255, 0.35);
+}
+
+.blocked-apps-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  color: var(--red);
+  font-size: 11.5px;
+}
+
+.blocked-apps-default {
+  color: var(--dimmer) !important;
+}

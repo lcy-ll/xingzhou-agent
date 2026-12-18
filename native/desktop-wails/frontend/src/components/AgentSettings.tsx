@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { engineCall } from '../bridge';
 import { ScheduleSettings, StorageSettings } from './DesktopSettings';
+import './agentSettings.css';
 import type { ModelInfo } from '../types';
 
 /** 单个本地 stdio MCP 服务配置。 */
@@ -38,9 +39,13 @@ export function AgentSettings() {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [perms, setPerms] = useState<ComputerPermissions | null>(null);
   const [defaultBlocked, setDefaultBlocked] = useState<string[]>([]);
-  const [blockedText, setBlockedText] = useState('');
   const [checkingPerms, setCheckingPerms] = useState(false);
   const [status, setStatus] = useState('');
+  const [appPickerOpen, setAppPickerOpen] = useState(false);
+  const [appList, setAppList] = useState<string[]>([]);
+  const [appFilter, setAppFilter] = useState('');
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [appsError, setAppsError] = useState('');
 
   const refreshPermissions = useCallback(async (prompt = false) => {
     setCheckingPerms(true);
@@ -61,8 +66,11 @@ export function AgentSettings() {
   useEffect(() => {
     engineCall<Config>('agent.get')
       .then((c) => {
-        setConfig({ ...c, servers: (c.servers || []).map((s) => ({ ...s, args: s.args || [] })) });
-        setBlockedText((c.blockedApps || []).join(', '));
+        setConfig({
+          ...c,
+          servers: (c.servers || []).map((s) => ({ ...s, args: s.args || [] })),
+          blockedApps: c.blockedApps || [],
+        });
       })
       .catch((e) => setStatus(String(e)));
     engineCall<ModelInfo[]>('model.list')
@@ -93,6 +101,62 @@ export function AgentSettings() {
     }
   }
 
+  // 加载本机应用列表供「禁止操控应用」选择器使用
+  async function loadApps(force = false) {
+    if (!force && appList.length > 0) return;
+    setAppsLoading(true);
+    setAppsError('');
+    try {
+      const res = await engineCall<{ apps: string[] }>('computer.apps', {});
+      setAppList(res?.apps || []);
+    } catch (e) {
+      setAppsError(String(e));
+    } finally {
+      setAppsLoading(false);
+    }
+  }
+
+  // 展开/收起「添加应用」选择器，首次展开时扫描本机应用列表
+  function toggleAppPicker() {
+    const next = !appPickerOpen;
+    setAppPickerOpen(next);
+    setAppFilter('');
+    if (next) void loadApps(false);
+  }
+
+  // 将应用加入禁止操控名单（按应用名去重）
+  function addBlockedApp(raw: string) {
+    if (!config) return;
+    const name = raw.trim();
+    if (!name) return;
+    const existing = config.blockedApps || [];
+    if (existing.some((item) => item.toLowerCase() === name.toLowerCase())) {
+      setStatus('该应用已在禁止操控列表中。');
+      return;
+    }
+    setConfig({ ...config, blockedApps: [...existing, name] });
+    setAppFilter('');
+    setStatus(`已添加禁止操作应用：${name}`);
+  }
+
+  // 从禁止操控名单移除应用
+  function removeBlockedApp(name: string) {
+    if (!config) return;
+    setConfig({ ...config, blockedApps: (config.blockedApps || []).filter((item) => item !== name) });
+    setStatus('');
+  }
+
+  const blockedApps = config.blockedApps || [];
+  const normalizedFilter = appFilter.trim().toLowerCase();
+  const selectableApps = appList
+    .filter((name) => !blockedApps.some((item) => item.toLowerCase() === name.toLowerCase()))
+    .filter((name) => !normalizedFilter || name.toLowerCase().includes(normalizedFilter))
+    .slice(0, 80);
+  const canAddCustom =
+    normalizedFilter.length > 0 &&
+    !appList.some((name) => name.toLowerCase() === normalizedFilter) &&
+    !blockedApps.some((item) => item.toLowerCase() === normalizedFilter);
+
   return (
     <div className="settings-pane">
       <strong>电脑操控（Computer Use）</strong>
@@ -106,16 +170,16 @@ export function AgentSettings() {
               setStatus('');
             }}
           />
-          启用 macOS 原生桌面与浏览器操控（AX 控件树 + Set-of-Mark 标注截屏 + Chrome CDP）
+          启用电脑操控：允许行舟在我确认后查看界面并操作本机应用
         </label>
         <small style={{ color: 'var(--dim)', lineHeight: 1.5 }}>
-          全局紧急刹车快捷键：<strong>⌘⇧Esc</strong>（任意应用前台按下均可一毫秒中止所有键鼠操控）。
-          电脑与浏览器操控始终逐次审批，「允许完全访问」不会跳过，也不会记住同类授权。
+          操作过程中可能截屏或读取窗口内容并发送给当前模型服务；右下角会显示实时画面，可随时点击停止或按{' '}
+          <strong>⌘⇧Esc</strong> 全局急停，相关系统权限可在 macOS 系统设置中收回。
         </small>
         {computerEnabled && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
             <small style={{ color: 'var(--dim)', lineHeight: 1.5 }}>
-              默认仅开放只读巡检与截屏（desktop_inspect / desktop_screenshot）；写操作与浏览器操控需显式开启。
+              当前状态：只读巡检已开启 · 桌面键鼠{desktopActionEnabled ? '已开启' : '未开启'} · 浏览器{browserEnabled ? '已开启' : '未开启'}。多步任务优先交给电脑操控子 Agent 自动完成；首次操作需你确认，可选择「本任务内允许」减少重复弹窗。
             </small>
             <label className="mac-check">
               <input
@@ -126,7 +190,7 @@ export function AgentSettings() {
                   setStatus('');
                 }}
               />
-              允许桌面键鼠操控（desktop_action：点击、输入、拖拽、快捷键，每次执行前需审批）
+              允许桌面键鼠操控（点击、输入、拖拽、快捷键）
             </label>
             <label className="mac-check">
               <input
@@ -141,7 +205,7 @@ export function AgentSettings() {
                   setStatus('');
                 }}
               />
-              允许浏览器操控（browser_control：打开标签页、填写页面、截屏，每次执行前需审批）
+              允许浏览器操控（Chrome 页面快照、点击、填写）
             </label>
             <label className="mac-check" style={{ paddingLeft: 18 }}>
               <input
@@ -153,7 +217,7 @@ export function AgentSettings() {
                   setStatus('');
                 }}
               />
-              允许在浏览器执行自定义脚本（browser_control eval，高风险）
+              允许在浏览器执行自定义脚本（高风险，建议保持关闭）
             </label>
           </div>
         )}
@@ -207,22 +271,75 @@ export function AgentSettings() {
             </div>
           </div>
         )}
-        <label className="field-block" style={{ marginTop: 4 }}>
-          追加受保护应用黑名单（逗号分隔；默认始终拦截：{defaultBlocked.join('、') || '钥匙串访问、1Password 等密码管理器'}，自定义条目只追加不替换）
-          <input
-            value={blockedText}
-            placeholder="例如：1Password, 钥匙串访问, 微信支付"
-            onChange={(e) => {
-              setBlockedText(e.target.value);
-              const parsed = e.target.value
-                .split(/[,，]/)
-                .map((s) => s.trim())
-                .filter(Boolean);
-              setConfig({ ...config, blockedApps: parsed });
-              setStatus('');
-            }}
-          />
-        </label>
+        <div className="blocked-apps-section">
+          <div className="blocked-apps-head">
+            <strong>禁止行舟操作的应用</strong>
+            <button type="button" className="btn-outline sm" onClick={() => void toggleAppPicker()}>
+              {appPickerOpen ? '收起' : '添加应用'}
+            </button>
+          </div>
+          <small>
+            选择应用后，行舟将无法通过电脑操控操作这些应用；正在运行的任务将在当前任务结束后应用更改。
+          </small>
+          <div className="blocked-app-chips">
+            {blockedApps.length === 0 ? (
+              <span className="blocked-apps-empty">尚未添加应用</span>
+            ) : (
+              blockedApps.map((app) => (
+                <span className="blocked-app-chip" key={app}>
+                  {app}
+                  <button
+                    type="button"
+                    title={`移除 ${app}`}
+                    aria-label={`移除 ${app}`}
+                    onClick={() => removeBlockedApp(app)}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))
+            )}
+          </div>
+          {appPickerOpen && (
+            <div className="blocked-app-picker">
+              <input
+                autoFocus
+                value={appFilter}
+                placeholder="搜索应用，或输入名称后添加…"
+                onChange={(e) => setAppFilter(e.target.value)}
+              />
+              <div className="blocked-app-options">
+                {appsLoading && <span className="blocked-apps-empty">正在加载本机应用…</span>}
+                {appsError && (
+                  <div className="blocked-apps-error">
+                    <span>应用列表加载失败：{appsError}</span>
+                    <button type="button" className="btn-ghost sm" onClick={() => void loadApps(true)}>
+                      重试
+                    </button>
+                  </div>
+                )}
+                {!appsLoading &&
+                  !appsError &&
+                  selectableApps.map((app) => (
+                    <button type="button" key={app} className="blocked-app-option" onClick={() => addBlockedApp(app)}>
+                      {app}
+                    </button>
+                  ))}
+                {!appsLoading && !appsError && canAddCustom && (
+                  <button type="button" className="blocked-app-option is-custom" onClick={() => addBlockedApp(appFilter)}>
+                    添加自定义应用「{appFilter.trim()}」
+                  </button>
+                )}
+                {!appsLoading && !appsError && selectableApps.length === 0 && !canAddCustom && (
+                  <span className="blocked-apps-empty">没有匹配的应用</span>
+                )}
+              </div>
+            </div>
+          )}
+          <small className="blocked-apps-default">
+            默认始终保护：{defaultBlocked.join('、') || '钥匙串访问、1Password 等密码管理器'}（自定义列表只追加，不替换默认保护）
+          </small>
+        </div>
       </div>
 
       <div className="settings-card">

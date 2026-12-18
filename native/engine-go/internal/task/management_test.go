@@ -426,9 +426,9 @@ func (r *desktopApprovalRunner) Validate(string, *string) error { return nil }
 
 func (r *desktopApprovalRunner) Run(ctx context.Context, input RunInput, emit func(Update)) error {
 	reqs := []ApprovalRequest{
-		{Tool: "desktop_screenshot", Action: "截取桌面", Target: "Safari", Category: "desktop_read", NoCache: true},
-		{Tool: "desktop_action", Action: "操控桌面", Target: "click", Category: "desktop_control", NoCache: true},
-		{Tool: "desktop_action", Action: "操控桌面", Target: "type", Category: "desktop_control", NoCache: true},
+		{Tool: "desktop_screenshot", Action: "截取桌面", Target: "Safari", Category: "desktop_read", NoCache: true, AllowTaskGrant: true},
+		{Tool: "desktop_action", Action: "操控桌面", Target: "click", Category: "desktop_control", NoCache: true, AllowTaskGrant: true},
+		{Tool: "desktop_action", Action: "操控桌面", Target: "type", Category: "desktop_control", NoCache: true, AllowTaskGrant: true},
 	}
 	for _, req := range reqs {
 		ok, err := input.Approve(ctx, req)
@@ -530,6 +530,104 @@ func TestNoCacheApprovalNeverStoredForSession(t *testing.T) {
 	svc.mu.Unlock()
 	if wildcard || desktopCat || desktopRead {
 		t.Fatalf("不可缓存审批不应写入会话缓存: %+v", cached)
+	}
+}
+
+func TestTaskScopedComputerGrantExpiresWithTask(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	runner := &desktopApprovalRunner{}
+	svc := New(ctx, runner)
+	chat, err := svc.CreateChat(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitApproval := func(taskID, wantTool, wantTarget string) ApprovalRequest {
+		t.Helper()
+		for {
+			snap, err := svc.Snapshot(taskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.PendingApproval != nil && snap.PendingApproval.Tool == wantTool && snap.PendingApproval.Target == wantTarget {
+				return *snap.PendingApproval
+			}
+			select {
+			case <-svc.Changed():
+			case <-ctx.Done():
+				t.Fatalf("等待审批 %s/%s 超时", wantTool, wantTarget)
+			}
+		}
+	}
+	waitDone := func(taskID string) {
+		t.Helper()
+		for {
+			snap, err := svc.Snapshot(taskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.Task.Status == "completed" {
+				return
+			}
+			select {
+			case <-svc.Changed():
+			case <-ctx.Done():
+				t.Fatal("任务未结束")
+			}
+		}
+	}
+
+	// 第 1 个任务：首次审批选择「本任务内允许」，后续桌面与浏览器请求应自动放行。
+	first, err := svc.Send(SendInput{ChatID: chat.ID, ClientMessageID: "grant-1", Text: "操作电脑", RequireApproval: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := waitApproval(first.Task.ID, "desktop_screenshot", "Safari")
+	res, err := svc.Approve(first.Task.ID, pending.ID, "allow_task")
+	if err != nil || res["decision"] != "allow_task" || res["approved"] != true {
+		t.Fatalf("任务级授权审批失败: res=%v err=%v", res, err)
+	}
+	waitDone(first.Task.ID)
+	runner.mu.Lock()
+	gotFirst := append([]bool(nil), runner.results...)
+	runner.mu.Unlock()
+	if len(gotFirst) != 3 || !gotFirst[0] || !gotFirst[1] || !gotFirst[2] {
+		t.Fatalf("任务级授权后同任务三次操控均应放行: %+v", gotFirst)
+	}
+	// 任务级授权不应写入会话缓存。
+	svc.mu.Lock()
+	cached := svc.chats[chat.ID].approvedCategories
+	_, wildcard := cached["*"]
+	_, desktopCat := cached["desktop_control"]
+	svc.mu.Unlock()
+	if wildcard || desktopCat {
+		t.Fatalf("任务级授权不应写入会话缓存: %+v", cached)
+	}
+
+	// 第 2 个任务：不能继承上一个任务的授权，必须重新逐次弹窗确认。
+	second, err := svc.Send(SendInput{ChatID: chat.ID, ClientMessageID: "grant-2", Text: "再操作一次", RequireApproval: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending = waitApproval(second.Task.ID, "desktop_screenshot", "Safari")
+	if _, err := svc.Approve(second.Task.ID, pending.ID, "allow_once"); err != nil {
+		t.Fatal(err)
+	}
+	pending = waitApproval(second.Task.ID, "desktop_action", "click")
+	if _, err := svc.Approve(second.Task.ID, pending.ID, "allow_once"); err != nil {
+		t.Fatal(err)
+	}
+	pending = waitApproval(second.Task.ID, "desktop_action", "type")
+	if _, err := svc.Approve(second.Task.ID, pending.ID, "allow_once"); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(second.Task.ID)
+	runner.mu.Lock()
+	gotAll := append([]bool(nil), runner.results...)
+	runner.mu.Unlock()
+	if len(gotAll) != 6 || !gotAll[3] || !gotAll[4] || !gotAll[5] {
+		t.Fatalf("新任务应重新逐次审批并全部放行: %+v", gotAll)
 	}
 }
 

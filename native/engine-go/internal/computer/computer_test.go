@@ -15,6 +15,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -384,5 +386,63 @@ func TestCheckActionCanceledHonorsContextAndEmergencyStop(t *testing.T) {
 	ClearEmergencyStop()
 	if err := checkActionCanceled(context.Background()); err != nil {
 		t.Fatalf("急停窗口结束/清除后应恢复: %v", err)
+	}
+}
+
+func TestComputerPreviewStateAndVersioning(t *testing.T) {
+	ClearPreview()
+	defer ClearPreview()
+	empty := PreviewSince(-1)
+	if empty.AppName != "" || len(empty.ImageBase64) != 0 {
+		t.Fatalf("清空后预览应为空: %+v", empty)
+	}
+	SetPreview("Safari", "desktop_action", "点击 登录", []byte{1, 2, 3})
+	first := PreviewSince(empty.Version)
+	if !first.Changed || first.AppName != "Safari" || first.Detail != "点击 登录" || len(first.ImageBase64) != 3 {
+		t.Fatalf("首次预览应返回截图与状态: %+v", first)
+	}
+	same := PreviewSince(first.Version)
+	if same.Changed || same.ImageBase64 != nil || same.AppName != "Safari" {
+		t.Fatalf("版本未变化时应只返回轻量状态: %+v", same)
+	}
+	UpdatePreviewMeta("Finder", "desktop_action", "打开窗口")
+	meta := PreviewSince(first.Version)
+	if !meta.Changed || meta.AppName != "Finder" || meta.Detail != "打开窗口" || len(meta.ImageBase64) != 3 {
+		t.Fatalf("仅更新状态也应递增版本并保留截图: %+v", meta)
+	}
+	ClearPreview()
+	cleared := PreviewSince(meta.Version)
+	if !cleared.Changed || cleared.AppName != "" || len(cleared.ImageBase64) != 0 {
+		t.Fatalf("清空后应返回空状态并通知版本变化: %+v", cleared)
+	}
+}
+
+func TestScanInstalledAppsDedupAndSort(t *testing.T) {
+	root := t.TempDir()
+	mk := func(rel string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("Safari.app")
+	mk("WeChat.app")
+	mk("Utilities/Calculator.app")
+	mk("Utilities/Terminal.app")
+	mk("Nested/Group/TooDeep.app")
+	mk(".Hidden.app")
+	mk("Safari.app/Contents/Resources") // 已安装应用内部目录不应被继续扫描
+	if err := os.WriteFile(filepath.Join(root, "README.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	apps := scanInstalledApps([]string{root, filepath.Join(root, "Safari.app")})
+	want := []string{"Calculator", "Safari", "Terminal", "WeChat"}
+	if len(apps) != len(want) {
+		t.Fatalf("扫描应用数量不符: got=%v want=%v", apps, want)
+	}
+	for i := range want {
+		if apps[i] != want[i] {
+			t.Fatalf("扫描应用排序/去重不符: got=%v want=%v", apps, want)
+		}
 	}
 }

@@ -119,6 +119,29 @@ func computerSnapshotStore(rt *invokeRuntime) *computer.SnapshotStore {
 	return computer.DefaultSnapshots
 }
 
+// previewClip 控制实时预览状态里的说明文字长度，避免浮窗过长。
+func previewClip(s string) string {
+	return clipRunes(strings.TrimSpace(s), 120)
+}
+
+// capturePreviewShot 在动作完成后尽力截取一张界面缩略图推送至前端「操作电脑」浮窗；失败时只更新状态文案。
+func capturePreviewShot(ctx context.Context, appName, action, detail string, policy computer.Policy) {
+	if err := ctx.Err(); err != nil {
+		return
+	}
+	// 使用独立快照存储，避免预览截屏覆盖模型用于 elementId 操作的会话快照。
+	shot, err := computer.CaptureScreenshotWithStore(ctx, &computer.SnapshotStore{}, appName, false, false, policy)
+	if err == nil && len(shot.PNGBytes) > 0 {
+		app := shot.AppName
+		if app == "" {
+			app = appName
+		}
+		computer.SetPreview(app, action, previewClip(detail), shot.PNGBytes)
+		return
+	}
+	computer.UpdatePreviewMeta(appName, action, previewClip(detail))
+}
+
 func (r *Runner) runDesktopInspect(ctx context.Context, rawArgs string, rt *invokeRuntime) (any, *injectedImage, error) {
 	var args struct {
 		App                string `json:"app"`
@@ -137,14 +160,22 @@ func (r *Runner) runDesktopInspect(ctx context.Context, rawArgs string, rt *invo
 		return nil, nil, err
 	}
 	var img *injectedImage
+	var previewPNG []byte
 	if args.AnnotateScreenshot && rt.selected.SupportsImage && res.Permissions.ScreenRecording {
 		if shot, sErr := computer.CaptureScreenshotWithStore(ctx, store, res.TargetApp, false, true, policy); sErr == nil && len(shot.PNGBytes) > 0 {
+			previewPNG = shot.PNGBytes
 			img = &injectedImage{
 				Path:      fmt.Sprintf("desktop:%s (标注 %d 个控件)", shot.AppName, shot.ElementCount),
 				MediaType: "image/png",
 				DataURL:   "data:image/png;base64," + base64.StdEncoding.EncodeToString(shot.PNGBytes),
 			}
 		}
+	}
+	detail := fmt.Sprintf("巡检 %s（%d 个控件）", res.TargetApp, len(res.Elements))
+	if len(previewPNG) > 0 {
+		computer.SetPreview(res.TargetApp, "desktop_inspect", previewClip(detail), previewPNG)
+	} else {
+		computer.UpdatePreviewMeta(res.TargetApp, "desktop_inspect", previewClip(detail))
 	}
 	return res, img, nil
 }
@@ -184,6 +215,7 @@ func (r *Runner) runDesktopScreenshot(ctx context.Context, rawArgs string, rt *i
 		MediaType: "image/png",
 		DataURL:   "data:image/png;base64," + base64.StdEncoding.EncodeToString(shot.PNGBytes),
 	}
+	computer.SetPreview(shot.AppName, "desktop_screenshot", previewClip("截取 "+label), shot.PNGBytes)
 	return shot, img, nil
 }
 
@@ -199,7 +231,18 @@ func (r *Runner) runDesktopAction(ctx context.Context, rawArgs string, rt *invok
 		Detail: args.Action,
 	}})
 	policy := computer.Policy{BlockedApps: rt.blockedApps}
-	return computer.ExecuteActionWithStore(ctx, computerSnapshotStore(rt), args, policy)
+	computer.UpdatePreviewMeta(args.App, "desktop_action", previewClip(args.Action))
+	res, err := computer.ExecuteActionWithStore(ctx, computerSnapshotStore(rt), args, policy)
+	if err != nil {
+		computer.UpdatePreviewMeta(args.App, "desktop_action", previewClip("操作失败："+err.Error()))
+		return nil, err
+	}
+	if strings.EqualFold(strings.TrimSpace(args.Action), "wait") {
+		computer.UpdatePreviewMeta(res.App, "desktop_action", previewClip(res.Detail))
+		return res, nil
+	}
+	capturePreviewShot(ctx, res.App, "desktop_action", res.Detail, policy)
+	return res, nil
 }
 
 func (r *Runner) runBrowserControl(ctx context.Context, rawArgs string, rt *invokeRuntime, emit func(task.Update)) (any, *injectedImage, error) {
@@ -216,8 +259,10 @@ func (r *Runner) runBrowserControl(ctx context.Context, rawArgs string, rt *invo
 		Tool:   "browser_control",
 		Detail: args.Action,
 	}})
+	computer.UpdatePreviewMeta("浏览器", "browser_control", previewClip("执行 "+args.Action))
 	res, err := computer.ExecuteBrowser(ctx, r.profile, args)
 	if err != nil {
+		computer.UpdatePreviewMeta("浏览器", "browser_control", previewClip("操作失败："+err.Error()))
 		return nil, nil, err
 	}
 	var img *injectedImage
@@ -227,6 +272,30 @@ func (r *Runner) runBrowserControl(ctx context.Context, rawArgs string, rt *invo
 			MediaType: "image/png",
 			DataURL:   "data:image/png;base64," + base64.StdEncoding.EncodeToString(res.PNGBytes),
 		}
+	}
+	detail := strings.TrimSpace(res.Detail)
+	if res.Title != "" {
+		detail = res.Title + " · " + detail
+	}
+	if res.URL != "" && !strings.Contains(detail, res.URL) {
+		detail = strings.TrimSpace(detail + " · " + res.URL)
+	}
+	switch {
+	case len(res.PNGBytes) > 0:
+		computer.SetPreview("浏览器", "browser_control", previewClip(detail), res.PNGBytes)
+	case res.Port > 0 && ctx.Err() == nil:
+		// 非截图动作后补一张网页画面供用户实时查看；失败则只保留状态文案。
+		if shot, sErr := computer.ExecuteBrowser(ctx, r.profile, computer.BrowserInput{Action: "screenshot", Port: res.Port, TabID: res.TabID}); sErr == nil && len(shot.PNGBytes) > 0 {
+			shotDetail := detail
+			if shot.Title != "" && !strings.Contains(shotDetail, shot.Title) {
+				shotDetail = shot.Title + " · " + shotDetail
+			}
+			computer.SetPreview("浏览器", "browser_control", previewClip(shotDetail), shot.PNGBytes)
+		} else {
+			computer.UpdatePreviewMeta("浏览器", "browser_control", previewClip(detail))
+		}
+	default:
+		computer.UpdatePreviewMeta("浏览器", "browser_control", previewClip(detail))
 	}
 	return res, img, nil
 }

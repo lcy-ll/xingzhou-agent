@@ -136,7 +136,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 	if input.Project != nil {
 		memoryScopePath = input.Project.Path
 	}
-	systemPrompt := buildSystemPromptFull(ctx, input, selected.SupportsImage, renderSoul(input, cfg), r.memoryPromptText(memoryScopePath))
+	systemPrompt := buildSystemPromptFull(ctx, input, selected.SupportsImage, renderSoul(input, cfg), r.memoryPromptText(memoryScopePath), computerAccessFrom(cfg))
 	recovery, err := r.loadToolRecovery(input)
 	if err != nil {
 		return &task.Error{Code: "storage_error", Message: "无法读取历史操作记录，已停止继续执行。"}
@@ -199,6 +199,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 		blockedApps:        cfg.BlockedApps,
 		snapshots:          &computer.SnapshotStore{},
 		browserEvalEnabled: cfg.AllowBrowserEval(),
+		access:             computerAccessFrom(cfg),
 	}
 
 	if cfg.Helper != "" {

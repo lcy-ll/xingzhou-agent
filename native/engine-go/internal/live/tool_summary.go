@@ -74,6 +74,11 @@ func toolDetail(call model.Function) string {
 		if args.Path != "" && args.Path != "." {
 			detail += " · " + args.Path
 		}
+	case "computer_use":
+		detail = args.Goal
+		if args.App != "" {
+			detail = args.App + " · " + detail
+		}
 	case "delegate_bot":
 		detail = args.Bot
 		if args.Goal != "" {
@@ -313,6 +318,12 @@ func summarizeStepOutput(name string, value any, file *task.FileResult, cmd *wor
 				return clip(res.Snapshot, 2200), 0, 0
 			}
 			return clip(res.Detail, 1200), 0, 0
+		}
+	case "computer_use":
+		if res, ok := value.(map[string]any); ok {
+			if summary, ok := res["summary"].(string); ok {
+				return clip(summary, 3000), 0, 0
+			}
 		}
 	}
 	return "", 0, 0

@@ -15,7 +15,7 @@ import (
 // configMethod 判断请求方法是否属于配置/外围 I/O 类，这类方法会放入受限并发池异步执行以免阻塞主事件循环。
 func configMethod(name string) bool {
 	switch name {
-	case "cli.list", "cli.save", "cli.remove", "bot.team.worktree", "computer.permissions", "computer.openSettings", "computer.abort", "schedule.list", "schedule.save", "schedule.due", "git.workspace", "storage.info", "storage.clean", "project.paths", "agent.get", "agent.set", "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set", "workspace.root.set":
+	case "cli.list", "cli.save", "cli.remove", "bot.team.worktree", "computer.permissions", "computer.openSettings", "computer.abort", "computer.preview", "computer.apps", "schedule.list", "schedule.save", "schedule.due", "git.workspace", "storage.info", "storage.clean", "project.paths", "agent.get", "agent.set", "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set", "workspace.root.set":
 		return true
 	default:
 		return false
@@ -105,8 +105,22 @@ func (s *Server) requestConfig(ctx context.Context, req request) (any, error) {
 		return map[string]any{"ok": true}, nil
 	case "computer.abort":
 		computer.TriggerEmergencyStop()
+		computer.ClearPreview()
 		cancelled := s.service.CancelAllActive()
 		return map[string]any{"aborted": true, "cancelledTasks": cancelled}, nil
+	case "computer.preview":
+		input, err := params[struct {
+			Since int64 `json:"since"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return computer.PreviewSince(input.Since), nil
+	case "computer.apps":
+		if _, err := params[struct{}](req); err != nil {
+			return nil, err
+		}
+		return map[string]any{"apps": computer.ListInstalledApps()}, nil
 	case "schedule.list", "schedule.save", "schedule.due":
 		input, err := params[struct{ Jobs []settings.Schedule }](req)
 		if err != nil {

@@ -657,6 +657,7 @@ func TestComputerUseApprovalCategories(t *testing.T) {
 		{"desktop_action", `{"action":"wait","waitMs":300}`, false, ""},
 		{"browser_control", `{"action":"snapshot"}`, true, "browser_read"},
 		{"browser_control", `{"action":"fill","ref":2,"text":"hello"}`, true, "browser_control"},
+		{"computer_use", `{"goal":"打开 Safari 搜索 Go"}`, true, "desktop_control"},
 	}
 	for _, tc := range cases {
 		req, need := needsApproval(input, model.Function{Name: tc.name, Arguments: tc.args})
@@ -668,6 +669,9 @@ func TestComputerUseApprovalCategories(t *testing.T) {
 		}
 		if need && !req.NoCache {
 			t.Fatalf("%s(%s): 电脑/浏览器操控审批必须不可缓存", tc.name, tc.args)
+		}
+		if need && !req.AllowTaskGrant {
+			t.Fatalf("%s(%s): 电脑/浏览器操控审批应允许任务级授权", tc.name, tc.args)
 		}
 	}
 
@@ -807,6 +811,61 @@ func TestApplyPatchPrecheckRejectsDuplicateDeleteAndDirCreate(t *testing.T) {
 	}, rt, func(task.Update) {})
 	if err == nil || !strings.Contains(err.Error(), "不能覆盖目录") {
 		t.Fatalf("create 覆盖目录应在阶段 1 被拒绝，实际 err=%v", err)
+	}
+}
+
+func TestComputerSubagentLoopAndToolFiltering(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n == 1 {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"desktop_screenshot","arguments":"{}"}}]}}]}`+"\n\n")
+			fmt.Fprint(w, `data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}`+"\n\n")
+		} else {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"未启用视觉，已完成检查"}}]}`+"\n\n")
+			fmt.Fprint(w, `data: {"choices":[{"finish_reason":"stop","delta":{}}]}`+"\n\n")
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	client, err := model.New(srv.URL, "test-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &Runner{profile: t.TempDir()}
+	rt := &invokeRuntime{
+		client:   client,
+		selected: settings.Model{ID: "mock"},
+		access:   computerAccess{known: true, readOnly: true, action: true},
+	}
+	res, err := runner.runComputerSubagent(
+		t.Context(),
+		task.RunInput{Approve: func(context.Context, task.ApprovalRequest) (bool, error) { return true, nil }},
+		`{"goal":"查看当前画面","maxSteps":2}`,
+		rt,
+		func(task.Update) {},
+	)
+	if err != nil {
+		t.Fatalf("电脑操控子 Agent 执行失败: %v", err)
+	}
+	mu.Lock()
+	gotCalls := calls
+	mu.Unlock()
+	if gotCalls != 2 {
+		t.Fatalf("子 Agent 应在第 1 轮拒绝未开启的截图工具并在第 2 轮收尾，实际请求 %d 次", gotCalls)
+	}
+	if summary, _ := res["summary"].(string); !strings.Contains(summary, "未启用视觉") {
+		t.Fatalf("应返回模型最终总结: %+v", res)
+	}
+	if res["steps"] != 0 {
+		t.Fatalf("被过滤的未开启工具不应计入操作步骤: %+v", res)
 	}
 }
 

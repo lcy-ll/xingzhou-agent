@@ -232,19 +232,19 @@ func TestComputerToolsExposedByGranularAccess(t *testing.T) {
 	if !readOnly["desktop_inspect"] || !readOnly["desktop_screenshot"] {
 		t.Fatalf("默认只读应暴露桌面巡检与截屏: %v", readOnly)
 	}
-	if readOnly["desktop_action"] || readOnly["browser_control"] {
-		t.Fatalf("默认不应暴露键鼠写操作或浏览器操控: %v", readOnly)
+	if readOnly["desktop_action"] || readOnly["browser_control"] || readOnly["computer_use"] {
+		t.Fatalf("默认不应暴露键鼠写操作、浏览器操控或电脑操控子任务: %v", readOnly)
 	}
 	none := names(computerAccess{}, false)
 	if none["desktop_inspect"] || none["desktop_screenshot"] || none["desktop_action"] || none["browser_control"] {
 		t.Fatalf("关闭总开关后不应暴露任何电脑操控工具: %v", none)
 	}
 	full := names(computerAccess{readOnly: true, action: true, browser: true}, false)
-	if !full["desktop_action"] || !full["browser_control"] {
-		t.Fatalf("显式开启后应暴露写操作与浏览器操控: %v", full)
+	if !full["desktop_action"] || !full["browser_control"] || !full["computer_use"] {
+		t.Fatalf("显式开启后应暴露写操作、浏览器操控与电脑操控子任务: %v", full)
 	}
 	planned := names(computerAccess{readOnly: true, action: true, browser: true}, true)
-	if planned["desktop_action"] || planned["browser_control"] {
-		t.Fatalf("计划模式下不应暴露写操作工具: %v", planned)
+	if planned["desktop_action"] || planned["browser_control"] || planned["computer_use"] {
+		t.Fatalf("计划模式下不应暴露写操作或子任务工具: %v", planned)
 	}
 }

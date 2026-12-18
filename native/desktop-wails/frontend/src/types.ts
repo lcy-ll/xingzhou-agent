@@ -369,10 +369,11 @@ export interface ApprovalRequest {
   detail?: string;
   category: string;
   noCache?: boolean;
+  allowTaskGrant?: boolean;
 }
 
 /** 用户对审批请求做出的授权或拒绝决策。 */
-export type ApprovalDecision = 'allow_once' | 'allow_category' | 'allow_all' | 'deny';
+export type ApprovalDecision = 'allow_once' | 'allow_category' | 'allow_all' | 'allow_task' | 'deny';
 
 /** 界面外观主题模式（跟随系统、浅色或深色）。 */
 export type ThemeMode = 'system' | 'light' | 'dark';

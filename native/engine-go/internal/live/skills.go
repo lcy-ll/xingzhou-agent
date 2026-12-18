@@ -27,8 +27,8 @@ func containsAnyKeyword(text string, words ...string) bool {
 	return false
 }
 
-// buildAdaptiveSkillPlaybooks 按请求意图按需拼装视觉实现与根因排障专项指引。
-func buildAdaptiveSkillPlaybooks(request string, supportsImage bool) string {
+// buildAdaptiveSkillPlaybooks 按请求意图按需拼装视觉实现、根因排障与电脑操控专项指引。
+func buildAdaptiveSkillPlaybooks(request string, supportsImage bool, access computerAccess) string {
 	var b strings.Builder
 
 	// 修组件或维护样式时沿用项目设计，只有明确的视觉需求才增加渲染指引。
@@ -47,13 +47,19 @@ func buildAdaptiveSkillPlaybooks(request string, supportsImage bool) string {
 		b.WriteString("用报错、测试结果或具体调用链核实根因。审查发现按影响排序，给出文件和行号、触发条件、影响及修复方向。\n")
 	}
 
-	if containsAnyKeyword(request, "操控", "控制电脑", "打开软件", "打开应用", "点一下", "点击", "微信", "飞书", "钉钉", "safari", "chrome", "浏览器", "网页", "桌面", "截屏", "屏幕", "输入", "自动操作", "填表", "帮我点", "帮我打开") {
+	if access.known && (access.readOnly || access.action || access.browser) &&
+		containsAnyKeyword(request, "操控", "控制电脑", "打开软件", "打开应用", "点一下", "点击", "微信", "飞书", "钉钉", "safari", "chrome", "浏览器", "网页", "桌面", "截屏", "屏幕", "输入", "自动操作", "填表", "帮我点", "帮我打开", "操作电脑") {
 		b.WriteString("\n## 专项规范：操控本机电脑与浏览器\n")
-		b.WriteString("- 网页任务优先用 `browser_control`（`open`/`snapshot`/`click`/`fill`），比截图点坐标准且省 Token。\n")
-		b.WriteString("- 操控原生 macOS 应用前，先调 `desktop_inspect`（支持视觉时可带 `annotateScreenshot:true` 获取带编号红框的 Set-of-Mark 截图），优先传 `elementId` 点击或输入，不要盲猜像素坐标。\n")
-		b.WriteString("- 每次关键点击/输入/快捷键后，再次调用 `desktop_inspect` 或 `browser_control snapshot` 确认界面已按预期变化。\n")
-		b.WriteString("- 遇到支付、转账、删除重要数据、向他人发送正式消息或修改系统安全项前，必须先调用 `ask_user` 请用户确认。\n")
-		b.WriteString("- 若提示缺少 macOS「辅助功能」或「屏幕录制」权限，明确引导用户在行舟「设置 → 智能体 → 电脑操控」中一键前往系统设置授权。\n")
+		b.WriteString("- 先判断复杂度：多步桌面应用或网页任务（打开应用、搜索、连续填写/点击）优先调用 `computer_use`，让内置电脑操控子 Agent 执行观察—操作—验证闭环并回传结果摘要；单步精准动作才直接调用桌面/浏览器工具。\n")
+		if access.browser {
+			b.WriteString("- 网页任务优先用 `browser_control`（`open`/`snapshot`/`click`/`fill`），比截图点坐标准且省 Token；优先用 snapshot 返回的 `ref` 定位。\n")
+		}
+		if access.action || access.readOnly {
+			b.WriteString("- 操控原生 macOS 应用前先 `desktop_inspect`（视觉模型可带 `annotateScreenshot:true` 获取带编号红框的 Set-of-Mark 截图），优先传 `elementId` 点击或输入，不要盲猜像素坐标。\n")
+		}
+		b.WriteString("- 每次关键点击/输入/快捷键后重新观察确认界面变化；同一操作连续失败两次就停止重试并如实汇报障碍。\n")
+		b.WriteString("- 遇到支付、转账、删除重要数据、向他人发送正式消息、输入密码或修改系统安全项前，停止并请用户确认，不要自行点确认。\n")
+		b.WriteString("- 若缺少 macOS「辅助功能」或「屏幕录制」权限，明确引导用户在行舟「设置 → 智能体 → 电脑操控」或右下角预览浮窗中一键前往系统设置授权。\n")
 	}
 	return b.String()
 }

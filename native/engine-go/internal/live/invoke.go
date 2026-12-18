@@ -28,6 +28,7 @@ type invokeRuntime struct {
 	blockedApps        []string
 	snapshots          *computer.SnapshotStore
 	browserEvalEnabled bool
+	access             computerAccess
 }
 
 // invoke 按工具名解析参数并路由到具体执行器，返回可序列化给模型的结果、可选图片注入及文件变更记录。
@@ -72,6 +73,10 @@ func (r *Runner) invoke(
 	if call.Name == "browser_control" {
 		res, img, err := r.runBrowserControl(ctx, call.Arguments, rt, emit)
 		return res, img, nil, err
+	}
+	if call.Name == "computer_use" {
+		res, err := r.runComputerSubagent(ctx, input, call.Arguments, rt, emit)
+		return res, nil, nil, err
 	}
 	var args struct {
 		Path          string           `json:"path"`

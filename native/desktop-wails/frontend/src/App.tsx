@@ -17,6 +17,7 @@ import { ProjectBotsDialog } from './features/project-bots/ProjectBotsDialog';
 import { NewBotDialog } from './features/project-bots/NewBotDialog';
 import { TeamLiveBar } from './features/project-bots/TeamLiveBar';
 import { hasWaitingStep, isActiveTeam, useProjectTeams } from './features/project-bots/useProjectTeams';
+import { ComputerPip } from './features/computer-use/ComputerPip';
 import { GroupChatView } from './features/group-chat/GroupChatView';
 import { GroupDialog } from './features/group-chat/GroupDialog';
 import { useGroups } from './features/group-chat/useGroups';
@@ -47,6 +48,7 @@ const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 360;
 const MIN_RIGHT_WIDTH = 300;
 const MIN_CENTER_WIDTH = 360;
+const COMPUTER_TOOL_RE = /^(desktop_(inspect|screenshot|action)|browser_control|computer_use)$/;
 
 /** 从 localStorage 读取上次保存的面板宽度，异常或无效时返回默认值。 */
 function readStoredWidth(key: string, fallback: number): number {
@@ -266,6 +268,22 @@ export function App() {
     '--sidebar-w': `${effectiveSidebarW}px`,
     '--right-w': `${effectiveRightW}px`,
   } as CSSProperties;
+  const activeTaskId = engine.activeChat?.activeTaskId || null;
+  const activeTaskSteps = activeTaskId ? engine.toolStepsByTask[activeTaskId] : undefined;
+  const computerActive = Boolean(
+    engine.isRunning &&
+      ((engine.pendingApproval &&
+        COMPUTER_TOOL_RE.test(engine.pendingApproval.tool)) ||
+        (engine.toolStatus?.name && COMPUTER_TOOL_RE.test(engine.toolStatus.name)) ||
+        (engine.activeActivity?.tool && COMPUTER_TOOL_RE.test(engine.activeActivity.tool)) ||
+        (activeTaskSteps && activeTaskSteps.some((step) => COMPUTER_TOOL_RE.test(step.name)))),
+  );
+  const computerStatus =
+    engine.pendingApproval && COMPUTER_TOOL_RE.test(engine.pendingApproval.tool)
+      ? `等待确认：${engine.pendingApproval.action}`
+      : engine.activeActivity?.label
+        ? `${engine.activeActivity.label}${engine.activeActivity.detail ? ` · ${engine.activeActivity.detail}` : ''}`
+        : '正在操作电脑';
 
   return (
     <div
@@ -608,6 +626,7 @@ export function App() {
           />
         </Suspense>
       )}
+      <ComputerPip active={computerActive} status={computerStatus} />
     </div>
   );
 }

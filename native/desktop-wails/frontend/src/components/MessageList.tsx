@@ -77,6 +77,7 @@ const TOOL_ACTION_NAMES: Record<string, string> = {
   desktop_screenshot: '截取桌面画面',
   desktop_action: '操控本机桌面',
   browser_control: '操控本机浏览器',
+  computer_use: '委托操作电脑',
   read_image: '查看图片',
   preview_screenshot: '截取页面画面',
   git_status: '查看 Git 状态',

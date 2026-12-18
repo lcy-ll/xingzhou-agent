@@ -42,7 +42,13 @@ export function PendingActions({
             </div>
             <div className="approval-target">{pendingApproval.target}</div>
             {pendingApproval.detail && <div className="approval-detail">{pendingApproval.detail}</div>}
-            {pendingApproval.noCache && <div className="approval-detail">该操作不可记住授权，每次执行都需确认。</div>}
+            {pendingApproval.noCache && (
+              <div className="approval-detail">
+                {pendingApproval.allowTaskGrant
+                  ? '选择「本任务内允许」后，本次任务后续电脑操控不再逐次弹窗，任务结束自动失效；也可仅允许本次。'
+                  : '该操作不可记住授权，每次执行都需确认。'}
+              </div>
+            )}
             <div className="approval-actions">
               <button
                 type="button"
@@ -58,7 +64,16 @@ export function PendingActions({
               >
                 允许本次
               </button>
-              {!pendingApproval.noCache && (
+              {pendingApproval.allowTaskGrant && (
+                <button
+                  type="button"
+                  className="btn-primary sm"
+                  onClick={() => onResolveApproval(activeTaskId, pendingApproval.id, 'allow_task')}
+                >
+                  本任务内允许
+                </button>
+              )}
+              {!pendingApproval.noCache && !pendingApproval.allowTaskGrant && (
                 <button
                   type="button"
                   className="btn-primary sm"

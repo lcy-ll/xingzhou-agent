@@ -46,7 +46,7 @@
 | `task.subscribe` | `{taskId, afterSeq?}` | `{taskId, afterSeq, firstAvailableSeq, lastSeq}`，之后推送事件 |
 | `task.unsubscribe` | `{taskId}` | `{unsubscribed}` |
 | `task.cancel` | `{taskId}` | `Task`。等待 `task.finished` 确认取消；对已结束任务返回当前状态 |
-| `task.approve` | `{taskId, approvalId, decision}` | `{approvalId, decision, approved}`。`decision` 为 `allow_once`、`allow_category`、`allow_all` 或 `deny`。电脑/浏览器操控等 `noCache:true` 审批只放行本次，即使传 `allow_category`/`allow_all` 也归一化为 `allow_once`，不写入会话缓存 |
+| `task.approve` | `{taskId, approvalId, decision}` | `{approvalId, decision, approved}`。`decision` 为 `allow_once`、`allow_category`、`allow_all`、`allow_task` 或 `deny`。电脑/浏览器操控等 `noCache:true` 审批只放行本次，即使传 `allow_category`/`allow_all` 也归一化为 `allow_once`，不写入会话缓存；`allow_task` 仅对带 `allowTaskGrant:true` 的审批有效，授权当前任务后续电脑/浏览器操控直到任务结束（不跨任务继承） |
 | `task.result` | `{taskId}` | `{taskId, files, sources, undo, usage?, contextSteps?, commands?, toolSteps?}` |
 | `context.insights` | `{chatId}` | `{chatId, title, generatedAt, steps, totals, tools, files, commands}` |
 | `task.undo` | `{taskId}` | 更新后的任务结果。重复撤销返回同一状态 |
@@ -82,7 +82,7 @@
 | `task.usage` | `Usage`，本轮模型流结束后的累计快照 |
 | `command.result` | `CommandResult`，一条项目命令的结算结果 |
 | `task.activity` | `{phase, label, tool?, detail?, bytes?}`，实时上报思考、生成工具参数与执行进度 |
-| `approval.required` | `{id, tool, action, target, detail?, category, noCache?}`，等待用户确认；`noCache:true` 表示不可记住同类授权且不受「允许完全访问」跳过（电脑/浏览器操控） |
+| `approval.required` | `{id, tool, action, target, detail?, category, noCache?, allowTaskGrant?}`，等待用户确认；`noCache:true` 表示不可记住同类授权且不受「允许完全访问」跳过（电脑/浏览器操控）；`allowTaskGrant:true` 表示允许用户选择「本任务内允许」 |
 | `approval.resolved` | `{approvalId, decision}`，审批已处理或取消 |
 | `task.finished` | `{status, error?, durationMs?, toolStepCount?}`，该次任务结束 |
 | `task.undo` | `{status:"undone"}` |
@@ -127,7 +127,9 @@
 | `cli.remove` | `{id}` | 移除已保存的本地 CLI，返回剩余引擎列表 |
 | `computer.permissions` | `{prompt?}` | 返回 macOS 辅助功能/屏幕录制权限状态及默认受保护应用黑名单（自定义黑名单只追加，默认名单始终生效） |
 | `computer.openSettings` | `{kind:"accessibility"\|"screen"}` | 打开 macOS 系统设置对应隐私授权面板 |
-| `computer.abort` | 空 | 触发全局急停（`⌘⇧Esc`）并立即取消所有活跃任务与协作 |
+| `computer.abort` | 空 | 触发全局急停（`⌘⇧Esc`）、清空实时预览并立即取消所有活跃任务与协作 |
+| `computer.preview` | `{since?}` | 返回最近一次桌面/浏览器操控的实时预览状态 `{version, changed, appName?, action?, detail?, updatedAt?, imageBase64?}`（仅存本机内存；`since` 等于当前版本时 `changed:false` 且不重复传输图片） |
+| `computer.apps` | 空 | 返回本机常见应用目录扫描所得的应用名称列表 `{apps}`，供「禁止操作的应用」选择器使用 |
 
 协作状态为 `investigating`、`implementing`、`reviewing`、`deliberating`、`paused`、`needs_decision`、`completed`、`failed`、`cancelled` 或 `interrupted`。每条记录包含 `steps`，其中已派发步骤有 `taskId`；步骤带 `usage`（该步骤任务 token 消耗与上下文峰值），协作整体带 `usage`（各步骤输入/输出/总 token 与请求轮次相加、上下文峰值取最大）、`notes`（进行中追加的补充要求）、`paused`（是否已请求/处于暂停）、`outcome` 与 `conclusion`（结束结论摘要）。指挥官（审查者）在回复末尾输出「结论：需返工」时会在 `maxRework`（默认 2，可设为 0–10 轮，0 表示不自动返工）内自动进入返工闭环，达上限后进入 `needs_decision` 由用户决策（填写意见继续返工，或接受当前结果收尾）；审查通过时 `outcome` 为 `passed`，`conclusion` 汇总「指挥官审查通过；改动 N 个文件；返工轮次」；用户接受当前结果时 `outcome` 为 `accepted`。独立评议成员需在回复末尾附带 ```team_stance 代码块声明结构化立场（`kind` 为 `propose`/`agree`/`disagree`/`abstain`，可带 `proposal`/`proposalId`/`summary`），解析后从可见正文中移除并记录在步骤 `stance` 字段；缺失或格式不合法视为无立场、绝不当作同意；全员提出或同意同一提案时 `outcome` 为 `consensus`，否则为 `different_views`，`conclusion` 汇总各成员最后立场（`提议 P1 — 摘要` / `未表态` 等）。协作简报会把调查报告、实现报告、审查意见、人工返工意见与用户补充要求分别包裹在 `<investigation_report>`、`<implementer_report>`、`<review_report>`、`<user_rework_feedback>`、`<user_notes>` 引用块中，并转义报告内容里可能伪造边界标签或 `team_stance` 围栏的文本；补充要求会在后续步骤与返工轮次继续带入。协作因中断、失败或停止而停留在未完成步骤时，直接给该步骤负责的 Bot 发消息会自动接回该步骤继续执行并推进后续阶段（消息文本并入步骤简报）。普通项目会话存在可用 Bot 时，引擎自动暴露 `delegate_bot` 工具供动态委派；委派任务以 `<delegated_task>` 引用块下发，返回结果附带被委派任务的 `usage`。进入 Bot 会话后用既有任务接口订阅或审批。允许一个项目同时执行一条协作指令（暂停中的协作同样占用项目与参战 Bot）。删除 Bot（`chat.delete`）时，引用它的协作自动归档（`archived:true`、`archivedAt`）并从主屏实时协作条与 `bot.team.list` 移除，归档前会保存各步骤最终摘要与用量；已删除会话记入 `deletedChats`。归档协作只读，不可返工、重试或接受结果，仍可合并或丢弃尚未处理的隔离 Worktree。
 

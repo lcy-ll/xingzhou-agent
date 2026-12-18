@@ -17,11 +17,11 @@ import (
 
 // buildSystemPrompt 兼容旧调用方：不注入灵魂与长期记忆时走同一组装逻辑。
 func buildSystemPrompt(ctx context.Context, input task.RunInput, supportsImage bool) string {
-	return buildSystemPromptFull(ctx, input, supportsImage, "", "")
+	return buildSystemPromptFull(ctx, input, supportsImage, "", "", computerAccess{})
 }
 
 // buildSystemPromptFull 组装系统提示词：灵魂在最前，长期记忆随后，工程准则与环境信息在后。
-func buildSystemPromptFull(ctx context.Context, input task.RunInput, supportsImage bool, soul, memories string) string {
+func buildSystemPromptFull(ctx context.Context, input task.RunInput, supportsImage bool, soul, memories string, access computerAccess) string {
 	var b strings.Builder
 	if soul != "" {
 		b.WriteString(soul)
@@ -83,8 +83,20 @@ func buildSystemPromptFull(ctx context.Context, input task.RunInput, supportsIma
 			b.WriteString("\n记忆与用户最新说法冲突时以最新说法为准，并用 remember 更新、forget_memory 删除过期条目。\n")
 		}
 	}
+	if !input.DisableTools && access.known {
+		switch {
+		case !access.readOnly && !access.action && !access.browser:
+			b.WriteString("\n## 电脑操控\n当前未开启电脑操控能力。若用户要求打开应用、操作电脑或控制浏览器，请直接说明可在行舟「设置 → 智能体 → 电脑操控」开启对应开关后重试，不要假装已经完成操作。\n")
+		case !access.action && !access.browser:
+			b.WriteString("\n## 电脑操控\n当前仅开启只读桌面巡检（desktop_inspect / desktop_screenshot）。若用户要求点击、输入、快捷键或浏览器操控，请说明可在「设置 → 智能体 → 电脑操控」开启对应能力，不要声称已经操作。\n")
+		default:
+			b.WriteString("\n## 电脑操控\n- 多步桌面应用或网页操作（搜索、填写、设置、连续点击等）优先调用 `computer_use`，由内置电脑操控子 Agent 自动观察—操作—验证并只回传结果摘要，避免主上下文堆积大量截图。\n")
+			b.WriteString("- 单步精准动作可直接使用 `desktop_inspect` / `desktop_action` / `browser_control`；网页任务优先 `browser_control`（snapshot/click/fill），桌面任务先 `desktop_inspect` 再用 `elementId` 操作并逐步验证。\n")
+			b.WriteString("- 用户可在右下角实时预览看到操作画面并随时停止；遇到支付、删除、发送正式消息等高风险步骤应停下先请用户确认。\n")
+		}
+	}
 	if !input.DisableTools {
-		if playbooks := buildAdaptiveSkillPlaybooks(latestUserRequest(input.Turns), supportsImage); playbooks != "" {
+		if playbooks := buildAdaptiveSkillPlaybooks(latestUserRequest(input.Turns), supportsImage, access); playbooks != "" {
 			b.WriteString(playbooks)
 		}
 	}

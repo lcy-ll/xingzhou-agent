@@ -43,6 +43,7 @@ type runState struct {
 	scenario        string
 	effectsTracked  bool
 	delegated       bool
+	computerGranted bool
 	groupID         string
 	groupMessageID  string
 	groupTurnID     string
@@ -599,9 +600,14 @@ func (s *Service) requestApproval(ctx context.Context, run *runState, req Approv
 		s.mu.Unlock()
 		return true, nil
 	}
+	// 用户已对当前任务授予「本任务内允许电脑操控」时，后续电脑/浏览器操控直接放行直到任务结束。
+	if req.AllowTaskGrant && run.computerGranted {
+		s.mu.Unlock()
+		return true, nil
+	}
 	s.mu.Unlock()
 	decision, err := s.awaitChoice(ctx, run, req)
-	return decision == "allow_once" || decision == "allow_category" || decision == "allow_all", err
+	return decision == "allow_once" || decision == "allow_category" || decision == "allow_all" || decision == "allow_task", err
 }
 
 // awaitChoice 推送 approval.required 事件并阻塞等待用户审批/问答结果或上下文取消，随后记录 resolved 事件。
@@ -635,12 +641,12 @@ func (s *Service) awaitChoice(ctx context.Context, run *runState, req ApprovalRe
 	return decision, retErr
 }
 
-// Approve 加锁写入用户审批决定，按需更新会话级类别/全局放行缓存并唤醒等待中的执行协程。
+// Approve 加锁写入用户审批决定，按需更新会话级类别/全局放行缓存或本任务电脑操控授权，并唤醒等待中的执行协程。
 func (s *Service) Approve(taskID, approvalID, decision string) (map[string]any, error) {
 	switch decision {
-	case "allow_once", "allow_category", "allow_all", "deny":
+	case "allow_once", "allow_category", "allow_all", "allow_task", "deny":
 	default:
-		return nil, fail("invalid_params", "审批决定必须是 allow_once、allow_category、allow_all 或 deny。")
+		return nil, fail("invalid_params", "审批决定必须是 allow_once、allow_category、allow_all、allow_task 或 deny。")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -652,8 +658,14 @@ func (s *Service) Approve(taskID, approvalID, decision string) (map[string]any, 
 	if pa == nil || pa.req.Tool == "ask_user" || (approvalID != "" && pa.req.ID != approvalID) {
 		return nil, fail("not_found", "当前没有匹配的待审批请求。")
 	}
+	if decision == "allow_task" && !pa.req.AllowTaskGrant {
+		return nil, fail("invalid_params", "当前审批不支持按任务授权。")
+	}
 	effective := decision
-	if pa.req.NoCache && (decision == "allow_category" || decision == "allow_all") {
+	if effective == "allow_task" {
+		// 任务级授权只挂在当前 task 的运行态上，任务结束后自动失效，不写入会话或全局缓存。
+		run.computerGranted = true
+	} else if pa.req.NoCache && (decision == "allow_category" || decision == "allow_all") {
 		// 电脑/浏览器操控等不可缓存审批只放行本次，绝不写入会话级别名或通配放行。
 		effective = "allow_once"
 	}

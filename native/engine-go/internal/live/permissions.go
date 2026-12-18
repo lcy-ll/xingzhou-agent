@@ -151,12 +151,13 @@ func computerApproval(call model.Function) (*task.ApprovalRequest, bool, bool) {
 			detail = "将读取窗口控件树并截取当前桌面画面，作为图片发送给当前模型服务；只读，不触发键鼠操控（随时可按 ⌘⇧Esc 急停）"
 		}
 		return &task.ApprovalRequest{
-			Tool:     call.Name,
-			Action:   action,
-			Target:   target,
-			Detail:   detail,
-			Category: "desktop_read",
-			NoCache:  true,
+			Tool:           call.Name,
+			Action:         action,
+			Target:         target,
+			Detail:         detail,
+			Category:       "desktop_read",
+			NoCache:        true,
+			AllowTaskGrant: true,
 		}, true, true
 	case "desktop_screenshot":
 		var args struct {
@@ -173,12 +174,13 @@ func computerApproval(call model.Function) (*task.ApprovalRequest, bool, bool) {
 			}
 		}
 		return &task.ApprovalRequest{
-			Tool:     call.Name,
-			Action:   "截取桌面画面并发送给模型",
-			Target:   target,
-			Detail:   "将截取桌面/窗口画面并作为图片发送给当前模型服务；只读，不触发键鼠操控（随时可按 ⌘⇧Esc 急停）",
-			Category: "desktop_read",
-			NoCache:  true,
+			Tool:           call.Name,
+			Action:         "截取桌面画面并发送给模型",
+			Target:         target,
+			Detail:         "将截取桌面/窗口画面并作为图片发送给当前模型服务；只读，不触发键鼠操控（随时可按 ⌘⇧Esc 急停）",
+			Category:       "desktop_read",
+			NoCache:        true,
+			AllowTaskGrant: true,
 		}, true, true
 	case "desktop_action":
 		var args struct {
@@ -220,12 +222,13 @@ func computerApproval(call model.Function) (*task.ApprovalRequest, bool, bool) {
 		}
 		details = append(details, "执行期间随时可按 ⌘⇧Esc 紧急中止")
 		return &task.ApprovalRequest{
-			Tool:     call.Name,
-			Action:   "操控本机桌面（键鼠/应用）",
-			Target:   target,
-			Detail:   strings.Join(details, " · "),
-			Category: "desktop_control",
-			NoCache:  true,
+			Tool:           call.Name,
+			Action:         "操控本机桌面（键鼠/应用）",
+			Target:         target,
+			Detail:         strings.Join(details, " · "),
+			Category:       "desktop_control",
+			NoCache:        true,
+			AllowTaskGrant: true,
 		}, true, true
 	case "browser_control":
 		var args struct {
@@ -265,12 +268,35 @@ func computerApproval(call model.Function) (*task.ApprovalRequest, bool, bool) {
 			detail = "将在当前页面执行自定义 JavaScript（高风险）"
 		}
 		return &task.ApprovalRequest{
-			Tool:     call.Name,
-			Action:   action,
-			Target:   target,
-			Detail:   detail,
-			Category: cat,
-			NoCache:  true,
+			Tool:           call.Name,
+			Action:         action,
+			Target:         target,
+			Detail:         detail,
+			Category:       cat,
+			NoCache:        true,
+			AllowTaskGrant: true,
+		}, true, true
+	case "computer_use":
+		var args struct {
+			Goal string `json:"goal"`
+			App  string `json:"app"`
+		}
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		target := clipRunes(strings.TrimSpace(args.Goal), 120)
+		if args.App != "" {
+			target = args.App + " · " + target
+		}
+		if target == "" {
+			target = "桌面/浏览器任务"
+		}
+		return &task.ApprovalRequest{
+			Tool:           call.Name,
+			Action:         "委托电脑操控子任务",
+			Target:         target,
+			Detail:         "子代理将自动巡检桌面、截屏、点击/输入并逐步验证；画面会发送给当前模型，全程显示实时预览，可随时停止或用 ⌘⇧Esc 急停",
+			Category:       "desktop_control",
+			NoCache:        true,
+			AllowTaskGrant: true,
 		}, true, true
 	default:
 		return nil, false, false

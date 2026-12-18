@@ -255,7 +255,7 @@ export const TurnActivity = memo(function TurnActivity({
             }
 
             // 运行命令 / 列出目录 / 搜索代码 / 查找文件 / 查看图片 / 网页截图 / Git 查询 / 探索子 Agent / 联网搜索
-            const isBot = step.name === 'delegate_bot';
+            const isBot = step.name === 'delegate_bot' || step.name === 'computer_use';
             const isCmd = step.name === 'run_command' || step.name === 'git_status' || step.name === 'git_diff' || step.name === 'desktop_action' || step.name === 'browser_control';
             const isSearch =
               step.name === 'web_search' || step.name === 'grep_search' || step.name === 'explore_codebase' || step.name === 'desktop_inspect';
@@ -274,6 +274,7 @@ export const TurnActivity = memo(function TurnActivity({
                       : IconFolder;
             const verb =
               step.name === 'delegate_bot' ? '委派 Bot' :
+              step.name === 'computer_use' ? '委托电脑操控' :
               step.name === 'desktop_inspect' ? '检查桌面界面' :
               step.name === 'desktop_screenshot' ? '截取桌面画面' :
               step.name === 'desktop_action' ? '操控桌面' :

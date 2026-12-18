@@ -19,6 +19,7 @@ func exposed(name string, tools []model.Tool) bool {
 
 // computerAccess 描述本轮允许暴露的电脑操控能力分级：只读巡检默认开放，写动作与浏览器操控需显式开启。
 type computerAccess struct {
+	known    bool
 	readOnly bool
 	action   bool
 	browser  bool
@@ -31,6 +32,7 @@ func computerAccessFrom(cfg interface {
 	AllowBrowser() bool
 }) computerAccess {
 	return computerAccess{
+		known:    true,
 		readOnly: cfg.ComputerEnabled(),
 		action:   cfg.AllowDesktopAction(),
 		browser:  cfg.AllowBrowser(),
@@ -57,6 +59,9 @@ func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage bool, ac
 			}
 			if access.browser {
 				tools = append(tools, browserControlTool())
+			}
+			if access.action || access.browser {
+				tools = append(tools, computerUseTool())
 			}
 		}
 	}

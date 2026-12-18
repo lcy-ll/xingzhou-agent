@@ -1132,10 +1132,45 @@ async function test() {
   const discussReq = groupRequests.filter((r) => r.method === 'bot.group.update').pop();
   assert.deepEqual(discussReq?.discussion, { enabled: true, mode: 'sequential', order: ['gb2', 'gb1'], rounds: 2 }, '保存应提交讨论方式、自定义顺序与轮数');
   assert.equal(q('.group-dialog'), null);
-  // 开启顺序讨论后：头部与输入区显示讨论顺序，回复对象菜单被讨论标记替代
-  assert(q('.group-discussion-badge')?.textContent.includes('c → 大肥鱼 → 2 轮') || q('.group-discussion-badge')?.textContent.includes('c → 大肥鱼'), '头部应显示讨论顺序');
+  // 头部实时讨论方式选择：原讨论徽标与成员数量已移除，保存后同步为轮流发言
+  const headerMode = () => q('select.group-discussion-select');
+  assert(headerMode(), '头部应有讨论方式选择');
+  assert.deepEqual(Array.from(headerMode().options).map((opt) => opt.textContent.trim()), ['默认发言', '轮流发言', '独立评议'], '头部讨论方式选项应与弹窗一致');
+  assert.equal(headerMode().value, 'sequential', '保存轮流发言后头部选择应同步');
+  assert(headerMode().classList.contains('is-active'), '开启讨论时头部选择应高亮');
+  assert.equal(q('.group-discussion-badge'), null, '头部旧的讨论徽标应移除');
+  assert.equal(q('.group-member-count'), null, '头部旧的成员数量应移除');
   assert(q('.group-discussion-chip')?.textContent.includes('c → 大肥鱼'));
   assert.equal(q('.group-reply-anchor'), null, '讨论模式下不再显示回复对象菜单');
+  // 头部实时切换讨论方式：立即调用更新接口并保留原有发言顺序与轮数
+  const switchDiscussion = async (value) => {
+    const select = headerMode();
+    select.value = value;
+    select.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await wait(250);
+    return groupRequests.filter((r) => r.method === 'bot.group.update').pop();
+  };
+  const defaultModeReq = await switchDiscussion('default');
+  assert.deepEqual(
+    defaultModeReq?.discussion,
+    { enabled: false, mode: 'sequential', order: ['gb2', 'gb1'], rounds: 2 },
+    '切换默认发言应立即提交并保留已有顺序与轮数',
+  );
+  assert.equal(headerMode().value, 'default');
+  assert.equal(headerMode().classList.contains('is-active'), false, '默认发言不应高亮');
+  assert(q('.group-reply-anchor'), '切回默认发言应恢复回复对象菜单');
+  assert.equal(q('.group-discussion-chip'), null, '默认发言不应显示讨论顺序标记');
+  const independentModeReq = await switchDiscussion('independent');
+  assert.equal(independentModeReq?.discussion?.enabled, true);
+  assert.equal(independentModeReq?.discussion?.mode, 'independent', '切换独立评议应立即提交对应模式');
+  assert.deepEqual(independentModeReq?.discussion?.order, ['gb2', 'gb1']);
+  assert.equal(independentModeReq?.discussion?.rounds, 2);
+  assert(q('.group-discussion-chip')?.textContent.includes('c → 大肥鱼'), '独立评议应显示讨论顺序');
+  const sequentialModeReq = await switchDiscussion('sequential');
+  assert.equal(sequentialModeReq?.discussion?.enabled, true);
+  assert.equal(sequentialModeReq?.discussion?.mode, 'sequential');
+  assert.equal(headerMode().value, 'sequential');
+  assert.equal(headerMode().classList.contains('is-active'), true);
   // 输入法组合输入期间按回车确认候选词，不应把群聊消息直接发送出去
   const sendsBeforeIme = groupRequests.filter((r) => r.method === 'bot.group.send').length;
   gArea.dispatchEvent(new w.CompositionEvent('compositionstart', { bubbles: true }));

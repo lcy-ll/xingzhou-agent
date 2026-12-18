@@ -8,7 +8,7 @@ import { IconChevronDown, IconChevronRight, IconClose, IconCopy, IconPlus, IconQ
 import { TurnNav, type TurnMarker } from '../../components/TurnNav';
 import { filesToDraftImages } from '../../draftImages';
 import type { DraftImage, ImageMeta } from '../../types';
-import type { GroupDetailData, GroupMember, GroupMessage, GroupReplyMode, GroupReplyTo, GroupStance, GroupTurn } from './types';
+import type { GroupDetailData, GroupDiscussion, GroupMember, GroupMessage, GroupReplyMode, GroupReplyTo, GroupStance, GroupTurn } from './types';
 import './groupChat.css';
 
 /** 群聊主视图属性。 */
@@ -22,6 +22,7 @@ interface Props {
   onSend: (text: string, images: DraftImage[], replyTo: GroupReplyTo | null) => Promise<unknown>;
   onStop: () => Promise<void>;
   onUpdateReplyMode: (mode: GroupReplyMode) => Promise<unknown>;
+  onUpdateDiscussion: (discussion: GroupDiscussion) => Promise<unknown>;
   onResolveApproval: (turn: GroupTurn, decision: 'allow_once' | 'deny') => Promise<void>;
   onRetryTurn?: (messageId: string, turnId: string) => void;
   onReactTurn?: (messageId: string, turnId: string, reaction: string) => void;
@@ -267,7 +268,7 @@ function extractGroupMarkers(messages: GroupMessage[]): TurnMarker[] {
 /** 渲染群聊消息流与底部输入区。 */
 export function GroupChatView({
   detail, loading, error, projectName, sidebarCollapsed, onToggleSidebar,
-  onSend, onStop, onUpdateReplyMode, onResolveApproval, onRetryTurn, onReactTurn, onDiscussionAction, onManageMembers,
+  onSend, onStop, onUpdateReplyMode, onUpdateDiscussion, onResolveApproval, onRetryTurn, onReactTurn, onDiscussionAction, onManageMembers,
 }: Props) {
   const { group, messages } = detail;
   const members = group.members || [];
@@ -278,6 +279,7 @@ export function GroupChatView({
   const [localError, setLocalError] = useState('');
   const [mention, setMention] = useState<MentionState | null>(null);
   const [replyMenuOpen, setReplyMenuOpen] = useState(false);
+  const [updatingDiscussion, setUpdatingDiscussion] = useState(false);
   const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const [showJump, setShowJump] = useState(false);
@@ -317,6 +319,7 @@ export function GroupChatView({
   }, [group.replyMode, members]);
 
   const discussion = group.discussion;
+  const discussionMode = !discussion?.enabled ? 'default' : discussion.mode === 'independent' ? 'independent' : 'sequential';
   const discussionOrderText = useMemo(() => {
     if (!discussion?.enabled) return '';
     const byId = new Map(members.map((member) => [member.botId, member.name]));
@@ -615,6 +618,27 @@ export function GroupChatView({
     }
   }
 
+  async function chooseDiscussionMode(value: string) {
+    if (updatingDiscussion) return;
+    const mode = value === 'independent' ? 'independent' : value === 'sequential' ? 'sequential' : 'default';
+    const order = discussion?.order?.length ? discussion.order : members.map((member) => member.botId);
+    const rounds = discussion?.rounds && discussion.rounds >= 1 ? discussion.rounds : 1;
+    setUpdatingDiscussion(true);
+    setLocalError('');
+    try {
+      await onUpdateDiscussion({
+        enabled: mode !== 'default',
+        mode: mode === 'independent' ? 'independent' : 'sequential',
+        order,
+        rounds,
+      });
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUpdatingDiscussion(false);
+    }
+  }
+
   return (
     <section className="group-chat" aria-label={`群聊 ${group.name}`}>
       <TurnNav turns={turns} activeTurnId={activeTurnId} onJump={jumpToMessage} />
@@ -635,15 +659,20 @@ export function GroupChatView({
           </div>
         </div>
         <div className="group-head-actions wails-no-drag">
-          {discussion?.enabled && (
-            <span
-              className="group-discussion-badge"
-              title={`按顺序轮流讨论：${discussionOrderText}${discussion.rounds > 1 ? `，共 ${discussion.rounds} 轮` : ''}`}
+          <label className="group-discussion-switch" title="切换讨论方式，新消息立即生效">
+            <span>讨论方式</span>
+            <select
+              className={`group-discussion-select ${discussionMode !== 'default' ? 'is-active' : ''}`}
+              aria-label="讨论方式"
+              value={discussionMode}
+              disabled={updatingDiscussion}
+              onChange={(event) => void chooseDiscussionMode(event.target.value)}
             >
-              顺序讨论 · {discussionOrderText}{discussion.rounds > 1 ? ` · ${discussion.rounds} 轮` : ''}
-            </span>
-          )}
-          <span className="group-member-count">成员 {members.length}</span>
+              <option value="default">默认发言</option>
+              <option value="sequential">轮流发言</option>
+              <option value="independent">独立评议</option>
+            </select>
+          </label>
           <button type="button" className="btn-outline sm" onClick={onManageMembers}>管理成员</button>
         </div>
       </header>

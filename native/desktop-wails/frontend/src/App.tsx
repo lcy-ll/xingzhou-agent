@@ -337,6 +337,7 @@ export function App() {
             onSend={(text, images, replyTo) => groups.sendMessage(text, images, replyTo, !engine.uiPrefs.fullAccess)}
             onStop={groups.stopGroup}
             onUpdateReplyMode={(mode) => groups.updateGroup(activeGroup.id, { replyMode: mode })}
+            onUpdateDiscussion={(discussion) => groups.updateGroup(activeGroup.id, { discussion })}
             onResolveApproval={groups.resolveApproval}
             onRetryTurn={(messageId, turnId) => { void groups.retryTurn(messageId, turnId, !engine.uiPrefs.fullAccess); }}
             onReactTurn={(messageId, turnId, reaction) => { void groups.reactTurn(activeGroup.id, messageId, turnId, reaction); }}

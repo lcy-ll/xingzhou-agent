@@ -284,10 +284,17 @@ async function test() {
     area.dispatchEvent(new w.KeyboardEvent('keydown', { bubbles: true, key, cancelable: true }));
     await wait();
   };
+  assert(area.placeholder.includes('/ 使用命令') && area.placeholder.includes('@ 查找文件'));
   await type('@mgo');
   assert(q('[role=option]')?.textContent.includes('main.go'));
+  assert.equal(q('[role=option]')?.textContent.includes('src'), true);
   await key('Enter');
   assert(w.document.body.textContent.includes('main.go') && area.value === '');
+  await type('请看@mgo');
+  assert(q('[role=option]')?.textContent.includes('main.go'));
+  await type('请看@zzz-不存在');
+  assert(q('.menu-popover')?.textContent.includes('没有匹配'));
+  await type('');
   await type('/pla');
   await key('Tab');
   assert(area.value.includes('实施方案'));

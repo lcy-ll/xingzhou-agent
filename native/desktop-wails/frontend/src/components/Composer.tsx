@@ -419,7 +419,7 @@ function ComposerView({
           placeholder={
             isRunning
               ? `任务执行中，输入补充指令将自动排队…（${sendHint}）`
-              : `输入消息，可直接 ⌘V 粘贴截图…（${sendHint}）`
+              : `消息…输入 / 使用命令，输入 @ 查找文件（${sendHint}）`
           }
           onChange={(e) => { onDraftTextChange(e.target.value); suggestions.update(e.currentTarget); }}
           onSelect={(e) => suggestions.update(e.currentTarget)}

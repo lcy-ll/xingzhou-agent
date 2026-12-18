@@ -25,6 +25,7 @@ import { ChangeSummary } from './ChangeSummary';
 import { TurnActivity } from './TurnActivity';
 import { TurnNav, extractTurnMarkers } from './TurnNav';
 import { ReactionBar } from './ReactionBar';
+import { ScrollToLatestButton, isFarFromBottom, isNearBottom } from './ScrollToLatest';
 
 /** 远程消息图片缩略图属性。 */
 interface RemoteImageThumbProps {
@@ -210,6 +211,7 @@ export const MessageList = memo(function MessageList({
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [showJump, setShowJump] = useState(false);
   const [lightbox, setLightbox] = useState<{ src: string; meta: ImageMeta } | null>(null);
   const [fileMenu, setFileMenu] = useState<{ x: number; y: number; taskId: string; path: string } | null>(null);
   const [selBar, setSelBar] = useState<{ x: number; y: number; text: string; sourceText?: string } | null>(null);
@@ -280,19 +282,33 @@ export const MessageList = memo(function MessageList({
     const el = scrollRef.current;
     if (!el || !stickToBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
+    setShowJump(false);
   }, [chatId, messages, toolStatus]);
 
   useEffect(() => {
     stickToBottomRef.current = true;
+    setShowJump(false);
     setActiveTurnId(turns.length > 0 ? turns[turns.length - 1].id : null);
   }, [chatId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 图片、Markdown 等异步内容撑高消息流时，若用户仍在底部则继续保持贴底
+  useEffect(() => {
+    const host = scrollRef.current;
+    const inner = host?.firstElementChild;
+    if (!host || !inner || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) host.scrollTop = host.scrollHeight;
+    });
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, [chatId]);
 
   // 监听滚动位置以更新自动吸底状态及当前高亮的左侧轮次锚点
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickToBottomRef.current = distFromBottom < 48;
+    stickToBottomRef.current = isNearBottom(el);
+    setShowJump(isFarFromBottom(el));
 
     const topThreshold = el.scrollTop + 60;
     let current = turns[0]?.id ?? null;
@@ -304,6 +320,15 @@ export const MessageList = memo(function MessageList({
     }
     if (current) setActiveTurnId(current);
   }, [turns]);
+
+  // 回到最新消息并恢复自动吸底
+  const jumpToLatest = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    stickToBottomRef.current = true;
+    setShowJump(false);
+  }, []);
 
   // 平滑滚动到指定消息节点并临时暂停自动吸底
   const jumpToMessage = useCallback((messageId: string) => {
@@ -523,6 +548,8 @@ export const MessageList = memo(function MessageList({
           )}
         </div>
       </div>
+
+      <ScrollToLatestButton show={showJump} onClick={jumpToLatest} placement="thread" />
 
       {/* 划词悬浮工具条：引用 / 侧边提问 / 复制 */}
       {selBar && (

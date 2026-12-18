@@ -1472,6 +1472,94 @@ async function test() {
   assert(!agentPane()?.textContent.includes('重启引擎使授权生效'), '重启后授权全部就绪应隐藏重启按钮');
   assert(agentPane()?.textContent.includes('屏幕录制（视觉截屏与标号框）：✓ 已授权'));
   console.log('agent settings permission refresh OK');
+
+  // 普通对话与侧边提问：向上翻阅较远时显示「回到最新消息」按钮，点击后回到底部并隐藏。
+  w.document.getElementById('root').innerHTML = '';
+  w.go.main.App.EngineCall = async () => reply(undefined);
+  const scrollHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { MessageList } from './src/components/MessageList';
+        import { SideAskDrawer } from './src/components/SideAskDrawer';
+        const messages = [
+          { id: 'ms1', role: 'user', text: '第一条', images: [], createdAt: '2026-01-01' },
+          { id: 'ms2', role: 'assistant', text: '第二条回复', images: [], createdAt: '2026-01-01' },
+        ];
+        const noop = () => {};
+        createRoot(document.getElementById('root')).render(
+          React.createElement('div', { style: { display: 'flex', height: '600px' } },
+            React.createElement('div', { className: 'thread-host', style: { flex: 1, display: 'flex', minHeight: 0 } },
+              React.createElement(MessageList, {
+                chatId: 'a', project: null, messages,
+                tasksById: {}, resultsByTask: {}, toolStepsByTask: {},
+                loadTaskResult: async () => undefined,
+                toolStatus: null, activity: null, expandToolSteps: false, isRunning: false,
+                loadRemoteImage: async () => null,
+                onOpenReviewFile: noop, onOpenProjectFile: noop, onRevealProjectFile: noop,
+                onUndoTask: noop, onRetryMessage: noop, onQuoteSelection: noop,
+                onSideAskSelection: noop, onCopiedSelection: noop,
+              }),
+            ),
+            React.createElement(SideAskDrawer, {
+              canSend: true, isRunning: false, quote: { text: '引用片段' }, messages,
+              tasksById: {}, uiPrefs: { sendKey: 'enter', expandToolSteps: false }, focusSeq: 0,
+              onClearQuote: noop, onClearThread: noop, onSend: noop, onCancel: noop,
+              onQuoteToMain: noop, onClose: noop,
+            }),
+          ),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(scrollHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(200);
+  const threadScroller = q('.thread-scroll');
+  assert(threadScroller, '主对话应渲染消息滚动区');
+  Object.defineProperty(threadScroller, 'scrollHeight', { value: 1200, configurable: true });
+  Object.defineProperty(threadScroller, 'clientHeight', { value: 400, configurable: true });
+  threadScroller.scrollTop = 900;
+  threadScroller.dispatchEvent(new w.Event('scroll'));
+  await wait();
+  assert.equal(q('.scroll-latest-btn.thread-jump'), null, '停在底部时不应显示回到最新消息按钮');
+  threadScroller.scrollTop = 120;
+  threadScroller.dispatchEvent(new w.Event('scroll'));
+  await wait();
+  assert(q('.scroll-latest-btn.thread-jump'), '主对话向上翻阅较远时应显示回到最新消息按钮');
+  q('.scroll-latest-btn.thread-jump').click();
+  await wait();
+  assert.equal(q('.scroll-latest-btn.thread-jump'), null, '点击后应隐藏回到最新消息按钮');
+  assert.equal(threadScroller.scrollTop, 1200, '点击后应回到消息最底部');
+  threadScroller.scrollTop = 120;
+  threadScroller.dispatchEvent(new w.Event('scroll'));
+  await wait();
+  assert(q('.scroll-latest-btn.thread-jump'), '再次上翻应重新显示按钮');
+  threadScroller.scrollTop = 1000;
+  threadScroller.dispatchEvent(new w.Event('scroll'));
+  await wait();
+  assert.equal(q('.scroll-latest-btn.thread-jump'), null, '滚回底部后按钮应自动隐藏');
+  const sideScroller = q('.side-ask-scroll');
+  assert(sideScroller && q('.side-ask-scroll-wrap'), '侧边提问应有滚动定位容器');
+  Object.defineProperty(sideScroller, 'scrollHeight', { value: 1200, configurable: true });
+  Object.defineProperty(sideScroller, 'clientHeight', { value: 400, configurable: true });
+  sideScroller.scrollTop = 100;
+  sideScroller.dispatchEvent(new w.Event('scroll'));
+  await wait();
+  assert(q('.scroll-latest-btn.side-ask-jump'), '侧边提问向上翻阅较远时应显示回到最新消息按钮');
+  q('.scroll-latest-btn.side-ask-jump').click();
+  await wait();
+  assert.equal(q('.scroll-latest-btn.side-ask-jump'), null, '点击后侧边提问按钮应隐藏');
+  assert.equal(sideScroller.scrollTop, 1200, '侧边提问点击后应回到最新消息');
+  console.log('thread and side-ask jump-latest button OK');
 }
 test()
   .then(() => process.exit(0))

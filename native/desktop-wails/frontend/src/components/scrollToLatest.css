@@ -1,0 +1,50 @@
+/* 普通对话与侧边提问共用的「回到最新消息」悬浮按钮。 */
+
+.scroll-latest-btn {
+  position: absolute;
+  left: 50%;
+  z-index: 20;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+}
+
+.scroll-latest-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 主对话区：位于消息滚动区底部、输入区上方 */
+.scroll-latest-btn.thread-jump {
+  bottom: 16px;
+}
+
+/* 侧边提问抽屉：位于消息滚动区底部 */
+.scroll-latest-btn.side-ask-jump {
+  bottom: 12px;
+}
+
+/* 侧边提问滚动区增加定位容器，便于悬浮按钮相对滚动区定位 */
+.side-ask-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.side-ask-scroll-wrap > .side-ask-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}

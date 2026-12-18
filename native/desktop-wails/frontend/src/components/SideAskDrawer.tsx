@@ -5,6 +5,7 @@ import { handleTitlebarDoubleClick } from '../bridge';
 import type { MessageRecord, SideQuoteContext, TaskInfo, UiPrefs } from '../types';
 import { IconClose, IconQuote, IconSend, IconSideAsk, IconStop, IconTrash } from './Icons';
 import { MarkdownView } from './MarkdownView';
+import { ScrollToLatestButton, isFarFromBottom, isNearBottom } from './ScrollToLatest';
 
 const QUICK_PROMPTS = ['详细展开讲讲', '举个具体例子', '结合当前代码解释'];
 
@@ -44,6 +45,8 @@ export function SideAskDrawer({
   const [draft, setDraft] = useState('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const [showJump, setShowJump] = useState(false);
   const isComposingRef = useRef(false);
   const compositionEndedAtRef = useRef(0);
 
@@ -53,9 +56,33 @@ export function SideAskDrawer({
 
   useEffect(() => {
     const el = scrollRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+    setShowJump(false);
+  }, [messages, isRunning]);
+
+  // 清空会话后恢复默认贴底状态
+  useEffect(() => {
+    if (messages.length > 0) return;
+    stickToBottomRef.current = true;
+    setShowJump(false);
+  }, [messages.length]);
+
+  // 滚动时更新贴底状态并决定是否展示「回到最新消息」按钮
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickToBottomRef.current = isNearBottom(el);
+    setShowJump(isFarFromBottom(el));
+  };
+
+  const jumpToLatest = () => {
+    const el = scrollRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [messages, isRunning]);
+    stickToBottomRef.current = true;
+    setShowJump(false);
+  };
 
   useEffect(() => {
     const el = inputRef.current;
@@ -112,7 +139,8 @@ export function SideAskDrawer({
       )}
 
       {/* 独立多轮流式对话区 */}
-      <div className="side-ask-scroll" ref={scrollRef}>
+      <div className="side-ask-scroll-wrap">
+      <div className="side-ask-scroll" ref={scrollRef} onScroll={handleScroll}>
         {messages.length === 0 ? (
           <div className="side-ask-empty">
             <p>
@@ -180,6 +208,8 @@ export function SideAskDrawer({
             })}
           </div>
         )}
+      </div>
+      <ScrollToLatestButton show={showJump} onClick={jumpToLatest} placement="side-ask" />
       </div>
 
       {/* 侧边独立输入框 */}

@@ -34,7 +34,9 @@ type storedImage struct {
 
 // Service 是行舟引擎的核心状态机，持有项目、会话、任务、图片与团队的内存索引并协调持久化。
 type Service struct {
-	mu             sync.Mutex
+	mu sync.Mutex
+	// repoMu 串行化同一引擎内的 Worktree 创建、合并与清理等 Git 仓库操作，避免并行协作同时改写仓库元数据。
+	repoMu         sync.Mutex
 	ctx            context.Context
 	runner         Runner
 	changed        chan struct{}

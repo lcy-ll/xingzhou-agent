@@ -56,6 +56,8 @@ export interface TeamRun {
   id: string;
   projectId: string;
   goal: string;
+  leadId?: string;
+  helperIds?: string[];
   mode?: TeamMode;
   status: string;
   reworkRound?: number;

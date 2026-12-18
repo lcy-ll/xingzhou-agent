@@ -141,7 +141,10 @@ export function TeamHistory({
                   </i>
                 )}
                 {team.worktreeBranch && (
-                  <i className={`team-wt-pill wt-${team.worktreeStatus || 'active'}`}>
+                  <i
+                    className={`team-wt-pill wt-${team.worktreeStatus || 'active'}`}
+                    title={`隔离分支 ${team.worktreeBranch}${team.worktreePath ? ` · ${team.worktreePath}` : ''}`}
+                  >
                     {team.worktreeStatus === 'merged'
                       ? '已合并'
                       : team.worktreeStatus === 'discarded'
@@ -302,7 +305,7 @@ export function TeamHistory({
                   停止协作
                 </button>
               )}
-              {!active && worktreeAction && team.worktreePath && team.worktreeStatus === 'active' && (
+              {!active && !paused && worktreeAction && team.worktreePath && team.worktreeStatus === 'active' && (
                 <>
                   <button type="button" className="btn-primary sm" disabled={busy} onClick={() => worktreeAction(team.id, 'merge')}>
                     合并到主分支

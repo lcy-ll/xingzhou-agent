@@ -7,7 +7,7 @@ import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
 import { BotModelFields } from './BotModelFields';
 import { TeamArchiveHistory } from './TeamArchiveHistory';
 import { TeamHistory } from './TeamHistory';
-import { isActiveTeam, type TeamHistoryResult, type TeamMode, type TeamRun } from './useProjectTeams';
+import { isActiveTeam, isPausedTeam, type TeamHistoryResult, type TeamMode, type TeamRun } from './useProjectTeams';
 import './projectBots.css';
 
 /** 多 Bot 指挥台弹窗属性。 */
@@ -50,17 +50,23 @@ export function ProjectBotsDialog({
   const [history, setHistory] = useState<TeamHistoryResult>({ teams: [], deletedChats: [] });
   const [historyTick, setHistoryTick] = useState(0);
   const lastRequest = useRef<{ payload: string; id: string }>(null);
-  const lead = bots.find((bot) => bot.id === selectedLead) || bots[0];
   const modelId = selectedModel;
   // 判断该 Bot 所用模型是否支持只读模式（协作人员调查与指挥官审查都需要只读能力）
   const canHelp = (bot: ChatRecord) => {
     const model = models.find((item) => item.id === bot.botModelId);
     return !bot.botModelId?.startsWith('cli:') || Boolean(model?.cliCanReview);
   };
+  const busyTeams = teams.filter((team) => isActiveTeam(team) || isPausedTeam(team));
+  const activePipelines = busyTeams.filter((team) => team.mode !== 'deliberate');
+  const isBotReserved = (botId?: string) => Boolean(botId && busyTeams.some((team) =>
+    team.leadId === botId || team.helperIds?.includes(botId) || team.steps.some((step) => step.chatId === botId)));
+  const lead = bots.find((bot) => bot.id === selectedLead) || bots.find((bot) => !isBotReserved(bot.id)) || bots[0];
   const helpers = bots.filter((bot) => bot.id !== lead?.id && helperIDs.includes(bot.id) && canHelp(bot));
-  const activeTeams = teams.filter(isActiveTeam);
-  const isBotReserved = (botId?: string) => Boolean(botId && activeTeams.some((team) => team.steps.some((step) => step.chatId === botId)));
+  const helpersReserved = helpers.some((bot) => isBotReserved(bot.id));
   const leadReserved = isBotReserved(lead?.id);
+  // 同项目已有工程协作执行时，新工程协作强制使用独立 Worktree 隔离；独立评议只读不受影响。
+  const mustIsolate = mode === 'pipeline' && activePipelines.length > 0;
+  const effectiveUseWorktree = useWorktree || mustIsolate;
 
   useEffect(() => {
     let live = true;
@@ -155,7 +161,7 @@ export function ProjectBotsDialog({
         params.mode = 'deliberate';
       } else {
         params.maxRework = maxRework;
-        if (useWorktree) params.useWorktree = true;
+        if (effectiveUseWorktree) params.useWorktree = true;
       }
       const payload = JSON.stringify(params);
       if (lastRequest.current?.payload !== payload) lastRequest.current = { payload, id: crypto.randomUUID() };
@@ -337,31 +343,23 @@ export function ProjectBotsDialog({
                   </div>
                 )}
               </div>
-              {activeTeams.length > 0 && (
+              {busyTeams.length > 0 && (
                 <div className="team-busy-note" role="status">
-                  <span>有协作正在执行；等它结束或停止后，才能发起新指令。</span>
-                  <button
-                    type="button"
-                    className="btn-ghost sm danger-text"
-                    disabled={busy}
-                    onClick={() => void run(async () => {
-                      await engineCall('bot.team.cancel', { teamId: activeTeams[0].id });
-                      reload();
-                    })}
-                  >
-                    停止当前协作
-                  </button>
+                  <span>
+                    已有 {busyTeams.length} 条协作占用部分 Bot；可用其余未占用 Bot 并行发起新协作
+                    {mode === 'pipeline' ? '（自动启用独立 Worktree 隔离）' : ''}。
+                  </span>
                 </div>
               )}
 
               <label>{mode === 'deliberate' ? '发起 Bot（参与评议）' : '指挥官（下发任务并审查验收）'}
-                <select value={lead.id} onChange={(e) => {
+                <select value={lead?.id || ''} onChange={(e) => {
                   setSelectedLead(e.target.value);
                   setHelperIDs((ids) => ids.filter((id) => id !== e.target.value));
                 }}>
                   {bots.map((bot) => (
-                    <option key={bot.id} value={bot.id} disabled={!canHelp(bot)}>
-                      {bot.title}{!canHelp(bot) ? '（不支持只读）' : ''}
+                    <option key={bot.id} value={bot.id} disabled={!canHelp(bot) || isBotReserved(bot.id)}>
+                      {bot.title}{!canHelp(bot) ? '（不支持只读）' : isBotReserved(bot.id) ? '（协作中）' : ''}
                     </option>
                   ))}
                 </select>
@@ -371,16 +369,19 @@ export function ProjectBotsDialog({
                 <fieldset>
                   <legend>{mode === 'deliberate' ? '同时参与独立评议的 Bot（勾选 1–3 个，背靠背并行输出）' : '协作人员（勾选 1–3 个：并行调查 + 开发实现，第一位负责开发）'}</legend>
                   <div className="bot-check-list">
-                    {bots.filter((bot) => bot.id !== lead.id).map((bot) => (
-                      <label key={bot.id} className={`bot-check ${helperIDs.includes(bot.id) ? 'checked' : ''} ${!canHelp(bot) ? 'disabled' : ''}`}>
-                        <input
-                          type="checkbox" checked={helperIDs.includes(bot.id)}
-                          disabled={!canHelp(bot) || (helpers.length >= 3 && !helperIDs.includes(bot.id))}
-                          onChange={(event) => setHelperIDs((ids) => event.target.checked ? [...ids, bot.id] : ids.filter((id) => id !== bot.id))}
-                        />
-                        <span>{bot.title}{!canHelp(bot) && '（不支持只读）'}</span>
-                      </label>
-                    ))}
+                    {bots.filter((bot) => bot.id !== lead.id).map((bot) => {
+                      const reserved = isBotReserved(bot.id);
+                      return (
+                        <label key={bot.id} className={`bot-check ${helperIDs.includes(bot.id) ? 'checked' : ''} ${!canHelp(bot) || reserved ? 'disabled' : ''}`}>
+                          <input
+                            type="checkbox" checked={helperIDs.includes(bot.id)}
+                            disabled={!canHelp(bot) || reserved || (helpers.length >= 3 && !helperIDs.includes(bot.id))}
+                            onChange={(event) => setHelperIDs((ids) => event.target.checked ? [...ids, bot.id] : ids.filter((id) => id !== bot.id))}
+                          />
+                          <span>{bot.title}{!canHelp(bot) ? '（不支持只读）' : reserved ? '（协作中）' : ''}</span>
+                        </label>
+                      );
+                    })}
                   </div>
                 </fieldset>
               )}
@@ -419,11 +420,19 @@ export function ProjectBotsDialog({
                       <label className="bot-worktree-toggle">
                         <input
                           type="checkbox"
-                          checked={useWorktree}
+                          checked={effectiveUseWorktree}
+                          disabled={mustIsolate}
                           onChange={(e) => setUseWorktree(e.target.checked)}
                         />
-                        <span>在独立 Git Worktree 中开发（不改主目录，完成后一键合并）</span>
+                        <span>
+                          {mustIsolate
+                            ? '已有工程协作在执行，新协作将自动在独立 Git Worktree 中开发，避免同时改动主目录'
+                            : '在独立 Git Worktree 中开发（不改主目录，完成后一键合并；多个协作并行时互不干扰）'}
+                        </span>
                       </label>
+                      <small>
+                        同一项目可同时运行多条协作：每条使用不同的 Bot 与独立 Worktree，完成后在协作记录中分别合并或丢弃。
+                      </small>
                     </>
                   )}
                 </div>
@@ -435,6 +444,12 @@ export function ProjectBotsDialog({
                     ? `「${lead.title}」的模型不支持只读模式，不能参与独立评议，请切换支持只读的 Bot。`
                     : `「${lead.title}」的模型不支持只读模式，不能担任指挥官（负责审查），请切换支持只读的 Bot。`}
                 </p>
+              )}
+              {leadReserved && (
+                <p className="bot-error">「{lead.title}」正在其他协作中，请切换未占用的 Bot 或先停止对应协作。</p>
+              )}
+              {helpersReserved && (
+                <p className="bot-error">所选协作人员中包含正在协作的 Bot，请取消勾选或等其结束。</p>
               )}
 
               <label>{mode === 'deliberate' ? '评议议题' : '开发目标'}
@@ -455,8 +470,7 @@ export function ProjectBotsDialog({
                   type="submit"
                   className="btn-primary"
                   disabled={
-                    busy || Boolean(lead.activeTaskId) || leadReserved || leadReadOnlyBlocked ||
-                    (helpers.length > 0 && activeTeams.length > 0) || !goal.trim()
+                    busy || Boolean(lead.activeTaskId) || leadReserved || helpersReserved || leadReadOnlyBlocked || !goal.trim()
                   }
                 >
                   {helpers.length ? (mode === 'deliberate' ? '开始独立评议' : '发令并开始协作') : '发给所选 Bot'}

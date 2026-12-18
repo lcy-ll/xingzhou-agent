@@ -398,6 +398,178 @@ func TestTeamWorktreeIsolationAndMerge(t *testing.T) {
 	}
 }
 
+// TestParallelTeamsWithIndependentWorktrees 验证同一项目可并行运行多条工程协作：
+// 每条协作占用互不重叠的 Bot 与独立 Worktree，且可先后合并回主分支。
+func TestParallelTeamsWithIndependentWorktrees(t *testing.T) {
+	repoDir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init")
+	runGit("config", "user.name", "Test User")
+	runGit("config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "init")
+
+	var (
+		readyMu  sync.Mutex
+		implDirs = map[string]string{}
+		ready    atomic.Int32
+		once     sync.Once
+	)
+	bothReady := make(chan struct{})
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(ctx context.Context, input RunInput, emit func(Update)) error {
+			switch input.TeamRole {
+			case teamInvestigator:
+				emit(Update{Text: "调查完成"})
+			case teamImplementer:
+				readyMu.Lock()
+				implDirs[input.BotName] = input.Project.Path
+				readyMu.Unlock()
+				if ready.Add(1) == 2 {
+					once.Do(func() { close(bothReady) })
+				}
+				select {
+				case <-bothReady:
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(3 * time.Second):
+					return errors.New("两条并行协作未同时进入实现阶段")
+				}
+				file := "a.txt"
+				if strings.Contains(input.BotName, "B") {
+					file = "b.txt"
+				}
+				if err := os.WriteFile(filepath.Join(input.Project.Path, file), []byte("from "+input.BotName+"\n"), 0644); err != nil {
+					return err
+				}
+				emit(Update{Text: "实现完成：" + file})
+			case teamReviewer:
+				file := "a.txt"
+				if strings.Contains(input.BotName, "B") {
+					file = "b.txt"
+				}
+				data, err := os.ReadFile(filepath.Join(input.Project.Path, file))
+				if err != nil || !strings.Contains(string(data), "from ") {
+					return errors.New("复核未在对应隔离 Worktree 中读取到改动")
+				}
+				emit(Update{Text: "复核通过\n结论：通过"})
+			}
+			return nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	svc := New(ctx, runner)
+	defer func() { cancel(); svc.Wait() }()
+
+	proj, err := svc.AddProject(repoDir, "parallel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leadA, _ := svc.CreateBot(BotInput{Name: "审查 A", ProjectID: proj.ID, ModelID: "m1"})
+	helperA, _ := svc.CreateBot(BotInput{Name: "开发 A", ProjectID: proj.ID, ModelID: "m1"})
+	leadB, _ := svc.CreateBot(BotInput{Name: "审查 B", ProjectID: proj.ID, ModelID: "m1"})
+	helperB, _ := svc.CreateBot(BotInput{Name: "开发 B", ProjectID: proj.ID, ModelID: "m1"})
+
+	teamA, err := svc.StartTeam(TeamInput{
+		ProjectID: proj.ID, RequestID: "req-par-1", Goal: "并行任务 A",
+		LeadID: leadA.ID, HelperIDs: []string{helperA.ID}, UseWorktree: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if teamA.WorktreePath == "" || teamA.WorktreeBranch == "" {
+		t.Fatalf("期望协作 A 创建隔离 Worktree，实际 %+v", teamA)
+	}
+
+	// 已有工程协作执行时，新工程协作未开启 Worktree 应被拒绝，避免同时改动同一工作区。
+	if _, err := svc.StartTeam(TeamInput{
+		ProjectID: proj.ID, RequestID: "req-par-nowt", Goal: "缺少隔离",
+		LeadID: leadB.ID, HelperIDs: []string{helperB.ID},
+	}); err == nil || ProtocolError(err).Code != "invalid_params" {
+		t.Fatalf("期望未启用 Worktree 的并行工程协作返回 invalid_params，实际 %v", err)
+	}
+	// 参战 Bot 不能同时出现在两条协作中。
+	if _, err := svc.StartTeam(TeamInput{
+		ProjectID: proj.ID, RequestID: "req-par-reuse", Goal: "复用占用 Bot",
+		LeadID: leadA.ID, HelperIDs: []string{helperB.ID}, UseWorktree: true,
+	}); err == nil || ProtocolError(err).Code != "busy" {
+		t.Fatalf("期望复用执行中 Bot 返回 busy，实际 %v", err)
+	}
+
+	teamB, err := svc.StartTeam(TeamInput{
+		ProjectID: proj.ID, RequestID: "req-par-2", Goal: "并行任务 B",
+		LeadID: leadB.ID, HelperIDs: []string{helperB.ID}, UseWorktree: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if teamB.WorktreePath == "" || teamB.WorktreePath == teamA.WorktreePath || teamB.WorktreeBranch == teamA.WorktreeBranch {
+		t.Fatalf("期望协作 B 使用独立 Worktree 与分支，实际 A=%+v B=%+v", teamA, teamB)
+	}
+
+	doneA := waitTeamStatus(t, svc, proj.ID, teamA.ID, func(tr TeamRun) bool { return tr.Status == "completed" })
+	doneB := waitTeamStatus(t, svc, proj.ID, teamB.ID, func(tr TeamRun) bool { return tr.Status == "completed" })
+	if ready.Load() != 2 {
+		t.Fatalf("期望两条协作的实现步骤并行执行，实际进入实现阶段次数 %d", ready.Load())
+	}
+	readyMu.Lock()
+	dirA, dirB := implDirs["开发 A"], implDirs["开发 B"]
+	readyMu.Unlock()
+	if dirA == "" || dirB == "" || dirA == repoDir || dirB == repoDir || dirA == dirB {
+		t.Fatalf("期望两条协作在各自独立 Worktree 中实现，实际 A=%q B=%q repo=%q", dirA, dirB, repoDir)
+	}
+	for _, done := range []TeamRun{doneA, doneB} {
+		if done.WorktreeStatus != "active" {
+			t.Fatalf("期望完成后保留待处理活跃 Worktree，实际 status=%q", done.WorktreeStatus)
+		}
+	}
+	// 合并前主工作区不应出现任一协作的改动。
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if _, err := os.Stat(filepath.Join(repoDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("合并前主工作区不应出现 %s，stat err=%v", name, err)
+		}
+	}
+
+	mergedA, err := svc.TeamWorktreeAction(context.Background(), teamA.ID, "merge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mergedA.WorktreeStatus != "merged" {
+		t.Fatalf("期望协作 A 合并成功，实际 %q", mergedA.WorktreeStatus)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "a.txt")); err != nil {
+		t.Fatalf("合并 A 后主工作区应包含 a.txt，实际 err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "b.txt")); !os.IsNotExist(err) {
+		t.Fatalf("合并 A 不应带入 B 的改动，stat err=%v", err)
+	}
+
+	mergedB, err := svc.TeamWorktreeAction(context.Background(), teamB.ID, "merge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mergedB.WorktreeStatus != "merged" {
+		t.Fatalf("期望协作 B 合并成功，实际 %q", mergedB.WorktreeStatus)
+	}
+	for _, name := range []string{"a.txt", "b.txt"} {
+		data, err := os.ReadFile(filepath.Join(repoDir, name))
+		if err != nil || !strings.Contains(string(data), "from ") {
+			t.Fatalf("期望合并 B 后主工作区同时保留 %s，实际 err=%v content=%q", name, err, data)
+		}
+	}
+}
+
 func TestDynamicDelegateBotTool(t *testing.T) {
 	var delegatedSawDelegateFn atomic.Bool
 	runner := &scriptRunner{

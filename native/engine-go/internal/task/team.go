@@ -216,7 +216,9 @@ func (s *Service) StartTeam(input TeamInput) (TeamRun, error) {
 	var worktreePath string
 	if needWorktree {
 		wtCtx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+		s.repoMu.Lock()
 		path, err := workspace.CreateTeamWorktree(wtCtx, worktreeRepoDir, profileDir, branch)
+		s.repoMu.Unlock()
 		cancel()
 		if err != nil {
 			return TeamRun{}, fail("git_error", "无法创建协作隔离 Worktree（请确认项目是已初始化的 Git 仓库）："+err.Error())
@@ -227,7 +229,9 @@ func (s *Service) StartTeam(input TeamInput) (TeamRun, error) {
 	cleanupWorktree := func() {
 		if worktreePath != "" {
 			wtCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			s.repoMu.Lock()
 			_ = workspace.DiscardTeamWorktree(wtCtx, worktreeRepoDir, worktreePath, branch)
+			s.repoMu.Unlock()
 			cancel()
 		}
 	}
@@ -344,14 +348,19 @@ func (s *Service) findExistingTeamLocked(input TeamInput) (TeamRun, bool, error)
 	return TeamRun{}, false, nil
 }
 
-// validateTeamStartLocked 在持有 s.mu 下校验项目独占协作限制、活跃任务配额及参战 Bot 资格。
+// validateTeamStartLocked 在持有 s.mu 下校验同项目并行协作的 Worktree 隔离要求、活跃任务配额及参战 Bot 资格。
 func (s *Service) validateTeamStartLocked(input TeamInput) error {
 	if s.project(&input.ProjectID) == nil {
 		return fail("not_found", "未找到指定项目。")
 	}
-	for _, existing := range s.teams {
-		if existing.ProjectID == input.ProjectID && (existing.activeRole() != "" || existing.Status == teamStatusPaused) {
-			return fail("busy", "该项目已有一条协作指令在执行。")
+	if input.Mode != teamModeDeliberate && !input.UseWorktree {
+		for _, existing := range s.teams {
+			if existing.ProjectID != input.ProjectID || existing.normalizedMode() == teamModeDeliberate {
+				continue
+			}
+			if existing.activeRole() != "" || existing.Status == teamStatusPaused {
+				return fail("invalid_params", "该项目已有工程协作在执行，新协作需要开启独立 Worktree 隔离改动。")
+			}
 		}
 	}
 	parallelNeed := len(input.HelperIDs)
@@ -472,9 +481,14 @@ func (s *Service) RetryTeamStep(teamID string, stepIndex int) (TeamRun, error) {
 	if stepIndex < 0 || stepIndex >= len(team.Steps) {
 		return TeamRun{}, fail("invalid_params", "无效的协作步骤序号。")
 	}
+	if team.WorktreePath != "" && team.WorktreeStatus != "active" {
+		return TeamRun{}, fail("invalid_params", "隔离 Worktree 已合并或清理，请发起新的协作指令。")
+	}
 	for _, existing := range s.teams {
-		if existing.ProjectID == team.ProjectID && (existing.activeRole() != "" || existing.Status == teamStatusPaused) {
-			return TeamRun{}, fail("busy", "该项目已有另一条协作指令在执行。")
+		if existing.ID != team.ID && existing.ProjectID == team.ProjectID &&
+			existing.normalizedMode() != teamModeDeliberate && team.WorktreePath == "" && existing.WorktreePath == "" &&
+			(existing.activeRole() != "" || existing.Status == teamStatusPaused) {
+			return TeamRun{}, fail("invalid_params", "该项目已有另一条未使用隔离 Worktree 的工程协作在执行，请等它结束或先停止。")
 		}
 	}
 	target := &team.Steps[stepIndex]
@@ -532,16 +546,22 @@ func (s *Service) resumableTeamLocked(input SendInput) (*TeamRun, int, bool) {
 		if idx < 0 || team.Steps[idx].ChatID != input.ChatID {
 			continue
 		}
-		otherActive := false
-		for _, other := range s.teams {
-			if other.ID != team.ID && other.ProjectID == team.ProjectID && other.activeRole() != "" {
-				otherActive = true
-				break
+		if team.WorktreePath == "" {
+			conflict := false
+			for _, other := range s.teams {
+				if other.ID != team.ID && other.ProjectID == team.ProjectID &&
+					other.normalizedMode() != teamModeDeliberate && other.WorktreePath == "" &&
+					(other.activeRole() != "" || other.Status == teamStatusPaused) {
+					conflict = true
+					break
+				}
+			}
+			if conflict {
+				continue
 			}
 		}
-		if otherActive {
-			continue
-		}
+		// 其他协作只要使用不同 Bot 即可并行，重试与恢复不再受同项目其他协作占用限制；
+		// 具体参战 Bot 占用由 reserveTeamBotsLocked 校验。
 		if picked == nil || team.UpdatedAt.After(picked.UpdatedAt) {
 			picked, pickedStep = team, idx
 		}
@@ -774,9 +794,13 @@ func (s *Service) ReworkTeam(teamID, feedback string) (TeamRun, error) {
 	if team.WorktreePath != "" && team.WorktreeStatus != "active" {
 		return TeamRun{}, fail("invalid_params", "隔离 Worktree 已合并或清理，请发起新的协作指令。")
 	}
-	for _, existing := range s.teams {
-		if existing.ProjectID == team.ProjectID && (existing.activeRole() != "" || existing.Status == teamStatusPaused) {
-			return TeamRun{}, fail("busy", "该项目已有另一条协作指令在执行。")
+	if team.WorktreePath == "" {
+		for _, existing := range s.teams {
+			if existing.ID != team.ID && existing.ProjectID == team.ProjectID &&
+				existing.normalizedMode() != teamModeDeliberate && existing.WorktreePath == "" &&
+				(existing.activeRole() != "" || existing.Status == teamStatusPaused) {
+				return TeamRun{}, fail("invalid_params", "该项目已有另一条未使用隔离 Worktree 的工程协作在执行，请等它结束或先停止。")
+			}
 		}
 	}
 	if err := s.reserveTeamBotsLocked(team); err != nil {
@@ -812,9 +836,9 @@ func (s *Service) TeamWorktreeAction(ctx context.Context, teamID, action string)
 		s.mu.Unlock()
 		return TeamRun{}, fail("not_found", "未找到协作指令。")
 	}
-	if team.activeRole() != "" {
+	if team.activeRole() != "" || team.Status == teamStatusPaused {
 		s.mu.Unlock()
-		return TeamRun{}, fail("busy", "请等协作结束后再处理隔离 Worktree。")
+		return TeamRun{}, fail("busy", "请等协作结束或继续后再处理隔离 Worktree。")
 	}
 	if team.WorktreePath == "" || team.WorktreeStatus != "active" {
 		s.mu.Unlock()
@@ -829,11 +853,13 @@ func (s *Service) TeamWorktreeAction(ctx context.Context, teamID, action string)
 	s.mu.Unlock()
 
 	var err error
+	s.repoMu.Lock()
 	if action == "merge" {
 		err = workspace.MergeTeamWorktree(ctx, repoDir, wtPath, branch)
 	} else {
 		err = workspace.DiscardTeamWorktree(ctx, repoDir, wtPath, branch)
 	}
+	s.repoMu.Unlock()
 	if err != nil {
 		return TeamRun{}, fail("git_error", err.Error())
 	}

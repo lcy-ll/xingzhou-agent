@@ -19,30 +19,57 @@ interface Props {
   onNotice?: (level: 'info' | 'error', message: string) => void;
 }
 
-/** 展示当前项目活跃或待处理的多 Bot 协作实时状态栏与可展开看板。 */
+/** 单条协作实时横幅属性。 */
+interface ItemProps extends Omit<Props, 'teams'> {
+  team: TeamRun;
+  dismissed: boolean;
+  onDismiss: (teamId: string) => void;
+}
+
+/** 展示当前项目所有活跃、暂停、待决策或待合并 Worktree 的协作；并行协作时逐条展示、互不遮挡。 */
 export const TeamLiveBar = memo(function TeamLiveBar({
   teams, models, activeChatId, openBot, openConsole, reload, onNotice,
 }: Props) {
-  const [expanded, setExpanded] = useState(false);
   const [dismissedId, setDismissedId] = useState<string | null>(null);
+  // 同时展示所有需要用户关注或处理的协作；没有时退回最近一条（可手动隐藏）。
+  const live = teams.filter((team) =>
+    isActiveTeam(team) || isPausedTeam(team) || team.status === 'needs_decision' ||
+    (Boolean(team.worktreePath) && team.worktreeStatus === 'active'));
+  const visible = live.length > 0 ? live : teams.slice(0, 1).filter((team) => team.id !== dismissedId);
+  if (!visible.length) return null;
+  return (
+    <div className="team-live-stack" aria-label="多 Bot 实时协作列表">
+      {visible.map((team) => (
+        <TeamLiveBarItem
+          key={team.id}
+          team={team}
+          models={models}
+          activeChatId={activeChatId}
+          openBot={openBot}
+          openConsole={openConsole}
+          reload={reload}
+          onNotice={onNotice}
+          dismissed={dismissedId === team.id}
+          onDismiss={setDismissedId}
+        />
+      ))}
+    </div>
+  );
+});
+
+const TeamLiveBarItem = memo(function TeamLiveBarItem({
+  team: featured, models, activeChatId, openBot, openConsole, reload, onNotice, dismissed, onDismiss,
+}: ItemProps) {
+  const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reworkDraft, setReworkDraft] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
 
-  // 优先展示运行中、已暂停、待人工决策或待合并 Worktree 的协作；否则展示最近一条（可手动关闭）。
-  const featured =
-    teams.find(isActiveTeam) ||
-    teams.find(isPausedTeam) ||
-    teams.find((t) => t.status === 'needs_decision') ||
-    teams.find((t) => t.worktreePath && t.worktreeStatus === 'active') ||
-    teams[0];
-
-  if (!featured) return null;
   const active = isActiveTeam(featured);
   const paused = isPausedTeam(featured);
   const pausing = active && Boolean(featured.paused);
   const mustShow = active || paused || featured.status === 'needs_decision' || featured.worktreeStatus === 'active';
-  if (!mustShow && dismissedId === featured.id) return null;
+  if (!mustShow && dismissed) return null;
 
   const waitingStep = featured.steps.find((s) => s.status === 'waiting');
   const isDeliberate = featured.mode === 'deliberate';
@@ -119,7 +146,7 @@ export const TeamLiveBar = memo(function TeamLiveBar({
             </span>
           )}
           {featured.worktreeBranch && featured.worktreeStatus === 'active' && (
-            <span className="team-wt-pill wt-active">Worktree 隔离</span>
+            <span className="team-wt-pill wt-active" title={`隔离分支 ${featured.worktreeBranch}`}>Worktree 隔离</span>
           )}
           {pausing && <span className="team-round-pill">阶段结束后暂停</span>}
           {formatTokens(featured.usage?.totalTokens) && (
@@ -165,7 +192,7 @@ export const TeamLiveBar = memo(function TeamLiveBar({
               继续协作
             </button>
           )}
-          {!active && featured.worktreePath && featured.worktreeStatus === 'active' && (
+          {!active && !paused && featured.worktreePath && featured.worktreeStatus === 'active' && (
             <>
               <button
                 type="button"
@@ -212,7 +239,7 @@ export const TeamLiveBar = memo(function TeamLiveBar({
               停止
             </button>
           ) : !mustShow ? (
-            <button type="button" className="icon-btn sm" title="暂时隐藏" onClick={() => setDismissedId(featured.id)}>
+            <button type="button" className="icon-btn sm" title="暂时隐藏" onClick={() => onDismiss(featured.id)}>
               <IconClose />
             </button>
           ) : null}

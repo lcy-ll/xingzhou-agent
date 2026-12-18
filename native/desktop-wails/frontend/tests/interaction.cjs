@@ -104,6 +104,8 @@ w.go = {
             id: 'team-' + (teams.length + 1),
             projectId: params.projectId,
             goal: params.goal,
+            leadId: params.leadId,
+            helperIds: params.helperIds,
             mode: isDeliberate ? 'deliberate' : 'pipeline',
             status: isDeliberate ? 'deliberating' : 'investigating',
             usage: { inputTokens: 1000, outputTokens: 200, totalTokens: 1200, rounds: 2 },
@@ -464,13 +466,14 @@ async function test() {
   const order = botRequests[2];
   assert.deepEqual([order.projectId, order.leadId, order.helperIds, order.goal, order.requireApproval, order.maxRework],
     ['p', 'bot0', ['bot1'], '修复分页重复加载', true, 3]);
-  // 发令成功后指挥台自动关闭，由主屏实时横幅接续展示；重新打开可看到忙碌提示、停止按钮与协作记录。
+  // 发令成功后指挥台自动关闭，由主屏实时横幅接续展示；重新打开可看到并行协作提示、占用状态与协作记录。
   assert.equal(q('.project-bots'), null);
   q('.project-bots-entry').click();
   await wait();
   assert(q('.project-bots'));
-  assert(q('.team-busy-note')?.textContent.includes('有协作正在执行'));
-  assert(Array.from(w.document.querySelectorAll('.team-busy-note button')).some((b) => b.textContent === '停止当前协作'));
+  assert(q('.team-busy-note')?.textContent.includes('已有 1 条协作占用部分 Bot'));
+  assert(q('.bot-error')?.textContent.includes('正在其他协作中'), '已占用 Bot 应提示正在其他协作中且不可发令');
+  assert(Array.from(w.document.querySelectorAll('.bot-command select option')).some((o) => o.disabled && o.textContent.includes('协作中')));
   assert(q('.bot-run summary')?.textContent.includes('并行调查'));
   assert(q('.bot-run summary .bot-run-chevron'));
   assert(q('.bot-run summary .team-status-tag'));
@@ -1809,6 +1812,143 @@ async function test() {
   await wait(200);
   assert.deepEqual(Array.from(w.__routineRuns[0]), ['巡检项目', 'p'], '立即运行应携带任务内容与项目 ID');
   console.log('routines settings OK');
+
+  // 并行协作指挥台：已有工程协作占用部分 Bot 时，仍可用其余 Bot 发起新协作，并自动启用独立 Worktree。
+  w.document.getElementById('root').innerHTML = '';
+  w.__teamStarts = [];
+  w.__dialogClosed = false;
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'bot.team.history') return reply({ teams: [], deletedChats: [] });
+    if (name === 'bot.team.start') {
+      w.__teamStarts.push(params);
+      return reply({ ...params, id: 'team-new', status: 'investigating', steps: [] });
+    }
+    return reply(undefined);
+  };
+  const parallelTeam = {
+    id: 'team-active', projectId: 'p', goal: '已有协作', mode: 'pipeline', status: 'investigating',
+    steps: [
+      { id: 'step-0', chatId: 'bot0', name: 'Bot A', role: 'investigator', status: 'running' },
+      { id: 'step-1', chatId: 'bot1', name: 'Bot B', role: 'investigator', status: 'running' },
+    ],
+  };
+  const parallelHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { ProjectBotsDialog } from './src/features/project-bots/ProjectBotsDialog';
+        const noop = async () => {};
+        const project = { id: 'p', name: 'foo', path: '/fixture' };
+        const models = [{ id: 'local:custom', name: '自定义模型' }];
+        const bots = ['A','B','C','D'].map((name, idx) => ({
+          id: 'bot' + idx, projectId: 'p', title: 'Bot ' + name, botModelId: 'local:custom',
+          createdAt: '2026-01-01',
+        }));
+        const teams = [${JSON.stringify(parallelTeam)}];
+        createRoot(document.getElementById('root')).render(
+          React.createElement(ProjectBotsDialog, {
+            project, bots, models, teams, requireApproval: false,
+            createBot: noop, setBotModel: noop, renameBot: noop, deleteBot: noop,
+            sendBotCommand: async () => true, openBot: noop, openSettings: noop,
+            reload: () => {}, close: () => { window.__dialogClosed = true; },
+          }),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(parallelHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(250);
+  assert(q('.team-busy-note')?.textContent.includes('已有 1 条协作占用部分 Bot'), '应提示已有协作占用部分 Bot');
+  const parallelLead = q('.bot-command select');
+  assert.equal(parallelLead.value, 'bot2', '默认应选择未占用的 Bot 作为指挥官');
+  const reservedOpt = Array.from(parallelLead.options).find((o) => o.value === 'bot0');
+  assert(reservedOpt?.disabled && reservedOpt.textContent.includes('协作中'), '占用中的 Bot 应不可选');
+  const freeHelperLabel = Array.from(w.document.querySelectorAll('.bot-check')).find((el) => el.textContent.includes('Bot D'));
+  freeHelperLabel.querySelector('input').click();
+  await wait();
+  const parallelWt = q('.bot-worktree-toggle input');
+  assert(parallelWt?.checked && parallelWt?.disabled, '并行工程协作应强制开启独立 Worktree');
+  await setText(q('.bot-command textarea'), '并行实现独立功能');
+  await press('.bot-command button', '发令并开始协作');
+  assert.equal(w.__teamStarts.length, 1, '未占用 Bot 应可发起并行协作');
+  assert.deepEqual(
+    [w.__teamStarts[0].leadId, w.__teamStarts[0].helperIds, w.__teamStarts[0].useWorktree, w.__teamStarts[0].goal],
+    ['bot2', ['bot3'], true, '并行实现独立功能'],
+  );
+  assert(w.__dialogClosed, '发令成功后应关闭指挥台');
+  console.log('parallel collaboration start OK');
+
+  // 并行协作实时横幅：同时展示多条活跃协作与待合并 Worktree，并分别操作对应协作。
+  w.document.getElementById('root').innerHTML = '';
+  w.__liveCalls = [];
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'bot.team.pause') {
+      w.__liveCalls.push(params);
+      return reply({});
+    }
+    return reply(undefined);
+  };
+  const liveTeams = [
+    { id: 'live-1', projectId: 'p', goal: '并行任务一', mode: 'pipeline', status: 'implementing',
+      steps: [{ id: 's1', chatId: 'b1', name: '开发一', role: 'implementer', status: 'running' }],
+      worktreePath: '/tmp/wt1', worktreeBranch: 'xz-team-1', worktreeStatus: 'active' },
+    { id: 'live-2', projectId: 'p', goal: '并行任务二', mode: 'pipeline', status: 'reviewing',
+      steps: [{ id: 's2', chatId: 'b2', name: '审查二', role: 'reviewer', status: 'running' }],
+      worktreePath: '/tmp/wt2', worktreeBranch: 'xz-team-2', worktreeStatus: 'active' },
+    { id: 'done-3', projectId: 'p', goal: '待合并任务三', mode: 'pipeline', status: 'completed',
+      steps: [{ id: 's3', chatId: 'b3', name: '开发三', role: 'implementer', status: 'completed' }],
+      worktreePath: '/tmp/wt3', worktreeBranch: 'xz-team-3', worktreeStatus: 'active' },
+  ];
+  const liveHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { TeamLiveBar } from './src/features/project-bots/TeamLiveBar';
+        const noop = () => {};
+        const models = [{ id: 'local:custom', name: '自定义模型' }];
+        const teams = ${JSON.stringify(liveTeams)};
+        createRoot(document.getElementById('root')).render(
+          React.createElement(TeamLiveBar, {
+            teams, models, activeChatId: null,
+            openBot: noop, openConsole: noop, reload: noop, onNotice: noop,
+          }),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(liveHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(220);
+  assert.equal(w.document.querySelectorAll('.team-live-bar').length, 3, '多条并行协作与待合并 Worktree 应同时展示');
+  const barTwo = Array.from(w.document.querySelectorAll('.team-live-bar')).find((el) => el.textContent.includes('并行任务二'));
+  assert(barTwo, '应展示第二条并行协作');
+  assert(barTwo.querySelector('.team-wt-pill')?.getAttribute('title')?.includes('xz-team-2'), 'Worktree 标签应标出隔离分支');
+  const pauseTwo = Array.from(barTwo.querySelectorAll('button')).find((b) => b.textContent.trim() === '暂停');
+  pauseTwo.click();
+  await wait(150);
+  assert.deepEqual(w.__liveCalls.map((call) => call.teamId), ['live-2'], '暂停操作应作用于对应协作');
+  const doneBar = Array.from(w.document.querySelectorAll('.team-live-bar')).find((el) => el.textContent.includes('待合并任务三'));
+  assert(Array.from(doneBar.querySelectorAll('button')).some((b) => b.textContent.includes('合并到主分支')), '待合并协作应提供合并入口');
+  console.log('parallel collaboration live bars OK');
   console.log('sidebar review entry removed OK');
 }
 test()

@@ -35,6 +35,24 @@ func (s *Service) projectBotsLocked(projectID, excludeChatID string) []BotBrief 
 	return bots
 }
 
+// userForbidsDelegation 识别用户明确要求当前 Bot 自己完成或禁止转派的指令。
+// 命中时不向模型暴露 delegate_bot，避免普通任务被主动委派给项目里的其他 Bot。
+func userForbidsDelegation(text string) bool {
+	compact := strings.ToLower(strings.Join(strings.Fields(text), ""))
+	if compact == "" {
+		return false
+	}
+	for _, phrase := range []string{
+		"你自己", "不要委派", "别委派", "不用委派", "不需要委派", "不许委派", "禁止委派",
+		"不要调用delegate", "不要使用delegate", "不要叫其他bot", "不要找其他bot", "别找其他bot", "不要联合",
+	} {
+		if strings.Contains(compact, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 // delegateToBot 允许普通项目会话或主 Bot 在执行过程中将子任务委派给同项目下的另一个 Bot，
 // 并把完整执行记录留在目标 Bot 自己的会话中，同时等待并返回结构化结论。
 func (s *Service) delegateToBot(

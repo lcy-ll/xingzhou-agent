@@ -469,6 +469,79 @@ func TestDynamicDelegateBotTool(t *testing.T) {
 	t.Fatal("等待委派任务完成超时")
 }
 
+// TestUserForbidsDelegation 验证用户要求自行检查或禁止委派时不再暴露跨 Bot 委派能力。
+func TestUserForbidsDelegation(t *testing.T) {
+	cases := []struct {
+		text string
+		want bool
+	}{
+		{"你自己检查项目看看哪里有bug，哪里有优化的地方，重新检查", true},
+		{"不要委派其他 Bot，自己查", true},
+		{"请勿调用 delegate_bot，由你自己完成", true},
+		{"请委派审查专家看一眼", false},
+		{"帮我找其他 bot 一起联合审查", false},
+	}
+	for _, tc := range cases {
+		if got := userForbidsDelegation(tc.text); got != tc.want {
+			t.Fatalf("userForbidsDelegation(%q)=%v，期望 %v", tc.text, got, tc.want)
+		}
+	}
+
+	var sawDelegate atomic.Bool
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(ctx context.Context, input RunInput, emit func(Update)) error {
+			if input.DelegateBot != nil || len(input.ProjectBots) > 0 {
+				sawDelegate.Store(true)
+			}
+			emit(Update{Text: "已由当前模型直接检查"})
+			return nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	svc := New(ctx, runner)
+	defer func() { cancel(); svc.Wait() }()
+
+	proj, err := svc.AddProject(t.TempDir(), "no-delegate-proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateBot(BotInput{Name: "审查专家", ProjectID: proj.ID, ModelID: "m1"}); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := svc.CreateChat(&proj.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := svc.Send(SendInput{
+		ChatID:          chat.ID,
+		ClientMessageID: "msg-no-delegate-1",
+		Text:            "你自己检查项目看看哪里有 bug，不要委派其他 Bot",
+		ModelID:         "m1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, err := svc.Snapshot(sent.Task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.Task.Status == "completed" {
+			if sawDelegate.Load() {
+				t.Fatal("用户明确要求自己检查时，不应向模型暴露 delegate_bot 或其他项目 Bot")
+			}
+			return
+		}
+		if snap.Task.Status == "failed" {
+			t.Fatalf("任务失败: %+v", snap.Task.Error)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("等待任务完成超时")
+}
+
 // TestTeamMessageToInterruptedStepResumesRun 验证协作中断后直接给当前未完成步骤的负责 Bot 发消息会自动接回协作并跑完剩余阶段。
 func TestTeamMessageToInterruptedStepResumesRun(t *testing.T) {
 	var implCalls atomic.Int32

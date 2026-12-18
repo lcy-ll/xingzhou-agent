@@ -389,8 +389,9 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 	if run.chat.chat.Hidden || input.TeamRole == teamInvestigator || input.TeamRole == teamReviewer || input.TeamRole == teamDeliberator {
 		input.Ask = nil
 	}
-	// 普通项目会话（非委派子任务、非流水线内部步骤）可动态委派同项目下的其他 Bot。
-	if !run.delegated && run.record.TeamID == "" && run.record.ProjectID != nil && !run.chat.chat.Hidden {
+	// 普通项目会话（非委派子任务、非流水线内部步骤）仅在用户未要求自行完成时，才可动态委派同项目下的其他 Bot。
+	if !run.delegated && run.record.TeamID == "" && run.record.ProjectID != nil && !run.chat.chat.Hidden &&
+		(run.user == nil || !userForbidsDelegation(run.user.Text)) {
 		projID := *run.record.ProjectID
 		callerChatID := run.chat.chat.ID
 		if bots := s.projectBotsLocked(projID, callerChatID); len(bots) > 0 {

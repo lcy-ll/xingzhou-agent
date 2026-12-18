@@ -46,7 +46,7 @@
 | `task.subscribe` | `{taskId, afterSeq?}` | `{taskId, afterSeq, firstAvailableSeq, lastSeq}`，之后推送事件 |
 | `task.unsubscribe` | `{taskId}` | `{unsubscribed}` |
 | `task.cancel` | `{taskId}` | `Task`。等待 `task.finished` 确认取消；对已结束任务返回当前状态 |
-| `task.approve` | `{taskId, approvalId, decision}` | `{approvalId, decision, approved}`。`decision` 为 `allow_once`、`allow_category`、`allow_all` 或 `deny` |
+| `task.approve` | `{taskId, approvalId, decision}` | `{approvalId, decision, approved}`。`decision` 为 `allow_once`、`allow_category`、`allow_all` 或 `deny`。电脑/浏览器操控等 `noCache:true` 审批只放行本次，即使传 `allow_category`/`allow_all` 也归一化为 `allow_once`，不写入会话缓存 |
 | `task.result` | `{taskId}` | `{taskId, files, sources, undo, usage?, contextSteps?, commands?, toolSteps?}` |
 | `context.insights` | `{chatId}` | `{chatId, title, generatedAt, steps, totals, tools, files, commands}` |
 | `task.undo` | `{taskId}` | 更新后的任务结果。重复撤销返回同一状态 |
@@ -82,7 +82,7 @@
 | `task.usage` | `Usage`，本轮模型流结束后的累计快照 |
 | `command.result` | `CommandResult`，一条项目命令的结算结果 |
 | `task.activity` | `{phase, label, tool?, detail?, bytes?}`，实时上报思考、生成工具参数与执行进度 |
-| `approval.required` | `{id, tool, action, target, detail?, category}`，安全审批模式下等待用户确认 |
+| `approval.required` | `{id, tool, action, target, detail?, category, noCache?}`，等待用户确认；`noCache:true` 表示不可记住同类授权且不受「允许完全访问」跳过（电脑/浏览器操控） |
 | `approval.resolved` | `{approvalId, decision}`，审批已处理或取消 |
 | `task.finished` | `{status, error?, durationMs?, toolStepCount?}`，该次任务结束 |
 | `task.undo` | `{status:"undone"}` |
@@ -125,7 +125,7 @@
 | `cli.list` | 空 | `{engines, detected}`，已配置目录与检测到的候选路径 |
 | `cli.save` | `{projectId, engine:{id, kind, name, executable, args?}}` | 配置和动态探测出的 `models:[{id,name,reasoningLevels?}]`。相同引擎 ID 刷新目录 |
 | `cli.remove` | `{id}` | 移除已保存的本地 CLI，返回剩余引擎列表 |
-| `computer.permissions` | `{prompt?}` | 返回 macOS 辅助功能/屏幕录制权限状态及默认受保护应用黑名单 |
+| `computer.permissions` | `{prompt?}` | 返回 macOS 辅助功能/屏幕录制权限状态及默认受保护应用黑名单（自定义黑名单只追加，默认名单始终生效） |
 | `computer.openSettings` | `{kind:"accessibility"\|"screen"}` | 打开 macOS 系统设置对应隐私授权面板 |
 | `computer.abort` | 空 | 触发全局急停（`⌘⇧Esc`）并立即取消所有活跃任务与协作 |
 

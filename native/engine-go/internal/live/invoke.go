@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"xingzhou-agent/native/engine-go/internal/computer"
 	"xingzhou-agent/native/engine-go/internal/mcp"
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/search"
@@ -16,15 +17,17 @@ import (
 
 // invokeRuntime 聚合单次任务执行期间各工具共享的模型路由、MCP 绑定、搜索客户端及文件编辑基线。
 type invokeRuntime struct {
-	helper      *route
-	external    map[string]mcp.Binding
-	client      *model.Client
-	selected    settings.Model
-	options     model.StreamOptions
-	searcher    *search.Client
-	baselines   map[string]localFileBaseline
-	baseMu      *sync.Mutex
-	blockedApps []string
+	helper             *route
+	external           map[string]mcp.Binding
+	client             *model.Client
+	selected           settings.Model
+	options            model.StreamOptions
+	searcher           *search.Client
+	baselines          map[string]localFileBaseline
+	baseMu             *sync.Mutex
+	blockedApps        []string
+	snapshots          *computer.SnapshotStore
+	browserEvalEnabled bool
 }
 
 // invoke 按工具名解析参数并路由到具体执行器，返回可序列化给模型的结果、可选图片注入及文件变更记录。

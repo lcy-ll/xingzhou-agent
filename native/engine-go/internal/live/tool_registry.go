@@ -17,20 +17,47 @@ func exposed(name string, tools []model.Tool) bool {
 	return false
 }
 
+// computerAccess 描述本轮允许暴露的电脑操控能力分级：只读巡检默认开放，写动作与浏览器操控需显式开启。
+type computerAccess struct {
+	readOnly bool
+	action   bool
+	browser  bool
+}
+
+// computerAccessFrom 将 Agent 持久化设置转换为工具装配所需的分级开关。
+func computerAccessFrom(cfg interface {
+	ComputerEnabled() bool
+	AllowDesktopAction() bool
+	AllowBrowser() bool
+}) computerAccess {
+	return computerAccess{
+		readOnly: cfg.ComputerEnabled(),
+		action:   cfg.AllowDesktopAction(),
+		browser:  cfg.AllowBrowser(),
+	}
+}
+
 // tools 根据搜索开关、视觉能力、只读计划模式与协作 Bot 配置组装本轮可用工具声明。
 // toolsFor 按运行场景返回工具定义：纯聊天群聊（DisableTools）不加载任何工具，省去每次请求的工具定义开销。
-func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage, computerEnabled bool) []model.Tool {
+func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage bool, access computerAccess) []model.Tool {
 	if input.DisableTools {
 		return nil
 	}
 	tools := r.tools(input, canSearch, supportsImage)
-	if computerEnabled && input.TeamRole == "" {
-		tools = append(tools, desktopInspectTool())
-		if supportsImage {
-			tools = append(tools, desktopScreenshotTool())
+	if input.TeamRole == "" {
+		if access.readOnly {
+			tools = append(tools, desktopInspectTool())
+			if supportsImage {
+				tools = append(tools, desktopScreenshotTool())
+			}
 		}
 		if !input.PlanOnly {
-			tools = append(tools, desktopActionTool(), browserControlTool())
+			if access.action {
+				tools = append(tools, desktopActionTool())
+			}
+			if access.browser {
+				tools = append(tools, browserControlTool())
+			}
 		}
 	}
 	return tools

@@ -197,3 +197,46 @@ func TestWorkspaceRootPersistenceAndValidation(t *testing.T) {
 		t.Fatalf("重置后重启仍应为内置工作区: %q %v", again.WorkspaceRoot(), err)
 	}
 }
+
+func TestAgentComputerAccessDefaultsAndBlockedAppsAppend(t *testing.T) {
+	zero := Agent{}
+	if !zero.ComputerEnabled() {
+		t.Fatal("未配置时电脑操控总开关默认开启只读巡检")
+	}
+	if zero.AllowDesktopAction() || zero.AllowBrowser() || zero.AllowBrowserEval() {
+		t.Fatal("未显式开启时不得默认开放键鼠写操作、浏览器操控或脚本执行")
+	}
+	yes := true
+	on := Agent{ComputerWriteEnabled: &yes, BrowserUseEnabled: &yes, BrowserEvalEnabled: &yes}
+	if !on.AllowDesktopAction() || !on.AllowBrowser() || !on.AllowBrowserEval() {
+		t.Fatal("显式开启三项分级开关后应全部允许")
+	}
+	off := false
+	disabled := Agent{ComputerUseEnabled: &off, ComputerWriteEnabled: &yes, BrowserUseEnabled: &yes, BrowserEvalEnabled: &yes}
+	if disabled.AllowDesktopAction() || disabled.AllowBrowser() || disabled.AllowBrowserEval() {
+		t.Fatal("总开关关闭后分级能力必须全部不可用")
+	}
+	evalOnly := Agent{BrowserUseEnabled: &yes, BrowserEvalEnabled: &yes}
+	if evalOnly.AllowBrowserEval() == false || evalOnly.AllowDesktopAction() {
+		t.Fatal("仅开启浏览器时应只开放浏览器及脚本执行")
+	}
+
+	db, err := storage.Open(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.SaveAgent(Agent{
+		BlockedApps: []string{" 微信支付 ", "微信支付", "", "超过六十个字的规则会因为是无效的应用名称片段而被直接忽略掉不应该保存下来超过六十个字的规则会因为是无效的应用名称片段而被直接忽略掉"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.BlockedApps) != 1 || saved.BlockedApps[0] != "微信支付" {
+		t.Fatalf("保存 Agent 配置时应清洗、去重并过滤超长黑名单条目: %+v", saved.BlockedApps)
+	}
+}

@@ -236,6 +236,7 @@ type ApprovalRequest struct {
 	Target   string `json:"target"`
 	Detail   string `json:"detail,omitempty"`
 	Category string `json:"category"`
+	NoCache  bool   `json:"noCache,omitempty"`
 }
 
 // BotBrief 向主会话暴露同项目下可供动态委派的其他 Bot 摘要信息。

@@ -19,6 +19,9 @@ interface Config {
   fallback: string;
   servers: Server[];
   computerUseEnabled?: boolean;
+  computerWriteEnabled?: boolean;
+  browserUseEnabled?: boolean;
+  browserEvalEnabled?: boolean;
   blockedApps?: string[];
 }
 /** macOS 桌面操控系统权限状态。 */
@@ -70,6 +73,9 @@ export function AgentSettings() {
 
   if (!config) return <p>{status || '正在读取设置…'}</p>;
   const computerEnabled = config.computerUseEnabled !== false;
+  const desktopActionEnabled = config.computerWriteEnabled === true;
+  const browserEnabled = config.browserUseEnabled === true;
+  const browserEvalEnabled = browserEnabled && config.browserEvalEnabled === true;
 
   // 按索引局部更新指定 MCP 服务配置
   function change(index: number, data: Partial<Server>) {
@@ -104,7 +110,53 @@ export function AgentSettings() {
         </label>
         <small style={{ color: 'var(--dim)', lineHeight: 1.5 }}>
           全局紧急刹车快捷键：<strong>⌘⇧Esc</strong>（任意应用前台按下均可一毫秒中止所有键鼠操控）。
+          电脑与浏览器操控始终逐次审批，「允许完全访问」不会跳过，也不会记住同类授权。
         </small>
+        {computerEnabled && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+            <small style={{ color: 'var(--dim)', lineHeight: 1.5 }}>
+              默认仅开放只读巡检与截屏（desktop_inspect / desktop_screenshot）；写操作与浏览器操控需显式开启。
+            </small>
+            <label className="mac-check">
+              <input
+                type="checkbox"
+                checked={desktopActionEnabled}
+                onChange={(e) => {
+                  setConfig({ ...config, computerWriteEnabled: e.target.checked });
+                  setStatus('');
+                }}
+              />
+              允许桌面键鼠操控（desktop_action：点击、输入、拖拽、快捷键，每次执行前需审批）
+            </label>
+            <label className="mac-check">
+              <input
+                type="checkbox"
+                checked={browserEnabled}
+                onChange={(e) => {
+                  setConfig({
+                    ...config,
+                    browserUseEnabled: e.target.checked,
+                    browserEvalEnabled: e.target.checked ? config.browserEvalEnabled : false,
+                  });
+                  setStatus('');
+                }}
+              />
+              允许浏览器操控（browser_control：打开标签页、填写页面、截屏，每次执行前需审批）
+            </label>
+            <label className="mac-check" style={{ paddingLeft: 18 }}>
+              <input
+                type="checkbox"
+                checked={browserEvalEnabled}
+                disabled={!browserEnabled}
+                onChange={(e) => {
+                  setConfig({ ...config, browserEvalEnabled: e.target.checked });
+                  setStatus('');
+                }}
+              />
+              允许在浏览器执行自定义脚本（browser_control eval，高风险）
+            </label>
+          </div>
+        )}
         {perms?.supported && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -156,7 +208,7 @@ export function AgentSettings() {
           </div>
         )}
         <label className="field-block" style={{ marginTop: 4 }}>
-          受保护应用黑名单（逗号分隔；留空默认拦截：{defaultBlocked.join('、') || '钥匙串访问、1Password 等密码管理器'}）
+          追加受保护应用黑名单（逗号分隔；默认始终拦截：{defaultBlocked.join('、') || '钥匙串访问、1Password 等密码管理器'}，自定义条目只追加不替换）
           <input
             value={blockedText}
             placeholder="例如：1Password, 钥匙串访问, 微信支付"

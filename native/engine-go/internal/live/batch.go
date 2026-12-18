@@ -62,6 +62,16 @@ func (b *toolBatch) execute(ctx context.Context, tools []model.Tool, calls []mod
 		}
 		emit(task.Update{Activity: &task.Activity{Phase: "tool", Label: "正在执行工具", Tool: name, Detail: detail}})
 		if req, need := needsApproval(input, call.Function); need {
+			if input.Approve == nil {
+				// 电脑操控等强制审批工具缺少审批回调时直接拒绝执行，绝不静默放行。
+				emit(task.Update{ToolName: name, ToolStatus: "failed"})
+				outcomes[idx] = callOutcome{msg: model.Message{
+					Role:    "tool",
+					CallID:  call.ID,
+					Content: `{"error":"缺少用户审批回调，已拒绝执行需要授权的工具"}`,
+				}}
+				return
+			}
 			allowed, approveErr := input.Approve(ctx, *req)
 			if approveErr != nil {
 				outcomes[idx].err = approveErr

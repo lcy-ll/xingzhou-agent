@@ -413,6 +413,126 @@ func TestApprovalPauseResumeAndCategoryReuse(t *testing.T) {
 	}
 }
 
+type desktopApprovalRunner struct {
+	mu      sync.Mutex
+	results []bool
+}
+
+func (r *desktopApprovalRunner) Models() []Model {
+	return []Model{{ID: "m1", Name: "M1", SupportsImage: true}}
+}
+
+func (r *desktopApprovalRunner) Validate(string, *string) error { return nil }
+
+func (r *desktopApprovalRunner) Run(ctx context.Context, input RunInput, emit func(Update)) error {
+	reqs := []ApprovalRequest{
+		{Tool: "desktop_screenshot", Action: "截取桌面", Target: "Safari", Category: "desktop_read", NoCache: true},
+		{Tool: "desktop_action", Action: "操控桌面", Target: "click", Category: "desktop_control", NoCache: true},
+		{Tool: "desktop_action", Action: "操控桌面", Target: "type", Category: "desktop_control", NoCache: true},
+	}
+	for _, req := range reqs {
+		ok, err := input.Approve(ctx, req)
+		if err != nil {
+			return err
+		}
+		r.mu.Lock()
+		r.results = append(r.results, ok)
+		r.mu.Unlock()
+	}
+	emit(Update{Text: "桌面审批流程完成"})
+	return nil
+}
+
+func TestNoCacheApprovalNeverStoredForSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	runner := &desktopApprovalRunner{}
+	svc := New(ctx, runner)
+	chat, err := svc.CreateChat(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := svc.Send(SendInput{
+		ChatID:          chat.ID,
+		ClientMessageID: "desktop-nocache-1",
+		Text:            "测桌面审批",
+		RequireApproval: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitApproval := func(wantTool, wantTarget string) ApprovalRequest {
+		t.Helper()
+		for {
+			snap, err := svc.Snapshot(sent.Task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.PendingApproval != nil && snap.PendingApproval.Tool == wantTool && snap.PendingApproval.Target == wantTarget {
+				return *snap.PendingApproval
+			}
+			select {
+			case <-svc.Changed():
+			case <-ctx.Done():
+				t.Fatalf("等待不可缓存审批 %s/%s 超时", wantTool, wantTarget)
+			}
+		}
+	}
+
+	first := waitApproval("desktop_screenshot", "Safari")
+	res, err := svc.Approve(sent.Task.ID, first.ID, "allow_all")
+	if err != nil {
+		t.Fatalf("首次审批失败: %v", err)
+	}
+	if res["decision"] != "allow_once" {
+		t.Fatalf("不可缓存审批收到 allow_all 应归一化为 allow_once: %v", res)
+	}
+	// 即使刚才选择了 allow_all，下一次桌面操控仍必须重新弹窗审批。
+	second := waitApproval("desktop_action", "click")
+	res, err = svc.Approve(sent.Task.ID, second.ID, "allow_category")
+	if err != nil {
+		t.Fatalf("第二次审批失败: %v", err)
+	}
+	if res["decision"] != "allow_once" {
+		t.Fatalf("不可缓存审批收到 allow_category 应归一化为 allow_once: %v", res)
+	}
+	third := waitApproval("desktop_action", "type")
+	if _, err := svc.Approve(sent.Task.ID, third.ID, "allow_once"); err != nil {
+		t.Fatalf("第三次审批失败: %v", err)
+	}
+
+	for {
+		snap, err := svc.Snapshot(sent.Task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.Task.Status == "completed" {
+			break
+		}
+		select {
+		case <-svc.Changed():
+		case <-ctx.Done():
+			t.Fatal("任务未在桌面审批后结束")
+		}
+	}
+	runner.mu.Lock()
+	got := append([]bool(nil), runner.results...)
+	runner.mu.Unlock()
+	if len(got) != 3 || !got[0] || !got[1] || !got[2] {
+		t.Fatalf("三次桌面审批均应放行且逐次弹窗: %+v", got)
+	}
+	svc.mu.Lock()
+	cached := svc.chats[chat.ID].approvedCategories
+	_, wildcard := cached["*"]
+	_, desktopCat := cached["desktop_control"]
+	_, desktopRead := cached["desktop_read"]
+	svc.mu.Unlock()
+	if wildcard || desktopCat || desktopRead {
+		t.Fatalf("不可缓存审批不应写入会话缓存: %+v", cached)
+	}
+}
+
 func TestHiddenSideAskChatExcludedFromList(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

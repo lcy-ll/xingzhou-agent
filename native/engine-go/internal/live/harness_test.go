@@ -666,6 +666,45 @@ func TestComputerUseApprovalCategories(t *testing.T) {
 		if need && req.Category != tc.wantCat {
 			t.Fatalf("%s(%s): category=%q want=%q", tc.name, tc.args, req.Category, tc.wantCat)
 		}
+		if need && !req.NoCache {
+			t.Fatalf("%s(%s): 电脑/浏览器操控审批必须不可缓存", tc.name, tc.args)
+		}
+	}
+
+	// 完全访问（RequireApproval=false）仍必须逐次审批电脑操控，但普通写文件无需弹窗。
+	full := task.RunInput{
+		RequireApproval: false,
+		Approve:         func(context.Context, task.ApprovalRequest) (bool, error) { return true, nil },
+	}
+	if _, need := needsApproval(full, model.Function{Name: "write_file", Arguments: `{"path":"a.txt","text":"hi"}`}); need {
+		t.Fatal("完全访问模式下普通文件写不应需要审批")
+	}
+	for _, tc := range cases {
+		if !tc.wantNeed {
+			continue
+		}
+		req, need := needsApproval(full, model.Function{Name: tc.name, Arguments: tc.args})
+		if !need || req == nil || !req.NoCache {
+			t.Fatalf("完全访问模式下 %s 仍应要求逐次审批且不可缓存: req=%+v need=%v", tc.name, req, need)
+		}
+	}
+	// 缺少审批回调时仍需标记需要审批，由执行层拒绝而不是静默放行。
+	if _, need := needsApproval(task.RunInput{}, model.Function{Name: "desktop_action", Arguments: `{"action":"click"}`}); !need {
+		t.Fatal("无审批回调时电脑操控也应标记为需要审批")
+	}
+
+	// 审批文案需明确告知截屏发送给模型、输入后回车提交等高敏行为。
+	shotReq, _ := needsApproval(input, model.Function{Name: "desktop_screenshot", Arguments: `{"app":"Safari"}`})
+	if !strings.Contains(shotReq.Detail, "发送给") {
+		t.Fatalf("截屏审批应说明画面会发送给模型: %s", shotReq.Detail)
+	}
+	inspectReq, _ := needsApproval(input, model.Function{Name: "desktop_inspect", Arguments: `{"app":"Safari","annotateScreenshot":true}`})
+	if !strings.Contains(inspectReq.Detail, "发送给") {
+		t.Fatalf("带图巡检审批应说明画面会发送给模型: %s", inspectReq.Detail)
+	}
+	typeReq, _ := needsApproval(input, model.Function{Name: "desktop_action", Arguments: `{"action":"type","text":"hello","pressEnter":true}`})
+	if !strings.Contains(typeReq.Detail, "回车") {
+		t.Fatalf("带回车输入审批应提示回车提交: %s", typeReq.Detail)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 	"xingzhou-agent/native/engine-go/internal/agentcli"
+	"xingzhou-agent/native/engine-go/internal/computer"
 	"xingzhou-agent/native/engine-go/internal/mcp"
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/settings"
@@ -166,7 +167,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 	var external mcp.Session
 	defer external.Close()
 	if !input.DisableTools {
-		tools = r.toolsFor(input, searcher != nil, selected.SupportsImage, cfg.ComputerEnabled())
+		tools = r.toolsFor(input, searcher != nil, selected.SupportsImage, computerAccessFrom(cfg))
 		for _, srv := range cfg.Servers {
 			if !srv.Enabled || input.PlanOnly {
 				continue
@@ -188,14 +189,16 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 	localBaselines := make(map[string]localFileBaseline)
 	var baseMu sync.Mutex
 	rt := &invokeRuntime{
-		external:    external.ByName,
-		client:      client,
-		selected:    selected,
-		options:     options,
-		searcher:    searcher,
-		baselines:   localBaselines,
-		baseMu:      &baseMu,
-		blockedApps: cfg.BlockedApps,
+		external:           external.ByName,
+		client:             client,
+		selected:           selected,
+		options:            options,
+		searcher:           searcher,
+		baselines:          localBaselines,
+		baseMu:             &baseMu,
+		blockedApps:        cfg.BlockedApps,
+		snapshots:          &computer.SnapshotStore{},
+		browserEvalEnabled: cfg.AllowBrowserEval(),
 	}
 
 	if cfg.Helper != "" {
@@ -306,7 +309,7 @@ func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Up
 				emit(task.Update{Activity: &task.Activity{Phase: "waiting", Label: "切换备用模型 " + backup.selected.Name}})
 				client, selected, options = backup.client, backup.selected, backup.options
 				rt.client, rt.selected, rt.options = client, selected, options
-				tools = append(r.toolsFor(input, searcher != nil, selected.SupportsImage, cfg.ComputerEnabled()), external.Tools...)
+				tools = append(r.toolsFor(input, searcher != nil, selected.SupportsImage, computerAccessFrom(cfg)), external.Tools...)
 				usage.value.ContextWindow = selected.ContextWindow
 				messages, turnStart = compactConversation(messages, tools, selected.ContextWindow, turnStart, mem)
 				text, calls, reasoning, err = backup.stream(ctx, messages, tools, onDelta, onUsage, onProgress)

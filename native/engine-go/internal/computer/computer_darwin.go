@@ -102,8 +102,16 @@ func MainScreenSize() (int, int) {
 	return int(w), int(h)
 }
 
-// Inspect 扫描可见窗口与目标应用的无障碍控件树，并将结果写入 SnapshotStore 供按编号操控。
+// Inspect 扫描可见窗口与目标应用的无障碍控件树，并将结果写入默认快照存储（兼容旧调用）。
 func Inspect(appName string, maxElements int, policy Policy) (InspectResult, error) {
+	return InspectWithStore(DefaultSnapshots, appName, maxElements, policy)
+}
+
+// InspectWithStore 使用指定快照存储扫描可见窗口与目标应用的无障碍控件树，实现会话级快照隔离。
+func InspectWithStore(store *SnapshotStore, appName string, maxElements int, policy Policy) (InspectResult, error) {
+	if store == nil {
+		store = DefaultSnapshots
+	}
 	perms := CheckPermissions(false)
 	sw, sh := MainScreenSize()
 	windows, err := ListWindows()
@@ -116,29 +124,16 @@ func Inspect(appName string, maxElements int, policy Policy) (InspectResult, err
 		Windows:     windows,
 		Permissions: perms,
 	}
-	var targetWin *WindowInfo
-	query := strings.ToLower(strings.TrimSpace(appName))
 	for i := range windows {
-		if windows[i].Frontmost && res.FrontApp == "" {
+		if windows[i].Frontmost {
 			res.FrontApp = windows[i].AppName
-		}
-		if query != "" {
-			if strings.EqualFold(windows[i].AppName, query) || strings.EqualFold(windows[i].BundleID, query) {
-				targetWin = &windows[i]
-				break
-			}
-			if targetWin == nil && (strings.Contains(strings.ToLower(windows[i].AppName), query) ||
-				strings.Contains(strings.ToLower(windows[i].BundleID), query)) {
-				targetWin = &windows[i]
-			}
-		} else if windows[i].Frontmost && targetWin == nil {
-			targetWin = &windows[i]
+			break
 		}
 	}
-	if targetWin == nil && len(windows) > 0 {
-		targetWin = &windows[0]
+	targetWin, err := selectTargetWindow(windows, appName)
+	if err != nil {
+		return InspectResult{}, err
 	}
-
 	if targetWin != nil {
 		if err := policy.CheckAppAllowed(targetWin.AppName, targetWin.BundleID); err != nil {
 			return InspectResult{}, err
@@ -157,7 +152,7 @@ func Inspect(appName string, maxElements int, policy Policy) (InspectResult, err
 			var elements []UIElement
 			if uErr := json.Unmarshal([]byte(C.GoString(rawUI)), &elements); uErr == nil {
 				res.Elements = elements
-				res.SnapshotID = DefaultSnapshots.Put(
+				res.SnapshotID = store.Put(
 					targetWin.AppName, targetWin.BundleID, targetWin.PID, targetWin.WindowID, targetWin.Bounds, elements,
 				)
 			}
@@ -180,8 +175,16 @@ func Inspect(appName string, maxElements int, policy Policy) (InspectResult, err
 	return res, nil
 }
 
-// CaptureScreenshot 截取指定应用窗口或全屏，并在 annotate=true 时叠加 Set-of-Mark 无障碍控件编号框。
+// CaptureScreenshot 截取指定应用窗口或全屏（写入默认快照存储，兼容旧调用）。
 func CaptureScreenshot(ctx context.Context, appName string, fullScreen, annotate bool, policy Policy) (ScreenshotResult, error) {
+	return CaptureScreenshotWithStore(ctx, DefaultSnapshots, appName, fullScreen, annotate, policy)
+}
+
+// CaptureScreenshotWithStore 在指定快照存储下截取指定应用窗口或全屏，并在 annotate=true 时叠加编号框。
+func CaptureScreenshotWithStore(ctx context.Context, store *SnapshotStore, appName string, fullScreen, annotate bool, policy Policy) (ScreenshotResult, error) {
+	if store == nil {
+		store = DefaultSnapshots
+	}
 	perms := CheckPermissions(false)
 	if !perms.ScreenRecording {
 		return ScreenshotResult{}, errors.New("未授予 macOS「屏幕录制」权限，无法截取桌面画面；请前往「系统设置 → 隐私与安全性 → 屏幕录制」勾选「行舟」")
@@ -193,7 +196,7 @@ func CaptureScreenshot(ctx context.Context, appName string, fullScreen, annotate
 	var originX, originY, logicalW, logicalH int
 
 	if !fullScreen || annotate {
-		inspected, err := Inspect(appName, 80, policy)
+		inspected, err := InspectWithStore(store, appName, 80, policy)
 		if err != nil {
 			return ScreenshotResult{}, err
 		}
@@ -256,13 +259,21 @@ func CaptureScreenshot(ctx context.Context, appName string, fullScreen, annotate
 	}, nil
 }
 
-// ExecuteAction 执行受安全护栏与急停保护的桌面操控动作（切换应用、点击、输入、快捷键、滚轮、拖拽、等待）。
+// ExecuteAction 执行受安全护栏与急停保护的桌面操控动作（默认快照存储，兼容旧调用）。
 func ExecuteAction(ctx context.Context, input ActionInput, policy Policy) (ActionResult, error) {
+	return ExecuteActionWithStore(ctx, DefaultSnapshots, input, policy)
+}
+
+// ExecuteActionWithStore 执行桌面操控动作，按 elementId 操作时校验会话快照的时效与前台应用一致性。
+func ExecuteActionWithStore(ctx context.Context, store *SnapshotStore, input ActionInput, policy Policy) (ActionResult, error) {
 	if err := CheckNotAborted(); err != nil {
 		return ActionResult{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return ActionResult{}, err
+	}
+	if store == nil {
+		store = DefaultSnapshots
 	}
 	act := strings.ToLower(strings.TrimSpace(input.Action))
 	if act == "wait" {
@@ -330,11 +341,15 @@ func ExecuteAction(ctx context.Context, input ActionInput, policy Policy) (Actio
 
 	resolvePoint := func(elID int, px, py *int) (int, int, string, string, error) {
 		if elID > 0 {
-			el, snap, err := DefaultSnapshots.ResolveElement(elID)
+			el, snap, err := store.ResolveElement(elID)
 			if err != nil {
 				return 0, 0, "", "", err
 			}
 			if err := policy.CheckAppAllowed(snap.AppName, snap.BundleID); err != nil {
+				return 0, 0, "", "", err
+			}
+			windows, _ := ListWindows()
+			if err := ValidateSnapshotForAction(snap, windows, time.Now()); err != nil {
 				return 0, 0, "", "", err
 			}
 			cx, cy := el.Bounds.Center()
@@ -409,6 +424,9 @@ func ExecuteAction(ctx context.Context, input ActionInput, policy Policy) (Actio
 		if input.Text == "" {
 			return ActionResult{}, errors.New("type 动作需要提供非空 text")
 		}
+		if err := checkActionCanceled(ctx); err != nil {
+			return ActionResult{}, err
+		}
 		desc := ""
 		app := input.App
 		if input.ElementID > 0 || (input.X != nil && input.Y != nil) {
@@ -417,16 +435,25 @@ func ExecuteAction(ctx context.Context, input ActionInput, policy Policy) (Actio
 				return ActionResult{}, err
 			}
 			desc, app = d, a
+			if err := checkActionCanceled(ctx); err != nil {
+				return ActionResult{}, err
+			}
 			if C.xzMouseClick(C.double(x), C.double(y), 0, 1) != 0 {
 				return ActionResult{}, errors.New("点击输入框聚焦失败")
 			}
 			time.Sleep(80 * time.Millisecond)
+		}
+		if err := checkActionCanceled(ctx); err != nil {
+			return ActionResult{}, err
 		}
 		if input.ClearFirst {
 			_ = C.xzKeyCombo(C.uint16_t(darwinKeyCodes["a"]), C.uint64_t(flagCommand))
 			time.Sleep(40 * time.Millisecond)
 			_ = C.xzKeyCombo(C.uint16_t(darwinKeyCodes["backspace"]), 0)
 			time.Sleep(40 * time.Millisecond)
+		}
+		if err := checkActionCanceled(ctx); err != nil {
+			return ActionResult{}, err
 		}
 		cText := C.CString(input.Text)
 		rc := C.xzPasteText(cText)
@@ -436,6 +463,10 @@ func ExecuteAction(ctx context.Context, input ActionInput, policy Policy) (Actio
 		}
 		if input.PressEnter {
 			time.Sleep(50 * time.Millisecond)
+			// 急停或任务取消后禁止继续按回车提交，避免消息/表单被误发送。
+			if err := checkActionCanceled(ctx); err != nil {
+				return ActionResult{}, err
+			}
 			_ = C.xzKeyCombo(C.uint16_t(darwinKeyCodes["enter"]), 0)
 		}
 		return ActionResult{Action: act, App: app, ElementDesc: desc, Detail: fmt.Sprintf("已输入 %d 字符", len([]rune(input.Text)))}, nil

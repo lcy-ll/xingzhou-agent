@@ -111,6 +111,14 @@ func browserControlTool() model.Tool {
 	}
 }
 
+// computerSnapshotStore 返回当前运行时的会话级快照存储，缺省回落到进程默认存储。
+func computerSnapshotStore(rt *invokeRuntime) *computer.SnapshotStore {
+	if rt != nil && rt.snapshots != nil {
+		return rt.snapshots
+	}
+	return computer.DefaultSnapshots
+}
+
 func (r *Runner) runDesktopInspect(ctx context.Context, rawArgs string, rt *invokeRuntime) (any, *injectedImage, error) {
 	var args struct {
 		App                string `json:"app"`
@@ -123,13 +131,14 @@ func (r *Runner) runDesktopInspect(ctx context.Context, rawArgs string, rt *invo
 		}
 	}
 	policy := computer.Policy{BlockedApps: rt.blockedApps}
-	res, err := computer.Inspect(args.App, args.MaxElements, policy)
+	store := computerSnapshotStore(rt)
+	res, err := computer.InspectWithStore(store, args.App, args.MaxElements, policy)
 	if err != nil {
 		return nil, nil, err
 	}
 	var img *injectedImage
 	if args.AnnotateScreenshot && rt.selected.SupportsImage && res.Permissions.ScreenRecording {
-		if shot, sErr := computer.CaptureScreenshot(ctx, res.TargetApp, false, true, policy); sErr == nil && len(shot.PNGBytes) > 0 {
+		if shot, sErr := computer.CaptureScreenshotWithStore(ctx, store, res.TargetApp, false, true, policy); sErr == nil && len(shot.PNGBytes) > 0 {
 			img = &injectedImage{
 				Path:      fmt.Sprintf("desktop:%s (标注 %d 个控件)", shot.AppName, shot.ElementCount),
 				MediaType: "image/png",
@@ -159,7 +168,7 @@ func (r *Runner) runDesktopScreenshot(ctx context.Context, rawArgs string, rt *i
 		annotate = *args.Annotate
 	}
 	policy := computer.Policy{BlockedApps: rt.blockedApps}
-	shot, err := computer.CaptureScreenshot(ctx, args.App, args.FullScreen, annotate, policy)
+	shot, err := computer.CaptureScreenshotWithStore(ctx, computerSnapshotStore(rt), args.App, args.FullScreen, annotate, policy)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -190,13 +199,16 @@ func (r *Runner) runDesktopAction(ctx context.Context, rawArgs string, rt *invok
 		Detail: args.Action,
 	}})
 	policy := computer.Policy{BlockedApps: rt.blockedApps}
-	return computer.ExecuteAction(ctx, args, policy)
+	return computer.ExecuteActionWithStore(ctx, computerSnapshotStore(rt), args, policy)
 }
 
 func (r *Runner) runBrowserControl(ctx context.Context, rawArgs string, rt *invokeRuntime, emit func(task.Update)) (any, *injectedImage, error) {
 	var args computer.BrowserInput
 	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
 		return nil, nil, errors.New("browser_control 参数无效")
+	}
+	if strings.EqualFold(strings.TrimSpace(args.Action), "eval") && (rt == nil || !rt.browserEvalEnabled) {
+		return nil, nil, errors.New("未启用浏览器脚本执行（eval），请在「设置 → 智能体 → 电脑操控」中开启")
 	}
 	emit(task.Update{Activity: &task.Activity{
 		Phase:  "tool",

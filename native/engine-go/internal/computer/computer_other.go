@@ -28,16 +28,31 @@ func MainScreenSize() (int, int) { return 0, 0 }
 
 // Inspect 在非 macOS 平台返回不支持错误。
 func Inspect(_ string, _ int, _ Policy) (InspectResult, error) {
+	return InspectWithStore(nil, "", 0, Policy{})
+}
+
+// InspectWithStore 在非 macOS 平台返回不支持错误。
+func InspectWithStore(_ *SnapshotStore, _ string, _ int, _ Policy) (InspectResult, error) {
 	return InspectResult{}, errors.New("原生桌面操控目前仅支持 macOS")
 }
 
 // CaptureScreenshot 在非 macOS 平台返回不支持错误。
 func CaptureScreenshot(_ context.Context, _ string, _, _ bool, _ Policy) (ScreenshotResult, error) {
+	return CaptureScreenshotWithStore(nil, nil, "", false, false, Policy{})
+}
+
+// CaptureScreenshotWithStore 在非 macOS 平台返回不支持错误。
+func CaptureScreenshotWithStore(_ context.Context, _ *SnapshotStore, _ string, _, _ bool, _ Policy) (ScreenshotResult, error) {
 	return ScreenshotResult{}, errors.New("原生截屏目前仅支持 macOS")
 }
 
 // ExecuteAction 在非 macOS 平台返回不支持错误。
 func ExecuteAction(_ context.Context, _ ActionInput, _ Policy) (ActionResult, error) {
+	return ExecuteActionWithStore(nil, nil, ActionInput{}, Policy{})
+}
+
+// ExecuteActionWithStore 在非 macOS 平台返回不支持错误。
+func ExecuteActionWithStore(_ context.Context, _ *SnapshotStore, _ ActionInput, _ Policy) (ActionResult, error) {
 	return ActionResult{}, errors.New("原生桌面键鼠操控目前仅支持 macOS")
 }
 

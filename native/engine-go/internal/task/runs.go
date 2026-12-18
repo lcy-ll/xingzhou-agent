@@ -595,7 +595,7 @@ func (s *Service) CancelAllActive() int {
 // requestApproval 检查会话内已放行的类别白名单，未命中时挂起任务等待用户审批决定。
 func (s *Service) requestApproval(ctx context.Context, run *runState, req ApprovalRequest) (bool, error) {
 	s.mu.Lock()
-	if run.chat.approvedCategories["*"] || (req.Category != "" && run.chat.approvedCategories[req.Category]) {
+	if !req.NoCache && (run.chat.approvedCategories["*"] || (req.Category != "" && run.chat.approvedCategories[req.Category])) {
 		s.mu.Unlock()
 		return true, nil
 	}
@@ -652,12 +652,17 @@ func (s *Service) Approve(taskID, approvalID, decision string) (map[string]any, 
 	if pa == nil || pa.req.Tool == "ask_user" || (approvalID != "" && pa.req.ID != approvalID) {
 		return nil, fail("not_found", "当前没有匹配的待审批请求。")
 	}
-	if decision == "allow_category" && pa.req.Category != "" {
+	effective := decision
+	if pa.req.NoCache && (decision == "allow_category" || decision == "allow_all") {
+		// 电脑/浏览器操控等不可缓存审批只放行本次，绝不写入会话级别名或通配放行。
+		effective = "allow_once"
+	}
+	if effective == "allow_category" && pa.req.Category != "" {
 		if run.chat.approvedCategories == nil {
 			run.chat.approvedCategories = make(map[string]bool)
 		}
 		run.chat.approvedCategories[pa.req.Category] = true
-	} else if decision == "allow_all" {
+	} else if effective == "allow_all" {
 		if run.chat.approvedCategories == nil {
 			run.chat.approvedCategories = make(map[string]bool)
 		}
@@ -666,10 +671,10 @@ func (s *Service) Approve(taskID, approvalID, decision string) (map[string]any, 
 	reqID := pa.req.ID
 	run.pendingApproval = nil
 	select {
-	case pa.ch <- decision:
+	case pa.ch <- effective:
 	default:
 	}
-	return map[string]any{"approvalId": reqID, "decision": decision, "approved": decision != "deny"}, nil
+	return map[string]any{"approvalId": reqID, "decision": effective, "approved": effective != "deny"}, nil
 }
 
 // Snapshot 加锁返回指定任务的当前状态、助手消息、事件序号窗口与待审批请求。

@@ -23,22 +23,40 @@ type Server struct {
 
 // Agent 保存全局 Agent 行为配置，包括自动清理、辅助模型、回退模型、MCP 服务列表、电脑操控策略与灵魂文档变量。
 type Agent struct {
-	AutoClean          bool     `json:"autoClean"`
-	Helper             string   `json:"helper"`
-	Fallback           string   `json:"fallback"`
-	Servers            []Server `json:"servers"`
-	ComputerUseEnabled *bool    `json:"computerUseEnabled,omitempty"` // nil 时默认开启（安全审批下按操作弹窗授权）
-	BlockedApps        []string `json:"blockedApps,omitempty"`        // 禁止桌面操控的高敏应用名称片段，空则沿用默认保护名单
-	UserAddress        string   `json:"userAddress,omitempty"`        // Bot 对用户的称呼，空则用灵魂文档默认值
-	Personality        string   `json:"personality,omitempty"`        // Bot 脾气描述，空则用灵魂文档默认值
+	AutoClean            bool     `json:"autoClean"`
+	Helper               string   `json:"helper"`
+	Fallback             string   `json:"fallback"`
+	Servers              []Server `json:"servers"`
+	ComputerUseEnabled   *bool    `json:"computerUseEnabled,omitempty"`   // 电脑操控总开关，nil 时默认开启只读巡检
+	ComputerWriteEnabled *bool    `json:"computerWriteEnabled,omitempty"` // 允许 desktop_action 键鼠操控，nil 时默认关闭
+	BrowserUseEnabled    *bool    `json:"browserUseEnabled,omitempty"`    // 允许 browser_control 浏览器操控，nil 时默认关闭
+	BrowserEvalEnabled   *bool    `json:"browserEvalEnabled,omitempty"`   // 允许 browser_control 执行自定义脚本，nil 时默认关闭
+	BlockedApps          []string `json:"blockedApps,omitempty"`          // 追加禁止桌面操控的高敏应用名称片段（默认保护名单始终生效）
+	UserAddress          string   `json:"userAddress,omitempty"`          // Bot 对用户的称呼，空则用灵魂文档默认值
+	Personality          string   `json:"personality,omitempty"`          // Bot 脾气描述，空则用灵魂文档默认值
 }
 
-// ComputerEnabled 返回当前是否启用桌面与浏览器操控工具（未显式配置时默认开启）。
+// ComputerEnabled 返回当前是否启用电脑操控工具；未显式配置时默认开启只读巡检。
 func (a Agent) ComputerEnabled() bool {
 	if a.ComputerUseEnabled == nil {
 		return true
 	}
 	return *a.ComputerUseEnabled
+}
+
+// AllowDesktopAction 返回是否允许 desktop_action 键鼠写操作（默认关闭，需要用户显式开启）。
+func (a Agent) AllowDesktopAction() bool {
+	return a.ComputerEnabled() && a.ComputerWriteEnabled != nil && *a.ComputerWriteEnabled
+}
+
+// AllowBrowser 返回是否允许 browser_control 浏览器操控（默认关闭，需要用户显式开启）。
+func (a Agent) AllowBrowser() bool {
+	return a.ComputerEnabled() && a.BrowserUseEnabled != nil && *a.BrowserUseEnabled
+}
+
+// AllowBrowserEval 返回是否允许 browser_control 的 eval 动作（高风险，默认关闭且依赖浏览器开关）。
+func (a Agent) AllowBrowserEval() bool {
+	return a.AllowBrowser() && a.BrowserEvalEnabled != nil && *a.BrowserEvalEnabled
 }
 
 // Agent 读取持久化存储中的 Agent 全局配置，不存在时返回零值配置。
@@ -68,6 +86,23 @@ func (s *Store) SaveAgent(config Agent) (Agent, error) {
 		return Agent{}, problem("invalid_params", "性格描述最多 500 字。")
 	}
 	seen := map[string]bool{}
+	seenApp := map[string]bool{}
+	blockedApps := make([]string, 0, len(config.BlockedApps))
+	for _, raw := range config.BlockedApps {
+		app := strings.TrimSpace(raw)
+		if app == "" || utf8.RuneCountInString(app) > 60 || strings.ContainsAny(app, "\r\n\x00") {
+			continue
+		}
+		key := strings.ToLower(app)
+		if seenApp[key] {
+			continue
+		}
+		seenApp[key] = true
+		if len(blockedApps) < 100 {
+			blockedApps = append(blockedApps, app)
+		}
+	}
+	config.BlockedApps = blockedApps
 	for _, server := range config.Servers {
 		if !serverName.MatchString(server.Name) || seen[server.Name] || strings.TrimSpace(server.Command) == "" {
 			return Agent{}, problem("invalid_params", "MCP 名称须唯一且使用字母、数字、短横线或下划线（最多 24 位），启动命令必填。")

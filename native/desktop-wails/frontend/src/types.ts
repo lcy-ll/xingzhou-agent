@@ -368,6 +368,7 @@ export interface ApprovalRequest {
   target: string;
   detail?: string;
   category: string;
+  noCache?: boolean;
 }
 
 /** 用户对审批请求做出的授权或拒绝决策。 */

@@ -1430,7 +1430,7 @@ export function useEngine() {
         const chat = chats.find((c) => c.id === activeChatRef.current);
         const tid = chat?.activeTaskId;
         const pending = tid ? pendingApprovalRef.current[tid] : null;
-        if (tid && pending && pending.tool !== 'ask_user') {
+        if (tid && pending && pending.tool !== 'ask_user' && !pending.noCache) {
           void resolveApproval(tid, pending.id, 'allow_all');
         }
       }

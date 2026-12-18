@@ -484,6 +484,44 @@ int xzKeyCombo(uint16_t keyCode, uint64_t flags) {
     return 0;
 }
 
+// 完整保存剪贴板所有条目的全部数据类型（纯文本/富文本/图片/文件等），用于粘贴后原样还原。
+static NSArray *xzCapturePasteboardItems(NSPasteboard *pb) {
+    NSMutableArray *saved = [NSMutableArray array];
+    for (NSPasteboardItem *item in [pb pasteboardItems]) {
+        NSMutableDictionary *byType = [NSMutableDictionary dictionary];
+        for (NSString *type in [item types]) {
+            NSData *data = [item dataForType:type];
+            if (data) byType[type] = data;
+        }
+        if (byType.count > 0) [saved addObject:byType];
+    }
+    if (saved.count == 0) {
+        // 兼容仅提供字符串的旧式剪贴板写入方。
+        NSString *str = [pb stringForType:NSPasteboardTypeString];
+        if (str) {
+            NSData *data = [str dataUsingEncoding:NSUTF8StringEncoding];
+            if (data) [saved addObject:@{ NSPasteboardTypeString: data }];
+        }
+    }
+    return saved;
+}
+
+// 还原此前保存的剪贴板条目；无法还原的类型直接丢弃，不再留下模型输入文本。
+static void xzRestorePasteboardItems(NSPasteboard *pb, NSArray *saved) {
+    [pb clearContents];
+    if (saved.count == 0) return;
+    NSMutableArray *objects = [NSMutableArray array];
+    for (NSDictionary *byType in saved) {
+        NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+        for (NSString *type in byType) {
+            [item setData:byType[type] forType:type];
+        }
+        [objects addObject:item];
+        [item release];
+    }
+    [pb writeObjects:objects];
+}
+
 int xzPasteText(const char *utf8Text) {
     @autoreleasepool {
         if (!utf8Text) return -1;
@@ -491,9 +529,7 @@ int xzPasteText(const char *utf8Text) {
         if (!text) return -1;
 
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
-        // 保存用户原有剪贴板文本内容，粘贴完成后还原，避免破坏用户工作流。
-        NSString *savedString = [pb stringForType:NSPasteboardTypeString];
-        if (savedString) [savedString retain];
+        NSArray *saved = xzCapturePasteboardItems(pb);
 
         [pb clearContents];
         [pb setString:text forType:NSPasteboardTypeString];
@@ -503,11 +539,7 @@ int xzPasteText(const char *utf8Text) {
         int rc = xzKeyCombo(0x09, kCGEventFlagMaskCommand);
         usleep(140000);
 
-        if (savedString) {
-            [pb clearContents];
-            [pb setString:savedString forType:NSPasteboardTypeString];
-            [savedString release];
-        }
+        xzRestorePasteboardItems(pb, saved);
         return rc;
     }
 }

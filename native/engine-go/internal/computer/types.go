@@ -2,6 +2,7 @@
 package computer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -145,25 +146,27 @@ var DefaultBlockedApps = []string{
 	"密码",
 }
 
-// CheckAppAllowed 校验目标应用名称或 BundleID 是否命中安全黑名单。
+// CheckAppAllowed 校验目标应用名称或 BundleID 是否命中安全黑名单；默认保护名单始终生效，用户自定义条目只会追加。
 func (p Policy) CheckAppAllowed(appName, bundleID string) error {
-	list := p.BlockedApps
-	if len(list) == 0 {
-		list = DefaultBlockedApps
-	}
 	nameLower := strings.ToLower(strings.TrimSpace(appName))
 	bundleLower := strings.ToLower(strings.TrimSpace(bundleID))
-	for _, raw := range list {
-		rule := strings.ToLower(strings.TrimSpace(raw))
-		if rule == "" {
-			continue
+	check := func(rules []string) error {
+		for _, raw := range rules {
+			rule := strings.ToLower(strings.TrimSpace(raw))
+			if rule == "" {
+				continue
+			}
+			if (nameLower != "" && strings.Contains(nameLower, rule)) ||
+				(bundleLower != "" && strings.Contains(bundleLower, rule)) {
+				return fmt.Errorf("应用「%s」位于桌面操控保护黑名单中，已拦截操作", appName)
+			}
 		}
-		if (nameLower != "" && strings.Contains(nameLower, rule)) ||
-			(bundleLower != "" && strings.Contains(bundleLower, rule)) {
-			return fmt.Errorf("应用「%s」位于桌面操控保护黑名单中，已拦截操作（如需允许请在设置中调整保护名单）", appName)
-		}
+		return nil
 	}
-	return nil
+	if err := check(DefaultBlockedApps); err != nil {
+		return err
+	}
+	return check(p.BlockedApps)
 }
 
 // Snapshot 保存最近一次无障碍树巡检的元素映射，使模型可直接用 elementId 精确点击。
@@ -234,6 +237,93 @@ func (s *SnapshotStore) ResolveElement(id int) (UIElement, *Snapshot, error) {
 		return UIElement{}, nil, fmt.Errorf("未找到编号为 [%d] 的控件（当前快照共有 %d 个控件，请先重新调用 desktop_inspect）", id, len(s.latest.Elements))
 	}
 	return el, s.latest, nil
+}
+
+// SnapshotTTL 是桌面控件快照可用于按 elementId 操作的最长时间，超时后必须重新巡检。
+const SnapshotTTL = 3 * time.Minute
+
+// selectTargetWindow 按目标应用名/BundleID 选择巡检窗口；传入 app 但匹配不到时明确报错，不回落到无关窗口。
+func selectTargetWindow(windows []WindowInfo, appName string) (*WindowInfo, error) {
+	query := strings.ToLower(strings.TrimSpace(appName))
+	if query != "" {
+		for i := range windows {
+			if strings.EqualFold(windows[i].AppName, query) || strings.EqualFold(windows[i].BundleID, query) {
+				return &windows[i], nil
+			}
+		}
+		for i := range windows {
+			if strings.Contains(strings.ToLower(windows[i].AppName), query) ||
+				strings.Contains(strings.ToLower(windows[i].BundleID), query) {
+				return &windows[i], nil
+			}
+		}
+		seen := map[string]bool{}
+		names := make([]string, 0, 8)
+		for _, w := range windows {
+			name := strings.TrimSpace(w.AppName)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			if len(names) < 12 {
+				names = append(names, name)
+			}
+		}
+		if len(names) == 0 {
+			return nil, fmt.Errorf("未找到应用「%s」的可见窗口（当前没有可巡检的应用窗口）", appName)
+		}
+		return nil, fmt.Errorf("未找到应用「%s」的可见窗口（当前可见应用：%s）", appName, strings.Join(names, "、"))
+	}
+	for i := range windows {
+		if windows[i].Frontmost {
+			return &windows[i], nil
+		}
+	}
+	if len(windows) > 0 {
+		return &windows[0], nil
+	}
+	return nil, nil
+}
+
+// sameAppIdentity 判断两个应用标识是否属于同一应用（优先比较 BundleID，缺失时比较名称）。
+func sameAppIdentity(nameA, bundleA, nameB, bundleB string) bool {
+	bundleA, bundleB = strings.TrimSpace(bundleA), strings.TrimSpace(bundleB)
+	if bundleA != "" && bundleB != "" {
+		return strings.EqualFold(bundleA, bundleB)
+	}
+	return strings.EqualFold(strings.TrimSpace(nameA), strings.TrimSpace(nameB))
+}
+
+// ValidateSnapshotForAction 校验快照仍新鲜且当前前台应用与快照所属应用一致，避免跨应用错点 elementId。
+func ValidateSnapshotForAction(snap *Snapshot, windows []WindowInfo, now time.Time) error {
+	if snap == nil {
+		return errors.New("尚未获取桌面控件快照，请先调用 desktop_inspect 扫描界面")
+	}
+	if !snap.CreatedAt.IsZero() && now.Sub(snap.CreatedAt) > SnapshotTTL {
+		return errors.New("桌面控件快照已过期，请重新调用 desktop_inspect 扫描界面")
+	}
+	var front *WindowInfo
+	for i := range windows {
+		if windows[i].Frontmost {
+			front = &windows[i]
+			break
+		}
+	}
+	if front == nil {
+		return nil
+	}
+	if !sameAppIdentity(front.AppName, front.BundleID, snap.AppName, snap.BundleID) {
+		return fmt.Errorf("当前前台应用「%s」与快照所属应用「%s」不一致，请先切换到目标应用或重新 desktop_inspect", front.AppName, snap.AppName)
+	}
+	return nil
+}
+
+// checkActionCanceled 在输入/回车等关键动作前检查上下文取消或全局急停，确保停手后不再提交。
+func checkActionCanceled(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return CheckNotAborted()
 }
 
 // 全局紧急刹车状态（由 ⌘⇧Esc 或 IPC computer.abort 触发，确保任何在途键鼠动作立即停手）。

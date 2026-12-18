@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func makeTestPNG(t *testing.T, w, h int) []byte {
@@ -279,4 +280,109 @@ func writeServerPlainWS(w io.Writer, payload []byte) error {
 	}
 	_, err := w.Write(payload)
 	return err
+}
+
+func TestPolicyAlwaysIncludesDefaultBlockedApps(t *testing.T) {
+	custom := Policy{BlockedApps: []string{"微信支付"}}
+	if err := custom.CheckAppAllowed("1Password", "com.1password.1password"); err == nil {
+		t.Fatal("自定义黑名单不应替换默认保护名单，仍应拦截 1Password")
+	}
+	if err := custom.CheckAppAllowed("钥匙串访问", "com.apple.keychainaccess"); err == nil {
+		t.Fatal("自定义黑名单不应替换默认保护名单，仍应拦截钥匙串访问")
+	}
+	if err := custom.CheckAppAllowed("微信支付", ""); err == nil {
+		t.Fatal("自定义黑名单应拦截对应应用")
+	}
+	if err := custom.CheckAppAllowed("Safari", "com.apple.Safari"); err != nil {
+		t.Fatalf("未命中黑名单的应用应允许: %v", err)
+	}
+}
+
+func TestSelectTargetWindow(t *testing.T) {
+	windows := []WindowInfo{
+		{AppName: "Finder", BundleID: "com.apple.finder", Frontmost: false},
+		{AppName: "Safari", BundleID: "com.apple.Safari", Frontmost: true},
+	}
+	if got, err := selectTargetWindow(windows, ""); err != nil || got == nil || got.AppName != "Safari" {
+		t.Fatalf("留空应选前台窗口: got=%+v err=%v", got, err)
+	}
+	if got, err := selectTargetWindow(windows, "com.apple.finder"); err != nil || got == nil || got.AppName != "Finder" {
+		t.Fatalf("应按 BundleID 精确匹配: got=%+v err=%v", got, err)
+	}
+	if got, err := selectTargetWindow(windows, "Saf"); err != nil || got == nil || got.AppName != "Safari" {
+		t.Fatalf("应按名称包含匹配: got=%+v err=%v", got, err)
+	}
+	if got, err := selectTargetWindow(windows, "不存在的应用"); err == nil || got != nil {
+		t.Fatalf("指定应用无匹配窗口应报错而不是回落到其他应用: got=%+v err=%v", got, err)
+	}
+	if !strings.Contains(func() string { _, err := selectTargetWindow(windows, "不存在的应用"); return err.Error() }(), "Safari") {
+		t.Fatal("未匹配错误应列出当前可见应用辅助排查")
+	}
+}
+
+func TestValidateSnapshotForAction(t *testing.T) {
+	now := time.Now()
+	snap := &Snapshot{
+		ID:        "snap_1",
+		AppName:   "Safari",
+		BundleID:  "com.apple.Safari",
+		CreatedAt: now,
+	}
+	windows := []WindowInfo{
+		{AppName: "Safari", BundleID: "com.apple.Safari", Frontmost: true},
+		{AppName: "Finder", BundleID: "com.apple.finder"},
+	}
+	if err := ValidateSnapshotForAction(snap, windows, now); err != nil {
+		t.Fatalf("新鲜且前台一致应通过: %v", err)
+	}
+	if err := ValidateSnapshotForAction(snap, []WindowInfo{{AppName: "Finder", BundleID: "com.apple.finder", Frontmost: true}}, now); err == nil {
+		t.Fatal("前台应用与快照不一致应拦截")
+	}
+	if err := ValidateSnapshotForAction(snap, windows, now.Add(SnapshotTTL+time.Second)); err == nil {
+		t.Fatal("过期快照应拦截并要求重新巡检")
+	}
+	if err := ValidateSnapshotForAction(nil, windows, now); err == nil {
+		t.Fatal("空快照应报错")
+	}
+	// BundleID 缺失时按应用名兜底比较
+	byName := &Snapshot{AppName: "Safari", CreatedAt: now}
+	if err := ValidateSnapshotForAction(byName, []WindowInfo{{AppName: "Safari", Frontmost: true}}, now); err != nil {
+		t.Fatalf("缺少 BundleID 时应按名称匹配: %v", err)
+	}
+}
+
+func TestSnapshotStoresIsolateElementsAcrossSessions(t *testing.T) {
+	storeA := &SnapshotStore{}
+	storeB := &SnapshotStore{}
+	storeA.Put("Safari", "com.apple.Safari", 1, 10, Rect{}, []UIElement{{ID: 1, Title: "登录"}})
+	storeB.Put("Finder", "com.apple.finder", 2, 20, Rect{}, []UIElement{{ID: 1, Title: "文件"}})
+	elA, snapA, err := storeA.ResolveElement(1)
+	if err != nil || snapA.AppName != "Safari" || elA.Title != "登录" {
+		t.Fatalf("会话 A 快照不应被会话 B 覆盖: el=%+v snap=%+v err=%v", elA, snapA, err)
+	}
+	elB, snapB, err := storeB.ResolveElement(1)
+	if err != nil || snapB.AppName != "Finder" || elB.Title != "文件" {
+		t.Fatalf("会话 B 快照解析失败: el=%+v snap=%+v err=%v", elB, snapB, err)
+	}
+}
+
+func TestCheckActionCanceledHonorsContextAndEmergencyStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := checkActionCanceled(ctx); err != nil {
+		t.Fatalf("正常上下文应通过: %v", err)
+	}
+	cancel()
+	if err := checkActionCanceled(ctx); err == nil {
+		t.Fatal("上下文取消后应阻止回车提交")
+	}
+	ClearEmergencyStop()
+	TriggerEmergencyStop()
+	defer ClearEmergencyStop()
+	if err := checkActionCanceled(context.Background()); err == nil {
+		t.Fatal("触发急停后应阻止回车提交")
+	}
+	ClearEmergencyStop()
+	if err := checkActionCanceled(context.Background()); err != nil {
+		t.Fatalf("急停窗口结束/清除后应恢复: %v", err)
+	}
 }

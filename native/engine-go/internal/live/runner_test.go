@@ -198,11 +198,11 @@ func TestOpenLocalWorkspaceAllowsConfiguredRoot(t *testing.T) {
 func TestDisableToolsSkipsToolDefinitionsAndEngineeringPrompt(t *testing.T) {
 	runner := &Runner{}
 	input := task.RunInput{DisableTools: true}
-	if tools := runner.toolsFor(input, true, true, true); len(tools) != 0 {
+	if tools := runner.toolsFor(input, true, true, computerAccess{readOnly: true, action: true, browser: true}); len(tools) != 0 {
 		t.Fatalf("纯聊天群聊禁用工具后不应再返回工具定义，实际 %d 个", len(tools))
 	}
 	normal := task.RunInput{}
-	if tools := runner.toolsFor(normal, true, true, true); len(tools) == 0 {
+	if tools := runner.toolsFor(normal, true, true, computerAccess{readOnly: true, action: true, browser: true}); len(tools) == 0 {
 		t.Fatal("普通项目/会话仍应返回工具定义")
 	}
 	prompt := buildSystemPrompt(context.Background(), input, true)
@@ -215,5 +215,36 @@ func TestDisableToolsSkipsToolDefinitionsAndEngineeringPrompt(t *testing.T) {
 	normalPrompt := buildSystemPrompt(context.Background(), normal, true)
 	if !strings.Contains(normalPrompt, "## 工程任务") || !strings.Contains(normalPrompt, "grep_search") {
 		t.Fatalf("普通会话系统提示仍应包含工程任务指引，实际: %s", normalPrompt)
+	}
+}
+
+func TestComputerToolsExposedByGranularAccess(t *testing.T) {
+	runner := &Runner{}
+	names := func(access computerAccess, planOnly bool) map[string]bool {
+		tools := runner.toolsFor(task.RunInput{PlanOnly: planOnly}, false, true, access)
+		out := map[string]bool{}
+		for _, tool := range tools {
+			out[tool.Function.Name] = true
+		}
+		return out
+	}
+	readOnly := names(computerAccess{readOnly: true}, false)
+	if !readOnly["desktop_inspect"] || !readOnly["desktop_screenshot"] {
+		t.Fatalf("默认只读应暴露桌面巡检与截屏: %v", readOnly)
+	}
+	if readOnly["desktop_action"] || readOnly["browser_control"] {
+		t.Fatalf("默认不应暴露键鼠写操作或浏览器操控: %v", readOnly)
+	}
+	none := names(computerAccess{}, false)
+	if none["desktop_inspect"] || none["desktop_screenshot"] || none["desktop_action"] || none["browser_control"] {
+		t.Fatalf("关闭总开关后不应暴露任何电脑操控工具: %v", none)
+	}
+	full := names(computerAccess{readOnly: true, action: true, browser: true}, false)
+	if !full["desktop_action"] || !full["browser_control"] {
+		t.Fatalf("显式开启后应暴露写操作与浏览器操控: %v", full)
+	}
+	planned := names(computerAccess{readOnly: true, action: true, browser: true}, true)
+	if planned["desktop_action"] || planned["browser_control"] {
+		t.Fatalf("计划模式下不应暴露写操作工具: %v", planned)
 	}
 }

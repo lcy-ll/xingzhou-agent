@@ -12,7 +12,11 @@ import (
 )
 
 // needsApproval 根据审批开关、工具类型与目标路径是否在工作区内，决定是否需要用户授权。
+// 电脑与浏览器操控始终需要逐次确认，不受「允许完全访问」开关跳过，且不允许记住授权。
 func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequest, bool) {
+	if req, need, handled := computerApproval(call); handled {
+		return req, need
+	}
 	if !input.RequireApproval || input.Approve == nil {
 		return nil, false
 	}
@@ -87,107 +91,6 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 			Detail:   detail,
 			Category: "run_command",
 		}, true
-	case "desktop_inspect", "desktop_screenshot":
-		var args struct {
-			App        string `json:"app"`
-			FullScreen bool   `json:"fullScreen"`
-		}
-		_ = json.Unmarshal([]byte(call.Arguments), &args)
-		action := "读取桌面窗口与控件树"
-		target := args.App
-		if target == "" {
-			target = "当前前台窗口"
-		}
-		if call.Name == "desktop_screenshot" {
-			action = "截取桌面画面"
-			if args.FullScreen {
-				target = "主显示器全屏"
-			}
-		}
-		return &task.ApprovalRequest{
-			Tool:     call.Name,
-			Action:   action,
-			Target:   target,
-			Detail:   "只读查看桌面内容，不会触发键鼠操控（随时可按 ⌘⇧Esc 急停）",
-			Category: "desktop_read",
-		}, true
-	case "desktop_action":
-		var args struct {
-			Action    string   `json:"action"`
-			App       string   `json:"app"`
-			ElementID int      `json:"elementId"`
-			X         *int     `json:"x"`
-			Y         *int     `json:"y"`
-			Text      string   `json:"text"`
-			Keys      []string `json:"keys"`
-		}
-		_ = json.Unmarshal([]byte(call.Arguments), &args)
-		if strings.EqualFold(args.Action, "wait") {
-			return nil, false
-		}
-		target := args.Action
-		if args.App != "" {
-			target += " · " + args.App
-		}
-		if args.ElementID > 0 {
-			target += fmt.Sprintf(" #%d", args.ElementID)
-		} else if args.X != nil && args.Y != nil {
-			target += fmt.Sprintf(" (%d,%d)", *args.X, *args.Y)
-		}
-		var details []string
-		if args.Text != "" {
-			details = append(details, "输入："+clipRunes(args.Text, 80))
-		}
-		if len(args.Keys) > 0 {
-			details = append(details, "快捷键："+strings.Join(args.Keys, "+"))
-		}
-		details = append(details, "执行期间随时可按 ⌘⇧Esc 紧急中止")
-		return &task.ApprovalRequest{
-			Tool:     call.Name,
-			Action:   "操控本机桌面（键鼠/应用）",
-			Target:   target,
-			Detail:   strings.Join(details, " · "),
-			Category: "desktop_control",
-		}, true
-	case "browser_control":
-		var args struct {
-			Action   string `json:"action"`
-			URL      string `json:"url"`
-			Ref      int    `json:"ref"`
-			Selector string `json:"selector"`
-			Text     string `json:"text"`
-			Script   string `json:"script"`
-		}
-		_ = json.Unmarshal([]byte(call.Arguments), &args)
-		act := strings.ToLower(strings.TrimSpace(args.Action))
-		isRead := act == "tabs" || act == "snapshot" || act == "screenshot"
-		action := "操控本机浏览器"
-		cat := "browser_control"
-		if isRead {
-			action = "读取浏览器页面信息"
-			cat = "browser_read"
-		}
-		target := act
-		if args.URL != "" {
-			target += " · " + args.URL
-		} else if args.Ref > 0 {
-			target += fmt.Sprintf(" · ref #%d", args.Ref)
-		} else if args.Selector != "" {
-			target += " · " + args.Selector
-		}
-		detail := "通过本机 Chrome CDP 执行"
-		if args.Text != "" {
-			detail = "填充文本：" + clipRunes(args.Text, 80)
-		} else if args.Script != "" {
-			detail = "脚本：" + clipRunes(args.Script, 100)
-		}
-		return &task.ApprovalRequest{
-			Tool:     call.Name,
-			Action:   action,
-			Target:   target,
-			Detail:   detail,
-			Category: cat,
-		}, true
 	case "code_intelligence", "list_dir", "read_file", "grep_search", "find_files", "read_image", "git_status", "git_diff", "preview_screenshot", "explore_codebase":
 		var args struct {
 			Path string `json:"path"`
@@ -225,6 +128,152 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 		}, true
 	default:
 		return nil, false
+	}
+}
+
+// computerApproval 为电脑/浏览器操控构造逐次审批请求，并标记 NoCache 防止本会话缓存或完全访问模式绕过。
+func computerApproval(call model.Function) (*task.ApprovalRequest, bool, bool) {
+	switch call.Name {
+	case "desktop_inspect":
+		var args struct {
+			App                string `json:"app"`
+			AnnotateScreenshot bool   `json:"annotateScreenshot"`
+		}
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		target := args.App
+		if target == "" {
+			target = "当前前台窗口"
+		}
+		action := "读取桌面窗口与控件树"
+		detail := "只读查看桌面内容，不会触发键鼠操控；不会附带截图（随时可按 ⌘⇧Esc 急停）"
+		if args.AnnotateScreenshot {
+			action = "巡检桌面并截屏"
+			detail = "将读取窗口控件树并截取当前桌面画面，作为图片发送给当前模型服务；只读，不触发键鼠操控（随时可按 ⌘⇧Esc 急停）"
+		}
+		return &task.ApprovalRequest{
+			Tool:     call.Name,
+			Action:   action,
+			Target:   target,
+			Detail:   detail,
+			Category: "desktop_read",
+			NoCache:  true,
+		}, true, true
+	case "desktop_screenshot":
+		var args struct {
+			App        string `json:"app"`
+			FullScreen bool   `json:"fullScreen"`
+		}
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		target := args.App
+		if target == "" {
+			if args.FullScreen {
+				target = "主显示器全屏"
+			} else {
+				target = "当前前台窗口"
+			}
+		}
+		return &task.ApprovalRequest{
+			Tool:     call.Name,
+			Action:   "截取桌面画面并发送给模型",
+			Target:   target,
+			Detail:   "将截取桌面/窗口画面并作为图片发送给当前模型服务；只读，不触发键鼠操控（随时可按 ⌘⇧Esc 急停）",
+			Category: "desktop_read",
+			NoCache:  true,
+		}, true, true
+	case "desktop_action":
+		var args struct {
+			Action     string   `json:"action"`
+			App        string   `json:"app"`
+			ElementID  int      `json:"elementId"`
+			X          *int     `json:"x"`
+			Y          *int     `json:"y"`
+			Text       string   `json:"text"`
+			Keys       []string `json:"keys"`
+			PressEnter bool     `json:"pressEnter"`
+			ClearFirst bool     `json:"clearFirst"`
+		}
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		if strings.EqualFold(strings.TrimSpace(args.Action), "wait") {
+			return nil, false, true
+		}
+		target := args.Action
+		if args.App != "" {
+			target += " · " + args.App
+		}
+		if args.ElementID > 0 {
+			target += fmt.Sprintf(" #%d", args.ElementID)
+		} else if args.X != nil && args.Y != nil {
+			target += fmt.Sprintf(" (%d,%d)", *args.X, *args.Y)
+		}
+		var details []string
+		if args.Text != "" {
+			details = append(details, "输入："+clipRunes(args.Text, 80))
+		}
+		if args.PressEnter {
+			details = append(details, "输入后按回车提交")
+		}
+		if args.ClearFirst {
+			details = append(details, "输入前全选清空")
+		}
+		if len(args.Keys) > 0 {
+			details = append(details, "快捷键："+strings.Join(args.Keys, "+"))
+		}
+		details = append(details, "执行期间随时可按 ⌘⇧Esc 紧急中止")
+		return &task.ApprovalRequest{
+			Tool:     call.Name,
+			Action:   "操控本机桌面（键鼠/应用）",
+			Target:   target,
+			Detail:   strings.Join(details, " · "),
+			Category: "desktop_control",
+			NoCache:  true,
+		}, true, true
+	case "browser_control":
+		var args struct {
+			Action   string `json:"action"`
+			URL      string `json:"url"`
+			Ref      int    `json:"ref"`
+			Selector string `json:"selector"`
+			Text     string `json:"text"`
+			Script   string `json:"script"`
+		}
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		act := strings.ToLower(strings.TrimSpace(args.Action))
+		isRead := act == "tabs" || act == "snapshot" || act == "screenshot"
+		action := "操控本机浏览器"
+		cat := "browser_control"
+		detail := "通过本机 Chrome CDP 执行"
+		if isRead {
+			action = "读取浏览器页面信息"
+			cat = "browser_read"
+		}
+		if act == "eval" {
+			action = "执行浏览器自定义脚本（eval）"
+		}
+		target := act
+		if args.URL != "" {
+			target += " · " + args.URL
+		} else if args.Ref > 0 {
+			target += fmt.Sprintf(" · ref #%d", args.Ref)
+		} else if args.Selector != "" {
+			target += " · " + args.Selector
+		}
+		if args.Text != "" {
+			detail = "填充文本：" + clipRunes(args.Text, 80)
+		} else if args.Script != "" {
+			detail = "脚本：" + clipRunes(args.Script, 100)
+		} else if act == "eval" {
+			detail = "将在当前页面执行自定义 JavaScript（高风险）"
+		}
+		return &task.ApprovalRequest{
+			Tool:     call.Name,
+			Action:   action,
+			Target:   target,
+			Detail:   detail,
+			Category: cat,
+			NoCache:  true,
+		}, true, true
+	default:
+		return nil, false, false
 	}
 }
 

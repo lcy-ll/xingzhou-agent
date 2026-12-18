@@ -1,4 +1,4 @@
-/** 原生 macOS 风格左侧栏：主导航（新聊天/代码审查）、项目树、最近与已归档会话、完整右键菜单及左下角独立设置按钮。 */
+/** 原生 macOS 风格左侧栏：主导航（新聊天）、项目树、最近与已归档会话、完整右键菜单及左下角独立设置按钮。 */
 
 import { memo } from "react";
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -21,7 +21,6 @@ import {
   IconNewChat,
   IconPin,
   IconPlus,
-  IconReview,
   IconSearch,
   IconSettings,
   IconSidebar,
@@ -36,12 +35,9 @@ interface SidebarProps {
   chats: ChatRecord[];
   projects: ProjectRecord[];
   activeChatId: string | null;
-  reviewOpen: boolean;
-  reviewAvailable?: boolean;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   onNewChat: (projectId?: string | null) => void;
   onNewBot?: () => void;
-  onToggleReview: () => void;
   onSelectChat: (chatId: string) => void;
   onPickAddProject: () => void;
   onRenameProject: (projectId: string, name: string) => void;
@@ -90,12 +86,9 @@ function SidebarView({
   chats,
   projects,
   activeChatId,
-  reviewOpen,
-  reviewAvailable = false,
   searchInputRef,
   onNewChat,
   onNewBot,
-  onToggleReview,
   onSelectChat,
   onPickAddProject,
   onRenameProject,
@@ -315,18 +308,6 @@ function SidebarView({
           >
             <IconBot />
             <span>新建 Bot</span>
-          </button>
-        )}
-
-        {(reviewAvailable || reviewOpen) && (
-          <button
-            type="button"
-            className={`nav-entry-btn ${reviewOpen ? 'active' : ''}`}
-            onClick={onToggleReview}
-            title={reviewAvailable ? '查看当前对话的改动、命令与网页来源' : '打开或关闭右侧代码审查抽屉'}
-          >
-            <IconReview />
-            <span>代码审查</span>
           </button>
         )}
 

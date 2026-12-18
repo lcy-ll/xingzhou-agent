@@ -40,7 +40,11 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
   const [projectId, setProjectId] = useState(() => (mode === 'edit' ? initial?.projectId || '' : pickDefaultProject()));
   const [name, setName] = useState(initial?.name || '');
   const [selected, setSelected] = useState<string[]>(() => initial?.memberIds || []);
-  const [discussEnabled, setDiscussEnabled] = useState(() => Boolean(initial?.discussion?.enabled));
+  const [discussMode, setDiscussMode] = useState<'default' | 'sequential' | 'independent'>(() => {
+    if (!initial?.discussion?.enabled) return 'default';
+    return initial.discussion.mode === 'independent' ? 'independent' : 'sequential';
+  });
+  const discussEnabled = discussMode !== 'default';
   const [discussRounds, setDiscussRounds] = useState(() => initial?.discussion?.rounds || 1);
   // 发言顺序只包含当前已选成员：编辑时沿用已保存的自定义顺序，新建时默认按勾选顺序。
   const [discussOrder, setDiscussOrder] = useState<string[]>(() => {
@@ -122,7 +126,12 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
     try {
       await onSave({
         groupId: initial?.id, projectId, name: clean, memberIds: selected,
-        discussion: { enabled: discussEnabled, order: finalOrder, rounds: discussRounds },
+        discussion: {
+          enabled: discussEnabled,
+          mode: discussMode === 'independent' ? 'independent' : 'sequential',
+          order: finalOrder,
+          rounds: discussRounds,
+        },
       });
       onClose();
     } catch (err) {
@@ -227,11 +236,12 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
             <select
               className="group-discussion-mode"
               aria-label="讨论方式"
-              value={discussEnabled ? 'rounds' : 'default'}
-              onChange={(event) => setDiscussEnabled(event.target.value === 'rounds')}
+              value={discussMode}
+              onChange={(event) => setDiscussMode(event.target.value as 'default' | 'sequential' | 'independent')}
             >
               <option value="default">默认发言</option>
-              <option value="rounds">轮流发言</option>
+              <option value="sequential">轮流发言</option>
+              <option value="independent">独立评议</option>
             </select>
             {discussEnabled && (
               <>
@@ -282,13 +292,15 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
                   </ol>
                 )}
                 <p className="group-dialog-hint">
-                  轮流发言：每次在群里发消息都会按此顺序让成员轮流发言（共 {discussRounds} 轮）；后一位会看到问题和前面成员的发言，系统自动安排下一位，不再触发 @ 接话。
+                  {discussMode === 'independent'
+                    ? `独立评议：第 1 轮所有成员各自独立作答（互相看不到），第 2 轮起按此顺序讨论汇总，共 ${discussRounds} 轮；每轮末尾会声明结构化立场，全员同意同一提案可提前结束并生成结论。`
+                    : `轮流发言：每次在群里发消息都会按此顺序让成员轮流发言（共 ${discussRounds} 轮）；后一位会看到问题和前面成员的发言，系统自动安排下一位，不再触发 @ 接话；每轮末尾会声明结构化立场，全员同意同一提案可提前结束并生成结论。`}
                 </p>
               </>
             )}
             {!discussEnabled && (
               <p className="group-dialog-hint">
-                默认发言：按 @ 提及或输入框下方「回复」设置决定谁来回复；需要 Bot 按顺序依次讨论时再选择「轮流发言」。
+                默认发言：按 @ 提及或输入框下方「回复」设置决定谁来回复；需要按顺序讨论时再选择「轮流发言」或「独立评议」。
               </p>
             )}
           </fieldset>

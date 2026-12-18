@@ -209,6 +209,12 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.SendGroupMessage(p)
+	case "bot.group.discussion":
+		p, err := params[task.GroupDiscussionControlInput](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.ControlGroupDiscussion(p)
 	case "bot.group.retry":
 		p, err := params[task.GroupRetryInput](req)
 		if err != nil {

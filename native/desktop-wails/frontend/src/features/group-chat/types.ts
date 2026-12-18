@@ -33,8 +33,18 @@ export interface GroupReplyTo {
 /** 群聊的顺序讨论设置：开启后每次提问按 order 顺序轮流发言，共 rounds 轮。 */
 export interface GroupDiscussion {
   enabled: boolean;
+  /** sequential：按顺序轮流发言；independent：首轮各自独立作答，后续轮次再按顺序讨论。 */
+  mode?: 'sequential' | 'independent';
   order: string[];
   rounds: number;
+}
+
+/** 讨论成员在回复末尾声明的结构化立场；缺失或格式错误时视为没有立场。 */
+export interface GroupStance {
+  kind: 'propose' | 'agree' | 'disagree' | 'abstain' | string;
+  proposalId?: string;
+  proposal?: string;
+  summary?: string;
 }
 
 /** 群聊摘要（侧栏列表与群聊头部展示）。 */
@@ -75,6 +85,7 @@ export interface GroupTurn {
   discussionRound?: number;
   discussionPosition?: number;
   discussionTotal?: number;
+  stance?: GroupStance;
   files?: string[];
   pendingApproval?: ApprovalRequest | null;
   createdAt?: string;
@@ -92,6 +103,10 @@ export interface GroupMessage {
   quote?: GroupQuote | null;
   /** 这条消息触发的是一次按顺序轮流发言的讨论。 */
   discussion?: boolean;
+  discussionMode?: 'sequential' | 'independent' | string;
+  discussionPaused?: boolean;
+  discussionOutcome?: 'consensus' | 'different_views' | 'ended' | string;
+  conclusion?: string;
   /** 自动接话达到上限时的次数，界面显示暂停提示。 */
   pausedAfter?: number;
   createdAt: string;

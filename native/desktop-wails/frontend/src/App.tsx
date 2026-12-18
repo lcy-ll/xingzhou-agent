@@ -334,6 +334,7 @@ export function App() {
             onResolveApproval={groups.resolveApproval}
             onRetryTurn={(messageId, turnId) => { void groups.retryTurn(messageId, turnId, !engine.uiPrefs.fullAccess); }}
             onReactTurn={(messageId, turnId, reaction) => { void groups.reactTurn(activeGroup.id, messageId, turnId, reaction); }}
+            onDiscussionAction={(messageId, action) => groups.controlDiscussion(messageId, action)}
             onManageMembers={() => setGroupDialog({ mode: 'edit', group: activeGroup })}
           />
         ) : (

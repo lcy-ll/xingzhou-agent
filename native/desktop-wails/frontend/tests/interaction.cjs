@@ -753,7 +753,7 @@ async function test() {
   ];
   const gGroup = {
     id: 'gg1', projectId: 'gp', name: 'test', memberIds: ['gb1', 'gb2'], replyMode: { kind: 'all' },
-    discussion: { enabled: false, order: ['gb1', 'gb2'], rounds: 1 },
+    discussion: { enabled: false, mode: 'sequential', order: ['gb1', 'gb2'], rounds: 1 },
     members: gMembers, latestPreview: 'c: 这个群可以当作共享上下文的讨论空间', latestAt: '2026-12-17T14:20:00Z',
     running: false, createdAt: '2026-12-17T14:00:00Z', updatedAt: '2026-12-17T14:20:00Z',
   };
@@ -807,9 +807,10 @@ async function test() {
           { id: 'gt3d2', botId: 'gb1', botName: '大肥鱼', status: 'queued', text: '', discussionRound: 1, discussionPosition: 2, discussionTotal: 2 },
         ]
         : [{ id: 'gt3', botId: 'gb2', botName: 'c', status: 'completed', text: `c 收到：${params.text}`, durationMs: 3000 }];
+      const msgId = discussing ? `gm-disc-${gMessages.length + 1}` : 'gm2';
       const msg = {
-        id: 'gm2', groupId: 'gg1', author: 'user', text: params.text, createdAt: '2026-12-17T14:25:00Z',
-        discussion: discussing,
+        id: msgId, groupId: 'gg1', author: 'user', text: params.text, createdAt: '2026-12-17T14:25:00Z',
+        discussion: discussing, discussionMode: 'sequential',
         quote: params.replyTo ? { messageId: params.replyTo.messageId, turnId: params.replyTo.turnId, speaker: '大肥鱼', text: '这个群就是多 bot 群聊，现在成员是我和大肥鱼和 c。' } : null,
         turns: sendTurns,
       };
@@ -827,6 +828,29 @@ async function test() {
         delete turn.error;
       }
       return reply(target);
+    }
+    if (name === 'bot.group.discussion') {
+      groupRequests.push({ method: 'bot.group.discussion', ...params });
+      const target = gMessages.find((m) => m.id === params.messageId);
+      if (target && target.discussion) {
+        if (params.action === 'pause') {
+          target.discussionPaused = true;
+          if (target.turns[0]) target.turns[0].stance = { kind: 'propose', proposalId: 'P1', proposal: '采用方案 A', summary: '建议方案 A' };
+        } else if (params.action === 'resume') {
+          target.discussionPaused = false;
+        } else if (params.action === 'end') {
+          target.discussionPaused = false;
+          target.discussionOutcome = 'ended';
+          target.conclusion = '讨论已由用户结束。';
+          target.turns.forEach((t) => {
+            if (t.status === 'running' || t.status === 'queued') {
+              t.status = 'cancelled';
+              t.error = '讨论已结束';
+            }
+          });
+        }
+      }
+      return reply(target || null);
     }
     if (name === 'bot.group.react') {
       groupRequests.push({ method: 'bot.group.react', ...params });
@@ -1008,10 +1032,15 @@ async function test() {
   assert.equal(w.document.querySelectorAll('.group-member-option input:checked').length, 2);
   const modeSelect = q('select.group-discussion-mode');
   assert(modeSelect, '编辑群聊弹窗应有讨论方式选择');
-  assert.deepEqual(Array.from(modeSelect.options).map((opt) => opt.textContent.trim()), ['默认发言', '轮流发言']);
+  assert.deepEqual(Array.from(modeSelect.options).map((opt) => opt.textContent.trim()), ['默认发言', '轮流发言', '独立评议']);
   assert.equal(modeSelect.value, 'default', '默认应为默认发言');
   assert.equal(q('.group-discussion-order'), null, '默认发言时不应展示发言顺序列表');
-  modeSelect.value = 'rounds';
+  modeSelect.value = 'independent';
+  modeSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait();
+  assert(q('.group-discussion-order'), '选择独立评议后也应展示发言顺序列表');
+  assert(q('.group-dialog-hint')?.textContent.includes('第 1 轮所有成员各自独立作答'));
+  modeSelect.value = 'sequential';
   modeSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
   await wait();
   assert(q('.group-discussion-order'), '选择轮流发言后应展示发言顺序列表');
@@ -1028,7 +1057,7 @@ async function test() {
   await press('.group-dialog-foot-right button', '保存');
   await wait(250);
   const discussReq = groupRequests.filter((r) => r.method === 'bot.group.update').pop();
-  assert.deepEqual(discussReq?.discussion, { enabled: true, order: ['gb2', 'gb1'], rounds: 2 }, '保存应提交自定义顺序与轮数');
+  assert.deepEqual(discussReq?.discussion, { enabled: true, mode: 'sequential', order: ['gb2', 'gb1'], rounds: 2 }, '保存应提交讨论方式、自定义顺序与轮数');
   assert.equal(q('.group-dialog'), null);
   // 开启顺序讨论后：头部与输入区显示讨论顺序，回复对象菜单被讨论标记替代
   assert(q('.group-discussion-badge')?.textContent.includes('c → 大肥鱼 → 2 轮') || q('.group-discussion-badge')?.textContent.includes('c → 大肥鱼'), '头部应显示讨论顺序');
@@ -1061,6 +1090,30 @@ async function test() {
   assert(orderChips.includes('第 1 轮 · 2/2 位'));
   const pendingTexts = Array.from(w.document.querySelectorAll('.group-turn-pending')).map((el) => el.textContent);
   assert(pendingTexts.some((text) => text.includes('等待轮到发言')), `后续发言者应显示等待轮到发言，实际 ${pendingTexts.join(' | ')}`);
+  // 讨论暂停/继续/结束控制与结构化立场标签、结论展示
+  const discussionControlBtn = (label) => Array.from(w.document.querySelectorAll('.group-composer-right button')).find((b) => b.textContent.trim() === label);
+  const pauseBtn = discussionControlBtn('暂停讨论');
+  assert(pauseBtn, '讨论进行中应有暂停讨论按钮');
+  pauseBtn.click();
+  await wait(250);
+  assert.deepEqual(groupRequests.filter((r) => r.method === 'bot.group.discussion').map((r) => r.action), ['pause']);
+  assert(q('.group-discussion-outcome') === null);
+  assert(w.document.querySelector('.group-handoff-line[data-discussion-paused="true"]'), '暂停后应显示讨论已暂停提示');
+  const proposeTag = w.document.querySelector('.group-stance-tag.st-propose');
+  assert(proposeTag?.textContent.includes('提议 P1'), '有结构化立场时应显示立场标签');
+  const resumeBtn = discussionControlBtn('继续讨论');
+  assert(resumeBtn, '暂停后应显示继续讨论按钮');
+  resumeBtn.click();
+  await wait(250);
+  assert.deepEqual(groupRequests.filter((r) => r.method === 'bot.group.discussion').map((r) => r.action), ['pause', 'resume']);
+  const endBtn = discussionControlBtn('结束讨论');
+  assert(endBtn, '讨论中应有结束讨论按钮');
+  endBtn.click();
+  await wait(250);
+  assert.deepEqual(groupRequests.filter((r) => r.method === 'bot.group.discussion').map((r) => r.action), ['pause', 'resume', 'end']);
+  assert(q('.group-discussion-outcome')?.textContent.includes('讨论已结束'));
+  assert(q('.group-discussion-outcome')?.textContent.includes('讨论已由用户结束'));
+  assert.equal(discussionControlBtn('结束讨论'), undefined, '结束讨论后不应再显示讨论控制按钮');
   // 侧栏群聊右键菜单：重命名、管理成员与带确认的删除群聊
   const openGroupContextMenu = async () => {
     q('.group-row').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 90, clientY: 180 }));

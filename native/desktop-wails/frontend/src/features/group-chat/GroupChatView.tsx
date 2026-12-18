@@ -8,7 +8,7 @@ import { IconChevronDown, IconChevronRight, IconClose, IconCopy, IconPlus, IconQ
 import { TurnNav, type TurnMarker } from '../../components/TurnNav';
 import { filesToDraftImages } from '../../draftImages';
 import type { DraftImage, ImageMeta } from '../../types';
-import type { GroupDetailData, GroupMember, GroupMessage, GroupReplyMode, GroupReplyTo, GroupTurn } from './types';
+import type { GroupDetailData, GroupMember, GroupMessage, GroupReplyMode, GroupReplyTo, GroupStance, GroupTurn } from './types';
 import './groupChat.css';
 
 /** 群聊主视图属性。 */
@@ -25,6 +25,7 @@ interface Props {
   onResolveApproval: (turn: GroupTurn, decision: 'allow_once' | 'deny') => Promise<void>;
   onRetryTurn?: (messageId: string, turnId: string) => void;
   onReactTurn?: (messageId: string, turnId: string, reaction: string) => void;
+  onDiscussionAction?: (messageId: string, action: 'pause' | 'resume' | 'end') => Promise<void> | void;
   onManageMembers: () => void;
 }
 
@@ -95,12 +96,31 @@ function turnStatusLabel(turn: GroupTurn): string {
       return '已停止';
     case 'interrupted':
       return '已中断';
+    case 'skipped':
+      return '已结束';
     default:
       return turn.status || '';
   }
 }
 
 const MAX_GROUP_IMAGES = 4;
+
+/** 将结构化立场转换为简短标签文案。 */
+function stanceLabel(stance?: GroupStance): string {
+  if (!stance) return '';
+  switch (stance.kind) {
+    case 'propose':
+      return `提议 ${stance.proposalId || ''}`.trim();
+    case 'agree':
+      return `同意 ${stance.proposalId || ''}`.trim();
+    case 'disagree':
+      return '反对';
+    case 'abstain':
+      return '弃权';
+    default:
+      return '';
+  }
+}
 
 /** 回到消息顶部 / 回到最新消息使用的小箭头图标。 */
 function ArrowIcon({ dir }: { dir: 'up' | 'down' }) {
@@ -201,7 +221,7 @@ function extractGroupMarkers(messages: GroupMessage[]): TurnMarker[] {
 /** 渲染群聊消息流与底部输入区。 */
 export function GroupChatView({
   detail, loading, error, projectName, sidebarCollapsed, onToggleSidebar,
-  onSend, onStop, onUpdateReplyMode, onResolveApproval, onRetryTurn, onReactTurn, onManageMembers,
+  onSend, onStop, onUpdateReplyMode, onResolveApproval, onRetryTurn, onReactTurn, onDiscussionAction, onManageMembers,
 }: Props) {
   const { group, messages } = detail;
   const members = group.members || [];
@@ -230,6 +250,18 @@ export function GroupChatView({
     if (group.running) return true;
     return messages.some((message) => (message.turns || []).some((turn) => ['queued', 'running', 'waiting'].includes(turn.status)));
   }, [group.running, messages]);
+
+  // 当前可控制（暂停/继续/结束）的讨论消息：取最近一条尚未结束的讨论。
+  const activeDiscussionMessage = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i];
+      if (!message.discussion) continue;
+      if (message.discussionOutcome === 'consensus' || message.discussionOutcome === 'different_views' || message.discussionOutcome === 'ended') continue;
+      const hasActiveTurn = (message.turns || []).some((turn) => ['queued', 'running', 'waiting'].includes(turn.status));
+      if (message.discussionPaused || hasActiveTurn) return message;
+    }
+    return null;
+  }, [messages]);
 
   const replyLabel = useMemo(() => {
     if (group.replyMode.kind === 'all') return '所有 bots';
@@ -649,6 +681,14 @@ export function GroupChatView({
                                   第 {turn.discussionRound} 轮 · {turn.discussionPosition}/{turn.discussionTotal} 位
                                 </span>
                               ) : null}
+                              {turn.stance && stanceLabel(turn.stance) ? (
+                                <span
+                                  className={`group-stance-tag st-${turn.stance.kind}`}
+                                  title={turn.stance.proposal || turn.stance.summary || ''}
+                                >
+                                  {stanceLabel(turn.stance)}
+                                </span>
+                              ) : null}
                               <button
                                 type="button"
                                 className="group-turn-status-btn"
@@ -664,10 +704,10 @@ export function GroupChatView({
                               <div className="group-turn-body">
                                 <MarkdownView text={turn.text} />
                               </div>
-                            ) : turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'interrupted' ? (
+                            ) : turn.status === 'failed' || turn.status === 'cancelled' || turn.status === 'interrupted' || turn.status === 'skipped' ? (
                               <div className="group-turn-error-row">
                                 <p className="group-turn-error">{turn.error || turnStatusLabel(turn)}</p>
-                                {onRetryTurn && (
+                                {onRetryTurn && turn.status !== 'skipped' && (
                                   <button
                                     type="button"
                                     className="btn-ghost sm"
@@ -762,6 +802,17 @@ export function GroupChatView({
                       </Fragment>
                     );
                   })}
+                  {message.discussionPaused && !message.discussionOutcome ? (
+                    <div className="group-handoff-line paused" data-discussion-paused="true">
+                      <span>讨论已暂停，可在下方继续讨论或结束讨论</span>
+                    </div>
+                  ) : null}
+                  {message.discussionOutcome && message.conclusion ? (
+                    <div className="group-discussion-outcome" data-outcome={message.discussionOutcome}>
+                      <strong>{message.discussionOutcome === 'consensus' ? '达成共识' : message.discussionOutcome === 'ended' ? '讨论已结束' : '讨论结论'}</strong>
+                      <p>{message.conclusion}</p>
+                    </div>
+                  ) : null}
                   {message.pausedAfter ? (
                     <div className="group-handoff-line paused">
                       <span>已自动接话 {message.pausedAfter} 次，回复可继续</span>
@@ -960,6 +1011,34 @@ export function GroupChatView({
             )}
             </div>
             <div className="group-composer-right">
+              {activeDiscussionMessage && onDiscussionAction && (
+                <>
+                  {activeDiscussionMessage.discussionPaused ? (
+                    <button
+                      type="button"
+                      className="btn-outline sm group-discussion-control"
+                      onClick={() => void onDiscussionAction(activeDiscussionMessage.id, 'resume')}
+                    >
+                      继续讨论
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-outline sm group-discussion-control"
+                      onClick={() => void onDiscussionAction(activeDiscussionMessage.id, 'pause')}
+                    >
+                      暂停讨论
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-ghost sm group-discussion-control danger-text"
+                    onClick={() => void onDiscussionAction(activeDiscussionMessage.id, 'end')}
+                  >
+                    结束讨论
+                  </button>
+                </>
+              )}
               {running && (
                 <button type="button" className="btn-outline sm group-stop-btn" onClick={() => void onStop()}>
                   <IconStop className="ico sm" />

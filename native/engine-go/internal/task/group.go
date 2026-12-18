@@ -2,7 +2,9 @@
 package task
 
 import (
+	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -19,11 +21,15 @@ const (
 
 	maxGroupMembers  = 8
 	maxGroupMessages = 200
-	maxGroupHandoffs = 3
-	// 顺序讨论：默认 1 轮、最多 5 轮；给后续发言者的讨论上下文单独设 6000 字预算，避免多轮长回复撑爆上下文。
+	// 自动接话限流：同一对成员之间最多 3 次、单条消息最多 12 次；防止成员之间无限互相唤醒。
+	maxGroupHandoffsPerPair    = 3
+	maxGroupHandoffsPerRequest = 12
+	// 顺序/独立讨论：默认 1 轮、最多 5 轮；给后续发言者的讨论上下文单独设 7200 字预算，优先保留当前轮原文。
 	defaultGroupDiscussionRounds = 1
 	maxGroupDiscussionRounds     = 5
-	groupDiscussionContextMax    = 6000
+	groupDiscussionContextMax    = 7200
+	groupDiscussionSequential    = "sequential"
+	groupDiscussionIndependent   = "independent"
 	// 群聊上下文：最近 8 条消息保留原文滑窗（单条极端长文最多 800 字并标注截断，总预算 4800 字）；
 	// 更早消息不写入上下文（界面仍可回看），但更早消息里的用户原话逐字锚定保留（单条 300 字、总预算 2400 字），不做改写式摘要。
 	groupRecentMessages = 8
@@ -43,11 +49,21 @@ type GroupReplyMode struct {
 	BotID string `json:"botId,omitempty"`
 }
 
-// GroupDiscussion 表示群聊的顺序讨论设置：开启后每次用户提问按 Order 顺序轮流发言，共进行 Rounds 轮。
+// GroupDiscussion 表示群聊的讨论设置：开启后每次用户提问按 Order 顺序发言共 Rounds 轮；
+// Mode 为 sequential 时按顺序轮流发言，为 independent 时首轮各自独立作答、后续轮次再按顺序讨论。
 type GroupDiscussion struct {
 	Enabled bool     `json:"enabled"`
+	Mode    string   `json:"mode"`
 	Order   []string `json:"order"`
 	Rounds  int      `json:"rounds"`
+}
+
+// GroupStance 记录讨论成员在发言末尾声明的结构化立场；缺失或格式不合法时视为没有立场，绝不默认同意。
+type GroupStance struct {
+	Kind       string `json:"kind"`
+	ProposalID string `json:"proposalId,omitempty"`
+	Proposal   string `json:"proposal,omitempty"`
+	Summary    string `json:"summary,omitempty"`
 }
 
 // Group 表示一个多 Bot 群聊的持久化元数据。
@@ -103,6 +119,8 @@ type GroupTurn struct {
 	DiscussionRound    int `json:"discussionRound,omitempty"`
 	DiscussionPosition int `json:"discussionPosition,omitempty"`
 	DiscussionTotal    int `json:"discussionTotal,omitempty"`
+	// Stance 是讨论成员在回复末尾声明的结构化立场（propose/agree/disagree/abstain），解析后从正文中移除。
+	Stance *GroupStance `json:"stance,omitempty"`
 	// RequireApproval 记录该轮次的审批设置，排队中的轮次在真正派发时沿用。
 	RequireApproval bool      `json:"requireApproval,omitempty"`
 	CreatedAt       time.Time `json:"createdAt"`
@@ -134,6 +152,14 @@ type GroupMessage struct {
 	Quote           *GroupQuote `json:"quote,omitempty"`
 	// Discussion 标记这条消息触发的是一次按顺序轮流发言的讨论（轮次带 discussionRound/discussionPosition）。
 	Discussion bool `json:"discussion,omitempty"`
+	// DiscussionMode 记录本次讨论方式：sequential（轮流发言）或 independent（首轮独立作答再讨论）。
+	DiscussionMode string `json:"discussionMode,omitempty"`
+	// DiscussionPaused 表示讨论已暂停：当前发言完成后不再自动派发下一位，等待用户继续或结束。
+	DiscussionPaused bool `json:"discussionPaused,omitempty"`
+	// DiscussionOutcome 在讨论结束时记录结果：consensus（全员同意）、different_views（未达成一致）、ended（用户结束）。
+	DiscussionOutcome string `json:"discussionOutcome,omitempty"`
+	// Conclusion 为讨论结束时的结论或各成员最后立场摘要。
+	Conclusion string `json:"conclusion,omitempty"`
 	// PausedAfter 表示自动接话已达上限的次数（界面显示暂停提示，用户回复可继续）。
 	PausedAfter     int         `json:"pausedAfter,omitempty"`
 	CreatedAt       time.Time   `json:"createdAt"`
@@ -163,6 +189,13 @@ type GroupUpdateInput struct {
 	MemberIDs  []string         `json:"memberIds,omitempty"`
 	ReplyMode  *GroupReplyMode  `json:"replyMode,omitempty"`
 	Discussion *GroupDiscussion `json:"discussion,omitempty"`
+}
+
+// GroupDiscussionControlInput 描述暂停、继续或结束一场群讨论的参数。
+type GroupDiscussionControlInput struct {
+	GroupID   string `json:"groupId"`
+	MessageID string `json:"messageId,omitempty"`
+	Action    string `json:"action"` // pause | resume | end
 }
 
 // GroupRetryInput 描述重试群聊某条消息中失败、已取消或已中断回复轮次的参数。
@@ -212,8 +245,12 @@ func validateGroupReplyMode(mode GroupReplyMode, memberIDs []string) (GroupReply
 	}
 }
 
-// normalizeGroupDiscussion 规范化讨论配置：校验并补全发言顺序（须为当前成员排列，重复或未知成员报错），轮数限制在 1–5。
+// normalizeGroupDiscussion 规范化讨论配置：校验模式与轮数，并补全发言顺序（须为当前成员排列，重复或未知成员报错）。
 func normalizeGroupDiscussion(raw GroupDiscussion, memberIDs []string) (GroupDiscussion, error) {
+	if raw.Mode != "" && raw.Mode != groupDiscussionSequential && raw.Mode != groupDiscussionIndependent {
+		return GroupDiscussion{}, fail("invalid_params", "不支持的讨论方式。")
+	}
+	mode := normalizeGroupDiscussionMode(raw.Mode)
 	rounds := raw.Rounds
 	if rounds == 0 {
 		rounds = defaultGroupDiscussionRounds
@@ -245,7 +282,15 @@ func normalizeGroupDiscussion(raw GroupDiscussion, memberIDs []string) (GroupDis
 	if raw.Enabled && len(order) < 2 {
 		return GroupDiscussion{}, fail("invalid_params", "开启顺序讨论至少需要 2 个群聊成员。")
 	}
-	return GroupDiscussion{Enabled: raw.Enabled, Order: order, Rounds: rounds}, nil
+	return GroupDiscussion{Enabled: raw.Enabled, Mode: mode, Order: order, Rounds: rounds}, nil
+}
+
+// normalizeGroupDiscussionMode 将空值或旧数据归一到默认的顺序轮流发言模式。
+func normalizeGroupDiscussionMode(mode string) string {
+	if mode == groupDiscussionIndependent {
+		return groupDiscussionIndependent
+	}
+	return groupDiscussionSequential
 }
 
 // syncGroupDiscussion 将已有讨论顺序与最新成员列表对齐：移除离开的成员、追加新成员，并补齐默认轮数。
@@ -271,7 +316,7 @@ func syncGroupDiscussion(discussion GroupDiscussion, memberIDs []string) GroupDi
 			order = append(order, id)
 		}
 	}
-	return GroupDiscussion{Enabled: discussion.Enabled, Order: order, Rounds: rounds}
+	return GroupDiscussion{Enabled: discussion.Enabled, Mode: normalizeGroupDiscussionMode(discussion.Mode), Order: order, Rounds: rounds}
 }
 
 // groupDiscussionOrderLocked 返回按讨论顺序排列的当前可用成员：优先使用自定义顺序，缺失成员按群成员顺序补在末尾。
@@ -366,7 +411,7 @@ func (s *Service) CreateGroup(input GroupInput) (GroupInfo, error) {
 			return GroupInfo{}, err
 		}
 	}
-	discussion := GroupDiscussion{Order: append([]string(nil), memberIDs...), Rounds: defaultGroupDiscussionRounds}
+	discussion := GroupDiscussion{Mode: groupDiscussionSequential, Order: append([]string(nil), memberIDs...), Rounds: defaultGroupDiscussionRounds}
 	if input.Discussion != nil {
 		discussion, err = normalizeGroupDiscussion(*input.Discussion, memberIDs)
 		if err != nil {
@@ -626,6 +671,9 @@ func (s *Service) SendGroupMessage(input GroupSendInput) (GroupMessage, error) {
 		CreatedAt: now, Turns: make([]GroupTurn, 0, capacity), RequireApproval: input.RequireApproval,
 	}
 	if discussing {
+		msg.DiscussionMode = normalizeGroupDiscussionMode(gs.group.Discussion.Mode)
+	}
+	if discussing {
 		total := len(discussionOrder)
 		for round := 1; round <= rounds; round++ {
 			for pos, member := range discussionOrder {
@@ -685,6 +733,24 @@ func groupExcerptRunes(value string, limit int) string {
 		return value
 	}
 	return string(runes[:limit]) + "…（已截断）"
+}
+
+// neutralizeGroupText 替换引用文本中可能伪造上下文边界的标签与围栏，避免把聊天内容误当作新的指令块。
+func neutralizeGroupText(text string) string {
+	if text == "" {
+		return text
+	}
+	for _, tag := range []string{"quoted_room_history", "earlier_user_messages", "discussion_topic", "discussion_so_far", "discussion_positions"} {
+		text = strings.ReplaceAll(text, "<"+tag, "‹"+tag)
+		text = strings.ReplaceAll(text, "</"+tag, "‹/"+tag)
+		text = strings.ReplaceAll(text, "<"+strings.ToUpper(tag), "‹"+strings.ToUpper(tag))
+		text = strings.ReplaceAll(text, "</"+strings.ToUpper(tag), "‹/"+strings.ToUpper(tag))
+	}
+	text = strings.ReplaceAll(text, "<<<", "‹‹‹")
+	text = strings.ReplaceAll(text, ">>>", "›››")
+	text = strings.ReplaceAll(text, "```group_stance", "ˋˋˋgroup_stance")
+	text = strings.ReplaceAll(text, "```GROUP_STANCE", "ˋˋˋGROUP_STANCE")
+	return text
 }
 
 // resolveGroupQuoteLocked 根据引用目标在群聊记录中定位原消息或 Bot 回复，并生成摘要快照。
@@ -851,6 +917,98 @@ func (s *Service) RetryGroupMessage(input GroupRetryInput) (GroupMessage, error)
 	gs.group.UpdatedAt = time.Now().UTC()
 	if err := s.save(change{"group_message", msg.ID, *msg}, change{"group", gs.group.ID, gs.group}); err != nil {
 		return GroupMessage{}, err
+	}
+	return s.groupMessageSnapshotLocked(msg), nil
+}
+
+// ControlGroupDiscussion 暂停、继续或结束一条讨论消息：暂停在当前成员发言结束后生效；结束会取消未完成的轮次。
+func (s *Service) ControlGroupDiscussion(input GroupDiscussionControlInput) (GroupMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	gs := s.groups[input.GroupID]
+	if gs == nil {
+		return GroupMessage{}, fail("not_found", "未找到指定群聊。")
+	}
+	var msg *GroupMessage
+	for _, item := range gs.messages {
+		if !item.Discussion {
+			continue
+		}
+		if input.MessageID != "" && item.ID != input.MessageID {
+			continue
+		}
+		if input.MessageID == "" {
+			active := item.DiscussionOutcome == "" || item.DiscussionPaused
+			for i := range item.Turns {
+				status := s.groupTurnStatusLocked(&item.Turns[i])
+				if status == "queued" || status == "running" || status == "waiting" {
+					active = true
+					break
+				}
+			}
+			if !active {
+				continue
+			}
+		}
+		msg = item
+		break
+	}
+	if msg == nil {
+		return GroupMessage{}, fail("not_found", "未找到进行中的群讨论。")
+	}
+	now := time.Now().UTC()
+	switch input.Action {
+	case "pause":
+		if msg.DiscussionOutcome != "" {
+			return GroupMessage{}, fail("invalid_params", "这场讨论已经结束。")
+		}
+		msg.DiscussionPaused = true
+	case "resume":
+		if msg.DiscussionOutcome != "" {
+			return GroupMessage{}, fail("invalid_params", "这场讨论已经结束。")
+		}
+		msg.DiscussionPaused = false
+	case "end":
+		if msg.DiscussionOutcome == "" {
+			msg.DiscussionPaused = false
+			msg.DiscussionOutcome = "ended"
+			msg.Conclusion = "讨论已由用户结束。"
+			for i := range msg.Turns {
+				turn := &msg.Turns[i]
+				if turn.Status == "queued" && turn.TaskID == "" {
+					turn.Status = "cancelled"
+					turn.Error = "讨论已结束"
+					turn.UpdatedAt = now
+					continue
+				}
+				status := s.groupTurnStatusLocked(turn)
+				if status != "queued" && status != "running" && status != "waiting" {
+					continue
+				}
+				if turn.TaskID == "" {
+					turn.Status = "cancelled"
+					turn.Error = "讨论已结束"
+					turn.UpdatedAt = now
+					continue
+				}
+				if run := s.runs[turn.TaskID]; run != nil {
+					if s.db != nil {
+						run.cancel()
+					} else {
+						s.finish(run, "cancelled", nil)
+					}
+				}
+			}
+		}
+	default:
+		return GroupMessage{}, fail("invalid_params", "不支持的讨论操作。")
+	}
+	gs.group.UpdatedAt = now
+	if err := s.save(change{"group_message", msg.ID, *msg}, change{"group", gs.group.ID, gs.group}); err != nil {
+		return GroupMessage{}, err
+	}
+	if input.Action == "resume" {
+		s.dispatchQueuedGroupTurnsLocked(gs)
 	}
 	return s.groupMessageSnapshotLocked(msg), nil
 }
@@ -1125,7 +1283,7 @@ func (s *Service) groupRoomContextLocked(gs *groupState, currentID string) (stri
 	blocks := make([]historyBlock, 0, len(prior)-windowStart)
 	for _, m := range prior[windowStart:] {
 		lines := make([]string, 0, 1+len(m.Turns))
-		text := groupExcerptRunes(m.Text, groupWindowItemMax)
+		text := neutralizeGroupText(groupExcerptRunes(m.Text, groupWindowItemMax))
 		if len(m.Images) > 0 {
 			text += fmt.Sprintf("（附 %d 张图片）", len(m.Images))
 		}
@@ -1133,13 +1291,13 @@ func (s *Service) groupRoomContextLocked(gs *groupState, currentID string) (stri
 			text = "（图片消息）"
 		}
 		if m.Quote != nil && m.Quote.Speaker != "" {
-			text = fmt.Sprintf("[引用 %s：%s] %s", m.Quote.Speaker, m.Quote.Text, text)
+			text = fmt.Sprintf("[引用 %s：%s] %s", neutralizeGroupText(m.Quote.Speaker), neutralizeGroupText(m.Quote.Text), text)
 		}
 		lines = append(lines, "用户："+text)
 		snap := s.groupMessageSnapshotLocked(m)
 		for _, t := range snap.Turns {
 			if strings.TrimSpace(t.Text) != "" {
-				lines = append(lines, t.BotName+"："+groupExcerptRunes(t.Text, groupWindowItemMax))
+				lines = append(lines, neutralizeGroupText(t.BotName)+"："+neutralizeGroupText(groupExcerptRunes(t.Text, groupWindowItemMax)))
 			}
 		}
 		size := 0
@@ -1174,7 +1332,7 @@ func (s *Service) groupRoomContextLocked(gs *groupState, currentID string) (stri
 	// 原句锚定：更早消息中的用户原话逐字保留（单条最多 300 字、总预算 2400 字，从最新往前保留）。
 	anchors := make([]string, 0)
 	for _, m := range prior[:windowStart] {
-		text := groupExcerptRunes(m.Text, groupAnchorUserMax)
+		text := neutralizeGroupText(groupExcerptRunes(m.Text, groupAnchorUserMax))
 		if len(m.Images) > 0 {
 			text += fmt.Sprintf("（附 %d 张图片）", len(m.Images))
 		}
@@ -1182,7 +1340,7 @@ func (s *Service) groupRoomContextLocked(gs *groupState, currentID string) (stri
 			continue
 		}
 		if m.Quote != nil && m.Quote.Speaker != "" {
-			text = fmt.Sprintf("[引用 %s：%s] %s", m.Quote.Speaker, m.Quote.Text, text)
+			text = fmt.Sprintf("[引用 %s：%s] %s", neutralizeGroupText(m.Quote.Speaker), neutralizeGroupText(m.Quote.Text), text)
 		}
 		anchors = append(anchors, "用户："+text)
 	}
@@ -1217,7 +1375,7 @@ func (s *Service) buildGroupPromptLocked(gs *groupState, msg *GroupMessage, turn
 			continue
 		}
 		if strings.TrimSpace(prevTurn.Text) != "" {
-			sameMessageLines = append(sameMessageLines, prevTurn.BotName+"："+groupExcerptRunes(prevTurn.Text, groupWindowItemMax))
+			sameMessageLines = append(sameMessageLines, neutralizeGroupText(prevTurn.BotName)+"："+neutralizeGroupText(groupExcerptRunes(prevTurn.Text, groupWindowItemMax)))
 		}
 	}
 	if len(sameMessageLines) > 0 {
@@ -1232,7 +1390,7 @@ func (s *Service) buildGroupPromptLocked(gs *groupState, msg *GroupMessage, turn
 	if turn.ReadFrom != "" {
 		fmt.Fprintf(&b, "你之前向群成员「%s」提了问题，对方已经回复（见历史记录中对方的最新回复）；请先阅读对方回复，再继续你的发言，不要重复对方已经说过的内容。\n", turn.ReadFrom)
 	}
-	b.WriteString("如需让其他成员接话，可以在回复中用 @成员名 提及（仅在确实需要时使用，避免无意义 @）。请直接输出回复正文，不要加「名称：」前缀。\n\n")
+	b.WriteString("群成员接话规则：回复中用 `@成员名` 会请该成员接话并等待对方回复后继续；在 @ 前写 `[提问]`（或 `[ask]`）同样表示提问；写 `[告知]`（或 `[FYI]`）表示只告知对方、不唤醒对方；整条回复以 `[进度]`（或 `[progress]`）开头表示仅报进度、不唤醒任何成员。仅在确实需要时使用，避免无意义 @；同一对成员之间最多接话 3 次、单条消息最多 12 次。请直接输出回复正文，不要加「名称：」前缀。\n\n")
 	b.WriteString("<quoted_room_history>\n")
 	b.WriteString(history)
 	b.WriteString("\n</quoted_room_history>\n\n")
@@ -1252,8 +1410,20 @@ func (s *Service) buildGroupPromptLocked(gs *groupState, msg *GroupMessage, turn
 	return b.String()
 }
 
-// discussionTurnReadyLocked 判断顺序讨论的某个轮次是否已轮到：同一条消息中排在前面的轮次都必须已结束。
+// groupMessageDiscussionMode 读取讨论消息的模式，旧数据缺省按顺序轮流发言处理。
+func groupMessageDiscussionMode(msg *GroupMessage) string {
+	if msg.DiscussionMode == groupDiscussionIndependent {
+		return groupDiscussionIndependent
+	}
+	return groupDiscussionSequential
+}
+
+// discussionTurnReadyLocked 判断讨论的某个轮次是否可以派发：
+// 独立评议首轮所有成员可同时发言（互相不可见）；其余轮次按顺序等待前面的轮次全部结束。
 func (s *Service) discussionTurnReadyLocked(msg *GroupMessage, turn *GroupTurn) bool {
+	if groupMessageDiscussionMode(msg) == groupDiscussionIndependent && turn.DiscussionRound == 1 {
+		return true
+	}
 	for i := range msg.Turns {
 		prev := &msg.Turns[i]
 		if prev.ID == turn.ID {
@@ -1301,32 +1471,50 @@ func (s *Service) buildGroupDiscussionPromptLocked(gs *groupState, msg *GroupMes
 		orderNames = []string{turn.BotName}
 	}
 	history, anchorBlock := s.groupRoomContextLocked(gs, msg.ID)
+	mode := groupMessageDiscussionMode(msg)
+	blind := mode == groupDiscussionIndependent && turn.DiscussionRound == 1
 	// 只统计已经发言的轮次（按消息轮次顺序，即轮次与位次顺序）；失败或未完成的轮次仅标注不提供正文。
 	soFarLines := make([]string, 0, len(msg.Turns))
-	for _, t := range msg.Turns {
-		if t.ID == turn.ID {
-			continue
-		}
-		label := fmt.Sprintf("第 %d 轮 · %s", t.DiscussionRound, t.BotName)
-		if strings.TrimSpace(t.Text) != "" {
-			soFarLines = append(soFarLines, label+"："+groupExcerptRunes(t.Text, groupWindowItemMax))
-			continue
-		}
-		status := s.groupTurnStatusLocked(&t)
-		if status == "failed" || status == "cancelled" || status == "interrupted" {
-			soFarLines = append(soFarLines, label+"：（未完成回复）")
+	if !blind {
+		for _, t := range msg.Turns {
+			if t.ID == turn.ID {
+				continue
+			}
+			label := fmt.Sprintf("第 %d 轮 · %s", t.DiscussionRound, neutralizeGroupText(t.BotName))
+			if strings.TrimSpace(t.Text) != "" {
+				soFarLines = append(soFarLines, label+"："+neutralizeGroupText(groupExcerptRunes(t.Text, groupWindowItemMax)))
+				continue
+			}
+			status := s.groupTurnStatusLocked(&t)
+			if status == "failed" || status == "cancelled" || status == "interrupted" || status == "skipped" {
+				soFarLines = append(soFarLines, label+"：（未完成回复）")
+			}
 		}
 	}
-	soFar := fitGroupContextLines(soFarLines, groupDiscussionContextMax, "条讨论发言")
-	if soFar == "" {
-		soFar = "（你是第一位发言者，暂无其他成员的发言）"
+	soFar := ""
+	if blind {
+		soFar = "（独立评议首轮：其他成员的回答尚未公开，请只根据用户话题独立作答）"
+	} else {
+		soFar = fitGroupContextLines(soFarLines, groupDiscussionContextMax, "条讨论发言")
+		if soFar == "" {
+			soFar = "（尚无其他成员的发言）"
+		}
 	}
+	positions := groupDiscussionPositionsText(msg, turn.ID)
 	var b strings.Builder
-	fmt.Fprintf(&b, "你正在群聊「%s」中，以「%s」的身份参加一场按发言顺序进行的群讨论。群成员：%s。\n", gs.group.Name, turn.BotName, strings.Join(names, "、"))
-	fmt.Fprintf(&b, "本场讨论共 %d 位成员按固定顺序轮流发言：%s。\n", total, strings.Join(orderNames, " → "))
+	modeLabel := "轮流发言"
+	if mode == groupDiscussionIndependent {
+		modeLabel = "独立评议（首轮各自独立作答，后续轮次再按顺序讨论）"
+	}
+	fmt.Fprintf(&b, "你正在群聊「%s」中，以「%s」的身份参加一场群讨论（%s）。群成员：%s。\n", gs.group.Name, turn.BotName, modeLabel, strings.Join(names, "、"))
+	fmt.Fprintf(&b, "本场讨论共 %d 位成员，发言顺序：%s。\n", total, strings.Join(orderNames, " → "))
 	fmt.Fprintf(&b, "当前是第 %d 轮（共 %d 轮），你是本轮第 %d 位发言者。\n", turn.DiscussionRound, maxRound, turn.DiscussionPosition)
 	b.WriteString("发言要求：\n")
 	switch {
+	case blind:
+		b.WriteString("- 这是独立评议首轮：你看不到其他成员的回答，也不要猜测或引用他们未公开的回答，请只围绕用户话题独立给出完整、有依据的发言，并明确亮出你的观点。\n")
+	case mode == groupDiscussionIndependent && turn.DiscussionRound >= 2 && turn.DiscussionPosition == 1:
+		b.WriteString("- 这是独立评议的讨论轮：其他成员首轮的观点已公开（见 <discussion_so_far>），请在参考他们首轮观点的基础上回应、补充或辩驳，不要重复已经说过的内容，并给出你本轮更新后的结论。\n")
 	case turn.DiscussionRound == 1 && turn.DiscussionPosition == 1:
 		b.WriteString("- 你是第一位发言者：请仔细阅读用户抛出的话题，直接给出完整、有依据的回答，并明确亮出你的观点。\n")
 	case turn.DiscussionRound == 1:
@@ -1335,6 +1523,12 @@ func (s *Service) buildGroupDiscussionPromptLocked(gs *groupState, msg *GroupMes
 		b.WriteString("- 请先阅读 <discussion_so_far> 中此前所有发言，重点回应上一轮及其他成员的观点：修正、辩驳或补充，不要重复已经说过的内容，并给出你本轮更新后的结论。\n")
 	}
 	b.WriteString("- 系统会按顺序自动安排下一位成员发言，请不要使用 @ 提及来点名接话。\n")
+	b.WriteString("- 发言末尾必须附带一个围栏代码块，信息串为 `group_stance`，块内只写一个 JSON 对象声明你的立场（系统会把它从可见正文中移除，不要在正文里重复）：\n")
+	b.WriteString("  {\"kind\":\"propose\",\"proposal\":\"完整的新提案或修订结论\",\"summary\":\"一句话摘要\"}\n")
+	b.WriteString("  {\"kind\":\"agree\",\"proposalId\":\"P1\",\"summary\":\"一句话摘要\"}\n")
+	b.WriteString("  {\"kind\":\"disagree\",\"summary\":\"一句话摘要\"}\n")
+	b.WriteString("  {\"kind\":\"abstain\",\"summary\":\"一句话摘要\"}\n")
+	b.WriteString("- 用 propose 提出新提案；只有完全接受编号为 proposalId 的已有提案时才用 agree；有分歧用 disagree，不愿表态用 abstain。只有所有成员都明确同意同一个已有提案才视为达成共识；缺失或格式错误的立场不会被当作同意。\n")
 	b.WriteString("- 直接输出你的发言正文，不要加「名称：」前缀。\n\n")
 	b.WriteString("<quoted_room_history>\n")
 	b.WriteString(history)
@@ -1347,7 +1541,7 @@ func (s *Service) buildGroupDiscussionPromptLocked(gs *groupState, msg *GroupMes
 	b.WriteString("<discussion_topic>\n")
 	fmt.Fprintf(&b, "用户问题（%s）：\n", msg.ID)
 	if msg.Quote != nil && msg.Quote.Speaker != "" {
-		fmt.Fprintf(&b, "（用户引用了「%s」的消息：%s）\n", msg.Quote.Speaker, msg.Quote.Text)
+		fmt.Fprintf(&b, "（用户引用了「%s」的消息：%s）\n", neutralizeGroupText(msg.Quote.Speaker), neutralizeGroupText(msg.Quote.Text))
 	}
 	if len(msg.Images) > 0 {
 		fmt.Fprintf(&b, "（用户同时发送了 %d 张图片，请结合图片内容讨论。）\n", len(msg.Images))
@@ -1357,7 +1551,12 @@ func (s *Service) buildGroupDiscussionPromptLocked(gs *groupState, msg *GroupMes
 	b.WriteString("<discussion_so_far>\n")
 	b.WriteString(soFar)
 	b.WriteString("\n</discussion_so_far>\n\n")
-	fmt.Fprintf(&b, "请以「%s」的身份发表本轮（第 %d 轮 · 第 %d/%d 位）发言。", turn.BotName, turn.DiscussionRound, turn.DiscussionPosition, total)
+	if positions != "" {
+		b.WriteString("<discussion_positions>\n")
+		b.WriteString(positions)
+		b.WriteString("\n</discussion_positions>\n\n")
+	}
+	fmt.Fprintf(&b, "请以「%s」的身份发表本轮（第 %d 轮 · 第 %d/%d 位）发言，并在末尾附上 group_stance 立场代码块。", turn.BotName, turn.DiscussionRound, turn.DiscussionPosition, total)
 	return b.String()
 }
 
@@ -1382,12 +1581,276 @@ func fitGroupContextLines(lines []string, budget int, unit string) string {
 	return text
 }
 
+var groupStanceBlockRe = regexp.MustCompile("(?is)\x60\x60\x60group_stance[ \\t]*\\r?\\n?(.*?)\x60\x60\x60\\s*$")
+var groupProposalIDRe = regexp.MustCompile(`^P([0-9]{1,3})$`)
+
+// clipRunes 按字符数截断并追加省略号，不附加其他说明。
+func clipRunes(text string, limit int) string {
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) <= limit {
+		return string(runes)
+	}
+	return string(runes[:limit]) + "…"
+}
+
+// normalizeProposalID 规范提案编号（如 p1 / 1 / P01 统一为 P1）。
+func normalizeProposalID(raw string) string {
+	value := strings.ToUpper(strings.TrimSpace(raw))
+	if value == "" {
+		return ""
+	}
+	if digits := strings.TrimLeft(value, "P"); digits != value {
+		value = strings.TrimLeft(digits, "0")
+		if value == "" {
+			return ""
+		}
+		return "P" + value
+	}
+	value = strings.TrimLeft(value, "0")
+	if value == "" {
+		return ""
+	}
+	return "P" + value
+}
+
+// parseGroupStance 从回复末尾分离 group_stance 立场代码块：格式合法返回清理后的正文与立场，缺失/格式错误只移除代码块并视为无立场。
+func parseGroupStance(text string) (string, *GroupStance) {
+	trimmed := strings.TrimSpace(text)
+	loc := groupStanceBlockRe.FindStringSubmatchIndex(trimmed)
+	if loc == nil {
+		return trimmed, nil
+	}
+	clean := strings.TrimSpace(trimmed[:loc[0]])
+	body := strings.TrimSpace(trimmed[loc[2]:loc[3]])
+	raw := struct {
+		Kind       string `json:"kind"`
+		Stance     string `json:"stance"`
+		ProposalID string `json:"proposalId"`
+		Proposal   string `json:"proposal"`
+		Summary    string `json:"summary"`
+	}{}
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		return clean, nil
+	}
+	kind := strings.ToLower(strings.TrimSpace(raw.Kind))
+	if kind == "" {
+		kind = strings.ToLower(strings.TrimSpace(raw.Stance))
+	}
+	stance := &GroupStance{Kind: kind, Summary: clipRunes(raw.Summary, 500)}
+	switch kind {
+	case "propose":
+		proposal := clipRunes(raw.Proposal, 4000)
+		if proposal == "" {
+			return clean, nil
+		}
+		stance.Proposal = proposal
+	case "agree":
+		proposalID := normalizeProposalID(raw.ProposalID)
+		if proposalID == "" || !groupProposalIDRe.MatchString(proposalID) {
+			return clean, nil
+		}
+		stance.ProposalID = proposalID
+	case "disagree", "abstain":
+		stance.ProposalID = ""
+	default:
+		return clean, nil
+	}
+	return clean, stance
+}
+
+// groupDiscussionPositionsText 汇总此前发言成员声明的提案与最新立场，供后续发言者引用已有提案编号。
+func groupDiscussionPositionsText(msg *GroupMessage, currentTurnID string) string {
+	proposalText := make(map[string]string)
+	proposalOrder := make([]string, 0)
+	proposedBy := make(map[string]string)
+	latest := make(map[string]*GroupStance)
+	latestName := make(map[string]string)
+	participantOrder := make([]string, 0)
+	seen := make(map[string]bool)
+	for i := range msg.Turns {
+		t := &msg.Turns[i]
+		if t.ID == currentTurnID || t.DiscussionRound == 0 {
+			continue
+		}
+		if !seen[t.BotID] {
+			seen[t.BotID] = true
+			participantOrder = append(participantOrder, t.BotID)
+		}
+		if t.Stance == nil {
+			continue
+		}
+		latest[t.BotID] = t.Stance
+		latestName[t.BotID] = t.BotName
+		if t.Stance.Kind == "propose" && t.Stance.ProposalID != "" && t.Stance.Proposal != "" {
+			if _, exists := proposalText[t.Stance.ProposalID]; !exists {
+				proposalText[t.Stance.ProposalID] = t.Stance.Proposal
+				proposalOrder = append(proposalOrder, t.Stance.ProposalID)
+				proposedBy[t.Stance.ProposalID] = t.BotName
+			}
+		}
+	}
+	if len(proposalOrder) == 0 && len(latest) == 0 {
+		return ""
+	}
+	lines := make([]string, 0)
+	if len(proposalOrder) > 0 {
+		lines = append(lines, "现有提案：")
+		for _, id := range proposalOrder {
+			lines = append(lines, fmt.Sprintf("- %s（由 %s 提出）：%s", id, neutralizeGroupText(proposedBy[id]), neutralizeGroupText(proposalText[id])))
+		}
+	}
+	if len(latest) > 0 {
+		lines = append(lines, "已有立场：")
+		for _, botID := range participantOrder {
+			st := latest[botID]
+			if st == nil {
+				continue
+			}
+			name := neutralizeGroupText(latestName[botID])
+			label := ""
+			switch st.Kind {
+			case "propose":
+				label = "提议 " + st.ProposalID
+			case "agree":
+				label = "同意 " + st.ProposalID
+			case "disagree":
+				label = "反对"
+			case "abstain":
+				label = "弃权"
+			}
+			line := fmt.Sprintf("- %s：%s", name, label)
+			if st.Summary != "" {
+				line += " — " + neutralizeGroupText(st.Summary)
+			}
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// evaluateGroupDiscussionLocked 规范化提案编号并判断是否达成全员共识或所有轮次结束；会就地更新轮次上的立场字段。
+func (s *Service) evaluateGroupDiscussionLocked(msg *GroupMessage) (outcome string, conclusion string, finished bool) {
+	if msg.DiscussionOutcome != "" {
+		return "", "", false
+	}
+	proposals := make(map[string]string)
+	proposalOrder := make([]string, 0)
+	type memberState struct {
+		name    string
+		botID   string
+		stance  *GroupStance
+		lastErr bool
+	}
+	members := make([]*memberState, 0)
+	byBot := make(map[string]*memberState)
+	for i := range msg.Turns {
+		t := &msg.Turns[i]
+		if t.DiscussionRound == 0 {
+			continue
+		}
+		member := byBot[t.BotID]
+		if member == nil {
+			member = &memberState{name: t.BotName, botID: t.BotID}
+			byBot[t.BotID] = member
+			members = append(members, member)
+		}
+		member.name = t.BotName
+		if t.Stance == nil {
+			continue
+		}
+		st := t.Stance
+		valid := false
+		switch st.Kind {
+		case "propose":
+			if st.Proposal != "" {
+				id := ""
+				for _, existingID := range proposalOrder {
+					if proposals[existingID] == st.Proposal {
+						id = existingID
+						break
+					}
+				}
+				if id == "" {
+					id = fmt.Sprintf("P%d", len(proposalOrder)+1)
+					proposals[id] = st.Proposal
+					proposalOrder = append(proposalOrder, id)
+				}
+				st.ProposalID = id
+				valid = true
+			}
+		case "agree":
+			if _, ok := proposals[st.ProposalID]; ok {
+				valid = true
+			}
+		case "disagree", "abstain":
+			st.ProposalID = ""
+			valid = true
+		}
+		if !valid {
+			t.Stance = nil
+			continue
+		}
+		member.stance = st
+	}
+	for _, pid := range proposalOrder {
+		if len(members) == 0 {
+			break
+		}
+		allAgree := true
+		for _, member := range members {
+			if member.stance == nil || member.stance.ProposalID != pid || (member.stance.Kind != "agree" && member.stance.Kind != "propose") {
+				allAgree = false
+				break
+			}
+		}
+		if allAgree {
+			return "consensus", fmt.Sprintf("全员同意提案 %s：%s", pid, proposals[pid]), true
+		}
+	}
+	for _, msgTurn := range msg.Turns {
+		if msgTurn.DiscussionRound == 0 {
+			continue
+		}
+		status := s.groupTurnStatusLocked(&msgTurn)
+		if status == "queued" || status == "running" || status == "waiting" {
+			return "", "", false
+		}
+	}
+	lines := []string{"未达成全员一致，各成员最后立场："}
+	for _, member := range members {
+		label := "未表态"
+		summary := ""
+		if member.stance != nil {
+			switch member.stance.Kind {
+			case "propose":
+				label = "提议 " + member.stance.ProposalID
+			case "agree":
+				label = "同意 " + member.stance.ProposalID
+			case "disagree":
+				label = "反对"
+			case "abstain":
+				label = "弃权"
+			}
+			summary = member.stance.Summary
+		}
+		line := fmt.Sprintf("- %s：%s", member.name, label)
+		if summary != "" {
+			line += " — " + summary
+		}
+		lines = append(lines, line)
+	}
+	return "different_views", strings.Join(lines, "\n"), true
+}
+
 // dispatchQueuedGroupTurnsLocked 扫描群聊消息，为当前空闲的成员派发最早一条排队中的回复轮次。
 func (s *Service) dispatchQueuedGroupTurnsLocked(gs *groupState) {
 	if gs == nil {
 		return
 	}
 	for _, msg := range gs.messages {
+		if msg.Discussion && (msg.DiscussionPaused || msg.DiscussionOutcome != "") {
+			continue
+		}
 		for i := range msg.Turns {
 			turn := &msg.Turns[i]
 			if turn.Status != "queued" || turn.TaskID != "" {
@@ -1408,6 +1871,59 @@ func (s *Service) dispatchQueuedGroupTurnsLocked(gs *groupState) {
 			}
 		}
 	}
+}
+
+// groupHandoffMentionsLocked 解析回复中可唤醒其他成员的 @ 提及：跳过 `[告知]/[FYI]` 提及；以 `[进度]/[progress]` 开头的回复不唤醒任何人。
+func (s *Service) groupHandoffMentionsLocked(text string, gs *groupState, excludeBotID string) []string {
+	trimmed := strings.TrimSpace(text)
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "[进度]") || strings.HasPrefix(lower, "[progress]") {
+		return nil
+	}
+	members := s.groupMembersLocked(&gs.group)
+	found, err := s.scanGroupMentions(text, members, false)
+	if err != nil {
+		return nil
+	}
+	runes := []rune(text)
+	ids := make([]string, 0, len(found))
+	seen := make(map[string]bool, len(found))
+	for _, item := range found {
+		if item.BotID == "" || item.BotID == excludeBotID || seen[item.BotID] {
+			continue
+		}
+		if item.Start >= 0 && item.Start <= len(runes) {
+			before := strings.TrimRight(string(runes[:item.Start]), " \t\r\n")
+			lowerBefore := strings.ToLower(before)
+			if strings.HasSuffix(lowerBefore, "[fyi]") || strings.HasSuffix(before, "[告知]") {
+				continue
+			}
+		}
+		seen[item.BotID] = true
+		ids = append(ids, item.BotID)
+	}
+	return ids
+}
+
+// groupHandoffPairCount 统计两个成员之间已经发生的接话次数（含提问与已读跟进），用于按对限流。
+func groupHandoffPairCount(msg *GroupMessage, fromBotID, toBotID string) int {
+	byTurn := make(map[string]*GroupTurn, len(msg.Turns))
+	for i := range msg.Turns {
+		byTurn[msg.Turns[i].ID] = &msg.Turns[i]
+	}
+	count := 0
+	for i := range msg.Turns {
+		t := &msg.Turns[i]
+		if t.MentionedByBotID == fromBotID && t.BotID == toBotID {
+			count++
+		}
+		if t.BotID == fromBotID && t.ReadFromTurnID != "" {
+			if src := byTurn[t.ReadFromTurnID]; src != nil && src.BotID == toBotID {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 // finishGroupTurnLocked 在任务结算时把最终文本、耗时与错误写回群聊轮次，并处理 Bot 回复中的 @ 接话。
@@ -1456,11 +1972,25 @@ func (s *Service) finishGroupTurnLocked(run *runState, status string, problem *E
 		}
 		turn.Files = files
 	}
+	if turn.DiscussionRound > 0 && status == "completed" {
+		// 讨论轮次：解析并剥离末尾的 group_stance 立场代码块；格式不合法按无立场处理。
+		clean, stance := parseGroupStance(turn.Text)
+		turn.Text = clean
+		turn.Stance = stance
+		// 同步清理运行态助手文本，避免群聊快照覆盖已清理的正文。
+		if run.assistant != nil {
+			run.assistant.Text = clean
+		}
+	}
 	gs.group.UpdatedAt = now
 	_ = s.save(change{"group_message", msg.ID, *msg}, change{"group", gs.group.ID, gs.group})
-	// 顺序讨论：轮到下一位由 dispatchQueuedGroupTurnsLocked 按顺序接续；用户停止时把尚未发言的轮次一并取消。
+	// 顺序/独立讨论：轮到下一位由 dispatchQueuedGroupTurnsLocked 按顺序接续；用户停止时把尚未发言的轮次一并取消。
 	if turn.DiscussionRound > 0 || msg.Discussion {
 		if status == "cancelled" {
+			// 用户主动结束讨论时已经标记终态，不再覆盖结论或重复取消。
+			if msg.DiscussionOutcome == "ended" {
+				return
+			}
 			changed := false
 			for i := range msg.Turns {
 				rest := &msg.Turns[i]
@@ -1475,6 +2005,28 @@ func (s *Service) finishGroupTurnLocked(run *runState, status string, problem *E
 			if changed {
 				_ = s.save(change{"group_message", msg.ID, *msg})
 			}
+			return
+		}
+		if status == "completed" && msg.DiscussionOutcome == "" {
+			outcome, conclusion, finished := s.evaluateGroupDiscussionLocked(msg)
+			if finished {
+				msg.DiscussionOutcome = outcome
+				msg.Conclusion = conclusion
+				msg.DiscussionPaused = false
+				for i := range msg.Turns {
+					rest := &msg.Turns[i]
+					if rest.ID == turn.ID || rest.Status != "queued" || rest.TaskID != "" {
+						continue
+					}
+					rest.Status = "skipped"
+					rest.Error = "讨论已结束，无需继续发言"
+					rest.UpdatedAt = now
+				}
+				_ = s.save(change{"group_message", msg.ID, *msg})
+				return
+			}
+			// 保存 evaluate 过程中分配的提案编号与立场摘要。
+			_ = s.save(change{"group_message", msg.ID, *msg})
 		}
 		return
 	}
@@ -1502,8 +2054,8 @@ func (s *Service) finishGroupTurnLocked(run *runState, status string, problem *E
 	}
 	added := false
 	exhausted := false
-	appendTurn := func(member GroupMember, configure func(*GroupTurn)) {
-		if handoffs >= maxGroupHandoffs {
+	appendTurn := func(fromBotID, pairToBotID string, member GroupMember, configure func(*GroupTurn)) {
+		if handoffs >= maxGroupHandoffsPerRequest || groupHandoffPairCount(msg, fromBotID, pairToBotID) >= maxGroupHandoffsPerPair {
 			exhausted = true
 			return
 		}
@@ -1523,19 +2075,24 @@ func (s *Service) finishGroupTurnLocked(run *runState, status string, problem *E
 		}
 	}
 
+	// 以 [进度]/[progress] 开头的回复只报进度，不唤醒任何成员（也不再触发已读跟进）。
+	if trimmed := strings.ToLower(strings.TrimSpace(turn.Text)); strings.HasPrefix(trimmed, "[进度]") || strings.HasPrefix(trimmed, "[progress]") {
+		return
+	}
+
 	// 1) 若本轮是在回答某位成员的提问，让对方读到回复后继续发言。
 	if turn.MentionedByBotID != "" && !readDone[turn.ID] {
 		if asker, ok := byID[turn.MentionedByBotID]; ok && asker.BotID != turn.BotID {
 			readDone[turn.ID] = true
-			appendTurn(asker, func(next *GroupTurn) {
+			appendTurn(asker.BotID, turn.BotID, asker, func(next *GroupTurn) {
 				next.ReadFrom = turn.BotName
 				next.ReadFromTurnID = turn.ID
 			})
 		}
 	}
 
-	// 2) 本轮回复中 @ 了尚未参与的成员：向对方提问。
-	for _, botID := range s.findMentionedBotIDsLocked(turn.Text, gs, turn.BotID, false) {
+	// 2) 本轮回复中 @ 了尚未参与的成员：向对方提问（[告知]/[FYI] 提及不唤醒对方）。
+	for _, botID := range s.groupHandoffMentionsLocked(turn.Text, gs, turn.BotID) {
 		if exhausted {
 			break
 		}
@@ -1544,13 +2101,13 @@ func (s *Service) finishGroupTurnLocked(run *runState, status string, problem *E
 			continue
 		}
 		hasTurn[botID] = true
-		appendTurn(member, func(next *GroupTurn) {
+		appendTurn(turn.BotID, member.BotID, member, func(next *GroupTurn) {
 			next.MentionedBy = turn.BotName
 			next.MentionedByBotID = turn.BotID
 		})
 	}
 	if exhausted {
-		msg.PausedAfter = maxGroupHandoffs
+		msg.PausedAfter = maxGroupHandoffsPerRequest
 		added = true
 	}
 	if added {

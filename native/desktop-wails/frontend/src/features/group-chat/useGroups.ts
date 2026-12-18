@@ -230,6 +230,21 @@ export function useGroups(enabled: boolean) {
     [fetchDetail],
   );
 
+  const controlDiscussion = useCallback(
+    async (messageId: string, action: 'pause' | 'resume' | 'end'): Promise<void> => {
+      const groupId = activeRef.current;
+      if (!groupId) return;
+      try {
+        await engineCall<GroupMessage>('bot.group.discussion', { groupId, messageId, action });
+        await fetchDetail(groupId, true);
+        void reloadList();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [fetchDetail, reloadList],
+  );
+
   const reactTurn = useCallback(
     async (groupId: string, messageId: string, turnId: string, reaction: string): Promise<void> => {
       if (!groupId) return;
@@ -270,6 +285,7 @@ export function useGroups(enabled: boolean) {
     stopGroup,
     resolveApproval,
     retryTurn,
+    controlDiscussion,
     reactTurn,
     refresh: () => {
       void reloadList();

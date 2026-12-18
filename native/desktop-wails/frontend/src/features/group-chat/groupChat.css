@@ -1198,6 +1198,49 @@
   border-color: rgba(38, 132, 255, 0.35);
 }
 
+/* ---------- 讨论结构立场、结论与暂停控制 ---------- */
+.group-stance-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--dim);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.group-stance-tag.st-propose {
+  color: var(--accent);
+  background: rgba(51, 156, 255, 0.12);
+}
+.group-stance-tag.st-agree {
+  color: var(--green);
+  background: rgba(87, 209, 130, 0.12);
+}
+.group-stance-tag.st-disagree {
+  color: var(--red);
+  background: rgba(241, 106, 99, 0.12);
+}
+.group-discussion-outcome {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--dim);
+}
+.group-discussion-outcome strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--text);
+  font-size: 12px;
+}
+.group-discussion-outcome p {
+  margin: 0;
+  white-space: pre-line;
+  word-break: break-word;
+}
+
 /* 群聊删除确认说明 */
 .mini-dialog-desc {
   margin: 0;

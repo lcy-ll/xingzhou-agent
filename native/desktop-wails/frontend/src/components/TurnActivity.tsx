@@ -256,11 +256,11 @@ export const TurnActivity = memo(function TurnActivity({
 
             // 运行命令 / 列出目录 / 搜索代码 / 查找文件 / 查看图片 / 网页截图 / Git 查询 / 探索子 Agent / 联网搜索
             const isBot = step.name === 'delegate_bot';
-            const isCmd = step.name === 'run_command' || step.name === 'git_status' || step.name === 'git_diff';
+            const isCmd = step.name === 'run_command' || step.name === 'git_status' || step.name === 'git_diff' || step.name === 'desktop_action' || step.name === 'browser_control';
             const isSearch =
-              step.name === 'web_search' || step.name === 'grep_search' || step.name === 'explore_codebase';
+              step.name === 'web_search' || step.name === 'grep_search' || step.name === 'explore_codebase' || step.name === 'desktop_inspect';
             const isFind = step.name === 'find_files';
-            const isImg = step.name === 'read_image' || step.name === 'preview_screenshot';
+            const isImg = step.name === 'read_image' || step.name === 'preview_screenshot' || step.name === 'desktop_screenshot';
             const Icon = isBot
               ? IconBot
               : isCmd
@@ -274,6 +274,10 @@ export const TurnActivity = memo(function TurnActivity({
                       : IconFolder;
             const verb =
               step.name === 'delegate_bot' ? '委派 Bot' :
+              step.name === 'desktop_inspect' ? '检查桌面界面' :
+              step.name === 'desktop_screenshot' ? '截取桌面画面' :
+              step.name === 'desktop_action' ? '操控桌面' :
+              step.name === 'browser_control' ? '操控浏览器' :
               step.name === 'ask_user' ? '询问用户' :
               step.name.startsWith('mcp_') ? '外部工具 · ' + step.name.slice(4) :
               step.name === 'code_intelligence' ? '代码分析' :

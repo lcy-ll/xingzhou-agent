@@ -46,5 +46,14 @@ func buildAdaptiveSkillPlaybooks(request string, supportsImage bool) string {
 		b.WriteString("\n## 专项规范：根因排障与审查\n")
 		b.WriteString("用报错、测试结果或具体调用链核实根因。审查发现按影响排序，给出文件和行号、触发条件、影响及修复方向。\n")
 	}
+
+	if containsAnyKeyword(request, "操控", "控制电脑", "打开软件", "打开应用", "点一下", "点击", "微信", "飞书", "钉钉", "safari", "chrome", "浏览器", "网页", "桌面", "截屏", "屏幕", "输入", "自动操作", "填表", "帮我点", "帮我打开") {
+		b.WriteString("\n## 专项规范：操控本机电脑与浏览器\n")
+		b.WriteString("- 网页任务优先用 `browser_control`（`open`/`snapshot`/`click`/`fill`），比截图点坐标准且省 Token。\n")
+		b.WriteString("- 操控原生 macOS 应用前，先调 `desktop_inspect`（支持视觉时可带 `annotateScreenshot:true` 获取带编号红框的 Set-of-Mark 截图），优先传 `elementId` 点击或输入，不要盲猜像素坐标。\n")
+		b.WriteString("- 每次关键点击/输入/快捷键后，再次调用 `desktop_inspect` 或 `browser_control snapshot` 确认界面已按预期变化。\n")
+		b.WriteString("- 遇到支付、转账、删除重要数据、向他人发送正式消息或修改系统安全项前，必须先调用 `ask_user` 请用户确认。\n")
+		b.WriteString("- 若提示缺少 macOS「辅助功能」或「屏幕录制」权限，明确引导用户在行舟「设置 → 智能体 → 电脑操控」中一键前往系统设置授权。\n")
+	}
 	return b.String()
 }

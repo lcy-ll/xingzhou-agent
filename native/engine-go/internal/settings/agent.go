@@ -21,14 +21,24 @@ type Server struct {
 	Enabled bool     `json:"enabled"`
 }
 
-// Agent 保存全局 Agent 行为配置，包括自动清理、辅助模型、回退模型、MCP 服务列表与灵魂文档变量。
+// Agent 保存全局 Agent 行为配置，包括自动清理、辅助模型、回退模型、MCP 服务列表、电脑操控策略与灵魂文档变量。
 type Agent struct {
-	AutoClean   bool     `json:"autoClean"`
-	Helper      string   `json:"helper"`
-	Fallback    string   `json:"fallback"`
-	Servers     []Server `json:"servers"`
-	UserAddress string   `json:"userAddress,omitempty"` // Bot 对用户的称呼，空则用灵魂文档默认值
-	Personality string   `json:"personality,omitempty"` // Bot 脾气描述，空则用灵魂文档默认值
+	AutoClean          bool     `json:"autoClean"`
+	Helper             string   `json:"helper"`
+	Fallback           string   `json:"fallback"`
+	Servers            []Server `json:"servers"`
+	ComputerUseEnabled *bool    `json:"computerUseEnabled,omitempty"` // nil 时默认开启（安全审批下按操作弹窗授权）
+	BlockedApps        []string `json:"blockedApps,omitempty"`        // 禁止桌面操控的高敏应用名称片段，空则沿用默认保护名单
+	UserAddress        string   `json:"userAddress,omitempty"`        // Bot 对用户的称呼，空则用灵魂文档默认值
+	Personality        string   `json:"personality,omitempty"`        // Bot 脾气描述，空则用灵魂文档默认值
+}
+
+// ComputerEnabled 返回当前是否启用桌面与浏览器操控工具（未显式配置时默认开启）。
+func (a Agent) ComputerEnabled() bool {
+	if a.ComputerUseEnabled == nil {
+		return true
+	}
+	return *a.ComputerUseEnabled
 }
 
 // Agent 读取持久化存储中的 Agent 全局配置，不存在时返回零值配置。

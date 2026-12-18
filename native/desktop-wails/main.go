@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"flag"
 	"log"
@@ -53,7 +54,7 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		OnDomReady:    desktopReady,
+		OnDomReady:    func(ctx context.Context) { desktopReady(ctx, app.emergencyStop) },
 		OnStartup:     app.startup,
 		OnBeforeClose: app.beforeClose,
 		OnShutdown:    app.shutdown,

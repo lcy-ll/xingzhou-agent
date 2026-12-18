@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"xingzhou-agent/native/engine-go/internal/agentcli"
+	"xingzhou-agent/native/engine-go/internal/computer"
 	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/task"
 	"xingzhou-agent/native/engine-go/internal/workspace"
@@ -14,7 +15,7 @@ import (
 // configMethod 判断请求方法是否属于配置/外围 I/O 类，这类方法会放入受限并发池异步执行以免阻塞主事件循环。
 func configMethod(name string) bool {
 	switch name {
-	case "cli.list", "cli.save", "cli.remove", "bot.team.worktree", "schedule.list", "schedule.save", "schedule.due", "git.workspace", "storage.info", "storage.clean", "project.paths", "agent.get", "agent.set", "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set", "workspace.root.set":
+	case "cli.list", "cli.save", "cli.remove", "bot.team.worktree", "computer.permissions", "computer.openSettings", "computer.abort", "schedule.list", "schedule.save", "schedule.due", "git.workspace", "storage.info", "storage.clean", "project.paths", "agent.get", "agent.set", "config.get", "provider.save", "provider.remove", "provider.test", "provider.models", "search.settings.set", "workspace.root.set":
 		return true
 	default:
 		return false
@@ -79,6 +80,33 @@ func (s *Server) requestConfig(ctx context.Context, req request) (any, error) {
 			return nil, err
 		}
 		return s.service.TeamWorktreeAction(ctx, input.TeamID, input.Action)
+	case "computer.permissions":
+		input, err := params[struct {
+			Prompt bool `json:"prompt"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		perms := computer.CheckPermissions(input.Prompt)
+		return map[string]any{
+			"permissions":        perms,
+			"defaultBlockedApps": computer.DefaultBlockedApps,
+		}, nil
+	case "computer.openSettings":
+		input, err := params[struct {
+			Kind string `json:"kind"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		if err := computer.OpenPermissionSettings(input.Kind); err != nil {
+			return nil, &task.Error{Code: "unsupported", Message: err.Error()}
+		}
+		return map[string]any{"ok": true}, nil
+	case "computer.abort":
+		computer.TriggerEmergencyStop()
+		cancelled := s.service.CancelAllActive()
+		return map[string]any{"aborted": true, "cancelledTasks": cancelled}, nil
 	case "schedule.list", "schedule.save", "schedule.due":
 		input, err := params[struct{ Jobs []settings.Schedule }](req)
 		if err != nil {

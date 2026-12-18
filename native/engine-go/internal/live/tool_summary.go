@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"xingzhou-agent/native/engine-go/internal/computer"
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/search"
 	"xingzhou-agent/native/engine-go/internal/task"
@@ -39,6 +40,11 @@ func toolDetail(call model.Function) string {
 		Question   string
 		Bot        string
 		Goal       string
+		App        string
+		Action     string
+		URL        string
+		ElementID  int
+		Ref        int
 		Operations []struct {
 			Action string
 			Path   string
@@ -94,6 +100,31 @@ func toolDetail(call model.Function) string {
 		detail = args.Command
 		if args.Purpose != "" {
 			detail += " · " + args.Purpose
+		}
+	case "desktop_inspect":
+		detail = args.App
+		if detail == "" {
+			detail = "当前前台窗口"
+		}
+	case "desktop_screenshot":
+		detail = args.App
+		if detail == "" {
+			detail = "当前画面"
+		}
+	case "desktop_action":
+		detail = args.Action
+		if args.App != "" {
+			detail += " · " + args.App
+		}
+		if args.ElementID > 0 {
+			detail += fmt.Sprintf(" #%d", args.ElementID)
+		}
+	case "browser_control":
+		detail = args.Action
+		if args.URL != "" {
+			detail += " · " + args.URL
+		} else if args.Ref > 0 {
+			detail += fmt.Sprintf(" #%d", args.Ref)
 		}
 	}
 	text := []rune(strings.Join(strings.Fields(detail), " "))
@@ -259,6 +290,29 @@ func summarizeStepOutput(name string, value any, file *task.FileResult, cmd *wor
 				lines = append(lines, "• "+res.Title+"\n  "+res.URL)
 			}
 			return clip(strings.Join(lines, "\n"), 2000), 0, 0
+		}
+	case "desktop_inspect":
+		if res, ok := value.(computer.InspectResult); ok {
+			return clip(res.Summary, 2200), 0, 0
+		}
+	case "desktop_screenshot":
+		if shot, ok := value.(computer.ScreenshotResult); ok {
+			note := fmt.Sprintf("%dx%d（逻辑 %dx%d）", shot.ImageW, shot.ImageH, shot.LogicalW, shot.LogicalH)
+			if shot.Annotated {
+				note += fmt.Sprintf(" · 已标注 %d 个控件", shot.ElementCount)
+			}
+			return note, 0, 0
+		}
+	case "desktop_action":
+		if res, ok := value.(computer.ActionResult); ok {
+			return clip(res.Detail, 1200), 0, 0
+		}
+	case "browser_control":
+		if res, ok := value.(computer.BrowserResult); ok {
+			if res.Snapshot != "" {
+				return clip(res.Snapshot, 2200), 0, 0
+			}
+			return clip(res.Detail, 1200), 0, 0
 		}
 	}
 	return "", 0, 0

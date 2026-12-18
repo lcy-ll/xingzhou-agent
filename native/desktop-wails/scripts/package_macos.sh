@@ -58,7 +58,7 @@ echo "2/5 编译 Go 引擎..."
 mkdir -p "$macos_dir" "$res_dir"
 (
   cd "$engine_dir"
-  CGO_ENABLED=0 go build -trimpath -o "$macos_dir/xingzhou-engine" ./cmd/engine
+  CGO_ENABLED=1 go build -trimpath -o "$macos_dir/xingzhou-engine" ./cmd/engine
 )
 
 echo "3/5 编译 Wails 原生 macOS 桌面外壳..."
@@ -102,6 +102,8 @@ cat > "$staged_bundle/Contents/Info.plist" <<EOF
   <true/>
   <key>NSRequiresAquaSystemAppearance</key>
   <false/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>行舟需要自动化权限以在你的授权下协助操控桌面应用。</string>
 </dict>
 </plist>
 EOF

@@ -16,14 +16,15 @@ import (
 
 // invokeRuntime 聚合单次任务执行期间各工具共享的模型路由、MCP 绑定、搜索客户端及文件编辑基线。
 type invokeRuntime struct {
-	helper    *route
-	external  map[string]mcp.Binding
-	client    *model.Client
-	selected  settings.Model
-	options   model.StreamOptions
-	searcher  *search.Client
-	baselines map[string]localFileBaseline
-	baseMu    *sync.Mutex
+	helper      *route
+	external    map[string]mcp.Binding
+	client      *model.Client
+	selected    settings.Model
+	options     model.StreamOptions
+	searcher    *search.Client
+	baselines   map[string]localFileBaseline
+	baseMu      *sync.Mutex
+	blockedApps []string
 }
 
 // invoke 按工具名解析参数并路由到具体执行器，返回可序列化给模型的结果、可选图片注入及文件变更记录。
@@ -52,6 +53,22 @@ func (r *Runner) invoke(
 	if call.Name == "delegate_bot" {
 		res, err := runDelegateBot(ctx, input, call.Arguments, emit)
 		return res, nil, nil, err
+	}
+	if call.Name == "desktop_inspect" {
+		res, img, err := r.runDesktopInspect(ctx, call.Arguments, rt)
+		return res, img, nil, err
+	}
+	if call.Name == "desktop_screenshot" {
+		res, img, err := r.runDesktopScreenshot(ctx, call.Arguments, rt)
+		return res, img, nil, err
+	}
+	if call.Name == "desktop_action" {
+		res, err := r.runDesktopAction(ctx, call.Arguments, rt, emit)
+		return res, nil, nil, err
+	}
+	if call.Name == "browser_control" {
+		res, img, err := r.runBrowserControl(ctx, call.Arguments, rt, emit)
+		return res, img, nil, err
 	}
 	var args struct {
 		Path          string           `json:"path"`

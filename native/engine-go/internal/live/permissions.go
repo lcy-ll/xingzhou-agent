@@ -87,6 +87,107 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 			Detail:   detail,
 			Category: "run_command",
 		}, true
+	case "desktop_inspect", "desktop_screenshot":
+		var args struct {
+			App        string `json:"app"`
+			FullScreen bool   `json:"fullScreen"`
+		}
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		action := "读取桌面窗口与控件树"
+		target := args.App
+		if target == "" {
+			target = "当前前台窗口"
+		}
+		if call.Name == "desktop_screenshot" {
+			action = "截取桌面画面"
+			if args.FullScreen {
+				target = "主显示器全屏"
+			}
+		}
+		return &task.ApprovalRequest{
+			Tool:     call.Name,
+			Action:   action,
+			Target:   target,
+			Detail:   "只读查看桌面内容，不会触发键鼠操控（随时可按 ⌘⇧Esc 急停）",
+			Category: "desktop_read",
+		}, true
+	case "desktop_action":
+		var args struct {
+			Action    string   `json:"action"`
+			App       string   `json:"app"`
+			ElementID int      `json:"elementId"`
+			X         *int     `json:"x"`
+			Y         *int     `json:"y"`
+			Text      string   `json:"text"`
+			Keys      []string `json:"keys"`
+		}
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		if strings.EqualFold(args.Action, "wait") {
+			return nil, false
+		}
+		target := args.Action
+		if args.App != "" {
+			target += " · " + args.App
+		}
+		if args.ElementID > 0 {
+			target += fmt.Sprintf(" #%d", args.ElementID)
+		} else if args.X != nil && args.Y != nil {
+			target += fmt.Sprintf(" (%d,%d)", *args.X, *args.Y)
+		}
+		var details []string
+		if args.Text != "" {
+			details = append(details, "输入："+clipRunes(args.Text, 80))
+		}
+		if len(args.Keys) > 0 {
+			details = append(details, "快捷键："+strings.Join(args.Keys, "+"))
+		}
+		details = append(details, "执行期间随时可按 ⌘⇧Esc 紧急中止")
+		return &task.ApprovalRequest{
+			Tool:     call.Name,
+			Action:   "操控本机桌面（键鼠/应用）",
+			Target:   target,
+			Detail:   strings.Join(details, " · "),
+			Category: "desktop_control",
+		}, true
+	case "browser_control":
+		var args struct {
+			Action   string `json:"action"`
+			URL      string `json:"url"`
+			Ref      int    `json:"ref"`
+			Selector string `json:"selector"`
+			Text     string `json:"text"`
+			Script   string `json:"script"`
+		}
+		_ = json.Unmarshal([]byte(call.Arguments), &args)
+		act := strings.ToLower(strings.TrimSpace(args.Action))
+		isRead := act == "tabs" || act == "snapshot" || act == "screenshot"
+		action := "操控本机浏览器"
+		cat := "browser_control"
+		if isRead {
+			action = "读取浏览器页面信息"
+			cat = "browser_read"
+		}
+		target := act
+		if args.URL != "" {
+			target += " · " + args.URL
+		} else if args.Ref > 0 {
+			target += fmt.Sprintf(" · ref #%d", args.Ref)
+		} else if args.Selector != "" {
+			target += " · " + args.Selector
+		}
+		detail := "通过本机 Chrome CDP 执行"
+		if args.Text != "" {
+			detail = "填充文本：" + clipRunes(args.Text, 80)
+		} else if args.Script != "" {
+			detail = "脚本：" + clipRunes(args.Script, 100)
+		}
+		return &task.ApprovalRequest{
+			Tool:     call.Name,
+			Action:   action,
+			Target:   target,
+			Detail:   detail,
+			Category: cat,
+		}, true
 	case "code_intelligence", "list_dir", "read_file", "grep_search", "find_files", "read_image", "git_status", "git_diff", "preview_screenshot", "explore_codebase":
 		var args struct {
 			Path string `json:"path"`

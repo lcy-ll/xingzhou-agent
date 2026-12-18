@@ -569,6 +569,29 @@ func (s *Service) Cancel(id string) (Record, error) {
 	return run.record, nil
 }
 
+// CancelAllActive 立即取消所有运行中的任务与活跃协作（供全局急停 ⌘⇧Esc 调用）。
+func (s *Service) CancelAllActive() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, team := range s.teams {
+		if team.activeRole() != "" {
+			s.finishTeam(team, "cancelled", "已触发全局急停（⌘⇧Esc）")
+		}
+	}
+	for _, chat := range s.chats {
+		if run := chat.active; run != nil {
+			count++
+			if s.db != nil {
+				run.cancel()
+			} else {
+				s.finish(run, "cancelled", nil)
+			}
+		}
+	}
+	return count
+}
+
 // requestApproval 检查会话内已放行的类别白名单，未命中时挂起任务等待用户审批决定。
 func (s *Service) requestApproval(ctx context.Context, run *runState, req ApprovalRequest) (bool, error) {
 	s.mu.Lock()

@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// 定时唤醒由原生进程负责，后台 WebView 可能暂停计时器。
-func desktopReady(ctx context.Context) {
-	registerQuick(ctx)
+// 定时唤醒由原生进程负责，后台 WebView 可能暂停计时器；同时注册全局快问与急停热键。
+func desktopReady(ctx context.Context, onEmergencyStop func()) {
+	registerQuick(ctx, onEmergencyStop)
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()

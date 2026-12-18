@@ -26,6 +26,13 @@ export function DesktopActions({ startFresh, raiseNotice, ready }: Props) {
       }),
     [],
   );
+  useEffect(
+    () =>
+      window.runtime?.EventsOn('desktop:emergency-stop', () => {
+        raiseNotice('warn', '已触发全局急停（⌘⇧Esc），所有桌面操控任务已中止。');
+      }),
+    [raiseNotice],
+  );
   useEffect(() => {
     if (!ready) return;
     const tick = async () => {

@@ -56,6 +56,15 @@ type App struct {
 // SetEditorDirty 让系统关窗操作知道编辑器中有未保存的内容。
 func (a *App) SetEditorDirty(dirty bool) { a.editorDirty.Store(dirty) }
 
+// emergencyStop 响应全局急停快捷键（⌘⇧Esc），立即下发 computer.abort 取消所有活跃操控并通知前端。
+func (a *App) emergencyStop() {
+	_ = a.EngineCall("computer.abort", `{}`)
+	notify("已触发全局急停（⌘⇧Esc），所有桌面操控任务已中止")
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "desktop:emergency-stop")
+	}
+}
+
 // beforeClose 在关闭窗口前检查编辑器是否有未保存改动，必要时弹出确认对话框。
 func (a *App) beforeClose(ctx context.Context) bool {
 	if !a.editorDirty.Load() {

@@ -5,8 +5,8 @@ package main
 
 import "context"
 
-// registerQuick 在非 macOS 平台上不注册全局快问热键。
-func registerQuick(context.Context) {}
+// registerQuick 在非 macOS 平台上不注册全局热键。
+func registerQuick(context.Context, func()) {}
 
 // notify 在非 macOS 平台上暂不发送系统通知。
 func notify(string)                 {}

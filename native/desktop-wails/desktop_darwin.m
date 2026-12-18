@@ -4,6 +4,7 @@
 #import <UserNotifications/UserNotifications.h>
 
 extern void xzQuick(void);
+extern void xzEmergencyStop(void);
 
 // xzNotify 在应用非活跃且具备合法 Bundle ID 时请求通知权限并投递系统提醒。
 void xzNotify(const char *text) {
@@ -31,11 +32,17 @@ static NSRect oldFrame;
 static NSSize oldMin;
 static NSInteger oldLevel;
 
-// showQuick 响应全局热键事件，激活主窗口并临时切换为居中浮动快问窗口。
+// showQuick 响应全局热键事件：⌘⌥K 唤起快问浮窗，⌘⇧Esc 触发全局紧急刹车。
 static OSStatus showQuick(EventHandlerCallRef next, EventRef event, void *context) {
     EventHotKeyID key;
-    if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(key), NULL, &key) != noErr ||
-        key.signature != 'XZHQ') return eventNotHandledErr;
+    if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(key), NULL, &key) != noErr) {
+        return eventNotHandledErr;
+    }
+    if (key.signature == 'XZES') {
+        xzEmergencyStop();
+        return noErr;
+    }
+    if (key.signature != 'XZHQ') return eventNotHandledErr;
     NSWindow *window = NSApp.mainWindow;
     if (!window) {
         for (NSWindow *candidate in NSApp.windows) {
@@ -62,14 +69,16 @@ static OSStatus showQuick(EventHandlerCallRef next, EventRef event, void *contex
     return noErr;
 }
 
-// xzRegister 在主线程安装事件处理器并注册全局热键（⌘⌥K）。
+// xzRegister 在主线程安装事件处理器并注册全局热键（⌘⌥K 快问、⌘⇧Esc 电脑操控急停）。
 void xzRegister(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         EventTypeSpec type = { kEventClassKeyboard, kEventHotKeyPressed };
-        EventHotKeyID key = { 'XZHQ', 1 };
-        EventHotKeyRef ref;
+        EventHotKeyID quickKey = { 'XZHQ', 1 };
+        EventHotKeyID stopKey = { 'XZES', 2 };
+        EventHotKeyRef ref1, ref2;
         InstallApplicationEventHandler(showQuick, 1, &type, NULL, NULL);
-        RegisterEventHotKey(kVK_ANSI_K, cmdKey | optionKey, key, GetApplicationEventTarget(), 0, &ref);
+        RegisterEventHotKey(kVK_ANSI_K, cmdKey | optionKey, quickKey, GetApplicationEventTarget(), 0, &ref1);
+        RegisterEventHotKey(kVK_Escape, cmdKey | shiftKey, stopKey, GetApplicationEventTarget(), 0, &ref2);
     });
 }
 

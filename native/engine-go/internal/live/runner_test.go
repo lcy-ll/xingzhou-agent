@@ -198,11 +198,11 @@ func TestOpenLocalWorkspaceAllowsConfiguredRoot(t *testing.T) {
 func TestDisableToolsSkipsToolDefinitionsAndEngineeringPrompt(t *testing.T) {
 	runner := &Runner{}
 	input := task.RunInput{DisableTools: true}
-	if tools := runner.toolsFor(input, true, true); len(tools) != 0 {
+	if tools := runner.toolsFor(input, true, true, true); len(tools) != 0 {
 		t.Fatalf("纯聊天群聊禁用工具后不应再返回工具定义，实际 %d 个", len(tools))
 	}
 	normal := task.RunInput{}
-	if tools := runner.toolsFor(normal, true, true); len(tools) == 0 {
+	if tools := runner.toolsFor(normal, true, true, true); len(tools) == 0 {
 		t.Fatal("普通项目/会话仍应返回工具定义")
 	}
 	prompt := buildSystemPrompt(context.Background(), input, true)

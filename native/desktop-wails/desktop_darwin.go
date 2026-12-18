@@ -19,19 +19,33 @@ import (
 )
 
 var triggerQuick func()
+var triggerEmergencyStop func()
 var quickOnce sync.Once
 
-// registerQuick 注册一次全局快问热键，并在触发时向前端发送 desktop:quick 事件。
-func registerQuick(ctx context.Context) {
+// registerQuick 注册一次全局热键（⌘⌥K 快问与 ⌘⇧Esc 急停），并在触发时回调 Go 逻辑。
+func registerQuick(ctx context.Context, onEmergencyStop func()) {
 	quickOnce.Do(func() {
 		triggerQuick = func() { runtime.EventsEmit(ctx, "desktop:quick") }
+		triggerEmergencyStop = onEmergencyStop
 		C.xzRegister()
 	})
 }
 
 // xzQuick 由原生热键回调触发，异步通知前端弹出快问界面。
 //export xzQuick
-func xzQuick() { go triggerQuick() }
+func xzQuick() {
+	if triggerQuick != nil {
+		go triggerQuick()
+	}
+}
+
+// xzEmergencyStop 由全局 ⌘⇧Esc 热键回调触发，异步中止所有活跃桌面操控任务。
+//export xzEmergencyStop
+func xzEmergencyStop() {
+	if triggerEmergencyStop != nil {
+		go triggerEmergencyStop()
+	}
+}
 
 // CloseQuick 退出快问模式并恢复主窗口原有的位置、尺寸与层级。
 func (a *App) CloseQuick() { C.xzRestore() }

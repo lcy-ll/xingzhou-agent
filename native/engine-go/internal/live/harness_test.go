@@ -640,6 +640,35 @@ func TestSubagentStallWatchdogDistinguishesActiveFromHung(t *testing.T) {
 	}
 }
 
+func TestComputerUseApprovalCategories(t *testing.T) {
+	input := task.RunInput{
+		RequireApproval: true,
+		Approve:         func(context.Context, task.ApprovalRequest) (bool, error) { return true, nil },
+	}
+	cases := []struct {
+		name     string
+		args     string
+		wantNeed bool
+		wantCat  string
+	}{
+		{"desktop_inspect", `{"app":"Safari"}`, true, "desktop_read"},
+		{"desktop_screenshot", `{"fullScreen":true}`, true, "desktop_read"},
+		{"desktop_action", `{"action":"click","app":"Safari","elementId":3}`, true, "desktop_control"},
+		{"desktop_action", `{"action":"wait","waitMs":300}`, false, ""},
+		{"browser_control", `{"action":"snapshot"}`, true, "browser_read"},
+		{"browser_control", `{"action":"fill","ref":2,"text":"hello"}`, true, "browser_control"},
+	}
+	for _, tc := range cases {
+		req, need := needsApproval(input, model.Function{Name: tc.name, Arguments: tc.args})
+		if need != tc.wantNeed {
+			t.Fatalf("%s(%s): need=%v want=%v", tc.name, tc.args, need, tc.wantNeed)
+		}
+		if need && req.Category != tc.wantCat {
+			t.Fatalf("%s(%s): category=%q want=%q", tc.name, tc.args, req.Category, tc.wantCat)
+		}
+	}
+}
+
 func TestApplyPatchLocalRollbackRestoresPriorTurnEdit(t *testing.T) {
 	db, err := storage.Open(filepath.Join(t.TempDir(), "profile"))
 	if err != nil {

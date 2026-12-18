@@ -1,6 +1,6 @@
-/** 智能体运行设置面板，配置辅助/备用模型、本地 stdio MCP 服务、存储清理与每日定时任务。 */
+/** 智能体运行设置面板，配置电脑操控授权与护栏、辅助/备用模型、本地 stdio MCP 服务、存储清理与每日定时任务。 */
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { engineCall } from '../bridge';
 import { ScheduleSettings, StorageSettings } from './DesktopSettings';
 import type { ModelInfo } from '../types';
@@ -18,29 +18,161 @@ interface Config {
   helper: string;
   fallback: string;
   servers: Server[];
+  computerUseEnabled?: boolean;
+  blockedApps?: string[];
+}
+/** macOS 桌面操控系统权限状态。 */
+interface ComputerPermissions {
+  supported: boolean;
+  accessibility: boolean;
+  screenRecording: boolean;
+  hint?: string;
 }
 
 /** 智能体设置页组件。 */
 export function AgentSettings() {
   const [config, setConfig] = useState<Config>();
   const [models, setModels] = useState<ModelInfo[]>([]);
+  const [perms, setPerms] = useState<ComputerPermissions | null>(null);
+  const [defaultBlocked, setDefaultBlocked] = useState<string[]>([]);
+  const [blockedText, setBlockedText] = useState('');
+  const [checkingPerms, setCheckingPerms] = useState(false);
   const [status, setStatus] = useState('');
+
+  const refreshPermissions = useCallback(async (prompt = false) => {
+    setCheckingPerms(true);
+    try {
+      const res = await engineCall<{ permissions: ComputerPermissions; defaultBlockedApps?: string[] }>(
+        'computer.permissions',
+        { prompt },
+      );
+      if (res?.permissions) setPerms(res.permissions);
+      if (res?.defaultBlockedApps) setDefaultBlocked(res.defaultBlockedApps);
+    } catch {
+      // 模拟模式或非支持环境下静默跳过
+    } finally {
+      setCheckingPerms(false);
+    }
+  }, []);
+
   useEffect(() => {
     engineCall<Config>('agent.get')
-      .then((c) => setConfig({ ...c, servers: (c.servers || []).map((s) => ({ ...s, args: s.args || [] })) }))
+      .then((c) => {
+        setConfig({ ...c, servers: (c.servers || []).map((s) => ({ ...s, args: s.args || [] })) });
+        setBlockedText((c.blockedApps || []).join(', '));
+      })
       .catch((e) => setStatus(String(e)));
     engineCall<ModelInfo[]>('model.list')
       .then(setModels)
       .catch((e) => setStatus(String(e)));
-  }, []);
+    void refreshPermissions(false);
+  }, [refreshPermissions]);
+
   if (!config) return <p>{status || '正在读取设置…'}</p>;
+  const computerEnabled = config.computerUseEnabled !== false;
+
   // 按索引局部更新指定 MCP 服务配置
   function change(index: number, data: Partial<Server>) {
     setConfig((c) => c && { ...c, servers: c.servers.map((s, i) => (i === index ? { ...s, ...data } : s)) });
     setStatus('');
   }
+
+  // 一键打开 macOS 隐私与安全性对应授权页
+  async function openPrivacy(kind: 'accessibility' | 'screen') {
+    try {
+      await engineCall('computer.openSettings', { kind });
+      setStatus('已打开 macOS 系统设置，勾选「行舟」后点击「重新检测」。');
+    } catch (e) {
+      setStatus(String(e));
+    }
+  }
+
   return (
     <div className="settings-pane">
+      <strong>电脑操控（Computer Use）</strong>
+      <div className="settings-card">
+        <label className="mac-check">
+          <input
+            type="checkbox"
+            checked={computerEnabled}
+            onChange={(e) => {
+              setConfig({ ...config, computerUseEnabled: e.target.checked });
+              setStatus('');
+            }}
+          />
+          启用 macOS 原生桌面与浏览器操控（AX 控件树 + Set-of-Mark 标注截屏 + Chrome CDP）
+        </label>
+        <small style={{ color: 'var(--dim)', lineHeight: 1.5 }}>
+          全局紧急刹车快捷键：<strong>⌘⇧Esc</strong>（任意应用前台按下均可一毫秒中止所有键鼠操控）。
+        </small>
+        {perms?.supported && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ fontSize: 12 }}>
+                辅助功能（读取控件与键鼠操控）：
+                <strong style={{ color: perms.accessibility ? '#3fb950' : '#d29922' }}>
+                  {perms.accessibility ? '✓ 已授权' : '未授权'}
+                </strong>
+              </span>
+              {!perms.accessibility && (
+                <button type="button" className="btn-outline sm" onClick={() => void openPrivacy('accessibility')}>
+                  前往授权
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ fontSize: 12 }}>
+                屏幕录制（视觉截屏与标号框）：
+                <strong style={{ color: perms.screenRecording ? '#3fb950' : '#d29922' }}>
+                  {perms.screenRecording ? '✓ 已授权' : '未授权'}
+                </strong>
+              </span>
+              {!perms.screenRecording && (
+                <button type="button" className="btn-outline sm" onClick={() => void openPrivacy('screen')}>
+                  前往授权
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                className="btn-ghost sm"
+                disabled={checkingPerms}
+                onClick={() => void refreshPermissions(false)}
+              >
+                {checkingPerms ? '检测中…' : '重新检测权限'}
+              </button>
+              {(!perms.accessibility || !perms.screenRecording) && (
+                <button
+                  type="button"
+                  className="btn-ghost sm"
+                  disabled={checkingPerms}
+                  onClick={() => void refreshPermissions(true)}
+                >
+                  请求系统弹窗授权
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        <label className="field-block" style={{ marginTop: 4 }}>
+          受保护应用黑名单（逗号分隔；留空默认拦截：{defaultBlocked.join('、') || '钥匙串访问、1Password 等密码管理器'}）
+          <input
+            value={blockedText}
+            placeholder="例如：1Password, 钥匙串访问, 微信支付"
+            onChange={(e) => {
+              setBlockedText(e.target.value);
+              const parsed = e.target.value
+                .split(/[,，]/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+              setConfig({ ...config, blockedApps: parsed });
+              setStatus('');
+            }}
+          />
+        </label>
+      </div>
+
       <div className="settings-card">
         {(['helper', 'fallback'] as const).map((key) => (
           <label className="field-block" key={key}>

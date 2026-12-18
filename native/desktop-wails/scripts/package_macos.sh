@@ -109,25 +109,78 @@ cat > "$staged_bundle/Contents/Info.plist" <<EOF
 EOF
 
 chmod +x "$macos_dir/$app_name" "$macos_dir/xingzhou-engine"
-# 签名：本地临时签名使用稳定的 designated requirement（按标识符判定），
-# 默认 ad-hoc 需求是 cdhash，每次重新打包都会变化，导致系统设置里已打开的
-# 辅助功能/屏幕录制授权仍被判为未授权；正式发布仍应传入 Developer ID。
-sign() {
-  bin_path="$1"
-  bin_id="$2"
-  if [ "$identity" = "-" ]; then
-    codesign --force --sign - --identifier "$bin_id" \
-      -r="designated => identifier \"$bin_id\"" "$bin_path"
+local_identity_name="Xingzhou Local Signing"
+login_keychain="$HOME/Library/Keychains/login.keychain-db"
+
+# 查找 login keychain 中已通过验证的本地签名证书指纹。
+find_local_signing_identity() {
+  security find-identity -v -p codesigning "$login_keychain" 2>/dev/null |
+    awk -v name="$local_identity_name" 'index($0, "\"" name "\"") { print $2; exit }'
+}
+
+# 首次打包时创建自签名代码签名证书并设为信任，为 TCC 提供跨构建稳定的应用身份。
+# ad-hoc 签名的 designated requirement 是 cdhash，每次重新打包都会变化，系统设置里
+# 已打开的辅助功能/屏幕录制授权会与当前二进制不匹配而静默失效。
+create_local_signing_identity() {
+  cert_dir=$(mktemp -d "$build_dir/.sign.XXXXXX") || return 1
+  openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$cert_dir/key.pem" -out "$cert_dir/cert.pem" -days 3650 \
+    -subj "/CN=$local_identity_name" \
+    -addext "keyUsage=critical,digitalSignature" \
+    -addext "extendedKeyUsage=critical,codeSigning" >/dev/null 2>&1 || return 1
+  openssl pkcs12 -export -legacy -inkey "$cert_dir/key.pem" -in "$cert_dir/cert.pem" \
+    -out "$cert_dir/cert.p12" -passout pass:xingzhou-local >/dev/null 2>&1 || return 1
+  security import "$cert_dir/cert.p12" -k "$login_keychain" \
+    -P xingzhou-local -T /usr/bin/codesign -A >/dev/null 2>&1 || return 1
+  security add-trusted-cert -r trustRoot -p codeSign -k "$login_keychain" \
+    "$cert_dir/cert.pem" >/dev/null 2>&1 || return 1
+  rm -rf -- "$cert_dir"
+}
+
+identity="${XINGZHOU_MACOS_SIGN_IDENTITY:-auto}"
+sign_mode="local"
+if [ "$identity" = "-" ]; then
+  sign_mode="adhoc"
+else
+  local_identity=$(find_local_signing_identity)
+  if [ "$identity" = "auto" ] || [ "$identity" = "$local_identity_name" ] ||
+    { [ -n "$local_identity" ] && [ "$identity" = "$local_identity" ]; }; then
+    if [ -z "$local_identity" ]; then
+      if ! create_local_signing_identity; then
+        printf '创建本地稳定签名证书失败；可改用 XINGZHOU_MACOS_SIGN_IDENTITY=- 使用临时签名，或传入 Developer ID 身份。\n' >&2
+        exit 1
+      fi
+      local_identity=$(find_local_signing_identity)
+    fi
+    if [ -z "$local_identity" ]; then
+      printf '未找到可用的本地稳定签名证书。\n' >&2
+      exit 1
+    fi
+    identity="$local_identity"
+    sign_mode="local"
   else
-    codesign --force --options runtime --timestamp --sign "$identity" "$bin_path"
+    sign_mode="developer"
+  fi
+fi
+
+# 内嵌引擎与外壳使用同一标识符与同一签名身份，确保二者在 TCC 中都属于「行舟」。
+sign() {
+  if [ "$sign_mode" = "adhoc" ]; then
+    codesign --force --sign - --identifier "$bundle_id" "$1"
+  elif [ "$sign_mode" = "local" ]; then
+    codesign --force --sign "$identity" --identifier "$bundle_id" "$1"
+  else
+    codesign --force --options runtime --timestamp --sign "$identity" --identifier "$bundle_id" "$1"
   fi
 }
 # 先签内嵌引擎，再签外层应用，任何一步失败都停止发布。
-sign "$macos_dir/xingzhou-engine" "com.xingzhou.desktop.engine"
-sign "$staged_bundle" "$bundle_id"
+sign "$macos_dir/xingzhou-engine"
+sign "$staged_bundle"
 codesign --verify --deep --strict "$staged_bundle"
-if [ "$identity" = "-" ]; then
+if [ "$sign_mode" = "adhoc" ]; then
   printf '签名模式：本地临时签名\n'
+elif [ "$sign_mode" = "local" ]; then
+  printf '签名模式：本地稳定签名（%s）\n' "$local_identity_name"
 else
   printf '签名模式：%s\n' "$identity"
 fi

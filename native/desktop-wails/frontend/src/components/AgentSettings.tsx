@@ -321,7 +321,7 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
             </div>
             {(!perms.accessibility || !perms.screenRecording) && (
               <small style={{ color: 'var(--dim)', lineHeight: 1.5 }}>
-                若系统设置里开关已打开仍显示未授权：请把开关关闭再重新打开（旧版本打包的授权与当前签名不匹配），再点「重启引擎使授权生效」或重新打开行舟；屏幕录制授权也需重启引擎后生效。
+                若系统设置里开关已打开仍显示未授权：请点该条目后的「−」移除旧记录（或关闭开关再重新打开），回到这里点「请求系统弹窗授权」重新勾选；屏幕录制授权后需点「重启引擎使授权生效」或重新打开行舟。
               </small>
             )}
           </div>

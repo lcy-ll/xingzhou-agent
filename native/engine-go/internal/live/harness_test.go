@@ -712,6 +712,55 @@ func TestComputerUseApprovalCategories(t *testing.T) {
 	}
 }
 
+// TestDelegateBotApprovalShowsTargetAndModel 验证跨 Bot 委派始终逐次审批且卡片展示目标与模型。
+func TestDelegateBotApprovalShowsTargetAndModel(t *testing.T) {
+	bots := []task.BotBrief{
+		{ChatID: "chat_109", Name: "大肥鱼指挥官阁下", ModelID: "m1", ModelName: "deepseek-v4.1-flash", CanReview: true},
+		{ChatID: "chat_395", Name: "1214", ModelID: "m2", ModelName: "deepseek-v4.1-flash-1214", CanReview: true},
+	}
+	for _, fullAccess := range []bool{false, true} {
+		input := task.RunInput{
+			RequireApproval: !fullAccess,
+			Approve:         func(context.Context, task.ApprovalRequest) (bool, error) { return true, nil },
+			ProjectBots:     bots,
+		}
+		req, need := needsApproval(input, model.Function{
+			Name:      "delegate_bot",
+			Arguments: `{"bot":"chat_109","goal":"只读审查 Go 引擎","readOnly":true}`,
+		})
+		if !need || req == nil {
+			t.Fatalf("fullAccess=%v: 委派必须弹审批卡", fullAccess)
+		}
+		if req.Tool != "delegate_bot" || req.Action != "委派其他 Bot 协作" || req.Category != "delegate_bot" {
+			t.Fatalf("委派审批字段不正确: %+v", req)
+		}
+		if !req.NoCache || req.AllowTaskGrant {
+			t.Fatalf("委派审批应不可缓存且不支持任务内一键放行: %+v", req)
+		}
+		if !strings.Contains(req.Target, "大肥鱼指挥官阁下") || !strings.Contains(req.Target, "chat_109") {
+			t.Fatalf("审批目标需显示 Bot 名称与 ID: %q", req.Target)
+		}
+		if !strings.Contains(req.Detail, "deepseek-v4.1-flash") || !strings.Contains(req.Detail, "只读协作") ||
+			!strings.Contains(req.Detail, "只读审查 Go 引擎") {
+			t.Fatalf("审批详情需显示模型、模式与任务: %q", req.Detail)
+		}
+		editReq, editNeed := needsApproval(input, model.Function{
+			Name:      "delegate_bot",
+			Arguments: `{"bot":"1214","goal":"修复问题","readOnly":false}`,
+		})
+		if !editNeed || editReq == nil || !strings.Contains(editReq.Target, "1214（chat_395）") ||
+			!strings.Contains(editReq.Detail, "deepseek-v4.1-flash-1214") || !strings.Contains(editReq.Detail, "编辑协作") {
+			t.Fatalf("编辑协作审批文案不正确: %+v", editReq)
+		}
+	}
+	if _, need := needsApproval(task.RunInput{ProjectBots: bots}, model.Function{
+		Name:      "delegate_bot",
+		Arguments: `{"bot":"chat_109","goal":"审查"}`,
+	}); !need {
+		t.Fatal("缺少审批回调时委派也必须标记为需要审批，由执行层拒绝")
+	}
+}
+
 func TestApplyPatchLocalRollbackRestoresPriorTurnEdit(t *testing.T) {
 	db, err := storage.Open(filepath.Join(t.TempDir(), "profile"))
 	if err != nil {

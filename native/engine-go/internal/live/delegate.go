@@ -18,7 +18,7 @@ func delegateBotTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "delegate_bot",
-			Description: "将明确的子任务委派给当前项目下已配置的另一个 Bot（可使用不同模型或本地 CLI），在其独立会话中执行并回传结构化结论与修改文件列表。仅当用户明确要求其他 Bot 协作/审查时才可使用；用户要求你自己完成或禁止委派时不得调用，也不得主动把普通任务转派出去。",
+			Description: "将明确的子任务委派给当前项目下已配置的另一个 Bot（可使用不同模型或本地 CLI），在其独立会话中执行并回传结构化结论与修改文件列表。仅当用户明确要求其他 Bot 协作/审查时才可使用；用户要求你自己完成或禁止委派时不得调用，也不得主动把普通任务转派出去。每次调用都会弹审批卡展示目标 Bot 与模型并等待用户确认；用户点名了目标时必须选择指定 Bot，用户拒绝后不得重试。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

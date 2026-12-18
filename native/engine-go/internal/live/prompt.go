@@ -51,7 +51,7 @@ func buildSystemPromptFull(ctx context.Context, input task.RunInput, supportsIma
 		}
 	}
 	if len(input.ProjectBots) > 0 && input.DelegateBot != nil && !input.DisableTools {
-		b.WriteString("\n## 当前项目可协作的其他 Bot\n仅当用户当前消息明确要求让其他 Bot / 指定成员参与、协助或交叉审查时，才可调用 `delegate_bot` 委派；普通检查、实现、修复任务默认由你自己直接完成，用户说「你自己检查 / 你自己做 / 不要委派」时必须自己执行，不得调用 delegate_bot，也不要因为项目里存在其他可用 Bot 就主动转派：\n")
+		b.WriteString("\n## 当前项目可协作的其他 Bot\n仅当用户当前消息明确要求让其他 Bot / 指定成员参与、协助或交叉审查时，才可调用 `delegate_bot` 委派；普通检查、实现、修复任务默认由你自己直接完成，用户说「你自己检查 / 你自己做 / 不要委派」时必须自己执行，不得调用 delegate_bot，也不要因为项目里存在其他可用 Bot 就主动转派。每次委派都会弹审批卡向用户展示目标 Bot 与模型并要求确认：用户点名了某个 Bot 时必须严格选择它；用户未点名时优先选择与当前同等或更强模型，不得为了委派而挑较弱的模型；用户拒绝委派后不得重试或改派，应自己完成：\n")
 		for _, bot := range input.ProjectBots {
 			state := "空闲"
 			if bot.Busy {

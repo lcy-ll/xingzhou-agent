@@ -17,6 +17,9 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 	if req, need, handled := computerApproval(call); handled {
 		return req, need
 	}
+	if req, need, handled := delegateApproval(input, call); handled {
+		return req, need
+	}
 	if !input.RequireApproval || input.Approve == nil {
 		return nil, false
 	}
@@ -129,6 +132,54 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 	default:
 		return nil, false
 	}
+}
+
+// delegateApproval 为跨 Bot 委派构造逐次审批请求：即使开启「允许完全访问」也必须由用户确认，
+// 卡片明确展示目标 Bot 与所用模型，避免模型静默把任务派给用户未预期的较弱模型。
+func delegateApproval(input task.RunInput, call model.Function) (*task.ApprovalRequest, bool, bool) {
+	if call.Name != "delegate_bot" {
+		return nil, false, false
+	}
+	var args struct {
+		Bot      string `json:"bot"`
+		Goal     string `json:"goal"`
+		ReadOnly *bool  `json:"readOnly"`
+	}
+	_ = json.Unmarshal([]byte(call.Arguments), &args)
+	ref := strings.TrimSpace(args.Bot)
+	target := ref
+	modelName := "未知模型"
+	for _, bot := range input.ProjectBots {
+		if strings.EqualFold(bot.ChatID, ref) || strings.EqualFold(bot.Name, ref) {
+			target = bot.Name
+			if bot.ChatID != "" {
+				target += "（" + bot.ChatID + "）"
+			}
+			if bot.ModelName != "" {
+				modelName = bot.ModelName
+			}
+			break
+		}
+	}
+	if target == "" {
+		target = "未指定目标 Bot"
+	}
+	readOnly := true
+	if args.ReadOnly != nil {
+		readOnly = *args.ReadOnly
+	}
+	mode := "只读协作（不能改代码）"
+	if !readOnly {
+		mode = "编辑协作（可修改代码）"
+	}
+	return &task.ApprovalRequest{
+		Tool:     call.Name,
+		Action:   "委派其他 Bot 协作",
+		Target:   target,
+		Detail:   fmt.Sprintf("目标模型：%s · 模式：%s\n任务：%s", modelName, mode, clipRunes(strings.TrimSpace(args.Goal), 240)),
+		Category: "delegate_bot",
+		NoCache:  true,
+	}, true, true
 }
 
 // computerApproval 为电脑/浏览器操控构造逐次审批请求，并标记 NoCache 防止本会话缓存或完全访问模式绕过。

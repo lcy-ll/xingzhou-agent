@@ -46,6 +46,8 @@ type WerewolfLine struct {
 	Target     int       `json:"target,omitempty"`
 	TargetName string    `json:"targetName,omitempty"`
 	Public     bool      `json:"public"`
+	// DurationMS 记录发言或行动轮次的实际用时（毫秒），供界面展示「发言结束，用时 N 秒」。
+	DurationMS int64 `json:"durationMs,omitempty"`
 }
 
 // WerewolfGameView 是 bot.werewolf.* 返回给前端的对局快照。
@@ -556,6 +558,12 @@ func (s *Service) finishWerewolfRunLocked(run *runState, status string, problem 
 		g.narration(fmt.Sprintf("「%s」本轮响应异常，按默认动作继续。", name))
 	}
 	s.applyWerewolfReplyLocked(g, seat, phase, reply)
+	if phase == werewolf.PhaseSpeech && run.assistant != nil && run.assistant.DurationMS != nil && len(g.Lines) > 0 {
+		last := &g.Lines[len(g.Lines)-1]
+		if last.Kind == "speech" && last.Seat == seat {
+			last.DurationMS = *run.assistant.DurationMS
+		}
+	}
 	_ = s.save(change{"werewolf_game", g.GroupID, *g})
 	if err := s.advanceWerewolfLocked(gs, g); err != nil {
 		s.abortWerewolfLocked(g, err.Error())

@@ -1,9 +1,17 @@
-/** 群聊 AI 狼人杀面板：从群聊右上角按钮打开，全部 Bot 自动轮流行动，旁观者以上帝视角观看并进行赛后复盘。 */
+/** 群聊 AI 狼人杀面板：仿手机狼人杀的圆桌座位与发言记录布局，全部 Bot 自动轮流行动，旁观者上帝视角观战与复盘。 */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { IconClose } from '../../components/Icons';
 import type { GroupMember } from './types';
-import { getWerewolf, startWerewolf, stopWerewolf, type WerewolfGame, type WerewolfLine } from './werewolf';
+import {
+  WEREWOLF_ROLE_LABEL,
+  getWerewolf,
+  startWerewolf,
+  stopWerewolf,
+  type WerewolfGame,
+  type WerewolfLine,
+  type WerewolfSeat,
+} from './werewolf';
 import './werewolf.css';
 
 interface Props {
@@ -23,6 +31,15 @@ const KIND_LABEL: Record<string, string> = {
   thought: '内心',
 };
 
+const ACTION_LABEL: Record<string, string> = {
+  speech: '发言中',
+  vote: '投票中',
+  night_wolves: '行动中',
+  night_seer: '查验中',
+  night_witch: '行动中',
+  hunter: '开枪中',
+};
+
 /** 按座位数的角色配置预览（与引擎 werewolf.RolesForSeats 一致的展示文案，发牌结果以引擎为准）。 */
 const ROLE_PREVIEW: Record<number, string> = {
   4: '1 狼人 · 预言家 · 2 平民',
@@ -36,21 +53,36 @@ function kindLabel(kind: string): string {
   return KIND_LABEL[kind] || kind;
 }
 
-/** 座位头像：用 Bot 名称首字符渲染圆形头像，不依赖船员头像模块，保证面板独立可用。 */
-function SeatAvatar({ name }: { name: string }) {
-  const initial = Array.from((name || '?').trim())[0] || '?';
-  return <span className="ww-avatar" aria-hidden="true">{initial.toUpperCase()}</span>;
+function actionLabel(phase: string): string {
+  return ACTION_LABEL[phase] || '行动中';
+}
+
+function seatColorClass(seat: number): string {
+  return `seat-c${((seat - 1) % 6) + 1}`;
+}
+
+function roleLabelOf(line: WerewolfLine): string {
+  return WEREWOLF_ROLE_LABEL[line.role || ''] || '';
+}
+
+/** 发言用时（秒）：优先用引擎实测时长，旧数据缺失时按字数估算，至少 3 秒。 */
+function speechSeconds(line: WerewolfLine): number {
+  if (line.durationMs && line.durationMs > 0) return Math.max(1, Math.round(line.durationMs / 1000));
+  return Math.max(3, Math.round(Array.from(line.text || '').length / 4));
 }
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function lineSpeaker(line: WerewolfLine): string {
-  if (!line.name) return '';
-  if (line.kind === 'speech') return `${line.name} 发言`;
-  if (line.kind === 'thought') return `${line.name} 的内心`;
-  return line.name;
+/** 座位头像：用 Bot 名称首字符渲染圆形头像，不依赖其他模块，面板独立可用。 */
+function SeatAvatar({ name, size = 34 }: { name: string; size?: number }) {
+  const initial = Array.from((name || '?').trim())[0] || '?';
+  return (
+    <span className="ww-avatar" style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }} aria-hidden="true">
+      {initial.toUpperCase()}
+    </span>
+  );
 }
 
 /** 狼人杀观战面板组件。 */
@@ -60,6 +92,7 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [showThoughts, setShowThoughts] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
   const feedRef = useRef<HTMLDivElement | null>(null);
 
   // 首次加载与运行中轮询对局快照（本地 IPC，间隔 1 秒）。
@@ -100,18 +133,19 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
     if (game && game.status !== 'running') setShowThoughts(true);
   }, [game?.status]);
 
+  // 当前等待回复的座位切换时重置并累计「发言中…… N 秒」计时。
+  useEffect(() => {
+    setElapsed(0);
+    if (!game || game.status !== 'running' || !game.waiting || !game.activeSeat) return;
+    const started = Date.now();
+    const timer = window.setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 400);
+    return () => window.clearInterval(timer);
+  }, [game?.status, game?.waiting, game?.activeSeat, game?.phase]);
+
   const displayLines = useMemo(
     () => (game ? game.lines.filter((line) => showThoughts || line.kind !== 'thought') : []),
     [game, showThoughts],
   );
-
-  const lastLine = useMemo(() => {
-    if (!game) return null;
-    for (let i = game.lines.length - 1; i >= 0; i--) {
-      if (game.lines[i].kind !== 'thought') return game.lines[i];
-    }
-    return null;
-  }, [game]);
 
   // 时间线有新内容时滚动到底部。
   useEffect(() => {
@@ -149,6 +183,67 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
   const count = members.length;
   const validSeats = count >= 4 && count <= 8;
   const running = game?.status === 'running';
+  const activeSeat = game?.seats.find((seat) => seat.seat === game.activeSeat) || null;
+
+  // 单个座位：圆形头像框 + 座位号角标 + 角色标签；当前行动座位叠加发光与麦克风。
+  const renderSeat = (seat: WerewolfSeat) => {
+    const active = running && game?.activeSeat === seat.seat;
+    return (
+      <div
+        key={seat.seat}
+        className={`ww-seat ${seatColorClass(seat.seat)} ${seat.alive ? '' : 'is-dead'} ${active ? 'is-active' : ''}`}
+        title={`${seat.seat} 号 ${seat.name} · ${seat.roleLabel}`}
+      >
+        <div className="ww-avatar-ring">
+          <SeatAvatar name={seat.name} size={54} />
+          {active ? (
+            <span className="ww-mic-badge" aria-label="正在发言">
+              <svg width="18" height="24" viewBox="0 0 18 24" fill="none" aria-hidden="true">
+                <rect x="5" y="1" width="8" height="13" rx="4" fill="currentColor" />
+                <path d="M2 10a7 7 0 0 0 14 0" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                <path d="M9 17v4M5 21h8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+            </span>
+          ) : null}
+          {!seat.alive ? <span className="ww-dead-mask">出局</span> : null}
+        </div>
+        <div className="ww-seat-no">{seat.seat}</div>
+        <div className="ww-seat-tags">
+          <span className="ww-role-tag">{seat.roleLabel}</span>
+          <span className="ww-seat-name">{seat.name}</span>
+        </div>
+      </div>
+    );
+  };
+
+  // 发言用彩色气泡卡片呈现，其余系统事件用紧凑行呈现。
+  const renderLine = (line: WerewolfLine) => {
+    if (line.kind === 'speech' && line.seat) {
+      return (
+        <div key={line.seq} className={`ww-chat-item ww-speech-card ${seatColorClass(line.seat)}`}>
+          <div className="ww-bubble-head">
+            <span className="ww-no">{line.seat}</span>
+            <span className="ww-who">{line.name}</span>
+            {roleLabelOf(line) ? <span className="ww-role-mini">{roleLabelOf(line)}</span> : null}
+          </div>
+          <div className="ww-bubble">
+            <span className="ww-bubble-text">{line.text}</span>
+            <span className="ww-duration">发言结束，用时 {speechSeconds(line)} 秒。</span>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div key={line.seq} className={`ww-chat-item kind-${line.kind} ${line.public ? '' : 'is-private'}`}>
+        <span className="ww-line-kind">{kindLabel(line.kind)}</span>
+        <span className="ww-line-text">{line.text}</span>
+      </div>
+    );
+  };
+
+  const half = game ? Math.ceil(game.seats.length / 2) : 0;
+  const leftSeats = game ? game.seats.slice(0, half) : [];
+  const rightSeats = game ? game.seats.slice(half) : [];
 
   return (
     <div
@@ -205,7 +300,7 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
               {members.map((member, idx) => (
                 <div className="ww-lobby-seat" key={member.botId}>
                   <span className="ww-lobby-seat-no">{idx + 1}</span>
-                  <SeatAvatar name={member.name} />
+                  <SeatAvatar name={member.name} size={34} />
                   <span className="ww-lobby-seat-name">{member.name}</span>
                 </div>
               ))}
@@ -221,53 +316,34 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
           </div>
         ) : (
           <div className={`ww-stage ${game.night ? 'is-night' : 'is-day'}`} data-status={game.status}>
-            <div className="ww-stage-top">
-              <span className={`ww-phase ${running ? 'is-live' : ''}`}>{game.phaseLabel}</span>
-              {game.winnerLabel ? <span className="ww-winner">{game.winnerLabel}</span> : null}
-              {running && game.waiting && game.activeSeat ? (
-                <span className="ww-thinking">
-                  {game.activeSeat} 号回应中
-                  <span className="ww-dots" aria-hidden="true"><i /><i /><i /></span>
-                </span>
-              ) : null}
-              <label className="ww-thought-toggle">
-                <input type="checkbox" checked={showThoughts} onChange={(event) => setShowThoughts(event.target.checked)} /> 显示内心独白
-              </label>
-            </div>
-            <div className="ww-board">
-              <div className="ww-seats" aria-label="座位表">
-                {game.seats.map((seat) => (
-                  <div
-                    key={seat.seat}
-                    className={`ww-seat role-${seat.role} ${seat.alive ? '' : 'is-dead'} ${game.activeSeat === seat.seat ? 'is-active' : ''}`}
-                  >
-                    <SeatAvatar name={seat.name} />
-                    <div className="ww-seat-meta">
-                      <span className="ww-seat-name">{seat.seat} 号 · {seat.name}</span>
-                      <span className="ww-role-tag">{seat.roleLabel}</span>
-                    </div>
-                    {!seat.alive ? <span className="ww-out-tag">出局</span> : null}
-                  </div>
-                ))}
+            <div className="ww-gamebar">
+              <div className="ww-gamebar-left">
+                <span className="ww-room-label">房间</span>
+                <span className="ww-room-name">{game.groupName}</span>
               </div>
-              <div className="ww-stage-main">
-                <div className="ww-subtitle" aria-live="polite">
-                  {lastLine ? (
-                    <div key={lastLine.seq} className={`ww-subtitle-line kind-${lastLine.kind}`}>
-                      {lineSpeaker(lastLine) ? <span className="ww-subtitle-name">{lineSpeaker(lastLine)}</span> : null}
-                      <span className="ww-subtitle-text">{lastLine.text}</span>
-                    </div>
-                  ) : (
-                    <div className="ww-subtitle-line"><span className="ww-subtitle-text">等待开局…</span></div>
-                  )}
+              <div className={`ww-day-emblem ${game.night ? 'is-night' : 'is-day'}`} aria-label={`第 ${game.day} ${game.night ? '夜' : '天'}`}>
+                <span className="ww-day-small">第</span>
+                <span className="ww-day-num">{game.day}</span>
+                <span className="ww-day-small">{game.night ? '夜' : '天'}</span>
+              </div>
+              <div className="ww-gamebar-right">
+                <span className="ww-mode-pill">{game.seats.length} 人标准局 · 上帝视角</span>
+                <label className="ww-thought-toggle">
+                  <input type="checkbox" checked={showThoughts} onChange={(event) => setShowThoughts(event.target.checked)} /> 内心独白
+                </label>
+              </div>
+            </div>
+            <div className="ww-arena">
+              <div className="ww-seat-col left" aria-label="左列座位">
+                {leftSeats.map(renderSeat)}
+              </div>
+              <div className="ww-center">
+                <div className="ww-tabs" role="tablist">
+                  <span className="ww-tab" aria-disabled="true">房间信息</span>
+                  <span className="ww-tab is-active" role="tab" aria-selected="true">聊天信息</span>
                 </div>
                 <div className="ww-feed" ref={feedRef} aria-label="对局时间线">
-                  {displayLines.map((line) => (
-                    <div key={line.seq} className={`ww-line kind-${line.kind} ${line.public ? '' : 'is-private'}`}>
-                      <span className="ww-line-kind">{kindLabel(line.kind)}</span>
-                      <span className="ww-line-text">{line.text}</span>
-                    </div>
-                  ))}
+                  {displayLines.map(renderLine)}
                   {running && game.waiting ? (
                     <div className="ww-waiting-line">
                       <span className="ww-dots" aria-hidden="true"><i /><i /><i /></span>
@@ -276,12 +352,40 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
                   ) : null}
                 </div>
               </div>
+              <div className="ww-seat-col right" aria-label="右列座位">
+                {rightSeats.map(renderSeat)}
+              </div>
             </div>
             {game.status === 'finished' ? (
-              <div className="ww-result-note">对局已结束。内心独白来自每回合的私有推理草稿，结算后展示；可在右上角点「再来一局」重新发牌。</div>
-            ) : null}
-            {game.status === 'failed' && game.error ? (
-              <div className="ww-result-note ww-result-failed">对局中断：{game.error}。可在右上角点「再来一局」重新开始。</div>
+              <div className="ww-bottom-bar is-end">
+                <span className="ww-bottom-end">对局结束 · {game.winnerLabel} · 点右上角「再来一局」重新发牌</span>
+              </div>
+            ) : game.status === 'failed' ? (
+              <div className="ww-bottom-bar is-end is-failed">
+                <span className="ww-bottom-end">对局中断：{game.error || '未知原因'}</span>
+              </div>
+            ) : game.status === 'cancelled' ? (
+              <div className="ww-bottom-bar is-end">
+                <span className="ww-bottom-end">对局已停止</span>
+              </div>
+            ) : (
+              <div className="ww-bottom-bar">
+                {activeSeat ? <span className="ww-bottom-avatar"><SeatAvatar name={activeSeat.name} size={28} /></span> : null}
+                <span className="ww-bottom-text">
+                  {activeSeat ? `【${activeSeat.seat} 号 ${activeSeat.name}】` : ''}
+                  {running && game.waiting ? `${actionLabel(game.phase)}……` : game.phaseLabel}
+                  {running && game.waiting ? <b className="ww-bottom-count">{elapsed} 秒</b> : null}
+                </span>
+                <span className="ww-bottom-horn" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+                    <path d="M2 6h3l4-3v10L5 10H2z" fill="currentColor" />
+                    <path d="M11 5.5a4 4 0 0 1 0 5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                  </svg>
+                </span>
+              </div>
+            )}
+            {game.status === 'finished' ? (
+              <div className="ww-result-note">复盘：内心独白来自每回合的私有推理草稿，结算后自动展开。</div>
             ) : null}
           </div>
         )}

@@ -26,6 +26,8 @@ export interface WerewolfLine {
   target?: number;
   targetName?: string;
   public: boolean;
+  /** 该轮发言或行动的实际用时（毫秒）。 */
+  durationMs?: number;
 }
 
 /** 一局狼人杀的完整快照。 */

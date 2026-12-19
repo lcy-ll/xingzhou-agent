@@ -66,7 +66,7 @@ const (
 
 // RolesForSeats 返回按总座位数自动配置的标准角色表（单一数据源，前端只展示不重复维护）。
 // 4 人：1 狼 + 预言家 + 2 平民；5 人：加女巫；6 人：2 狼 + 预言家 + 女巫 + 2 平民；
-// 7 人：加猎人；8 人：2 狼 + 预言家 + 女巫 + 猎人 + 3 平民；9 人：3 狼 + 预言家 + 女巫 + 猎人 + 3 平民。
+// 7 人：加猎人；8 人：3 狼 + 预言家 + 女巫 + 3 平民（无猎人）；9 人：3 狼 + 预言家 + 女巫 + 猎人 + 3 平民。
 func RolesForSeats(seats int) ([]Role, error) {
 	var wolves, seers, witches, hunters, villagers int
 	switch seats {
@@ -79,7 +79,7 @@ func RolesForSeats(seats int) ([]Role, error) {
 	case 7:
 		wolves, seers, witches, hunters, villagers = 2, 1, 1, 1, 2
 	case 8:
-		wolves, seers, witches, hunters, villagers = 2, 1, 1, 1, 3
+		wolves, seers, witches, hunters, villagers = 3, 1, 1, 0, 3
 	case 9:
 		wolves, seers, witches, hunters, villagers = 3, 1, 1, 1, 3
 	default:

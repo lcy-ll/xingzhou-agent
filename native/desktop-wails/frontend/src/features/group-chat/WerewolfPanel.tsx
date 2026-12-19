@@ -50,7 +50,8 @@ const ROLE_PREVIEW: Record<number, string> = {
   5: '1 狼人 · 预言家 · 女巫 · 2 平民',
   6: '2 狼人 · 预言家 · 女巫 · 2 平民',
   7: '2 狼人 · 预言家 · 女巫 · 猎人 · 2 平民',
-  8: '2 狼人 · 预言家 · 女巫 · 猎人 · 3 平民',
+  8: '3 狼人 · 预言家 · 女巫 · 3 平民',
+  9: '3 狼人 · 预言家 · 女巫 · 猎人 · 3 平民',
 };
 
 function kindLabel(kind: string): string {
@@ -176,7 +177,7 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onEditMe
   };
 
   const count = members.length;
-  const validSeats = count >= 4 && count <= 8;
+  const validSeats = count >= 4 && count <= 9;
   const running = game?.status === 'running';
   const activeSeat = game?.seats.find((seat) => seat.seat === game.activeSeat) || null;
 
@@ -315,7 +316,7 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onEditMe
             {projectId !== null ? <div className="ww-notice">当前群聊绑定了项目，狼人杀仅支持未绑定项目的群聊。</div> : null}
             {!validSeats ? (
               <div className="ww-notice">
-                需要 4–8 名群成员才能开局，当前 {count} 名{onEditMembers ? '，点下方「调整成员」增减 Bot。' : '，请先在「管理成员」里调整成员。'}
+                需要 4–9 名群成员才能开局，当前 {count} 名{onEditMembers ? '，点下方「调整成员」增减 Bot。' : '，请先在「管理成员」里调整成员。'}
               </div>
             ) : (
               <div className="ww-role-preview">本局配置：{ROLE_PREVIEW[count]}</div>
@@ -350,7 +351,7 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onEditMe
                 </button>
               ) : null}
             </div>
-            <p className="ww-lobby-hint">4–8 名成员都能上场；点「调整成员」可勾选群里的 Bot 增减成员，保存后回到这里重新开局面。</p>
+            <p className="ww-lobby-hint">4–9 名成员都能上场；点「调整成员」可勾选群里的 Bot 增减成员，保存后回到这里重新开局面。</p>
           </div>
         ) : (
           <div className={`ww-stage ${game.night ? 'is-night' : 'is-day'}`} data-status={game.status}>

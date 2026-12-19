@@ -190,7 +190,7 @@ func (s *Service) Werewolf(groupID string) (*WerewolfGameView, error) {
 	return &view, nil
 }
 
-// StartWerewolf 在未绑定项目的群聊里创建一局新的狼人杀：4–8 名成员按人数自动配置角色并发牌，随后自动推进。
+// StartWerewolf 在未绑定项目的群聊里创建一局新的狼人杀：4–9 名成员按人数自动配置角色并发牌，随后自动推进。
 func (s *Service) StartWerewolf(groupID string) (WerewolfGameView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

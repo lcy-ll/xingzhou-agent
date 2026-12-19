@@ -8,7 +8,7 @@ func TestRolesForSeats(t *testing.T) {
 		5: {RoleWolf: 1, RoleSeer: 1, RoleWitch: 1, RoleVillager: 2},
 		6: {RoleWolf: 2, RoleSeer: 1, RoleWitch: 1, RoleVillager: 2},
 		7: {RoleWolf: 2, RoleSeer: 1, RoleWitch: 1, RoleHunter: 1, RoleVillager: 2},
-		8: {RoleWolf: 2, RoleSeer: 1, RoleWitch: 1, RoleHunter: 1, RoleVillager: 3},
+		8: {RoleWolf: 3, RoleSeer: 1, RoleWitch: 1, RoleVillager: 3},
 		9: {RoleWolf: 3, RoleSeer: 1, RoleWitch: 1, RoleHunter: 1, RoleVillager: 3},
 	}
 	for seats, counts := range want {
@@ -19,6 +19,9 @@ func TestRolesForSeats(t *testing.T) {
 		got := map[Role]int{}
 		for _, role := range roles {
 			got[role]++
+		}
+		if len(got) != len(counts) {
+			t.Fatalf("%d 人局角色种类期望 %d 种，实际 %d 种：%v", seats, len(counts), len(got), got)
 		}
 		for role, count := range counts {
 			if got[role] != count {

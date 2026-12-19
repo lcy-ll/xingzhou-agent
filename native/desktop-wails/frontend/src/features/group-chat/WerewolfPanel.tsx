@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { IconClose } from '../../components/Icons';
+import { CrewAvatar } from '../crew-avatars/CrewAvatar';
+import { CrewAvatarModal } from '../crew-avatars/CrewAvatarPicker';
 import type { GroupMember } from './types';
 import {
   WEREWOLF_ROLE_LABEL,
@@ -75,16 +77,6 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** 座位头像：用 Bot 名称首字符渲染圆形头像，不依赖其他模块，面板独立可用。 */
-function SeatAvatar({ name, size = 34 }: { name: string; size?: number }) {
-  const initial = Array.from((name || '?').trim())[0] || '?';
-  return (
-    <span className="ww-avatar" style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }} aria-hidden="true">
-      {initial.toUpperCase()}
-    </span>
-  );
-}
-
 /** 狼人杀观战面板组件。 */
 export function WerewolfPanel({ groupId, groupName, projectId, members, onClose }: Props) {
   const [game, setGame] = useState<WerewolfGame | null>(null);
@@ -93,6 +85,7 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
   const [error, setError] = useState('');
   const [showThoughts, setShowThoughts] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [avatarTarget, setAvatarTarget] = useState<{ id: string; name: string } | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
 
   // 首次加载与运行中轮询对局快照（本地 IPC，间隔 1 秒）。
@@ -119,14 +112,14 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
     };
   }, [groupId]);
 
-  // Esc 关闭面板。
+  // Esc 关闭面板（头像选择弹窗打开时让弹窗优先处理）。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape' && !avatarTarget) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, avatarTarget]);
 
   // 对局结束或中断后默认展示复盘用的内心独白。
   useEffect(() => {
@@ -185,7 +178,13 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
   const running = game?.status === 'running';
   const activeSeat = game?.seats.find((seat) => seat.seat === game.activeSeat) || null;
 
-  // 单个座位：圆形头像框 + 座位号角标 + 角色标签；当前行动座位叠加发光与麦克风。
+  // 按座位号找到对应 Bot 的 ID，用来展示该 Bot 自己的船员头像。
+  const botIdOfSeat = (seatNo?: number): string => {
+    if (!game || !seatNo) return '';
+    return game.seats.find((item) => item.seat === seatNo)?.botId || '';
+  };
+
+  // 单个座位：圆形头像框（Bot 自己的船员头像，点击可更换）+ 座位号角标 + 角色标签；当前行动座位叠加发光与麦克风。
   const renderSeat = (seat: WerewolfSeat) => {
     const active = running && game?.activeSeat === seat.seat;
     return (
@@ -195,7 +194,13 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
         title={`${seat.seat} 号 ${seat.name} · ${seat.roleLabel}`}
       >
         <div className="ww-avatar-ring">
-          <SeatAvatar name={seat.name} size={54} />
+          <CrewAvatar
+            botId={seat.botId}
+            size={54}
+            className="ww-seat-avatar"
+            title={`${seat.name}（点击更换头像）`}
+            onClick={() => setAvatarTarget({ id: seat.botId, name: seat.name })}
+          />
           {active ? (
             <span className="ww-mic-badge" aria-label="正在发言">
               <svg width="18" height="24" viewBox="0 0 18 24" fill="none" aria-hidden="true">
@@ -219,9 +224,19 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
   // 发言用彩色气泡卡片呈现，其余系统事件用紧凑行呈现。
   const renderLine = (line: WerewolfLine) => {
     if (line.kind === 'speech' && line.seat) {
+      const speakerBotId = botIdOfSeat(line.seat);
       return (
         <div key={line.seq} className={`ww-chat-item ww-speech-card ${seatColorClass(line.seat)}`}>
           <div className="ww-bubble-head">
+            {speakerBotId ? (
+              <CrewAvatar
+                botId={speakerBotId}
+                size={22}
+                className="ww-bubble-avatar"
+                title={`${line.name || ''}（点击更换头像）`}
+                onClick={() => setAvatarTarget({ id: speakerBotId, name: line.name || '' })}
+              />
+            ) : null}
             <span className="ww-no">{line.seat}</span>
             <span className="ww-who">{line.name}</span>
             {roleLabelOf(line) ? <span className="ww-role-mini">{roleLabelOf(line)}</span> : null}
@@ -300,7 +315,13 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
               {members.map((member, idx) => (
                 <div className="ww-lobby-seat" key={member.botId}>
                   <span className="ww-lobby-seat-no">{idx + 1}</span>
-                  <SeatAvatar name={member.name} size={34} />
+                  <CrewAvatar
+                    botId={member.botId}
+                    size={32}
+                    className="ww-lobby-seat-avatar"
+                    title={`${member.name}（点击更换头像）`}
+                    onClick={() => setAvatarTarget({ id: member.botId, name: member.name })}
+                  />
                   <span className="ww-lobby-seat-name">{member.name}</span>
                 </div>
               ))}
@@ -370,7 +391,16 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
               </div>
             ) : (
               <div className="ww-bottom-bar">
-                {activeSeat ? <span className="ww-bottom-avatar"><SeatAvatar name={activeSeat.name} size={28} /></span> : null}
+                {activeSeat ? (
+                  <span className="ww-bottom-avatar">
+                    <CrewAvatar
+                      botId={activeSeat.botId}
+                      size={28}
+                      title={`${activeSeat.name}（点击更换头像）`}
+                      onClick={() => setAvatarTarget({ id: activeSeat.botId, name: activeSeat.name })}
+                    />
+                  </span>
+                ) : null}
                 <span className="ww-bottom-text">
                   {activeSeat ? `【${activeSeat.seat} 号 ${activeSeat.name}】` : ''}
                   {running && game.waiting ? `${actionLabel(game.phase)}……` : game.phaseLabel}
@@ -390,6 +420,13 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
           </div>
         )}
       </div>
+      {avatarTarget ? (
+        <CrewAvatarModal
+          botId={avatarTarget.id}
+          botName={avatarTarget.name}
+          onClose={() => setAvatarTarget(null)}
+        />
+      ) : null}
     </div>
   );
 }

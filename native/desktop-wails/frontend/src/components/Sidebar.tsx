@@ -298,7 +298,7 @@ function SidebarView({
       </div>
 
       <div className="sidebar-actions">
-        <button type="button" className="new-chat-btn" onClick={() => onNewChat()} title="新建聊天（⌘N）">
+        <button type="button" className="new-chat-btn" onClick={() => onNewChat()} title="新建聊天（⌘N）：沿用当前会话的项目绑定；不绑定项目的纯聊天点「最近」旁的 ＋">
           <IconNewChat />
           <span>新聊天</span>
           <kbd>⌘N</kbd>
@@ -450,12 +450,21 @@ function SidebarView({
           </div>
         )}
 
-        {/* 最近聊天 */}
+        {/* 最近聊天：不绑定项目的纯聊天 */}
         <div className="sidebar-section-head spaced">
           <span className="sidebar-section-label">最近</span>
+          <button
+            type="button"
+            className="section-icon-btn"
+            onClick={() => onNewChat(null)}
+            title="新建不绑定项目的聊天（纯聊天）"
+            aria-label="新建不绑定项目的聊天"
+          >
+            <IconPlus />
+          </button>
         </div>
         {recentChats.length === 0 ? (
-          <div className="sidebar-empty">{q ? '没有匹配的未绑定聊天' : '暂无未绑定项目的聊天'}</div>
+          <div className="sidebar-empty">{q ? '没有匹配的未绑定聊天' : '暂无未绑定项目的聊天，点右侧 ＋ 新建纯聊天'}</div>
         ) : (
           <div className="session-list">{recentChats.map((chat) => renderChatRow(chat, false))}</div>
         )}

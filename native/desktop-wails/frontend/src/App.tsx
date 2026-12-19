@@ -227,7 +227,7 @@ export function App() {
       if (editor || !(e.metaKey || e.ctrlKey)) return;
       if (e.key.toLowerCase() === 'n') {
         e.preventDefault();
-        void engine.createNewChat();
+        void engine.createNewChat(null);
       } else if (e.key.toLowerCase() === 'f') {
         e.preventDefault();
         searchInputRef.current?.focus();

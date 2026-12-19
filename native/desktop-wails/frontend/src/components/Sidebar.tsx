@@ -298,7 +298,7 @@ function SidebarView({
       </div>
 
       <div className="sidebar-actions">
-        <button type="button" className="new-chat-btn" onClick={() => onNewChat()} title="新建聊天（⌘N）：沿用当前会话的项目绑定；不绑定项目的纯聊天点「最近」旁的 ＋">
+        <button type="button" className="new-chat-btn" onClick={() => onNewChat(null)} title="新建不绑定项目的聊天（⌘N）；在某个项目里新建请点该项目右侧的 ＋">
           <IconNewChat />
           <span>新聊天</span>
           <kbd>⌘N</kbd>

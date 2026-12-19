@@ -1,0 +1,146 @@
+/* 群聊行舟麻将面板：外壳沿用行舟主题变量，内嵌独立麻将页（/mahjong/index.html?embed=1）负责牌桌与对局。 */
+
+.mj-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(3px);
+}
+
+.mj-panel {
+  width: min(1280px, calc(100vw - 16px));
+  height: min(840px, calc(100vh - 16px));
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-panel, 16px);
+  border: 1px solid var(--line-strong, rgba(233, 200, 124, 0.3));
+  background: #0b1512;
+  box-shadow: var(--shadow-panel, 0 24px 70px rgba(0, 0, 0, 0.6));
+  overflow: hidden;
+}
+
+.mj-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px 6px 16px;
+  border-bottom: 1px solid rgba(233, 200, 124, 0.16);
+  background: linear-gradient(180deg, #142620, #0e1b16);
+}
+
+.mj-head-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mj-logo {
+  font-family: "Kaiti SC", "STKaiti", "KaiTi", serif;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 3px;
+  color: #ffe29a;
+  line-height: 1.2;
+}
+
+.mj-sub {
+  font-size: 12px;
+  color: #9fb3a7;
+  white-space: nowrap;
+}
+
+.mj-group-chip {
+  font-size: 11px;
+  color: #a9beb2;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mj-opponents {
+  font-size: 11.5px;
+  color: #ffd98f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 300px;
+}
+
+.mj-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: #9fb3a7;
+  cursor: pointer;
+}
+
+.mj-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f3e9d2;
+}
+
+.mj-frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  display: block;
+  background: #0b1512;
+}
+
+/* 群聊右上角的麻将入口按钮（仅未绑定项目的群聊渲染） */
+.group-head-actions .mj-entry-btn {
+  border-color: var(--accent);
+  background: var(--accent-surface);
+  color: var(--accent);
+}
+
+.group-head-actions .mj-entry-btn:hover {
+  background: var(--accent-soft);
+}
+
+@media (max-width: 760px) {
+  .mj-overlay {
+    padding: 0;
+  }
+
+  .mj-panel {
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+  }
+
+  .mj-sub,
+  .mj-opponents,
+  .mj-group-chip {
+    display: none;
+  }
+}

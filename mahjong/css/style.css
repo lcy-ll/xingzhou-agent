@@ -448,6 +448,16 @@ button:focus-visible { outline: 2px solid #ffe29a; outline-offset: 2px; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
 @keyframes toastOut { to { opacity: 0; transform: translateY(-6px); } }
 
+/* ---------- 行舟群聊内嵌模式（?embed=1）：压紧顶栏，把高度让给牌桌 ---------- */
+body.embed .topbar { height: 42px; flex: 0 0 42px; padding: 0 12px; gap: 8px; }
+body.embed .brand-seal { width: 28px; height: 28px; flex-basis: 28px; font-size: 17px; border-radius: 8px; }
+body.embed .brand-text b { font-size: 15px; letter-spacing: 1px; }
+body.embed .brand-text span, body.embed .rule-chip { display: none; }
+body.embed .round-chip { padding: 4px 10px; font-size: 12px; }
+body.embed .tbtn { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
+body.embed #toastRoot { top: 52px; }
+body.embed .modal { padding: 22px 24px 18px; }
+
 /* ---------- 窄屏适配 ---------- */
 @media (max-width: 1120px) {
   .rule-chip { display: none; }

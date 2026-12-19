@@ -3,16 +3,17 @@
 一个打开浏览器就能玩的四人麻将小游戏：**你坐庄/下家，对战三位电脑玩家（船长、导航员、工程师）**。
 纯原生 HTML + CSS + JavaScript，零依赖、零构建，规则内核与 AI 都在本地运行，不联网。
 
-## 立即开玩
+## 在哪里玩
 
-直接用浏览器打开 [`index.html`](index.html) 即可（双击文件，`file://` 下也能完整运行）。
-
-如果想用本地服务：
+1. **行舟桌面端（推荐）**：打开行舟 → 进入任意**未绑定项目的群聊** → 右上角点「**麻将**」（就在「狼人杀」按钮旁边）→ 弹出麻将面板直接开打。面板会把群里的前 3 名成员名字当作三位 AI 对手（不足补默认的船长 / 导航员 / 工程师），牌局仍是在本机离线运行的本地 AI。
+2. **浏览器直接玩**：双击打开 [`index.html`](index.html) 即可（`file://` 下也能完整运行）；或本地起服务：
 
 ```bash
 cd mahjong
 python3 -m http.server 8787   # 然后访问 http://localhost:8787
 ```
+
+> 行舟内嵌说明：`native/desktop-wails/frontend/vite.config.ts` 里的 `mahjongStaticPlugin` 会在前端构建时把本目录的 `index.html`、`css/`、`js/` 复制到 `frontend/dist/mahjong/` 并随 Wails 嵌入；麻将面板用 iframe 加载 `/mahjong/index.html?embed=1&opponents=[...]`。`embed=1` 会压紧游戏顶栏，`opponents` 为三位 AI 的显示名。改完 `mahjong/` 下的游戏文件后重新打包行舟（`sh native/desktop-wails/scripts/package_macos.sh`）即可生效。
 
 ## 玩法速览
 
@@ -80,6 +81,16 @@ mahjong/
 ├── tests/              # Node 内置 test runner 测试
 ├── package.json
 └── README.md
+```
+
+行舟桌面端接入点（`native/desktop-wails/`）：
+
+```
+frontend/vite.config.ts                         # mahjongStaticPlugin：构建时复制 mahjong/ → dist/mahjong/
+frontend/src/features/group-chat/MahjongPanel.tsx  # 麻将面板（iframe 加载 /mahjong/index.html?embed=1&opponents=...）
+frontend/src/features/group-chat/mahjong.css       # 面板覆盖层与群聊右上角「麻将」入口按钮样式
+frontend/src/features/group-chat/GroupChatView.tsx # 未绑定项目的群聊右上角新增「麻将」按钮与面板挂载
+mahjong_assets_test.go                             # 校验 Wails 资源处理器能从嵌入的 dist 子路径提供麻将资源
 ```
 
 ## 规则取舍（本实现采用的口径）

@@ -325,6 +325,16 @@ test('流局：牌墙摸完时结束，未胡玩家保留手牌与已得分数',
   // 流局场景的牌墙为空、四家仍各持 13 张，是残局快照，不套用整副牌守恒检查
 });
 
+test('自定义对手名：opts.names 可替换三位 AI 名称（用于行舟内嵌面板）', () => {
+  const eng = new MahjongEngine({
+    rng: rng32(5), sleep: async () => {}, autoHuman: true, totals: [0, 0, 0, 0],
+    names: ['你', '阿甲', '', '阿丙'],
+  });
+  assert.deepEqual(eng.players.map(p => p.name), ['你', '阿甲', '导航员', '阿丙']);
+  const def = new MahjongEngine({ sleep: async () => {} });
+  assert.deepEqual(def.players.map(p => p.name), ['你', '船长', '导航员', '工程师']);
+});
+
 test('人类交互：定缺弹窗、必须先打缺、非法出牌被拒绝并重新询问', async () => {
   const eng = new MahjongEngine({ rng: rng32(77), sleep: async () => {}, autoHuman: false, totals: [5, -2, 1, -4], dealer: 0 });
   eng.newRound();

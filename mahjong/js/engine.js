@@ -30,9 +30,10 @@
       this.dealer = opts.dealer != null ? opts.dealer : 0;
       this.roundNo = opts.roundNo || 0;
       const totals = opts.totals || [0, 0, 0, 0];
+      const names = Array.isArray(opts.names) ? opts.names : [];
 
       this.players = SEAT_META.map((m, i) => ({
-        seat: i, name: m.name, isHuman: m.isHuman,
+        seat: i, name: (names[i] && String(names[i]).trim()) || m.name, isHuman: m.isHuman,
         hand: [], melds: [], discards: [],
         que: null, won: false, winInfo: null,
         total: Number(totals[i]) || 0, delta: 0, gangLog: [],

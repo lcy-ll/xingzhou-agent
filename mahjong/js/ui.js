@@ -10,6 +10,23 @@
   const TABLE_H = 760;
   const AVATARS = ['你', '🐯', '🐼', '🦊'];
   const MELD_TAG = { peng: '碰', minggang: '明杠', angang: '暗杠', bugang: '补杠' };
+  const QUERY = new URLSearchParams(location.search);
+  const EMBED = QUERY.get('embed') === '1';
+  if (EMBED) document.body.classList.add('embed');
+
+  /** 内嵌在行舟群聊面板时，可用 ?opponents=["甲","乙","丙"] 指定三位 AI 对手名称（不足补默认船员名）。 */
+  function embedOpponents() {
+    const defaults = ['船长', '导航员', '工程师'];
+    try {
+      const raw = QUERY.get('opponents');
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return defaults;
+      const names = parsed.map(x => String(x == null ? '' : x).trim()).filter(Boolean).slice(0, 3);
+      for (const d of defaults) { if (names.length >= 3) break; names.push(d); }
+      return names;
+    } catch (e) { return defaults; }
+  }
 
   const $ = id => document.getElementById(id);
   const dom = {};
@@ -556,6 +573,7 @@
       totals: store.totals.slice(),
       dealer: store.nextDealer,
       roundNo: store.completedRounds,
+      names: ['你'].concat(embedOpponents()),
       autoHuman: false,
       speed: store.prefs.speed === 'fast' ? 0.4 : 1,
       sleep: ms => new Promise(res => setTimeout(res, ms)),

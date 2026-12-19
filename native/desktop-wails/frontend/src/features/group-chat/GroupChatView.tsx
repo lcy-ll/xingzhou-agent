@@ -9,6 +9,7 @@ import { TurnNav, type TurnMarker } from '../../components/TurnNav';
 import { filesToDraftImages } from '../../draftImages';
 import type { DraftImage, ImageMeta } from '../../types';
 import { WerewolfPanel } from './WerewolfPanel';
+import { MahjongPanel } from './MahjongPanel';
 import type { GroupDetailData, GroupDiscussion, GroupMember, GroupMessage, GroupReplyMode, GroupReplyTo, GroupStance, GroupTurn } from './types';
 import './groupChat.css';
 
@@ -286,6 +287,7 @@ export function GroupChatView({
   const [showJump, setShowJump] = useState(false);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [werewolfOpen, setWerewolfOpen] = useState(false);
+  const [mahjongOpen, setMahjongOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const replyAnchorRef = useRef<HTMLDivElement>(null);
@@ -722,6 +724,16 @@ export function GroupChatView({
               title="群聊 AI 狼人杀（仅未绑定项目的群聊）"
             >
               狼人杀
+            </button>
+          )}
+          {!group.projectId && (
+            <button
+              type="button"
+              className="btn-outline sm mj-entry-btn"
+              onClick={() => setMahjongOpen(true)}
+              title="行舟麻将 · 四川麻将血战到底（你 vs 三位 AI，仅未绑定项目的群聊）"
+            >
+              麻将
             </button>
           )}
           <button type="button" className="btn-outline sm" onClick={onManageMembers}>管理成员</button>
@@ -1213,6 +1225,13 @@ export function GroupChatView({
             onManageMembers();
           }}
           onClose={() => setWerewolfOpen(false)}
+        />
+      )}
+      {mahjongOpen && (
+        <MahjongPanel
+          groupName={group.name}
+          members={members}
+          onClose={() => setMahjongOpen(false)}
         />
       )}
     </section>

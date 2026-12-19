@@ -49,7 +49,7 @@
 | `task.approve` | `{taskId, approvalId, decision}` | `{approvalId, decision, approved}`。`decision` 为 `allow_once`、`allow_category`、`allow_all`、`allow_task` 或 `deny`。电脑/浏览器操控等 `noCache:true` 审批只放行本次，即使传 `allow_category`/`allow_all` 也归一化为 `allow_once`，不写入会话缓存；`allow_task` 仅对带 `allowTaskGrant:true` 的审批有效，授权当前任务后续电脑/浏览器操控直到任务结束（不跨任务继承） |
 | `task.result` | `{taskId}` | `{taskId, files, sources, undo, usage?, contextSteps?, commands?, toolSteps?}` |
 | `context.insights` | `{chatId}` | `{chatId, title, generatedAt, steps, totals, tools, files, commands}` |
-| `chat.artifacts` | `{chatId}` | `Artifact[]`：当前会话任务产生的可预览产物（网页/文档/表格/图片/幻灯片/画布/数据），同一路径保留最新任务版本，按时间倒序；已撤销或普通源码文件不列出 |
+| `chat.artifacts` | `{chatId}` | `Artifact[]`：当前会话任务产生的可预览产物（网页/文档/表格/图片/幻灯片/画布/数据），包含编辑工具直接写入的文件与任务执行期间通过命令行脚本生成/修改的文件，同一路径保留最新任务版本，按时间倒序；已撤销或普通源码文件不列出 |
 | `task.undo` | `{taskId}` | 更新后的任务结果。重复撤销返回同一状态 |
 
 ### 数据对象

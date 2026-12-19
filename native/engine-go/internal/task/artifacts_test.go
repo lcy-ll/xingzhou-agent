@@ -2,6 +2,8 @@ package task
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -55,5 +57,64 @@ func TestArtifactsFiltersAndKeepsLatest(t *testing.T) {
 	}
 	if _, err := svc.Artifacts("missing"); err == nil {
 		t.Fatal("不存在的会话应返回错误")
+	}
+}
+
+func TestArtifactsDiscoversCommandGeneratedFiles(t *testing.T) {
+	svc := New(context.Background(), nil)
+	projectDir := t.TempDir()
+	projectID := "p1"
+	svc.projects = append(svc.projects, Project{ID: projectID, Name: "demo", Path: projectDir})
+	svc.chats["c1"] = &chatState{chat: Chat{ID: "c1", Title: "船长", ProjectID: &projectID}}
+	started := time.Date(2026, 12, 19, 6, 56, 37, 0, time.UTC)
+	duration := int64(75000)
+	svc.runs["task_1"] = &runState{
+		record:    Record{ID: "task_1", ChatID: "c1", ProjectID: &projectID, Status: "completed", CreatedAt: started},
+		assistant: &Message{ID: "msg_1", DurationMS: &duration},
+		result: Result{TaskID: "task_1", Files: []FileResult{
+			{Path: "notes.md", AbsolutePath: filepath.Join(projectDir, "notes.md"), Change: "created", Undone: true},
+		}},
+	}
+	write := func(rel, body string, mtime time.Time) {
+		t.Helper()
+		target := filepath.Join(projectDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(target, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inWindow := started.Add(40 * time.Second)
+	write("calculator_gen.html", "<html>calc</html>", inWindow)
+	write("gen_calculator.py", "print('gen')", inWindow)
+	write("old.html", "<html>old</html>", started.Add(-time.Hour))
+	write("late.html", "<html>late</html>", started.Add(80*time.Second))
+	write("node_modules/pkg/index.html", "<html>dep</html>", inWindow)
+	write("notes.md", "# 已撤销", inWindow)
+	write("docs/guide.md", "# 新文档", started.Add(50*time.Second))
+
+	list, err := svc.Artifacts("c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("应发现命令生成的 2 个产物，实际 %d: %+v", len(list), list)
+	}
+	// 较新的 docs/guide.md 排在前面。
+	if list[0].Path != "docs/guide.md" || list[0].Kind != "doc" {
+		t.Fatalf("文档产物字段异常: %+v", list[0])
+	}
+	if list[1].Path != "calculator_gen.html" || list[1].Kind != "web" || list[1].TaskID != "task_1" || list[1].ProjectID != projectID {
+		t.Fatalf("网页产物字段异常: %+v", list[1])
+	}
+	for _, item := range list {
+		switch item.Path {
+		case "gen_calculator.py", "old.html", "late.html", "node_modules/pkg/index.html", "notes.md":
+			t.Fatalf("不应列出源码、时间窗外、依赖目录或已撤销文件: %+v", item)
+		}
 	}
 }

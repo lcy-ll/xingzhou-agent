@@ -225,7 +225,7 @@ export function ArtifactsPanel({
         {chatId && !loading && items.length === 0 && !error && (
           <div className="workbench-empty">
             <strong>还没有可预览的产物</strong>
-            当任务创建或修改 HTML、Markdown、CSV、Office 文档、图片或画布文件时，会自动出现在这里。
+            当任务直接写入，或通过命令行脚本生成 HTML、Markdown、CSV、Office 文档、图片或画布文件时，会自动出现在这里。
           </div>
         )}
         {chatId && items.length > 0 && visible.length === 0 && (

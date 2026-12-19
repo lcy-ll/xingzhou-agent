@@ -550,6 +550,9 @@ async function test() {
   await wait(250);
   assert(q('.team-live-bar').textContent.includes('1.5k tokens'), '实时横幅应展示协作累计 token 用量');
   await press('.team-live-bar button', '展开详情');
+  assert(q('.team-focus-list .team-focus-item'), '流水线展开后应显示步骤列表');
+  assert.equal(w.document.querySelectorAll('.team-focus-card').length, 1, '流水线看板一次只聚焦一个步骤详情');
+  assert(q('.team-focus-item.active'), '默认应聚焦需要处理或最近完成的步骤');
   assert(!q('.team-notes'), '尚未追加补充要求时不应显示补充要求列表');
   await setText(q('.team-note-bar input'), '优先保证兼容性');
   await press('.team-note-bar button', '追加要求');

@@ -2230,3 +2230,334 @@
     margin: 10px 12px 0;
   }
 }
+
+
+/* ---------- 协作横幅信息降噪：单行状态 + 步骤轨道 + 聚焦式步骤看板 ---------- */
+.team-live-bar {
+  gap: 8px;
+  padding: 11px 13px;
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.025);
+}
+.team-live-head {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  gap: 12px;
+}
+.team-live-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.team-live-topline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.team-live-mode {
+  flex: none;
+  font-size: 11px;
+  color: var(--dimmer);
+}
+.team-live-mode.mode-deliberate {
+  color: var(--purple);
+}
+.team-live-round {
+  flex: none;
+  font-size: 11px;
+  color: var(--amber);
+}
+.team-live-goal {
+  flex: none;
+  max-width: 100%;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.team-live-controls {
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 64%;
+}
+.team-live-controls :is(.btn-primary, .btn-outline, .btn-ghost).sm {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+}
+
+/* 步骤轨道：单行横向滚动，不再撑成多行胶囊墙 */
+.team-live-pills {
+  flex-wrap: nowrap;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 1px;
+}
+.team-live-pills::-webkit-scrollbar {
+  display: none;
+}
+.team-step-pill {
+  flex: none;
+  gap: 5px;
+  padding: 4px 9px;
+  border-color: var(--line);
+  background: var(--panel);
+  white-space: nowrap;
+}
+.team-step-pill.st-waiting {
+  border-color: rgba(240, 180, 90, 0.52);
+  background: rgba(240, 180, 90, 0.07);
+}
+.team-step-pill.st-running {
+  border-color: rgba(255, 106, 43, 0.38);
+}
+.team-step-pill.is-focused {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* 展开看板：限制内部滚动高度并统一留白 */
+.team-live-stage {
+  max-height: 360px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: 9px;
+  padding-top: 10px;
+}
+.team-live-stage::-webkit-scrollbar {
+  width: 6px;
+}
+.team-live-stage::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 99px;
+}
+.team-live-stage .team-conclusion {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--panel);
+}
+.team-live-stage .team-notes {
+  margin: 0;
+  background: var(--panel);
+}
+.team-live-stage .team-decision-bar {
+  margin: 0;
+}
+
+/* 流水线聚焦看板：左侧步骤列表 + 右侧单步详情 */
+.team-focus {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  min-width: 0;
+}
+.team-focus-list {
+  flex: 0 0 176px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.team-focus-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--dim);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.team-focus-item:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.team-focus-item.active {
+  background: var(--panel);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+.team-focus-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.team-focus-item-main small {
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--dimmer);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.team-focus-item-main strong {
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.team-focus-item-state {
+  flex: none;
+  font-size: 10px;
+  color: var(--dimmer);
+}
+.team-focus-item.st-running .team-focus-item-state,
+.team-focus-item.st-waiting .team-focus-item-state {
+  color: var(--amber);
+}
+.team-focus-item.st-completed .team-focus-item-state {
+  color: var(--green);
+}
+.team-focus-item.st-failed .team-focus-item-state,
+.team-focus-item.st-interrupted .team-focus-item-state {
+  color: var(--red);
+}
+.team-focus-card {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.team-focus-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--line);
+}
+.team-focus-title {
+  min-width: 0;
+}
+.team-focus-title strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.team-focus-title small {
+  display: block;
+  margin-top: 1px;
+  font-size: 10.5px;
+  color: var(--dimmer);
+}
+.team-focus-card .team-compare-body {
+  max-height: 132px;
+  overflow: auto;
+  padding: 9px 11px;
+}
+.team-focus-card .team-compare-body p {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--dim);
+}
+.team-focus-waiting {
+  margin-right: auto;
+  font-size: 11px;
+  color: var(--amber);
+}
+.team-focus-card .team-compare-foot {
+  justify-content: flex-end;
+  padding: 7px 10px;
+}
+
+/* 独立评议并排对比：收紧卡片正文与标题密度 */
+.team-compare-grid {
+  margin: 0;
+  gap: 8px;
+}
+.team-compare-card .team-compare-head {
+  padding: 8px 10px;
+}
+.team-compare-card .team-compare-body {
+  max-height: 140px;
+  padding: 8px 10px;
+}
+.team-compare-card .team-compare-body p {
+  font-size: 11.5px;
+  line-height: 1.58;
+  color: var(--dim);
+}
+.team-compare-card .team-compare-foot {
+  padding: 6px 8px;
+}
+
+.team-stage-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+  font-size: 10.5px;
+  color: var(--dimmer);
+}
+.team-stage-foot :is(button) {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+:root[data-theme="light"] .team-focus-item.active,
+:root[data-theme="light"] .team-focus-card {
+  background: var(--panel);
+  border-color: var(--line);
+}
+:root[data-theme="light"] .team-step-pill.is-focused {
+  background: var(--accent-soft);
+  border-color: rgba(234, 90, 31, 0.4);
+}
+
+@media (max-width: 900px) {
+  .team-live-head {
+    flex-wrap: wrap;
+  }
+  .team-live-controls {
+    max-width: none;
+    justify-content: flex-start;
+  }
+  .team-focus {
+    flex-direction: column;
+  }
+  .team-focus-list {
+    flex: none;
+    flex-direction: row;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .team-focus-list::-webkit-scrollbar {
+    display: none;
+  }
+  .team-focus-item {
+    flex: none;
+    width: auto;
+    min-width: 132px;
+  }
+}

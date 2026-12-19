@@ -514,6 +514,9 @@ func (s *Service) DeleteGroup(groupID string) (map[string]any, error) {
 	if gs == nil {
 		return nil, fail("not_found", "未找到指定群聊。")
 	}
+	if game := s.werewolfGames[groupID]; game != nil && game.Status == werewolfStatusRunning {
+		return nil, fail("busy", "本群有进行中的狼人杀对局，请先停止对局后再删除群聊。")
+	}
 	for _, msg := range gs.messages {
 		for _, turn := range msg.Turns {
 			if status := s.groupTurnStatusLocked(&turn); status == "queued" || status == "running" || status == "waiting" {
@@ -521,7 +524,7 @@ func (s *Service) DeleteGroup(groupID string) (map[string]any, error) {
 			}
 		}
 	}
-	keys := []storage.Key{{Kind: "group", Key: groupID}}
+	keys := []storage.Key{{Kind: "group", Key: groupID}, {Kind: "werewolf_game", Key: groupID}}
 	imageIDs := make([]string, 0)
 	for _, msg := range gs.messages {
 		keys = append(keys, storage.Key{Kind: "group_message", Key: msg.ID})
@@ -549,6 +552,7 @@ func (s *Service) DeleteGroup(groupID string) (map[string]any, error) {
 		}
 	}
 	delete(s.groups, groupID)
+	delete(s.werewolfGames, groupID)
 	return map[string]any{"deleted": true, "groupId": groupID}, nil
 }
 

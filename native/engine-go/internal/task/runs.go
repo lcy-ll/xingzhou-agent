@@ -47,6 +47,8 @@ type runState struct {
 	groupID         string
 	groupMessageID  string
 	groupTurnID     string
+	// werewolfGroupID 非空表示该任务属于某群的狼人杀对局轮次，结束时由 finishWerewolfRunLocked 结算动作。
+	werewolfGroupID string
 }
 
 type statusData struct {
@@ -550,6 +552,9 @@ func (s *Service) finish(run *runState, status string, problem *Error) {
 	}
 	if run.groupTurnID != "" {
 		s.finishGroupTurnLocked(run, status, problem)
+	}
+	if run.werewolfGroupID != "" {
+		s.finishWerewolfRunLocked(run, status, problem)
 	}
 }
 

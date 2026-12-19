@@ -38,6 +38,9 @@ func NewPersistent(ctx context.Context, runner Runner, db *storage.DB) (*Service
 	if err := s.restoreTeams(); err != nil {
 		return nil, err
 	}
+	if err := s.restoreWerewolf(); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 

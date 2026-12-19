@@ -9,7 +9,7 @@
 - 首条请求发 `hello`。成功回复包含 `protocolVersion`、`engineVersion`、`mode`、`capabilities` 和 `limits`。默认模式是 `core`，模拟端为 `mock`。能力为 `false` 时，界面应禁用相应入口。支持的协议目前为整数 `1`。
 - 成功响应为 `{"type":"response","id":"r1","result":{...}}`，失败响应把 `result` 换成 `"error":{"code":"…","message":"…","details":{...}}`。`details` 可省略。无法识别请求 ID 的错误使用 `id:null`。事件可在其他请求等待响应时到达。
 - 请求上限为每行 18 MiB，能够容纳四张各 3 MiB 的图片经 Base64 编码后的请求。超限属于传输错误，进程退出。写端关闭或进程终止会结束连接。进程重启后重新握手并刷新列表，清空旧进程的待响应请求。按 `persistence` 判断旧聊天、图片和任务 ID 是否可以重新打开。真实模式见[运行配置](../engine-go/README.md#启动真实引擎)。
-- `capabilities` 的键为 `projects`、`chats`、`taskEvents`、`chatSend`、`images`、`modelSettings`、`search`、`fileResults`、`undo`、`persistence`、`realExecution`、`providerSettings`、`tokenUsage`、`commandExecution`、`fileEditor`、`contextInsights`、`projectBots` 和 `artifacts`。`limits` 提供 `maxFrameBytes`、`maxImagesPerMessage`、`maxImageBytes`、`maxTextBytes` 和 `maxPageSize`。
+- `capabilities` 的键为 `projects`、`chats`、`taskEvents`、`chatSend`、`images`、`modelSettings`、`search`、`fileResults`、`undo`、`persistence`、`realExecution`、`providerSettings`、`tokenUsage`、`commandExecution`、`fileEditor`、`contextInsights`、`projectBots`、`artifacts` 和 `werewolf`。`limits` 提供 `maxFrameBytes`、`maxImagesPerMessage`、`maxImageBytes`、`maxTextBytes` 和 `maxPageSize`。
 
 ## 请求方法
 
@@ -138,6 +138,18 @@
 多 Bot 群聊（`bot.group.*`）中，多个 Bot 共用一个聊天室并共享上下文。每条用户消息会按 `@成员名` / `@everyone` 显式提及优先路由；未提及时按群聊 `replyMode` 决定所有成员、指定成员或无人回复。每个成员在群内使用独立隐藏会话执行任务，提示词包含群名、成员、此前的用户消息与 Bot 回复（`<quoted_room_history>`）以及最新用户消息；历史上下文不做改写式摘要：只保留最近 8 条群聊消息原文滑窗（单条极端长文最多 800 字并标注截断，窗口总预算 4800 字，超出时从最旧消息起省略并注明条数）；更早消息不写入上下文（界面仍可回看），但更早消息中的用户原话会逐字锚定保留（`<earlier_user_messages>`，单条 300 字、总预算 2400 字，并明确要求不得改写）；图片仅记录数量，当前用户消息截断 4000 字；引用消息会在提示词中标注引用对象与摘要。未绑定项目的纯聊天群聊轮次不加载工具定义（`DisableTools`，不注入工具、不连接外部 MCP，并精简系统提示），绑定项目的群聊仍保留工具。Bot 之间的接话链：A 在回复中 @ B 时生成 `B` 的轮次（`mentionedBy` 记录提问者、`mentionedById` 记录提问 Bot ID，界面显示「A 向 B 提问」）；B 回答完毕会自动生成 A 的跟进轮次（`readFrom` 记录被阅读者、`readFromTurnId` 记录来源轮次，界面显示「A 已读 B 的回复」）。只触发尚未参与本消息的成员，Bot 接话支持指令语义：回复中用 `@成员名` 或 `[提问]/[ask] @成员名` 会唤醒对方（对方回复后触发提问者「已读」跟进）；`[告知]/[FYI] @成员名` 只告知不唤醒；整条回复以 `[进度]/[progress]` 开头时只报进度、不唤醒任何成员；接话限流为同一对成员最多 3 次、单条消息最多 12 次，超过时消息带 `pausedAfter` 并停止继续接话，用户回复可继续讨论。所有引用到提示词的历史文本、讨论发言、提案与摘要都会转义可能伪造 `<quoted_room_history>`、`<discussion_so_far>` 等区块边界的标签与围栏，避免聊天内容被当成新的指令块。回复进行中仍可继续发送消息，每个成员按消息先后顺序逐条回复（未轮到的轮次保持排队）。群聊轮次带 `reaction` 字段记录用户对这条回复的表情反馈。群聊可在 `bot.group.create` / `bot.group.update` 中开启讨论（`discussion:{enabled, mode, order, rounds}`）：`mode` 为 `sequential` 时每条用户消息按自定义发言顺序依次触发成员（默认 1 轮、最多 5 轮），`mode` 为 `independent` 时第 1 轮所有成员同时独立作答且互相看不到对方回答，第 2 轮起按顺序讨论；每位成员在提示词中看到讨论轮次、位次、用户问题与此前发言（`<discussion_topic>`、`<discussion_so_far>`，后者保留当前轮原文，总预算 7200 字）与已有提案/立场汇总（`<discussion_positions>`）；期间不触发 Bot 之间基于 @ 的自动接话。讨论成员需在回复末尾附带 ```group_stance 代码块声明结构化立场（propose/agree/disagree/abstain + proposalId/proposal/summary），解析成功后从可见正文中移除并记录在各轮次 `stance` 字段；缺失或格式不合法的立场视为无立场、绝不当作同意；当所有成员都明确同意同一个已有提案时自动达成共识（`discussionOutcome:"consensus"`），提前结束并把剩余排队轮次标记为 `skipped`，否则全部轮次结束后记录 `different_views` 与各成员最后立场摘要；`conclusion` 保存结论文本。`bot.group.discussion` 可暂停、继续或结束讨论，暂停期间当前发言结束后不再派发下一位（`discussionPaused`）；用户停止正在发言的轮次时其余排队轮次一并标记为 `cancelled`（错误「讨论已停止」）。删除 Bot 会将其移出群聊（并同步从讨论顺序中移除）与归档其群内隐藏会话。
 
 `cli.save` 在项目工作目录启动程序，读取目录后才保存配置。支持 `codex`（自动追加 `app-server`）、`pi`（自动追加 `--mode rpc --no-session`）和 `acp`（例如 `executable:"opencode", args:["acp"]`）。普通会话仍使用 API 模型。CLI 模型由 `model.list` 返回，ID 形如 `cli:<引擎 ID>:<产品模型 ID>`，并带 `cliEngineId`。只有支持只读权限的目录项带 `cliCanReview:true`，可用于协作中的指挥官（审查）与协作人员（调查）。
+
+## 群聊 AI 狼人杀
+
+仅未绑定项目的群聊（`projectId` 省略或为空）可用。引擎担任裁判，按 4–8 名群成员自动配置角色并发牌（4 人：1 狼人 + 预言家 + 2 平民；5 人加女巫；6 人 2 狼；7 人加猎人；8 人 2 狼 + 3 平民），Bot 按阶段依次调用各自模型完成狼人行动、预言家查验、女巫用药、白天发言、投票与猎人开枪；得分、放逐、平票与胜负全部由确定性规则计算。夜晚行动与内心独白只注入单个 Bot 的提示词，公开记录与白天发言进入共享上下文；未绑定项目群聊复用成员的群内隐藏会话执行任务，不加载工具。
+
+| 方法 | 参数 | 返回 |
+| --- | --- | --- |
+| `bot.werewolf.get` | `{groupId}` | 本群最新一局快照（`status`、`winner`、`phase`、`phaseLabel`、`seats`、`activeSeat`、`waiting`、`lines` 等）；从未开过局返回 `null` |
+| `bot.werewolf.start` | `{groupId}` | 开局并返回快照。绑定项目的群聊返回 `invalid_params`，人数不在 4–8 返回 `invalid_params`，已有进行中对局或成员正在回复群聊返回 `busy` |
+| `bot.werewolf.stop` | `{groupId}` | 停止进行中的对局并返回快照；没有进行中对局返回 `not_found` |
+
+`status` 为 `running`、`finished`、`cancelled` 或 `failed`；`winner` 为 `good`（好人阵营胜）或 `wolves`（狼人阵营胜）；`lines[].kind` 为 `narration`、`action`、`speech`、`vote` 或 `thought`，`public` 标记是否对全员公开；`thought` 为每回合私有推理草稿，结算后在复盘时间线展示。每群只保留最新一局；重启后挂起的轮次按确定性默认动作继续推进，已结束的对局原样恢复供复盘。删除群聊时若对局进行中返回 `busy`，否则一并清除记录。
 
 ## 从失败任务继续
 

@@ -20,6 +20,7 @@ export interface EngineCapabilities {
   contextInsights?: boolean;
   projectBots?: boolean;
   artifacts?: boolean;
+  werewolf?: boolean;
 }
 
 /** 引擎在协议层约定的单帧、图片、文本与分页大小限制。 */

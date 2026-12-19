@@ -55,7 +55,7 @@ func (s *Server) dispatch(req request) (any, error) {
 				"modelSettings": canSend, "search": mock || s.service.SearchEnabled(), "fileResults": true, "undo": true,
 				"persistence": !mock, "realExecution": !mock,
 				"providerSettings": s.config != nil, "tokenUsage": !mock, "commandExecution": !mock,
-				"fileEditor": !mock, "contextInsights": true, "projectBots": !mock, "artifacts": true,
+				"fileEditor": !mock, "contextInsights": true, "projectBots": !mock, "artifacts": true, "werewolf": !mock,
 			},
 			"limits": map[string]int{
 				"maxFrameBytes": MaxFrameBytes, "maxImagesPerMessage": task.MaxImages,
@@ -252,6 +252,30 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.ReactGroupTurn(p)
+	case "bot.werewolf.get":
+		p, err := params[struct {
+			GroupID string `json:"groupId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.Werewolf(p.GroupID)
+	case "bot.werewolf.start":
+		p, err := params[struct {
+			GroupID string `json:"groupId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.StartWerewolf(p.GroupID)
+	case "bot.werewolf.stop":
+		p, err := params[struct {
+			GroupID string `json:"groupId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.StopWerewolf(p.GroupID)
 	case "chat.react":
 		p, err := params[struct {
 			ChatID    string `json:"chatId"`

@@ -48,6 +48,7 @@ type Service struct {
 	deletedChats   []DeletedChat
 	groups         map[string]*groupState
 	groupChats     map[string]*chatState
+	werewolfGames  map[string]*werewolfGame
 	runs           map[string]*runState
 	images         map[string]storedImage
 	imageBytes     int
@@ -65,6 +66,7 @@ func New(ctx context.Context, runner Runner) *Service {
 		chats: make(map[string]*chatState), runs: make(map[string]*runState),
 		images: make(map[string]storedImage), teams: make(map[string]*TeamRun),
 		groups: make(map[string]*groupState), groupChats: make(map[string]*chatState),
+		werewolfGames: make(map[string]*werewolfGame),
 	}
 	if models := service.Models(); len(models) > 0 {
 		service.model = &models[0].ID

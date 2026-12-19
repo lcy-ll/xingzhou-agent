@@ -8,6 +8,7 @@ import { IconChevronDown, IconChevronRight, IconClose, IconCopy, IconPlus, IconQ
 import { TurnNav, type TurnMarker } from '../../components/TurnNav';
 import { filesToDraftImages } from '../../draftImages';
 import type { DraftImage, ImageMeta } from '../../types';
+import { WerewolfPanel } from './WerewolfPanel';
 import type { GroupDetailData, GroupDiscussion, GroupMember, GroupMessage, GroupReplyMode, GroupReplyTo, GroupStance, GroupTurn } from './types';
 import './groupChat.css';
 
@@ -284,6 +285,7 @@ export function GroupChatView({
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const [showJump, setShowJump] = useState(false);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [werewolfOpen, setWerewolfOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const replyAnchorRef = useRef<HTMLDivElement>(null);
@@ -711,6 +713,16 @@ export function GroupChatView({
                 ))}
               </select>
             </label>
+          )}
+          {!group.projectId && (
+            <button
+              type="button"
+              className="btn-outline sm ww-entry-btn"
+              onClick={() => setWerewolfOpen(true)}
+              title="群聊 AI 狼人杀（仅未绑定项目的群聊）"
+            >
+              狼人杀
+            </button>
           )}
           <button type="button" className="btn-outline sm" onClick={onManageMembers}>管理成员</button>
         </div>
@@ -1190,6 +1202,15 @@ export function GroupChatView({
         </div>
         {localError && <p className="bot-error" role="alert">{localError}</p>}
       </div>
+      {werewolfOpen && (
+        <WerewolfPanel
+          groupId={group.id}
+          groupName={group.name}
+          projectId={group.projectId ?? null}
+          members={members}
+          onClose={() => setWerewolfOpen(false)}
+        />
+      )}
     </section>
   );
 }

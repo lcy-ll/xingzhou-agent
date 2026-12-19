@@ -19,7 +19,7 @@
 - **权限与安全审批**：底部一键切换 **「安全审批」** 与 **「允许完全访问」**；安全审批下写入文件、执行命令、访问项目外路径与外部 MCP 调用会暂停并弹出审批卡片，写入/编辑/补丁类审批会在卡片内直接展示**审批前联动语法高亮差异预览**（尚未写入磁盘，含增删行统计）；顶栏实时显示「计划模式」徽标。电脑与浏览器操控（`desktop_*` / `browser_control` / `computer_use`）始终逐次审批，不受完全访问跳过，也不可记住同类授权；首次确认时可选择「本任务内允许」，后续电脑操控在本任务内自动放行（任务结束失效，不跨任务继承）；默认只开放只读巡检与截屏，键鼠写操作、浏览器操控及 `eval` 需在「设置 → 智能体 → 电脑操控」中分别开启；默认高敏应用保护名单始终生效，自定义黑名单通过应用选择器追加、只追加不替换。
 - **电脑操控（Computer Use）**：支持 `computer_use` 多步电脑操控子 Agent（自动巡检、截图、点击/输入、逐步验证并回传摘要，避免主上下文堆积截图）；操作期间右下角显示实时画面浮窗与「停止操控」按钮（支持 ⌘⇧Esc 全局急停），并在缺少辅助功能/屏幕录制权限时提示一键前往系统设置；设置页提供应用选择器配置禁止操作的应用。
 - **统一右侧工作台与原生体验**：右侧改为可拖拽的统一工作台（顶部圆角胶囊标签栏），聚合「改动 / 文件 / 产物 / Git / 终端 / 提问 / 洞察 / 画面」八类标签：改动验收与行内批注、项目懒加载文件树、会话产物聚合（网页/Markdown/Office/图片/画布，按路径保留最新版本，支持内嵌预览与导出）、Git 分支/暂存/提交/工作树、内嵌 PTY 交互终端、侧边提问流式抽屉、上下文洞察与按任务/轮次用量及费用估算、电脑操控实时画面；支持任务完成/等待审批/模型提问时的 macOS 系统通知与 Dock 角标，以及带名称、重复星期、项目、立即运行与上次/下次时间提示的 **Routines 定时任务**。
-- **全新视觉系统与移动端方案**：桌面端采用暖黑 / 纸白双主题、悬浮圆角面板与橙色品牌强调的全局视觉重构（顶部胶囊标签工作台、居中阅读栏、悬浮输入卡、统一弹窗与表单控件，兼容既有浅色/深色主题）；移动端远程指挥台（配对、安全、收件箱优先信息架构、页面与协议规划）见 [docs/mobile-plan.md](docs/mobile-plan.md)。
+- **全新视觉系统与移动端方案**：桌面端采用暖黑 / 纸白双主题、悬浮圆角面板与橙色品牌强调的全局视觉重构（顶部胶囊标签工作台、居中阅读栏、悬浮输入卡、统一弹窗与表单控件，兼容既有浅色/深色主题）；移动端远程指挥台（同账号一键建联与中继推送、双层状态、任务为中心信息架构、页面与协议规划）见 [docs/mobile-plan.md](docs/mobile-plan.md)，参考产品拆解见 [docs/mobile-benchmark.md](docs/mobile-benchmark.md)。
 
 ---
 
@@ -186,6 +186,7 @@ sh native/desktop-wails/scripts/package_macos.sh
 更多架构细节与协议文档请参阅：
 - [docs/native-desktop.md](docs/native-desktop.md)（现行桌面架构与验收说明）
 - [docs/mobile-plan.md](docs/mobile-plan.md)（移动端远程指挥台方案：架构、页面、协议与里程碑）
+- [docs/mobile-benchmark.md](docs/mobile-benchmark.md)（移动端对标拆解：T3 Code 与 WorkBuddy App 的交互与架构）
 - [native/engine-go/README.md](native/engine-go/README.md)（Go 引擎环境变量与模块说明）
 - [native/desktop-wails/README.md](native/desktop-wails/README.md)（Wails 桌面外壳与公证说明）
 - [native/contracts/README.md](native/contracts/README.md)（JSON Lines 协议 v1 规范）

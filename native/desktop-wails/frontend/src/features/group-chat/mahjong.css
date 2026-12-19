@@ -1,4 +1,4 @@
-/* 群聊行舟麻将面板：外壳沿用行舟主题变量，内嵌独立麻将页（/mahjong/index.html?embed=1）负责牌桌与对局。 */
+/* 群聊行舟麻将面板：尽量占满行舟窗口，内嵌独立麻将页（/mahjong/index.html?embed=1）负责牌桌与对局。 */
 
 .mj-overlay {
   position: fixed;
@@ -7,17 +7,17 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 8px;
-  background: rgba(0, 0, 0, 0.6);
+  padding: 4px;
+  background: rgba(0, 0, 0, 0.62);
   backdrop-filter: blur(3px);
 }
 
 .mj-panel {
-  width: min(1280px, calc(100vw - 16px));
-  height: min(840px, calc(100vh - 16px));
+  width: min(1560px, calc(100vw - 8px));
+  height: min(960px, calc(100vh - 8px));
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-panel, 16px);
+  border-radius: 14px;
   border: 1px solid var(--line-strong, rgba(233, 200, 124, 0.3));
   background: #0b1512;
   box-shadow: var(--shadow-panel, 0 24px 70px rgba(0, 0, 0, 0.6));
@@ -30,7 +30,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px 12px 6px 16px;
+  padding: 5px 10px 5px 14px;
   border-bottom: 1px solid rgba(233, 200, 124, 0.16);
   background: linear-gradient(180deg, #142620, #0e1b16);
 }
@@ -38,7 +38,7 @@
 .mj-head-title {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   min-width: 0;
 }
 
@@ -49,6 +49,7 @@
   letter-spacing: 3px;
   color: #ffe29a;
   line-height: 1.2;
+  white-space: nowrap;
 }
 
 .mj-sub {
@@ -64,7 +65,7 @@
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  max-width: 200px;
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -73,7 +74,7 @@
 .mj-head-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   min-width: 0;
 }
 
@@ -83,7 +84,35 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 300px;
+  max-width: 220px;
+}
+
+.mj-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mj-tbtn {
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #ecd9b0;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(233, 200, 124, 0.22);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.mj-tbtn:hover {
+  background: rgba(233, 200, 124, 0.16);
+  border-color: rgba(233, 200, 124, 0.5);
+}
+
+.mj-tbtn.off {
+  color: #8e9f96;
+  border-color: rgba(255, 255, 255, 0.12);
 }
 
 .mj-close {
@@ -125,7 +154,19 @@
   background: var(--accent-soft);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 1120px) {
+  .mj-opponents {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .mj-sub {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
   .mj-overlay {
     padding: 0;
   }
@@ -134,12 +175,9 @@
     width: 100vw;
     height: 100vh;
     border-radius: 0;
-    border-left: 0;
-    border-right: 0;
+    border: 0;
   }
 
-  .mj-sub,
-  .mj-opponents,
   .mj-group-chip {
     display: none;
   }

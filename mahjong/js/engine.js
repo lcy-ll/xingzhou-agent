@@ -170,8 +170,9 @@
       for (let k = 0; k < 13; k++) {
         for (let s = 0; s < 4; s++) this.players[s].hand.push(deck.pop());
       }
-      this.players[this.dealer].hand.push(deck.pop());
       for (const p of this.players) this.sortHand(p);
+      // 庄家第 14 张先放在手牌末尾（视为“摸到的牌”），第一次出牌后再整手排序
+      this.players[this.dealer].hand.push(deck.pop());
       this.wall = deck;
       this.phase = 'que';
       this.lastDiscard = null;
@@ -272,8 +273,9 @@
         if (mode === 'draw' || mode === 'kongDraw') {
           if (this.wall.length === 0) return { type: 'liuju' };
           const t = this.wall.pop();
-          p.hand.push(t);
+          // 摸到的牌先放在手牌最右侧（不参与排序），出牌后再整手重排
           this.sortHand(p);
+          p.hand.push(t);
           this.lastDrawn = { seat: seat, tile: t };
           this.drawCtx = { afterKong: mode === 'kongDraw', haidi: this.wall.length === 0 };
           this.log(`${p.name} 摸牌${this.drawCtx.afterKong ? '（杠后补牌）' : ''}`);
@@ -346,6 +348,7 @@
             const claims = await this.collectRobberClaims(seat, t, robbers);
             if (claims.length > 0) {
               this.removeFromHand(p, t);
+              this.sortHand(p); // 被抢杠后手牌回到有序状态
               this.lastDrawn = null;
               const eventId = ++this._winEventId;
               for (const rs of claims) {
@@ -369,6 +372,7 @@
           if (act.action === 'discard') {
             const t = act.tile;
             this.removeFromHand(p, t);
+            this.sortHand(p);
             p.discards.push(t);
             this._seq++;
             this.lastDiscard = { seat: seat, tile: t, seq: this._seq };

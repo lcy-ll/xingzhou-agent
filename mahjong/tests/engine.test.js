@@ -250,6 +250,7 @@ test('补杠被抢杠胡：杠不成立、抢杠者收分并加抢杠胡番', as
   assert.equal(p3.melds[0].type, 'peng', '被抢杠后碰仍是碰，没有变成杠');
   assert.equal(p3.hand.length, 10, '被抢走的那张牌从手里移除');
   assert.equal(p3.hand.includes(T('t9')), false);
+  assert.ok(p3.hand.every((v, i) => i === 0 || p3.hand[i - 1] <= v), '被抢杠后手牌应恢复有序');
   assert.equal(eng.wall.length, wallBefore, '没有补牌（抢杠发生在补杠之前）');
   assert.equal(eng.nextAliveAfter(3), 0);
 });
@@ -323,6 +324,67 @@ test('流局：牌墙摸完时结束，未胡玩家保留手牌与已得分数',
   }
   assert.equal(summary.nextDealer, 1, '庄家未胡则下家坐庄');
   // 流局场景的牌墙为空、四家仍各持 13 张，是残局快照，不套用整副牌守恒检查
+});
+
+test('摸牌顺序：摸到的牌先放在手牌末尾（不参与排序），出牌后整手重排', async () => {
+  const isSorted = (arr) => arr.every((v, i) => i === 0 || arr[i - 1] <= v);
+  const eng = new MahjongEngine({ rng: rng32(909), sleep: async () => {}, autoHuman: false, totals: [0, 0, 0, 0], dealer: 0 });
+  eng.newRound();
+  const p0 = eng.players[0];
+  // 庄家起手：前 13 张排好序，多摸的第 14 张单独留在末尾
+  assert.equal(p0.hand.length, 14);
+  assert.ok(isSorted(p0.hand.slice(0, 13)), '庄家前 13 张应有序');
+  const extra = p0.hand[13];
+  assert.equal(p0.hand[p0.hand.length - 1], extra, '第 14 张应在手牌末尾');
+
+  const seen = { firstTurn: false, drawnAtEnd: 0, sortedAfterDiscard: 0 };
+  eng.onUpdate = (e) => {
+    if (p0.discards.length >= 1 && p0.hand.length > 0 && isSorted(p0.hand)) seen.sortedAfterDiscard++;
+  };
+  const done = eng.playRound();
+  let safety = 0;
+  while (!eng.aborted && !eng.summary && safety++ < 6000) {
+    await new Promise(r => setImmediate(r));
+    if (seen.firstTurn && seen.drawnAtEnd > 0 && seen.sortedAfterDiscard > 0) {
+      eng.abort();
+      break;
+    }
+    const req = eng.pendingAsk;
+    if (!req) continue;
+    if (req.type === 'que') {
+      eng.answer(R.suitOf(p0.hand[0])); // 缺首张的花色，首回合可打出第一张
+    } else if (req.type === 'turn') {
+      const counts = R.countsOf(p0.hand);
+      const queCount = R.countSuit(counts, p0.que);
+      if (!seen.firstTurn) {
+        seen.firstTurn = true;
+        assert.equal(req.mode, 'act');
+        assert.equal(eng.lastDrawn, null);
+        assert.equal(p0.hand[p0.hand.length - 1], extra, '起手第 14 张应留在末尾');
+        assert.ok(isSorted(p0.hand.slice(0, -1)));
+      } else if (req.mode === 'act' && eng.lastDrawn && eng.lastDrawn.seat === 0) {
+        // 自己刚摸牌（含杠后补牌）：摸到的牌在末尾，其余手牌有序
+        assert.equal(p0.hand[p0.hand.length - 1], eng.lastDrawn.tile, '摸到的牌应放在手牌末尾');
+        assert.ok(isSorted(p0.hand.slice(0, -1)), '摸牌后其余手牌应保持有序');
+        seen.drawnAtEnd++;
+      }
+      // 出牌：有缺先打缺，否则优先打出末尾那张（摸到的牌），验证出牌后整手重排
+      let tile;
+      if (queCount > 0) {
+        tile = p0.hand.find(t => R.suitOf(t) === p0.que);
+      } else {
+        tile = p0.hand[p0.hand.length - 1];
+      }
+      eng.answer({ action: 'discard', tile });
+    } else if (req.type === 'claim' || req.type === 'rob') {
+      eng.answer('pass');
+    }
+  }
+  await done;
+  assert.ok(seen.firstTurn, '应经历庄家首回合');
+  assert.ok(seen.drawnAtEnd > 0, '应观察到至少一次“摸牌在末尾”');
+  assert.ok(seen.sortedAfterDiscard > 0, '出牌后应整手有序');
+  assert.equal(eng.pendingAsk, null);
 });
 
 test('自定义对手名：opts.names 可替换三位 AI 名称（用于行舟内嵌面板）', () => {

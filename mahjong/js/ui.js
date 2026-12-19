@@ -7,7 +7,7 @@
   const SUIT_NAMES = MJ.SUIT_NAMES;
   const STORE_KEY = 'xingzhou_mahjong_v1';
   const TABLE_W = 1180;
-  const TABLE_H = 760;
+  const TABLE_H = 720;
   const AVATARS = ['你', '🐯', '🐼', '🦊'];
   const MELD_TAG = { peng: '碰', minggang: '明杠', angang: '暗杠', bugang: '补杠' };
   const QUERY = new URLSearchParams(location.search);
@@ -40,6 +40,12 @@
   let lastSummary = null;
   let modal = null; // { kind: 'que' | 'result' | 'rules' }
   let resultTimer = null;
+
+  /** 内嵌在行舟面板时，把节奏 / 音效状态回传给父页面（面板顶栏按钮显示用）。 */
+  function postFrameState() {
+    if (!EMBED) return;
+    try { window.parent.postMessage({ type: 'mj-state', speed: store.prefs.speed, sound: !!store.prefs.sound }, '*'); } catch (e) { /* ignore */ }
+  }
 
   /* ================= 持久化 ================= */
 
@@ -189,9 +195,13 @@
 
   function revealTilesHTML(p) {
     let html = '';
-    for (const t of p.hand) html += tileHTML(t, 'xs');
     const info = p.winInfo;
-    if (info && !info.selfDraw && info.winTile != null) html += tileHTML(info.winTile, 'xs win-tile');
+    const selfWin = !!(info && info.selfDraw);
+    for (let i = 0; i < p.hand.length; i++) {
+      const mark = selfWin && i === p.hand.length - 1 ? ' win-tile' : '';
+      html += tileHTML(p.hand[i], 'md' + mark);
+    }
+    if (info && !info.selfDraw && info.winTile != null) html += tileHTML(info.winTile, 'md win-tile');
     return html;
   }
 
@@ -200,7 +210,7 @@
     const parts = p.melds.map(m => {
       const n = m.type === 'peng' ? 3 : 4;
       let tiles = '';
-      for (let i = 0; i < n; i++) tiles += tileHTML(m.tile, 'xs');
+      for (let i = 0; i < n; i++) tiles += tileHTML(m.tile, 'md');
       return `<div class="meld meld-${m.type}"><div class="meld-tiles">${tiles}</div><span class="meld-tag">${MELD_TAG[m.type] || '杠'}</span></div>`;
     }).join('');
     return `<div class="melds ${cls || ''}">${parts}</div>`;
@@ -229,21 +239,14 @@
     for (let i = 0; i < p.discards.length; i++) {
       const t = p.discards[i];
       const isLast = ld && ld.seat === seat && i === p.discards.length - 1 && ld.tile === t;
-      html += tileHTML(t, 'xs' + (isLast ? ' just' : ''));
+      html += tileHTML(t, 'md' + (isLast ? ' just' : ''));
     }
     return html;
   }
 
-  function userHandHTML(p) {
-    const req = engine.pendingAsk;
-    const canPlay = req && req.type === 'turn';
-    const counts = R.countsOf(p.hand);
-    const queCount = R.countSuit(counts, p.que);
-    const tiles = p.hand.slice();
-    let appendedWin = null;
-    if (p.won && p.winInfo && !p.winInfo.selfDraw && p.winInfo.winTile != null) appendedWin = p.winInfo.winTile;
-    let html = '';
-    let prevSuit = -1;
+  // 按花色变化补 gap，拼接已排序的手牌
+  function appendSortedHandTiles(html, tiles, p, canPlay, queCount, state) {
+    let prevSuit = state.prevSuit;
     for (const t of tiles) {
       const s = R.suitOf(t);
       const cls = ['lg'];
@@ -257,12 +260,51 @@
       } else cls.push('idle');
       html += tileHTML(t, cls.join(' '), { queMark: p.que === s });
     }
-    if (appendedWin != null) {
-      const s = R.suitOf(appendedWin);
-      if (prevSuit !== -1 && s !== prevSuit) html += tileHTML(appendedWin, 'lg gap win-tile idle');
-      else html += tileHTML(appendedWin, 'lg win-tile idle');
-    }
+    state.prevSuit = prevSuit;
     return html;
+  }
+
+  function userHandHTML(p) {
+    const req = engine.pendingAsk;
+    const canPlay = req && req.type === 'turn';
+    const counts = R.countsOf(p.hand);
+    const queCount = R.countSuit(counts, p.que);
+    const state = { prevSuit: -1 };
+    let html = '';
+
+    if (p.won) {
+      // 胡牌后：自摸的牌单独放在最右并高亮；点炮/抢杠则把胡的那张牌接在最右并高亮
+      const info = p.winInfo || {};
+      const body = info.selfDraw ? p.hand.slice(0, -1) : p.hand.slice().sort((a, b) => a - b);
+      html = appendSortedHandTiles(html, body, p, false, 0, state);
+      let winTile = null;
+      if (info.selfDraw) winTile = p.hand.length ? p.hand[p.hand.length - 1] : null;
+      else if (info.winTile != null) winTile = info.winTile;
+      if (winTile != null) {
+        const s = R.suitOf(winTile);
+        const cls = ['lg', 'drawn', 'idle', 'win-tile'];
+        if (p.que === s) cls.push('que-tile');
+        html += tileHTML(winTile, cls.join(' '), { queMark: p.que === s });
+      }
+      return html;
+    }
+
+    const holdDrawn = canPlay && req.mode !== 'discard' && p.hand.length > 0;
+    if (holdDrawn) {
+      // 摸到的牌先单独放在手牌最右侧（不参与排序），出牌后引擎才整手重排
+      const normal = p.hand.slice(0, -1);
+      const drawn = p.hand[p.hand.length - 1];
+      html = appendSortedHandTiles(html, normal, p, canPlay, queCount, state);
+      const s = R.suitOf(drawn);
+      const cls = ['lg', 'drawn'];
+      if (p.que === s) cls.push('que-tile');
+      if (queCount > 0 && s !== p.que) cls.push('locked');
+      else cls.push('playable');
+      if (queCount > 0 && s === p.que) cls.push('must');
+      html += tileHTML(drawn, cls.join(' '), { queMark: p.que === s });
+      return html;
+    }
+    return appendSortedHandTiles(html, p.hand, p, canPlay, queCount, state);
   }
 
   function turnLabel() {
@@ -439,7 +481,10 @@
           meta = `${fromName} 点炮 ${info.winTile != null ? R.tileLabel(info.winTile) : ''} · 点炮者付 ${info.score} 分`;
         }
         let handHtml = '';
-        for (const t of p.hand) handHtml += tileHTML(t, '');
+        for (let i = 0; i < p.hand.length; i++) {
+          const mark = info.selfDraw && i === p.hand.length - 1 ? 'win-tile' : '';
+          handHtml += tileHTML(p.hand[i], mark);
+        }
         if (!info.selfDraw && info.winTile != null) handHtml += tileHTML(info.winTile, 'win-tile');
         detail = `<div class="res-tags">${tags}${scoreTag}</div>
           <div class="res-meta">${meta}${info.qiangGang ? '（抢杠胡）' : ''}${gangText ? ' · 杠分：' + gangText : ''}</div>
@@ -683,37 +728,56 @@
     }
   });
 
-  dom.btnSpeed.addEventListener('click', () => {
-    store.prefs.speed = store.prefs.speed === 'fast' ? 'normal' : 'fast';
+  function setSpeed(next) {
+    store.prefs.speed = next === 'fast' ? 'fast' : 'normal';
     if (engine) engine.speed = store.prefs.speed === 'fast' ? 0.4 : 1;
     saveStore();
     renderTopbar();
+    postFrameState();
     toast(store.prefs.speed === 'fast' ? '电脑玩家行动加快' : '恢复正常节奏');
-  });
-  dom.btnSound.addEventListener('click', () => {
-    store.prefs.sound = !store.prefs.sound;
+  }
+  function setSound(on) {
+    store.prefs.sound = !!on;
     sfx.setEnabled(store.prefs.sound);
     if (store.prefs.sound) { sfx.warm(); sfx.tap(); }
     saveStore();
     renderTopbar();
-  });
-  dom.btnRules.addEventListener('click', () => {
+    postFrameState();
+  }
+  function toggleRules() {
     sfx.warm();
     sfx.tap();
     if (modal && modal.kind === 'rules') { closeModal(); return; }
     openModal('rules', rulesModalHTML());
-  });
-  dom.btnSummary.addEventListener('click', () => {
-    if (lastSummary) { sfx.tap(); openModal('result', resultModalHTML(lastSummary)); }
-  });
-  dom.btnRestart.addEventListener('click', () => {
+  }
+  function restartFromButton() {
     if (!engine) return;
     sfx.warm();
     sfx.tap();
     const wasEnded = !!lastSummary && engine.phase === 'ended';
     startRoundFromStore();
     toast(wasEnded ? '已开始新的一局' : '本局已重开，本局分数已回滚');
+  }
+  dom.btnSpeed.addEventListener('click', () => setSpeed(store.prefs.speed === 'fast' ? 'normal' : 'fast'));
+  dom.btnSound.addEventListener('click', () => setSound(!store.prefs.sound));
+  dom.btnRules.addEventListener('click', toggleRules);
+  dom.btnSummary.addEventListener('click', () => {
+    if (lastSummary) { sfx.tap(); openModal('result', resultModalHTML(lastSummary)); }
   });
+  dom.btnRestart.addEventListener('click', restartFromButton);
+
+  // 行舟内嵌面板顶栏按钮通过 postMessage 发指令进来（embed 模式下游戏自身顶栏隐藏）
+  if (EMBED) {
+    window.addEventListener('message', ev => {
+      const data = ev.data;
+      if (!data || data.type !== 'mj-cmd') return;
+      if (data.cmd === 'query-state') postFrameState();
+      else if (data.cmd === 'toggle-speed') setSpeed(store.prefs.speed === 'fast' ? 'normal' : 'fast');
+      else if (data.cmd === 'toggle-sound') setSound(!store.prefs.sound);
+      else if (data.cmd === 'rules') toggleRules();
+      else if (data.cmd === 'restart') restartFromButton();
+    });
+  }
   window.addEventListener('keydown', e => {
     if (e.key === 'Escape' && modal && modal.kind !== 'que') closeModal();
   });
@@ -724,7 +788,7 @@
     const w = dom.stage.clientWidth;
     const h = dom.stage.clientHeight;
     if (!w || !h) return;
-    const scale = Math.min(w / (TABLE_W + 24), h / (TABLE_H + 24));
+    const scale = Math.min(w / (TABLE_W + 16), h / (TABLE_H + 16));
     dom.table.style.transform = `translate(-50%, -50%) scale(${scale.toFixed(4)})`;
   }
   window.addEventListener('resize', fitTable);
@@ -737,6 +801,7 @@
     fitTable();
     requestAnimationFrame(fitTable);
     startRoundFromStore();
+    postFrameState();
   }
 
   window.mjApp = {

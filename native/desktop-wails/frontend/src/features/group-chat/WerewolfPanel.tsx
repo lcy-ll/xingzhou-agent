@@ -98,7 +98,7 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
   // 对局结束或中断后默认展示复盘用的内心独白。
   useEffect(() => {
     if (game && game.status !== 'running') setShowThoughts(true);
-  }, [game]);
+  }, [game?.status]);
 
   const displayLines = useMemo(
     () => (game ? game.lines.filter((line) => showThoughts || line.kind !== 'thought') : []),

@@ -1596,7 +1596,17 @@ func fitGroupContextLines(lines []string, budget int, unit string) string {
 
 var groupStanceBlockRe = regexp.MustCompile("(?is)\x60\x60\x60group_stance[ \\t]*\\r?\\n?(.*?)\x60\x60\x60\\s*$")
 var teamStanceBlockRe = regexp.MustCompile("(?is)\x60\x60\x60team_stance[ \\t]*\\r?\\n?(.*?)\x60\x60\x60\\s*$")
+var trailingJSONFenceRe = regexp.MustCompile("(?is)\x60\x60\x60(?:json|group_stance|team_stance)?[ \\t]*\\r?\\n?(.*?)\x60\x60\x60\\s*$")
 var groupProposalIDRe = regexp.MustCompile(`^P([0-9]{1,3})$`)
+
+// stancePayload 对应模型在立场 JSON 中可能输出的字段（kind 与旧版 stance 别名均兼容）。
+type stancePayload struct {
+	Kind       string `json:"kind"`
+	Stance     string `json:"stance"`
+	ProposalID string `json:"proposalId"`
+	Proposal   string `json:"proposal"`
+	Summary    string `json:"summary"`
+}
 
 // clipRunes 按字符数截断并追加省略号，不附加其他说明。
 func clipRunes(text string, limit int) string {
@@ -1638,23 +1648,42 @@ func parseTeamStance(text string) (string, *GroupStance) {
 }
 
 // parseStanceBlock 按指定围栏正则解析回复末尾的结构化立场块；格式不合法时只剥离代码块并视为无立场。
+// 若模型漏写围栏，会继续兼容末尾的 ```json 围栏或裸 JSON 对象，避免原始 JSON 残留在正文里。
 func parseStanceBlock(text string, blockRe *regexp.Regexp) (string, *GroupStance) {
 	trimmed := strings.TrimSpace(text)
-	loc := blockRe.FindStringSubmatchIndex(trimmed)
-	if loc == nil {
-		return trimmed, nil
+	if loc := blockRe.FindStringSubmatchIndex(trimmed); loc != nil {
+		clean := strings.TrimSpace(trimmed[:loc[0]])
+		body := strings.TrimSpace(trimmed[loc[2]:loc[3]])
+		return clean, buildStance(body)
 	}
-	clean := strings.TrimSpace(trimmed[:loc[0]])
-	body := strings.TrimSpace(trimmed[loc[2]:loc[3]])
-	raw := struct {
-		Kind       string `json:"kind"`
-		Stance     string `json:"stance"`
-		ProposalID string `json:"proposalId"`
-		Proposal   string `json:"proposal"`
-		Summary    string `json:"summary"`
-	}{}
-	if err := json.Unmarshal([]byte(body), &raw); err != nil {
-		return clean, nil
+	// 兼容模型使用 ```json 或通用围栏包裹立场 JSON 的情况。
+	if loc := trailingJSONFenceRe.FindStringSubmatchIndex(trimmed); loc != nil {
+		body := strings.TrimSpace(trimmed[loc[2]:loc[3]])
+		if stance, ok := buildStanceShaped(body); ok {
+			return strings.TrimSpace(trimmed[:loc[0]]), stance
+		}
+	}
+	// 兼容模型忘记写围栏、直接在回复末尾输出裸 JSON 对象的情况。
+	if clean, body, ok := splitTrailingStanceJSON(trimmed); ok {
+		return clean, buildStance(body)
+	}
+	return trimmed, nil
+}
+
+// buildStance 解析立场 JSON 并做字段校验；格式或语义不合法返回 nil。
+func buildStance(body string) *GroupStance {
+	stance, _ := buildStanceShaped(body)
+	return stance
+}
+
+// buildStanceShaped 解析立场 JSON；第二个返回值表示 JSON 是否具备立场结构（含 kind/stance 字段）。
+func buildStanceShaped(body string) (*GroupStance, bool) {
+	var raw stancePayload
+	if err := json.Unmarshal([]byte(strings.TrimSpace(body)), &raw); err != nil {
+		return nil, false
+	}
+	if strings.TrimSpace(raw.Kind) == "" && strings.TrimSpace(raw.Stance) == "" {
+		return nil, false
 	}
 	kind := strings.ToLower(strings.TrimSpace(raw.Kind))
 	if kind == "" {
@@ -1665,21 +1694,41 @@ func parseStanceBlock(text string, blockRe *regexp.Regexp) (string, *GroupStance
 	case "propose":
 		proposal := clipRunes(raw.Proposal, 4000)
 		if proposal == "" {
-			return clean, nil
+			return nil, true
 		}
 		stance.Proposal = proposal
 	case "agree":
 		proposalID := normalizeProposalID(raw.ProposalID)
 		if proposalID == "" || !groupProposalIDRe.MatchString(proposalID) {
-			return clean, nil
+			return nil, true
 		}
 		stance.ProposalID = proposalID
 	case "disagree", "abstain":
 		stance.ProposalID = ""
 	default:
-		return clean, nil
+		return nil, true
 	}
-	return clean, stance
+	return stance, true
+}
+
+// splitTrailingStanceJSON 从文本末尾提取裸 JSON 立场对象，返回清理后的正文与 JSON 片段。
+func splitTrailingStanceJSON(text string) (string, string, bool) {
+	if !strings.HasSuffix(text, "}") {
+		return "", "", false
+	}
+	for offset := 0; offset < len(text); {
+		index := strings.IndexByte(text[offset:], '{')
+		if index < 0 {
+			break
+		}
+		pos := offset + index
+		candidate := text[pos:]
+		if _, ok := buildStanceShaped(candidate); ok {
+			return strings.TrimSpace(text[:pos]), candidate, true
+		}
+		offset = pos + 1
+	}
+	return "", "", false
 }
 
 // groupDiscussionPositionsText 汇总此前发言成员声明的提案与最新立场，供后续发言者引用已有提案编号。
@@ -1757,6 +1806,11 @@ func (s *Service) evaluateGroupDiscussionLocked(msg *GroupMessage) (outcome stri
 	if msg.DiscussionOutcome != "" {
 		return "", "", false
 	}
+	return s.computeGroupDiscussionLocked(msg)
+}
+
+// computeGroupDiscussionLocked 根据各成员最新立场计算讨论结论，不检查既有 DiscussionOutcome。
+func (s *Service) computeGroupDiscussionLocked(msg *GroupMessage) (outcome string, conclusion string, finished bool) {
 	proposals := make(map[string]string)
 	proposalOrder := make([]string, 0)
 	type memberState struct {
@@ -2221,6 +2275,7 @@ func (s *Service) restoreGroups() error {
 		sort.SliceStable(gs.messages, func(i, j int) bool { return gs.messages[i].CreatedAt.Before(gs.messages[j].CreatedAt) })
 		for _, msg := range gs.messages {
 			changed := false
+			stanceRepaired := false
 			for i := range msg.Turns {
 				turn := &msg.Turns[i]
 				if turn.TaskID == "" {
@@ -2252,8 +2307,29 @@ func (s *Service) restoreGroups() error {
 					turn.Status = "interrupted"
 					turn.Error = "上次运行中断，可重新发送消息。"
 				}
+				// 旧版本未识别缺少围栏的立场 JSON：恢复时重新剥离并补全立场，避免原始 JSON 继续显示在正文中。
+				if turn.DiscussionRound > 0 && turn.Status == "completed" && turn.Stance == nil {
+					if clean, stance := parseGroupStance(turn.Text); clean != turn.Text || stance != nil {
+						turn.Text = clean
+						turn.Stance = stance
+						if run.assistant != nil {
+							run.assistant.Text = clean
+						}
+						stanceRepaired = true
+					}
+				}
 				turn.UpdatedAt = time.Now().UTC()
 				changed = true
+			}
+			if stanceRepaired && msg.Discussion && msg.DiscussionOutcome != "" && msg.DiscussionOutcome != "ended" {
+				previous := msg.DiscussionOutcome
+				msg.DiscussionOutcome = ""
+				if outcome, conclusion, finished := s.evaluateGroupDiscussionLocked(msg); finished {
+					msg.DiscussionOutcome = outcome
+					msg.Conclusion = conclusion
+				} else {
+					msg.DiscussionOutcome = previous
+				}
 			}
 			if changed {
 				_ = s.save(change{"group_message", msg.ID, *msg})

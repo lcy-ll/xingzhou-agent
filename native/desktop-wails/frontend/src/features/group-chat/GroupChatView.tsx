@@ -1208,6 +1208,10 @@ export function GroupChatView({
           groupName={group.name}
           projectId={group.projectId ?? null}
           members={members}
+          onEditMembers={() => {
+            setWerewolfOpen(false);
+            onManageMembers();
+          }}
           onClose={() => setWerewolfOpen(false)}
         />
       )}

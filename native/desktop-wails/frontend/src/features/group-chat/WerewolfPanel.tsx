@@ -21,6 +21,8 @@ interface Props {
   groupName: string;
   projectId: string | null;
   members: GroupMember[];
+  /** 关闭本面板并打开群聊的「管理成员」弹窗，用于在开局前增减 Bot。 */
+  onEditMembers?: () => void;
   onClose: () => void;
 }
 
@@ -78,7 +80,7 @@ function errorText(err: unknown): string {
 }
 
 /** 狼人杀观战面板组件。 */
-export function WerewolfPanel({ groupId, groupName, projectId, members, onClose }: Props) {
+export function WerewolfPanel({ groupId, groupName, projectId, members, onEditMembers, onClose }: Props) {
   const [game, setGame] = useState<WerewolfGame | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -307,7 +309,9 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
             </p>
             {projectId !== null ? <div className="ww-notice">当前群聊绑定了项目，狼人杀仅支持未绑定项目的群聊。</div> : null}
             {!validSeats ? (
-              <div className="ww-notice">需要 4–8 名群成员才能开局，当前 {count} 名，请先在「管理成员」里调整成员。</div>
+              <div className="ww-notice">
+                需要 4–8 名群成员才能开局，当前 {count} 名{onEditMembers ? '，点下方「调整成员」增减 Bot。' : '，请先在「管理成员」里调整成员。'}
+              </div>
             ) : (
               <div className="ww-role-preview">本局配置：{ROLE_PREVIEW[count]}</div>
             )}
@@ -326,14 +330,22 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onClose 
                 </div>
               ))}
             </div>
-            <button
-              type="button"
-              className="ww-start-btn"
-              onClick={() => void handleStart()}
-              disabled={busy || !validSeats || projectId !== null}
-            >
-              {busy ? '正在开局…' : '开始对局'}
-            </button>
+            <div className="ww-lobby-actions">
+              <button
+                type="button"
+                className="ww-start-btn"
+                onClick={() => void handleStart()}
+                disabled={busy || !validSeats || projectId !== null}
+              >
+                {busy ? '正在开局…' : '开始对局'}
+              </button>
+              {onEditMembers ? (
+                <button type="button" className="ww-members-btn" onClick={onEditMembers} disabled={busy}>
+                  调整成员
+                </button>
+              ) : null}
+            </div>
+            <p className="ww-lobby-hint">4–8 名成员都能上场；点「调整成员」可勾选群里的 Bot 增减成员，保存后回到这里重新开局面。</p>
           </div>
         ) : (
           <div className={`ww-stage ${game.night ? 'is-night' : 'is-day'}`} data-status={game.status}>

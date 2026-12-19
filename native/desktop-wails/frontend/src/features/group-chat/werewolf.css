@@ -25,6 +25,11 @@
 .ww-avatar { flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--raised); border: 1px solid var(--line); color: var(--text); font-weight: 600; }.ww-start-btn { display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 22px; border-radius: 999px; border: 1px solid transparent; background: var(--accent); color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
 .ww-start-btn:hover:not(:disabled) { background: var(--accent-strong); }
 .ww-start-btn:disabled { opacity: 0.45; cursor: default; }
+.ww-lobby-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ww-members-btn { display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 18px; border-radius: 999px; border: 1px solid var(--line-strong); background: transparent; color: var(--text); font-size: 13px; cursor: pointer; }
+.ww-members-btn:hover:not(:disabled) { background: var(--hover); border-color: var(--accent); color: var(--accent); }
+.ww-members-btn:disabled { opacity: 0.45; cursor: default; }
+.ww-lobby-hint { margin: 10px 0 0; font-size: 12px; color: var(--dim); }
 
 /* 群聊右上角的狼人杀入口按钮（仅未绑定项目的群聊渲染） */
 .group-head-actions .ww-entry-btn { border-color: var(--accent); background: var(--accent-surface); color: var(--accent); }

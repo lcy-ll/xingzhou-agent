@@ -446,3 +446,25 @@ func TestScanInstalledAppsDedupAndSort(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowInfoFrontmostAcceptsBoolAndNumber(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{`{"appName":"Safari","frontmost":true}`, true},
+		{`{"appName":"Safari","frontmost":false}`, false},
+		{`{"appName":"Safari","frontmost":1}`, true},
+		{`{"appName":"Safari","frontmost":0}`, false},
+		{`{"appName":"Safari"}`, false},
+	}
+	for _, c := range cases {
+		var win WindowInfo
+		if err := json.Unmarshal([]byte(c.raw), &win); err != nil {
+			t.Fatalf("解析 %s 失败: %v", c.raw, err)
+		}
+		if win.Frontmost != c.want {
+			t.Fatalf("解析 %s 的 frontmost 应为 %v，实际 %v", c.raw, c.want, win.Frontmost)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package computer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -41,6 +42,34 @@ type WindowInfo struct {
 	Title     string `json:"title,omitempty"`
 	Bounds    Rect   `json:"bounds"`
 	Frontmost bool   `json:"frontmost,omitempty"`
+}
+
+// UnmarshalJSON 兼容桥接层把布尔字段序列化为 true/false 或 1/0 的情况，
+// 避免单个字段类型差异导致整个窗口/控件快照解析失败。
+func (w *WindowInfo) UnmarshalJSON(data []byte) error {
+	type windowInfoAlias WindowInfo
+	aux := struct {
+		*windowInfoAlias
+		Frontmost json.RawMessage `json:"frontmost"`
+	}{windowInfoAlias: (*windowInfoAlias)(w)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	w.Frontmost = false
+	if len(aux.Frontmost) == 0 || string(aux.Frontmost) == "null" {
+		return nil
+	}
+	var flag bool
+	if err := json.Unmarshal(aux.Frontmost, &flag); err == nil {
+		w.Frontmost = flag
+		return nil
+	}
+	var number int
+	if err := json.Unmarshal(aux.Frontmost, &number); err == nil {
+		w.Frontmost = number != 0
+		return nil
+	}
+	return fmt.Errorf("frontmost 字段类型无效: %s", string(aux.Frontmost))
 }
 
 // UIElement 描述通过 macOS 无障碍树提取的单个可交互控件及其逻辑坐标。

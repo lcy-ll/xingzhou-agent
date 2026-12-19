@@ -87,7 +87,8 @@ char *xzListWindowsJSON(void) {
                     @"appName": owner,
                     @"bundleId": bundleID,
                     @"title": title,
-                    @"frontmost": @(pid == frontPID),
+                    // 必须显式使用 @YES/@NO：直接 @(pid == frontPID) 会按 int 装箱，JSON 输出 1/0 导致 Go 端解析 bool 失败。
+                    @"frontmost": (pid == frontPID) ? @YES : @NO,
                     @"bounds": @{
                         @"x": @((int)llround(rect.origin.x)),
                         @"y": @((int)llround(rect.origin.y)),
@@ -299,7 +300,7 @@ static void xzWalkAX(AXUIElementRef el, int depth, int maxDepth, int maxElements
                     @"title": title ?: @"",
                     @"description": desc ?: @"",
                     @"value": value ?: @"",
-                    @"enabled": @(enabled),
+                    @"enabled": enabled ? @YES : @NO,
                     @"bounds": @{
                         @"x": @((int)llround(frame.origin.x)),
                         @"y": @((int)llround(frame.origin.y)),

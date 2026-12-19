@@ -1973,6 +1973,71 @@ async function test() {
   assert.equal(resolveNewTerminalCwd('', '/tmp/old'), '/tmp/old');
   assert(isHomeDirectory('/home/lcy') && !isHomeDirectory('/home/lcy/code'));
   console.log('terminal project cwd OK');
+
+  // Git 面板：非 Git 项目显示引导态而非底层报错，并提供一键初始化仓库。
+  w.document.getElementById('root').innerHTML = '';
+  w.__gitCalls = [];
+  w.__gitStatusThrow = false;
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name !== 'git.workspace') return reply(undefined);
+    w.__gitCalls.push(params);
+    if (params.action === 'status' && w.__gitStatusThrow) {
+      throw new Error('fatal: not a git repository (or any of the parent directories): .git exit status 128');
+    }
+    if (params.action === 'status') {
+      return reply({ notRepository: true, branch: '', branches: [], changes: [], diff: '' });
+    }
+    if (params.action === 'init') {
+      return reply({ branch: 'main', branches: ['main'], changes: [], diff: '' });
+    }
+    return reply(undefined);
+  };
+  const gitHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { GitWorkspace } from './src/features/workbench/GitWorkspace';
+        const noop = () => {};
+        const project = { id: 'p', name: 'test', path: '/tmp/no-repo' };
+        createRoot(document.getElementById('root')).render(
+          React.createElement(GitWorkspace, { project, onWorktree: noop, embedded: true }),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  const gitBundle = gitHarness.outputFiles.find((f) => f.path.endsWith('.js')).text;
+  w.eval(gitBundle);
+  await wait(250);
+  assert(q('.git-empty')?.textContent.includes('还不是 Git 仓库'), '非 Git 项目应展示空状态引导');
+  assert.equal(q('.git-error'), null, '非 Git 项目不应显示红色报错');
+  assert(q('.workbench-panel-title small')?.textContent.includes('未初始化'), '标题应标示未初始化而不是 HEAD');
+  // 旧版引擎直接抛 fatal 时也应回退到同样的引导态。
+  w.document.getElementById('root').innerHTML = '';
+  w.__gitStatusThrow = true;
+  w.__gitCalls = [];
+  w.eval(gitBundle);
+  await wait(250);
+  assert(q('.git-empty')?.textContent.includes('还不是 Git 仓库'), '底层 not a git repository 报错应转为引导态');
+  assert.equal(q('.git-error'), null, 'fatal 信息不应直接暴露给用户');
+  const initBtn = Array.from(w.document.querySelectorAll('.git-empty button')).find((b) => b.textContent.includes('初始化 Git 仓库'));
+  assert(initBtn, '引导态应提供初始化按钮');
+  initBtn.click();
+  await wait(200);
+  assert(w.__gitCalls.some((call) => call.action === 'init' && call.projectId === 'p'), '点击初始化应调用 git.workspace init');
+  assert(q('.git-controls'), '初始化成功后应切换到正常 Git 操作面板');
+  assert.equal(q('.git-empty'), null, '初始化成功后应移除引导态');
+  assert(q('.workbench-panel-title small')?.textContent.includes('main'), '初始化后标题应显示新分支 main');
+  console.log('git not-repository state OK');
 }
 test()
   .then(() => process.exit(0))

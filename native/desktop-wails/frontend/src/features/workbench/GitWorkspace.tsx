@@ -6,14 +6,26 @@ import type { ProjectRecord } from '../../types';
 import { IconBranch, IconRefresh } from '../../components/Icons';
 import '../../components/gitPanel.css';
 
-/** 后端返回的仓库当前分支、变更列表与差异视图。 */
+/** 后端返回的仓库当前分支、变更列表与差异视图；notRepository 表示项目尚未初始化 Git。 */
 interface View {
   branch: string;
   branches: string[];
   changes: Array<{ path: string; status: string }>;
   diff: string;
   suggestion?: string;
+  notRepository?: boolean;
 }
+
+const NOT_REPOSITORY_VIEW: View = {
+  branch: '',
+  branches: [],
+  changes: [],
+  diff: '',
+  notRepository: true,
+};
+
+/** 兼容旧版引擎：底层 fatal 属于「项目不是 Git 仓库」时转为引导态而不是红色报错。 */
+const looksLikeNotRepository = (value: unknown) => /not a git repository/i.test(String(value));
 
 interface GitWorkspaceProps {
   project: ProjectRecord;
@@ -48,7 +60,16 @@ export function GitWorkspace({ project, onWorktree, embedded = false, onClose }:
         if (action === 'suggest') setMessage(result.suggestion || '');
         if (action === 'commit') setMessage('');
       } catch (e) {
-        setError(String(e));
+        if (looksLikeNotRepository(e)) {
+          if (action === 'status') {
+            setView(NOT_REPOSITORY_VIEW);
+            setError('');
+          } else {
+            setError('当前项目还没有初始化 Git 仓库，请先点击「初始化 Git 仓库」。');
+          }
+        } else {
+          setError(String(e));
+        }
       } finally {
         setBusy(false);
       }
@@ -65,6 +86,8 @@ export function GitWorkspace({ project, onWorktree, embedded = false, onClose }:
   }, [run]);
 
   const staged = view?.changes.some((c) => ![' ', '?'].includes(c.status[0]));
+  const notRepository = Boolean(view?.notRepository);
+  const branchLabel = notRepository ? '未初始化' : view?.branch || 'HEAD';
 
   const body = (
     <>
@@ -73,6 +96,28 @@ export function GitWorkspace({ project, onWorktree, embedded = false, onClose }:
           {error}
         </p>
       )}
+      {!view && !error ? (
+        <div className="git-empty is-loading" role="status">
+          <small>正在读取仓库状态…</small>
+        </div>
+      ) : notRepository ? (
+        <div className="git-empty">
+          <span className="git-empty-icon">
+            <IconBranch className="ico" />
+          </span>
+          <strong>当前项目还不是 Git 仓库</strong>
+          <p>初始化后即可管理分支、暂存与提交，并用独立 Worktree 隔离多 Bot 协作改动；不会改动现有文件。</p>
+          <div className="git-empty-actions">
+            <button type="button" className="btn-primary sm" disabled={busy} onClick={() => void run('init')}>
+              {busy ? '初始化中…' : '初始化 Git 仓库'}
+            </button>
+            <button type="button" className="btn-outline sm" disabled={busy} onClick={() => void run('status')}>
+              重新检查
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
       <fieldset disabled={busy} className="git-controls">
         <div>
           <input
@@ -146,6 +191,8 @@ export function GitWorkspace({ project, onWorktree, embedded = false, onClose }:
       </fieldset>
       {busy && <small>处理中…</small>}
       <pre>{view?.diff}</pre>
+        </>
+      )}
     </>
   );
 
@@ -157,7 +204,7 @@ export function GitWorkspace({ project, onWorktree, embedded = false, onClose }:
             <IconBranch className="ico sm" />
             <strong>Git</strong>
             <small title={project.path}>
-              {project.name} / {view?.branch || 'HEAD'}
+              {project.name} / {branchLabel}
             </small>
           </div>
           <div className="workbench-panel-actions">
@@ -186,7 +233,7 @@ export function GitWorkspace({ project, onWorktree, embedded = false, onClose }:
     >
       <header className="settings-header">
         <strong>
-          Git · {project.name} / {view?.branch || 'HEAD'}
+          Git · {project.name} / {branchLabel}
         </strong>
         <div>
           <button className="btn-ghost sm" disabled={busy} onClick={() => void run('status')}>

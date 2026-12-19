@@ -54,3 +54,75 @@
   color: var(--red);
   overflow-wrap: anywhere;
 }
+
+/* 非 Git 项目的引导态：替代底层 fatal 报错，提供一键初始化 */
+.git-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: auto;
+  padding: 28px 18px;
+  max-width: 420px;
+  text-align: center;
+  color: var(--dimmer);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.git-empty.is-loading {
+  padding: 20px;
+}
+
+.git-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 2px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.git-empty-icon .ico {
+  width: 18px;
+  height: 18px;
+}
+
+.git-empty strong {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.git-empty p {
+  margin: 0;
+  max-width: 372px;
+  text-wrap: balance;
+}
+
+.git-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.git-empty-actions .btn-primary.sm {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.git-empty-actions .btn-outline.sm {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+}

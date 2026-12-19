@@ -17,13 +17,15 @@ type GitInput struct {
 }
 
 // GitView 返回操作完成后的仓库当前分支、分支列表、变更状态与截断后的差异文本。
+// NotRepository 为 true 表示项目尚未初始化 Git 仓库，此时其余字段为空，供界面展示引导态。
 type GitView struct {
-	Suggestion string      `json:"suggestion,omitempty"`
-	Branch     string      `json:"branch"`
-	Branches   []string    `json:"branches"`
-	Changes    []gitChange `json:"changes"`
-	Diff       string      `json:"diff"`
-	Path       string      `json:"path,omitempty"`
+	Suggestion    string      `json:"suggestion,omitempty"`
+	Branch        string      `json:"branch"`
+	Branches      []string    `json:"branches"`
+	Changes       []gitChange `json:"changes"`
+	Diff          string      `json:"diff"`
+	Path          string      `json:"path,omitempty"`
+	NotRepository bool        `json:"notRepository,omitempty"`
 }
 type gitChange struct {
 	Status string `json:"status"`
@@ -44,11 +46,35 @@ func Repository(ctx context.Context, dir, profile string, input GitInput) (GitVi
 	}
 	root, err := run("rev-parse", "--show-toplevel")
 	if err != nil {
-		return view, err
+		if !isNotGitRepositoryError(err) {
+			return view, err
+		}
+		// 项目尚未纳入 Git：状态查询返回引导态，不把底层 fatal 当作错误抛给界面。
+		switch input.Action {
+		case "status":
+			return GitView{NotRepository: true, Branches: []string{}, Changes: []gitChange{}}, nil
+		case "init":
+			if _, initErr := run("init", "-b", "main"); initErr != nil {
+				// 旧版 git 不支持 -b 时回退到默认初始化并把尚未提交的分支指向 main。
+				if _, fallbackErr := run("init"); fallbackErr != nil {
+					return view, fallbackErr
+				}
+				if _, refErr := run("symbolic-ref", "HEAD", "refs/heads/main"); refErr != nil {
+					return view, refErr
+				}
+			}
+			err = nil
+		default:
+			return view, errors.New("当前项目还没有初始化 Git 仓库")
+		}
+	} else {
+		dir = strings.TrimSuffix(root, "\n")
+		if input.Action == "init" {
+			return view, errors.New("该项目已经在 Git 仓库中")
+		}
 	}
-	dir = strings.TrimSuffix(root, "\n")
 	switch input.Action {
-	case "status", "suggest":
+	case "status", "suggest", "init":
 	case "stage":
 		_, err = run("add", "--", input.Path)
 	case "unstage":
@@ -125,6 +151,11 @@ func Repository(ctx context.Context, dir, profile string, input GitInput) (GitVi
 		}
 	}
 	return view, nil
+}
+
+// isNotGitRepositoryError 判断 git 报错是否仅因为当前目录不在任何 Git 仓库中。
+func isNotGitRepositoryError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "not a git repository")
 }
 
 // CreateTeamWorktree 为多 Bot 协作创建隔离 Git worktree，避免直接污染主工作区。

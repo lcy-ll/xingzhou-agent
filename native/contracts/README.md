@@ -198,7 +198,7 @@
 | `task.undoFile` | `{"taskId":"t","path":"a.go"}` | 返回更新后的 `Result`。`task.undo` 附 `path/status`，对应 `files[].undone=true`。外部修改返回 `undo_conflict`。 |
 | `chat.fork` | `{"chatId":"c","taskId":"t","rollback":true}` | 返回新聊天，复制历史至指定轮结束。仅显式勾选时逆序撤销后续轮次可撤销的文件。冲突即停，先前已撤销的轮次保持原状。省略 `taskId` 时沿用整段复制。 |
 | `agent.get` 和 `agent.set` | `{"helper":"","fallback":"","servers":[{"name":"demo","command":"/path/to/server","args":[],"enabled":false}],"autoClean":false}` | 获取或整体保存上述配置。模型 ID 使用 `model.list` 的带提供商前缀的 ID。外部服务名唯一。工具从下一任务开始生效，`autoClean` 从下次引擎启动生效。 |
-| `git.workspace` | `{"projectId":"p","action":"status"}` | 返回 `branch/branches/changes/diff`。`stage/unstage` 传 `path`，`suggest` 返回 `suggestion`，`commit` 传 `message`，`switch/merge/worktree` 传 `branch`。`worktree` 返回新项目，`merge` 只快进。Git 失败返回 `git_error`。 |
+| `git.workspace` | `{"projectId":"p","action":"status"}` | 返回 `branch/branches/changes/diff`。项目尚未纳入 Git 时 `status` 不报错而返回 `notRepository:true`；`action:"init"` 在项目目录初始化 `main` 分支仓库。`stage/unstage` 传 `path`，`suggest` 返回 `suggestion`，`commit` 传 `message`，`switch/merge/worktree` 传 `branch`。`worktree` 返回新项目，`merge` 只快进。其他 Git 失败返回 `git_error`。 |
 | `storage.info` 和 `storage.clean` | `{}` | 返回 `os/arch/go/bytes/workspaces/logs/cache/expired/removed`，单位为字节。仅清理当前档案内 30 天前的命令日志、缓存和空工作区目录。 |
 | `schedule.save` | `{"jobs":[{"id":"j","name":"每日巡检","projectId":"","time":"09:00","prompt":"检查今日改动","enabled":true,"weekdays":[1,3,5]}]}` | 全量保存，返回任务数组。空项目 ID 使用本地工作区；`weekdays` 为 0（周日）…6（周六），为空表示每天。`schedule.list` 读取；`schedule.due` 在匹配本地时分、星期且当日未执行时领取，记录 `last` 与 `lastAt`，一天一次。 |
 

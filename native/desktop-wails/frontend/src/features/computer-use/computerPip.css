@@ -1,4 +1,4 @@
-/* 电脑操控实时预览浮窗：右下角固定展示最新界面画面、动作状态与停止按钮 */
+/* 电脑操控实时预览浮窗：默认右下角展示，可拖动移动并记住位置 */
 
 .computer-pip {
   position: fixed;
@@ -15,6 +15,23 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
+  cursor: grab;
+}
+
+/* 拖动期间禁止选中文字并保持抓取光标，即使指针移出浮窗 */
+body.computer-pip-dragging {
+  user-select: none;
+  cursor: grabbing;
+}
+
+body.computer-pip-dragging .computer-pip-head,
+.computer-pip.is-dragging,
+.computer-pip.is-dragging .computer-pip-head {
+  cursor: grabbing;
+}
+
+.computer-pip.is-dragging {
+  user-select: none;
 }
 
 .computer-pip-head {
@@ -23,6 +40,8 @@
   gap: 7px;
   font-size: 12.5px;
   min-width: 0;
+  user-select: none;
+  touch-action: none;
 }
 
 .computer-pip-head strong {

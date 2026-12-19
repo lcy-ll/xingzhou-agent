@@ -23,6 +23,52 @@ interface ComputerPermissions {
   hint?: string;
 }
 
+/** 浮窗左上角位置。 */
+interface PipPosition {
+  x: number;
+  y: number;
+}
+
+/** 浮窗位置持久化键；未设置时沿用右下角默认位置。 */
+const POSITION_KEY = 'xingzhou.ui.computer-pip.v1';
+
+/** 读取上次拖动保存的位置，损坏或缺失时返回 null。 */
+function readStoredPosition(): PipPosition | null {
+  try {
+    const raw = window.localStorage.getItem(POSITION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PipPosition>;
+    if (typeof parsed.x !== 'number' || typeof parsed.y !== 'number') return null;
+    if (!Number.isFinite(parsed.x) || !Number.isFinite(parsed.y)) return null;
+    return { x: parsed.x, y: parsed.y };
+  } catch {
+    return null;
+  }
+}
+
+/** 保存浮窗位置；传 null 表示清除记录、恢复默认右下角。 */
+function writeStoredPosition(pos: PipPosition | null): void {
+  try {
+    if (pos) {
+      window.localStorage.setItem(POSITION_KEY, JSON.stringify({ x: Math.round(pos.x), y: Math.round(pos.y) }));
+    } else {
+      window.localStorage.removeItem(POSITION_KEY);
+    }
+  } catch {
+    // 忽略受限存储错误
+  }
+}
+
+/** 将浮窗左上角限制在视口内，避免拖出屏幕后抓不回来。 */
+function clampPosition(pos: PipPosition, width: number, height: number): PipPosition {
+  const maxX = Math.max(0, window.innerWidth - width);
+  const maxY = Math.max(0, window.innerHeight - height);
+  return {
+    x: Math.min(Math.max(pos.x, 0), maxX),
+    y: Math.min(Math.max(pos.y, 0), maxY),
+  };
+}
+
 interface ComputerPipProps {
   /** 当前任务是否涉及电脑操控（运行中且最近/正在使用桌面或浏览器工具）。 */
   active: boolean;
@@ -30,7 +76,7 @@ interface ComputerPipProps {
   status?: string;
 }
 
-/** 固定在右下角的电脑操控实时预览与停止浮窗。 */
+/** 电脑操控实时预览与停止浮窗：默认在右下角，可按住拖动移动、双击复位并记住位置。 */
 export function ComputerPip({ active, status }: ComputerPipProps) {
   const [preview, setPreview] = useState<ComputerPreview | null>(null);
   const [perms, setPerms] = useState<ComputerPermissions | null>(null);
@@ -38,8 +84,29 @@ export function ComputerPip({ active, status }: ComputerPipProps) {
   const [expanded, setExpanded] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState('');
+  const [position, setPosition] = useState<PipPosition | null>(() => readStoredPosition());
+  const [dragging, setDragging] = useState(false);
+  const pipRef = useRef<HTMLElement | null>(null);
   const versionRef = useRef(0);
   const activeAtRef = useRef(0);
+
+  // 浮窗出现或窗口尺寸变化时把已保存位置收回视口内。
+  useEffect(() => {
+    if (!active) return;
+    const keepInViewport = () => {
+      const el = pipRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      setPosition((prev) => {
+        if (!prev) return prev;
+        const next = clampPosition(prev, rect.width, rect.height);
+        return next.x === prev.x && next.y === prev.y ? prev : next;
+      });
+    };
+    keepInViewport();
+    window.addEventListener('resize', keepInViewport);
+    return () => window.removeEventListener('resize', keepInViewport);
+  }, [active]);
 
   useEffect(() => {
     if (!active) {
@@ -141,9 +208,57 @@ export function ComputerPip({ active, status }: ComputerPipProps) {
     }
   }
 
+  /** 按住浮窗非交互区域拖动来移动浮窗，松开后记住位置。 */
+  function startDrag(event: React.PointerEvent<HTMLElement>) {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('button, a, input, textarea, select')) return;
+    const el = pipRef.current;
+    if (!el) return;
+    event.preventDefault();
+    const rect = el.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let latest: PipPosition | null = null;
+    setDragging(true);
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      // 小于 3px 视作点击，不切换定位方式
+      if (!latest && Math.hypot(dx, dy) < 3) return;
+      latest = clampPosition({ x: rect.left + dx, y: rect.top + dy }, rect.width, rect.height);
+      setPosition(latest);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.body.classList.remove('computer-pip-dragging');
+      setDragging(false);
+      if (latest) writeStoredPosition(latest);
+    };
+    document.body.classList.add('computer-pip-dragging');
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  /** 双击标题栏恢复默认右下角位置。 */
+  function resetPosition() {
+    setPosition(null);
+    writeStoredPosition(null);
+  }
+
   return (
-    <section className="computer-pip" role="status" aria-label="电脑操控实时预览">
-      <header className="computer-pip-head">
+    <section
+      ref={pipRef}
+      className={`computer-pip ${dragging ? 'is-dragging' : ''}`}
+      role="status"
+      aria-label="电脑操控实时预览"
+      style={position ? { left: position.x, top: position.y, right: 'auto', bottom: 'auto' } : undefined}
+      onPointerDown={startDrag}
+    >
+      <header className="computer-pip-head" title="按住拖动浮窗，双击复位到右下角" onDoubleClick={resetPosition}>
         <span className="computer-pip-live" aria-hidden="true" />
         <strong>{headline}</strong>
       </header>

@@ -471,7 +471,8 @@ func (s *Service) scheduleWerewolfTurnLocked(gs *groupState, g *werewolfGame, se
 		return nil
 	}
 	player := g.State.Player(seat)
-	if player == nil || !player.Alive {
+	// 猎人被放逐或被刀出局后仍要执行开枪阶段，此时允许已出局的玩家行动；其他阶段只调度存活玩家。
+	if player == nil || (!player.Alive && phase != werewolf.PhaseHunter) {
 		s.abortWerewolfLocked(g, fmt.Sprintf("待行动的玩家 %d 号不存在或已出局。", seat))
 		return nil
 	}

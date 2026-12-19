@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"xingzhou-agent/native/engine-go/internal/game/werewolf"
 	"xingzhou-agent/native/engine-go/internal/storage"
 )
 
@@ -210,5 +211,71 @@ func TestWerewolfPersistenceRestore(t *testing.T) {
 	}
 	if restored.Status != werewolfStatusFinished || restored.Winner != done.Winner || len(restored.Lines) != len(done.Lines) {
 		t.Fatalf("重启后对局记录不一致: restored=%+v done=%+v", restored, done)
+	}
+}
+
+func TestWerewolfHunterExiledCanShoot(t *testing.T) {
+	svc := New(context.Background(), werewolfScriptRunner())
+	ids := make([]string, 0, 7)
+	for i := 0; i < 7; i++ {
+		bot, err := svc.CreateBot(BotInput{Name: fmt.Sprintf("玩家%d", i+1), ModelID: "m1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, bot.ID)
+	}
+	group, err := svc.CreateGroup(GroupInput{Name: "猎人局", MemberIDs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs := svc.groups[group.ID]
+	members := svc.groupMembersLocked(&gs.group)
+	seats := make([]werewolf.SeatInput, 0, len(members))
+	for _, m := range members {
+		seats = append(seats, werewolf.SeatInput{BotID: m.BotID, Name: m.Name})
+	}
+	state, err := werewolf.New(7, seats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hunter := 0
+	for i := range state.Seats {
+		if state.Seats[i].Role == werewolf.RoleHunter {
+			state.Seats[i].Alive = false
+			hunter = state.Seats[i].Seat
+			break
+		}
+	}
+	if hunter == 0 {
+		t.Fatal("7 人局应包含猎人")
+	}
+	// 模拟猎人被投票放逐后的开枪阶段：猎人已出局但必须仍能行动，不能中断对局。
+	state.Phase = werewolf.PhaseHunter
+	state.HunterSeat = hunter
+	state.HunterAfter = "exile"
+	now := time.Now().UTC()
+	g := &werewolfGame{GroupID: group.ID, GroupName: group.Name, Status: werewolfStatusRunning, State: *state, CreatedAt: now, UpdatedAt: now}
+	svc.mu.Lock()
+	svc.werewolfGames[group.ID] = g
+	err = svc.advanceWerewolfLocked(gs, g)
+	svc.mu.Unlock()
+	if err != nil {
+		t.Fatalf("推进猎人阶段失败: %v", err)
+	}
+	done := waitWerewolfDone(t, svc, group.ID)
+	if done.Status == werewolfStatusFailed {
+		t.Fatalf("猎人开枪阶段不应中断对局: %s", done.Error)
+	}
+	shot := false
+	for _, line := range done.Lines {
+		if strings.Contains(line.Text, "对局中断") {
+			t.Fatalf("对局不应中断: %s", line.Text)
+		}
+		if line.Kind == "action" && (strings.Contains(line.Text, "放弃开枪") || strings.Contains(line.Text, "开枪带走")) {
+			shot = true
+		}
+	}
+	if !shot {
+		t.Fatal("应记录猎人开枪动作")
 	}
 }

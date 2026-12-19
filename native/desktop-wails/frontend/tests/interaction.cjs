@@ -1953,6 +1953,26 @@ async function test() {
   assert(Array.from(doneBar.querySelectorAll('button')).some((b) => b.textContent.includes('合并到主分支')), '待合并协作应提供合并入口');
   console.log('parallel collaboration live bars OK');
   console.log('sidebar review entry removed OK');
+
+  // 终端默认目录解析：项目上下文优先，历史主目录迁移到项目目录，项目内新标签回到项目根目录。
+  const cwdMod = await esbuild.build({
+    entryPoints: [path.join(front, 'src/features/terminal/terminal-cwd.ts')],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+  });
+  const cwdExports = { exports: {} };
+  new Function('module', 'exports', cwdMod.outputFiles[0].text)(cwdExports, cwdExports.exports);
+  const { resolveTerminalStartCwd, resolveNewTerminalCwd, isHomeDirectory } = cwdExports.exports;
+  assert.equal(resolveTerminalStartCwd('', '/Users/lcy/code/a'), '/Users/lcy/code/a');
+  assert.equal(resolveTerminalStartCwd('/Users/lcy', '/Users/lcy/code/a'), '/Users/lcy/code/a');
+  assert.equal(resolveTerminalStartCwd('/Users/lcy/archive', '/Users/lcy/code/a'), '/Users/lcy/archive');
+  assert.equal(resolveTerminalStartCwd('', ''), '');
+  assert.equal(resolveNewTerminalCwd('/Users/lcy/code/a', '/tmp'), '/Users/lcy/code/a');
+  assert.equal(resolveNewTerminalCwd('', '/tmp/old'), '/tmp/old');
+  assert(isHomeDirectory('/home/lcy') && !isHomeDirectory('/home/lcy/code'));
+  console.log('terminal project cwd OK');
 }
 test()
   .then(() => process.exit(0))

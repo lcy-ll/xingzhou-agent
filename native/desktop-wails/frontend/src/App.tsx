@@ -669,7 +669,12 @@ export function App() {
 
         {terminalMounted && (
           <Suspense fallback={null}>
-            <TerminalDock embedded active={workbenchOpen && workbenchTab === 'terminal'} />
+            <TerminalDock
+              embedded
+              active={workbenchOpen && workbenchTab === 'terminal'}
+              projectPath={engine.activeProject?.path || ''}
+              contextReady={engine.bootstrapped}
+            />
           </Suspense>
         )}
 

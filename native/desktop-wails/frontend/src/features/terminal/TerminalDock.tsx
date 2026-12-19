@@ -5,6 +5,7 @@ import { IconClose } from '../../components/Icons';
 import { TerminalPane } from './TerminalPane';
 import type { TerminalPaneHandle } from './TerminalPane';
 import { terminalClose, terminalCreate, terminalHistory } from './terminal-bridge';
+import { resolveNewTerminalCwd, resolveTerminalStartCwd } from './terminal-cwd';
 import type { TerminalHistoryEntry } from './terminal-bridge';
 import './terminal.css';
 
@@ -86,10 +87,14 @@ interface TerminalDockProps {
   /** 嵌入右侧工作台时以 active 控制显隐，不再使用底部固定停靠。 */
   embedded?: boolean;
   active?: boolean;
+  /** 当前会话所属项目路径；终端默认在该目录启动。 */
+  projectPath?: string;
+  /** 初始会话与项目数据是否已就绪，避免恢复旧终端时误用主目录。 */
+  contextReady?: boolean;
 }
 
 /** 底部停靠终端容器，负责多标签生命周期、拖拽调高、快捷键响应与命令历史检索。 */
-export function TerminalDock({ embedded = false, active = true }: TerminalDockProps = {}) {
+export function TerminalDock({ embedded = false, active = true, projectPath = '', contextReady = true }: TerminalDockProps = {}) {
   const [open, setOpen] = useState(embedded);
   const visible = embedded ? active : open;
   const [height, setHeight] = useState(DEFAULT_HEIGHT);
@@ -103,6 +108,7 @@ export function TerminalDock({ embedded = false, active = true }: TerminalDockPr
 
   const paneHandles = useRef(new Map<string, TerminalPaneHandle>());
   const tabsRef = useRef(tabs);
+  const projectPathRef = useRef(projectPath);
   const activeIdRef = useRef(activeId);
   const heightRef = useRef(height);
   const openRef = useRef(open);
@@ -110,6 +116,7 @@ export function TerminalDock({ embedded = false, active = true }: TerminalDockPr
   const hydratedRef = useRef(false);
   const everCreatedRef = useRef(false);
   tabsRef.current = tabs;
+  projectPathRef.current = projectPath || '';
   activeIdRef.current = activeId;
   heightRef.current = height;
   openRef.current = open;
@@ -131,7 +138,10 @@ export function TerminalDock({ embedded = false, active = true }: TerminalDockPr
     setError('');
     try {
       const current = tabsRef.current.find((tab) => tab.id === activeIdRef.current);
-      const info = await terminalCreate({ cwd: cwd ?? current?.cwd ?? '', cols: 100, rows: 24 });
+      const targetCwd = cwd !== undefined
+        ? resolveTerminalStartCwd(cwd, projectPathRef.current)
+        : resolveNewTerminalCwd(projectPathRef.current, current?.cwd);
+      const info = await terminalCreate({ cwd: targetCwd, cols: 100, rows: 24 });
       const tab = toTab(info);
       setTabs((prev) => [...prev, tab]);
       setActiveId(info.id);
@@ -145,9 +155,9 @@ export function TerminalDock({ embedded = false, active = true }: TerminalDockPr
     }
   }, [embedded]);
 
-  // 首次挂载：恢复上次保存的标签与高度；嵌入工作台时即使暂未选中终端也先恢复已有会话描述。
+  // 首次挂载：等待项目上下文就绪后恢复上次保存的标签与高度；嵌入工作台时即使暂未选中终端也先恢复已有会话描述。
   useEffect(() => {
-    if (initializedRef.current) return;
+    if (!contextReady || initializedRef.current) return;
     initializedRef.current = true;
     const saved = readStored();
     if (saved) {
@@ -165,7 +175,11 @@ export function TerminalDock({ embedded = false, active = true }: TerminalDockPr
           const created: TerminalTab[] = [];
           for (const item of restoreTabs) {
             try {
-              const info = await terminalCreate({ cwd: item.cwd || '', cols: 100, rows: 24 });
+              const info = await terminalCreate({
+                cwd: resolveTerminalStartCwd(item.cwd, projectPathRef.current),
+                cols: 100,
+                rows: 24,
+              });
               created.push(toTab(info, item.title));
             } catch (err) {
               setError(err instanceof Error ? err.message : '恢复终端失败');
@@ -184,15 +198,15 @@ export function TerminalDock({ embedded = false, active = true }: TerminalDockPr
       }
     }
     hydratedRef.current = true;
-  }, [createTab, embedded]);
+  }, [createTab, embedded, contextReady]);
 
   // 工作台切到终端标签时，如尚无任何标签则自动创建首个会话（用户手动关完所有标签后不再反复创建）。
   useEffect(() => {
-    if (!embedded || !active || !hydratedRef.current) return;
+    if (!embedded || !active || !hydratedRef.current || !contextReady) return;
     if (tabsRef.current.length === 0 && !creating && !everCreatedRef.current) {
       void createTab();
     }
-  }, [embedded, active, creating, createTab, tabs.length]);
+  }, [embedded, active, creating, createTab, contextReady, tabs.length]);
 
   // 状态同步到 CSS 变量、顶栏按钮事件与本地存储；嵌入模式下不改动主壳高度。
   useEffect(() => {

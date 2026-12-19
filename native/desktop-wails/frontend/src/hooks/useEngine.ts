@@ -122,6 +122,7 @@ function applyPrefsToDocument(prefs: UiPrefs): void {
 export function useEngine() {
   const [hello, setHello] = useState<HelloResult | null>(null);
   const [connected, setConnected] = useState(false);
+  const [bootstrapped, setBootstrapped] = useState(false);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [chats, setChats] = useState<ChatRecord[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
@@ -456,6 +457,8 @@ export function useEngine() {
         }
       } catch (err) {
         reportError(err);
+      } finally {
+        setBootstrapped(true);
       }
     },
     [dismissNotice, reportError, selectChat],
@@ -1528,6 +1531,7 @@ export function useEngine() {
   return {
     hello,
     connected,
+    bootstrapped,
     projects,
     chats: orderedChats,
     activeChatId,

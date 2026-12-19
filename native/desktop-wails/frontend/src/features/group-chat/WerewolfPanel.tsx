@@ -279,6 +279,11 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onEditMe
             <span className="ww-group-chip">{groupName}</span>
           </div>
           <div className="ww-head-actions">
+            {game && !running && onEditMembers ? (
+              <button type="button" className="btn-outline sm" onClick={onEditMembers} disabled={busy}>
+                调整成员
+              </button>
+            ) : null}
             {running ? (
               <button type="button" className="btn-outline sm" onClick={() => void handleStop()} disabled={busy}>
                 停止对局
@@ -391,15 +396,15 @@ export function WerewolfPanel({ groupId, groupName, projectId, members, onEditMe
             </div>
             {game.status === 'finished' ? (
               <div className="ww-bottom-bar is-end">
-                <span className="ww-bottom-end">对局结束 · {game.winnerLabel} · 点右上角「再来一局」重新发牌</span>
+                <span className="ww-bottom-end">对局结束 · {game.winnerLabel} · 点右上角「再来一局」重新发牌，或「调整成员」增减 Bot</span>
               </div>
             ) : game.status === 'failed' ? (
               <div className="ww-bottom-bar is-end is-failed">
-                <span className="ww-bottom-end">对局中断：{game.error || '未知原因'}</span>
+                <span className="ww-bottom-end">对局中断：{game.error || '未知原因'} · 可点右上角「再来一局」重开，或「调整成员」增减 Bot</span>
               </div>
             ) : game.status === 'cancelled' ? (
               <div className="ww-bottom-bar is-end">
-                <span className="ww-bottom-end">对局已停止</span>
+                <span className="ww-bottom-end">对局已停止 · 点右上角「再来一局」重新发牌，或「调整成员」增减 Bot</span>
               </div>
             ) : (
               <div className="ww-bottom-bar">

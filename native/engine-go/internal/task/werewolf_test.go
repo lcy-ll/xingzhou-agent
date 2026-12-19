@@ -279,3 +279,49 @@ func TestWerewolfHunterExiledCanShoot(t *testing.T) {
 		t.Fatal("应记录猎人开枪动作")
 	}
 }
+
+func TestWerewolfStopThenRestart(t *testing.T) {
+	release := make(chan struct{})
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(ctx context.Context, input RunInput, emit func(Update)) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-release:
+				emit(Update{Text: "```werewolf\n{\"thought\":\"过\",\"action\":\"pass\",\"target\":0,\"speech\":\"过。\"}\n```"})
+				return nil
+			}
+		},
+	}
+	svc := New(context.Background(), runner)
+	ids := make([]string, 0, 4)
+	for i := 0; i < 4; i++ {
+		bot, err := svc.CreateBot(BotInput{Name: fmt.Sprintf("玩家%d", i+1), ModelID: "m1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, bot.ID)
+	}
+	group, err := svc.CreateGroup(GroupInput{Name: "停止重开群", MemberIDs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.StartWerewolf(group.ID); err != nil {
+		t.Fatalf("开局失败: %v", err)
+	}
+	if _, err := svc.StopWerewolf(group.ID); err != nil {
+		t.Fatalf("停止对局失败: %v", err)
+	}
+	restarted, err := svc.StartWerewolf(group.ID)
+	if err != nil {
+		t.Fatalf("停止后重新开局失败: %v", err)
+	}
+	if restarted.Status != werewolfStatusRunning {
+		t.Fatalf("重新开局后状态应为进行中，实际 %s", restarted.Status)
+	}
+	if _, err := svc.StopWerewolf(group.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+}

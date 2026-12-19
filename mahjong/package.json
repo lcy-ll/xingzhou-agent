@@ -1,0 +1,10 @@
+{
+  "name": "xingzhou-mahjong",
+  "version": "1.0.0",
+  "private": true,
+  "description": "行舟麻将：四川麻将·血战到底单机小游戏（你 vs 三个内置 AI）",
+  "scripts": {
+    "test": "node --test tests/rules.test.js tests/engine.test.js",
+    "serve": "python3 -m http.server 8787"
+  }
+}

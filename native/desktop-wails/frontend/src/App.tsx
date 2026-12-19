@@ -12,7 +12,7 @@ import { MessageList } from './components/MessageList';
 import { ReviewDrawer } from './components/ReviewDrawer';
 import { SideAskDrawer } from './components/SideAskDrawer';
 import { Sidebar } from './components/Sidebar';
-import { setDockBadge, openProjectFile } from './bridge';
+import { handleTitlebarDoubleClick, setDockBadge, openProjectFile } from './bridge';
 import { useEngine } from './hooks/useEngine';
 import { ProjectBotsDialog } from './features/project-bots/ProjectBotsDialog';
 import { NewBotDialog } from './features/project-bots/NewBotDialog';
@@ -383,6 +383,11 @@ export function App() {
       className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${hasRightDrawer ? 'with-review' : ''} ${resizingSide ? 'is-resizing' : ''}`}
       style={shellStyle}
     >
+      <div
+        className="window-titlebar wails-drag"
+        aria-hidden="true"
+        onDoubleClick={handleTitlebarDoubleClick}
+      />
       <DesktopActions startFresh={engine.startFresh} raiseNotice={engine.raiseNotice} ready={Boolean(engine.connected && engine.hello?.capabilities.providerSettings)}/>
       {!sidebarCollapsed && (
         <>

@@ -194,6 +194,13 @@
   opacity: 0.55;
   cursor: default;
 }
+.group-discussion-rounds-head {
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+.group-discussion-rounds-select {
+  min-width: 62px;
+}
 
 .group-chat-scroll {
   flex: 1;

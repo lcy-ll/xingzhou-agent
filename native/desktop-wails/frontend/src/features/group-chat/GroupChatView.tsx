@@ -320,6 +320,7 @@ export function GroupChatView({
 
   const discussion = group.discussion;
   const discussionMode = !discussion?.enabled ? 'default' : discussion.mode === 'independent' ? 'independent' : 'sequential';
+  const discussionRounds = Math.min(5, Math.max(1, discussion?.rounds || 1));
   const discussionOrderText = useMemo(() => {
     if (!discussion?.enabled) return '';
     const byId = new Map(members.map((member) => [member.botId, member.name]));
@@ -639,6 +640,28 @@ export function GroupChatView({
     }
   }
 
+  // 头部直接调整讨论轮数：保留当前讨论方式与发言顺序，新消息立即按新轮数生效。
+  async function chooseDiscussionRounds(value: number) {
+    if (updatingDiscussion || !discussion?.enabled) return;
+    const rounds = Math.min(5, Math.max(1, Math.round(value)));
+    if (!Number.isFinite(rounds) || rounds === discussionRounds) return;
+    const order = discussion.order?.length ? discussion.order : members.map((member) => member.botId);
+    setUpdatingDiscussion(true);
+    setLocalError('');
+    try {
+      await onUpdateDiscussion({
+        enabled: true,
+        mode: discussion.mode === 'independent' ? 'independent' : 'sequential',
+        order,
+        rounds,
+      });
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUpdatingDiscussion(false);
+    }
+  }
+
   return (
     <section className="group-chat" aria-label={`群聊 ${group.name}`}>
       <TurnNav turns={turns} activeTurnId={activeTurnId} onJump={jumpToMessage} />
@@ -673,6 +696,22 @@ export function GroupChatView({
               <option value="independent">独立评议</option>
             </select>
           </label>
+          {discussionMode !== 'default' && (
+            <label className="group-discussion-switch group-discussion-rounds-head" title="切换讨论轮数，新消息立即生效">
+              <span>轮数</span>
+              <select
+                className="group-discussion-select group-discussion-rounds-select"
+                aria-label="讨论轮数"
+                value={discussionRounds}
+                disabled={updatingDiscussion}
+                onChange={(event) => void chooseDiscussionRounds(Number(event.target.value))}
+              >
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <option key={n} value={n}>{n} 轮</option>
+                ))}
+              </select>
+            </label>
+          )}
           <button type="button" className="btn-outline sm" onClick={onManageMembers}>管理成员</button>
         </div>
       </header>
@@ -1043,7 +1082,7 @@ export function GroupChatView({
             {discussion?.enabled ? (
               <span
                 className="group-discussion-chip"
-                title={`按顺序轮流讨论：${discussionOrderText}${discussion.rounds > 1 ? `，共 ${discussion.rounds} 轮` : ''}（可在「管理成员」中调整顺序与轮数）`}
+                title={`按顺序轮流讨论：${discussionOrderText}${discussion.rounds > 1 ? `，共 ${discussion.rounds} 轮` : ''}（可在顶部选择轮数，或在「管理成员」中调整顺序与轮数）`}
               >
                 讨论：{discussionOrderText}{discussion.rounds > 1 ? ` · ${discussion.rounds} 轮` : ''}
               </span>

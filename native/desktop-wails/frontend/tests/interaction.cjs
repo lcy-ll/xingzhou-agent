@@ -1266,6 +1266,27 @@ async function test() {
   assert.equal(sequentialModeReq?.discussion?.mode, 'sequential');
   assert.equal(headerMode().value, 'sequential');
   assert.equal(headerMode().classList.contains('is-active'), true);
+  // 头部直接选择讨论轮数：保留讨论方式与发言顺序，立即提交新轮数
+  const headerRounds = () => q('select.group-discussion-rounds-select');
+  assert(headerRounds(), '开启讨论后头部应显示轮数选择');
+  assert.deepEqual(Array.from(headerRounds().options).map((opt) => opt.textContent.trim()), ['1 轮', '2 轮', '3 轮', '4 轮', '5 轮']);
+  assert.equal(headerRounds().value, '2', '头部轮数应与当前讨论配置一致');
+  headerRounds().value = '4';
+  headerRounds().dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait(250);
+  const roundsReq = groupRequests.filter((r) => r.method === 'bot.group.update').pop();
+  assert.deepEqual(
+    roundsReq?.discussion,
+    { enabled: true, mode: 'sequential', order: ['gb2', 'gb1'], rounds: 4 },
+    '头部切换轮数应保留讨论方式与发言顺序',
+  );
+  assert.equal(headerRounds().value, '4');
+  assert(q('.group-discussion-chip')?.textContent.includes('4 轮'), '输入区讨论摘要应同步显示新轮数');
+  const defaultAgainReq = await switchDiscussion('default');
+  assert.equal(defaultAgainReq?.discussion?.rounds, 4, '切回默认发言应保留新轮数');
+  assert.equal(headerRounds(), null, '默认发言时应隐藏轮数选择');
+  await switchDiscussion('sequential');
+  assert.equal(headerRounds()?.value, '4', '重新开启讨论后应恢复已选轮数');
   // 输入法组合输入期间按回车确认候选词，不应把群聊消息直接发送出去
   const sendsBeforeIme = groupRequests.filter((r) => r.method === 'bot.group.send').length;
   gArea.dispatchEvent(new w.CompositionEvent('compositionstart', { bubbles: true }));

@@ -144,6 +144,15 @@ func (m *Manager) Create(opts CreateOptions) (SessionInfo, error) {
 	}
 
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		_ = ptmx.Close()
+		_ = cmd.Wait()
+		return SessionInfo{}, errors.New("终端服务已关闭")
+	}
 	m.nextID++
 	id := fmt.Sprintf("term_%d", m.nextID)
 	s := &session{

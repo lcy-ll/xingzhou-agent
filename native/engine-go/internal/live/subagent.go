@@ -313,15 +313,27 @@ func invokeReadOnlySubagentTool(ctx context.Context, project *task.Project, call
 		return nil, errors.New("工具参数无效")
 	}
 	if call.Name == "git_diff" {
+		if strings.TrimSpace(args.Path) != "" && strings.TrimSpace(args.Path) != "." {
+			diffTarget, err := resolveLocalPath(project, args.Path)
+			if err != nil || !isInsideDir(project.Path, diffTarget) {
+				return nil, errors.New("只读子 Agent 不允许访问探索目录之外的路径")
+			}
+		}
 		return runGitDiff(ctx, project.Path, args.Path, args.Staged)
 	}
 	target, err := resolveLocalPath(project, args.Path)
 	if err != nil {
 		return nil, err
 	}
+	if !isInsideDir(project.Path, target) {
+		return nil, errors.New("只读子 Agent 不允许访问探索目录之外的路径")
+	}
+	if call.Name != "git_status" && isSensitivePath(target) {
+		return nil, errors.New("只读子 Agent 不允许访问敏感文件或目录")
+	}
 	switch call.Name {
 	case "list_dir":
-		return listLocalDir(target)
+		return listProjectDir(project, target)
 	case "read_file":
 		res, err := readProjectFile(project, target, args.Path, args.StartLine, args.EndLine)
 		if err != nil {
@@ -332,7 +344,7 @@ func invokeReadOnlySubagentTool(ctx context.Context, project *task.Project, call
 		}
 		return res, nil
 	case "grep_search":
-		return runGrepSearchWithContext(ctx, target, args.Pattern, args.Glob, args.CaseSensitive, args.ContextLines)
+		return runGrepSearchInProject(ctx, project, target, args.Pattern, args.Glob, args.CaseSensitive, args.ContextLines)
 	case "find_files":
 		return runFindFiles(ctx, target, args.Pattern)
 	case "git_status":

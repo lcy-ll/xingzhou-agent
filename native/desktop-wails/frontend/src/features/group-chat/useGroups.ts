@@ -208,6 +208,18 @@ export function useGroups(enabled: boolean) {
     [fetchDetail, reloadList],
   );
 
+  // 强制压缩当前群聊上下文：把未压缩消息提炼为持久化摘要，减少后续请求的上下文长度。
+  const compactGroup = useCallback(async (): Promise<GroupInfo | null> => {
+    const groupId = activeRef.current;
+    if (!groupId) return null;
+    const updated = await engineCall<GroupInfo>('bot.group.compact', { groupId });
+    setGroups((prev) => prev.map((group) => (group.id === updated.id ? updated : group)));
+    setDetail((prev) => (prev && prev.group.id === updated.id ? { ...prev, group: updated } : prev));
+    await fetchDetail(groupId, true);
+    void reloadList();
+    return updated;
+  }, [fetchDetail, reloadList]);
+
   const stopGroup = useCallback(async () => {
     const groupId = activeRef.current;
     const current = detailRef.current;
@@ -287,6 +299,7 @@ export function useGroups(enabled: boolean) {
     updateGroup,
     deleteGroup,
     sendMessage,
+    compactGroup,
     stopGroup,
     resolveApproval,
     retryTurn,

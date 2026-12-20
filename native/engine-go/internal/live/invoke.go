@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"xingzhou-agent/native/engine-go/internal/computer"
 	"xingzhou-agent/native/engine-go/internal/mcp"
@@ -56,6 +57,39 @@ func (r *Runner) invoke(
 	}
 	if call.Name == "delegate_bot" {
 		res, err := runDelegateBot(ctx, input, call.Arguments, emit)
+		return res, nil, nil, err
+	}
+	if call.Name == "start_work" {
+		if input.OnStartWork == nil {
+			return nil, nil, nil, errors.New("当前对话不支持派发工作会话")
+		}
+		var req task.StartWorkRequest
+		if err := json.Unmarshal([]byte(call.Arguments), &req); err != nil {
+			return nil, nil, nil, errors.New("start_work 参数无效")
+		}
+		res, err := input.OnStartWork(ctx, req)
+		return res, nil, nil, err
+	}
+	if call.Name == "handoff_to_bot" {
+		if input.OnHandoffToBot == nil {
+			return nil, nil, nil, errors.New("当前对话不支持 Bot 间交接")
+		}
+		var req task.HandoffRequest
+		if err := json.Unmarshal([]byte(call.Arguments), &req); err != nil {
+			return nil, nil, nil, errors.New("handoff_to_bot 参数无效")
+		}
+		res, err := input.OnHandoffToBot(ctx, req)
+		return res, nil, nil, err
+	}
+	if call.Name == "ssh_list_servers" || call.Name == "ssh_read_file" || call.Name == "ssh_exec" || call.Name == "ssh_list_ports" {
+		if input.SSHTool == nil {
+			return nil, nil, nil, errors.New("当前 Bot 未获授权使用 SSH 工具")
+		}
+		var args map[string]any
+		if strings.TrimSpace(call.Arguments) != "" {
+			_ = json.Unmarshal([]byte(call.Arguments), &args)
+		}
+		res, err := input.SSHTool(ctx, call.Name, args)
 		return res, nil, nil, err
 	}
 	if call.Name == "desktop_inspect" {
@@ -176,13 +210,13 @@ func (r *Runner) invoke(
 		out, err := languageQuery(ctx, target, args.Action, args.Line, args.Column)
 		return out, nil, nil, err
 	case "list_dir":
-		entries, err := listLocalDir(target)
+		entries, err := listProjectDir(input.Project, target)
 		return entries, nil, nil, err
 	case "read_file":
 		res, err := readProjectFile(input.Project, target, args.Path, args.StartLine, args.EndLine)
 		return res, nil, nil, err
 	case "grep_search":
-		res, err := runGrepSearchWithContext(ctx, target, args.Pattern, args.Glob, args.CaseSensitive, args.ContextLines)
+		res, err := runGrepSearchInProject(ctx, input.Project, target, args.Pattern, args.Glob, args.CaseSensitive, args.ContextLines)
 		return res, nil, nil, err
 	case "find_files":
 		res, err := runFindFiles(ctx, target, args.Pattern)
@@ -194,7 +228,7 @@ func (r *Runner) invoke(
 		if !rt.selected.SupportsImage {
 			return nil, nil, nil, errors.New("当前模型不支持视觉图片输入")
 		}
-		meta, img, err := readLocalImage(target, args.Path)
+		meta, img, err := readProjectImage(input.Project, target, args.Path)
 		return meta, img, nil, err
 	case "edit_file":
 		res, stepFile, err := r.applyEditFileBatch(

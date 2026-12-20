@@ -10,6 +10,7 @@ import (
 	"time"
 	"xingzhou-agent/native/engine-go/internal/agentcli"
 	"xingzhou-agent/native/engine-go/internal/computer"
+	"xingzhou-agent/native/engine-go/internal/geminidock"
 	"xingzhou-agent/native/engine-go/internal/mcp"
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/settings"
@@ -21,9 +22,9 @@ import (
 const (
 	// 单次读取文本文件直接返回的上限（超出时返回前段摘要而非报错拒绝）
 	directReadMaxBytes = 512 * 1024
-	// 历史工具结果精简参数：保留最近 8 条工具输出完整内容，更早的大输出自动精简以省 token
-	keepRecentToolMessages = 8
-	staleToolMaxRunes      = 3000
+	// 历史工具结果精简参数：保留最近 4 条工具输出完整内容，更早的大输出自动精简以省 token
+	keepRecentToolMessages = 4
+	staleToolMaxRunes      = 1600
 )
 
 // Runner 封装真实任务执行所需的设置存储、工作区撤销日志与持久化数据库句柄。
@@ -107,6 +108,9 @@ func (r *Runner) Undo(id string, project task.Project) error {
 
 // Run 执行一次完整的模型或本地 CLI 任务，循环驱动流式生成、工具调用、备用回退与追加指令处理。
 func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Update)) error {
+	if input.ModelID == geminidock.ModelID {
+		return geminidock.Run(ctx, input, emit)
+	}
 	if cfg, selected, ok := r.settings.CLIModel(input.ModelID); ok {
 		if input.Project == nil {
 			return &task.Error{Code: "invalid_params", Message: "本地 CLI 需绑定项目后运行。"}

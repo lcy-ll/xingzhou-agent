@@ -1,27 +1,27 @@
-/* 行舟原生 macOS 极简深色主题（WKWebView + React） */
+/* 行舟原生 macOS 极简主题 v3（纯石墨灰高对比暗色 / 瓷白亮色） */
 
 :root {
   --ui-font-size: 13px;
   --code-font-size: 12px;
   --reading-width-pref: 780px;
-  --bg: #111111;
-  --panel: #171717;
-  --surface: #1e1e1e;
-  --raised: #282828;
-  --hover: rgba(255, 255, 255, 0.055);
-  --active: rgba(255, 255, 255, 0.09);
-  --line: rgba(255, 255, 255, 0.07);
-  --line-strong: rgba(255, 255, 255, 0.12);
-  --text: #f0f0f0;
-  --dim: #cccccc;
-  --dimmer: #858585;
-  --accent: #339cff;
-  --accent-strong: #0a84ff;
-  --accent-surface: #183e76;
-  --green: #6ee787;
-  --amber: #f5b952;
+  --bg: #18181b;
+  --panel: #121214;
+  --surface: #202024;
+  --raised: #27272b;
+  --hover: rgba(255, 255, 255, 0.065);
+  --active: rgba(255, 255, 255, 0.11);
+  --line: rgba(255, 255, 255, 0.09);
+  --line-strong: rgba(255, 255, 255, 0.15);
+  --text: #f4f4f5;
+  --dim: #c8c8d0;
+  --dimmer: #9e9ea8;
+  --accent: #4c9aff;
+  --accent-strong: #2684ff;
+  --accent-surface: #252529;
+  --green: #57d182;
+  --amber: #eab354;
   --purple: #b18cf5;
-  --red: #ff6b63;
+  --red: #f16a63;
   --mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
   font: var(--ui-font-size)/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   color: var(--text);
@@ -268,6 +268,10 @@ h1, h2, h3, p {
   pointer-events: none;
 }
 
+.brand-icon-light {
+  display: none;
+}
+
 .brand-title {
   font-size: 14.5px;
   font-weight: 600;
@@ -277,7 +281,6 @@ h1, h2, h3, p {
 .mode-chip {
   font-size: 10.5px;
   color: var(--dimmer);
-  opacity: 0.72;
   background: transparent;
   padding: 0;
 }
@@ -383,7 +386,6 @@ h1, h2, h3, p {
 
 .sidebar-search input::placeholder {
   color: var(--dimmer);
-  opacity: 0.8;
 }
 
 .sidebar-list-wrap {
@@ -398,7 +400,6 @@ h1, h2, h3, p {
   font-size: 11px;
   font-weight: 500;
   color: var(--dimmer);
-  opacity: 0.85;
   letter-spacing: 0.3px;
 }
 
@@ -406,7 +407,6 @@ h1, h2, h3, p {
   padding: 10px 8px;
   font-size: 12px;
   color: var(--dimmer);
-  opacity: 0.75;
 }
 
 .session-list {
@@ -432,7 +432,7 @@ h1, h2, h3, p {
 }
 
 .session-item.selected {
-  background: rgba(255, 255, 255, 0.075);
+  background: rgba(255, 255, 255, 0.09);
 }
 
 .session-item.pinned::before {
@@ -458,13 +458,13 @@ h1, h2, h3, p {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--dim);
+  color: #e4e4e7;
   font-size: 12.5px;
   font-weight: 450;
 }
 
 .session-item.selected .session-title {
-  color: var(--text);
+  color: #ffffff;
   font-weight: 550;
 }
 
@@ -478,7 +478,6 @@ h1, h2, h3, p {
 .session-time {
   font-size: 10.5px;
   color: var(--dimmer);
-  opacity: 0.65;
   font-variant-numeric: tabular-nums;
 }
 
@@ -588,6 +587,10 @@ h1, h2, h3, p {
   width: 1px;
   height: 14px;
   background: var(--line-strong);
+  flex: none;
+}
+
+.header-bot-avatar {
   flex: none;
 }
 
@@ -1088,14 +1091,15 @@ h1, h2, h3, p {
 .user-bubble {
   max-width: min(580px, 82%);
   padding: 10px 15px;
-  border-radius: 18px;
+  border-radius: 16px;
+  border-bottom-right-radius: 5px;
   background: var(--accent-surface);
-  border: 1px solid rgba(70, 154, 255, 0.34);
-  color: #ffffff;
+  border: 1px solid var(--line-strong);
+  color: var(--text);
   display: flex;
   flex-direction: column;
   gap: 8px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
 }
 
 .user-text {
@@ -1187,7 +1191,7 @@ h1, h2, h3, p {
 
 /* ---------- Markdown 现代排版与代码高亮 ---------- */
 .markdown-body {
-  color: #e7e7ec;
+  color: #f4f4f5;
   font-size: calc(var(--ui-font-size) + 0.5px);
   line-height: 1.7;
   word-break: break-word;
@@ -1408,10 +1412,10 @@ h1, h2, h3, p {
   max-width: var(--reading-width-pref);
   margin: 0 auto;
   padding: 10px 13px 9px;
-  border-radius: 14px;
-  background: #1c1c1c;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.22);
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.22);
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -1419,8 +1423,8 @@ h1, h2, h3, p {
 }
 
 .composer-card:focus-within {
-  border-color: rgba(255, 255, 255, 0.18);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.32);
+  border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
 }
 
 .composer-top {
@@ -1650,30 +1654,30 @@ h1, h2, h3, p {
 }
 
 .send-btn {
-  background: var(--accent-strong);
-  color: #fff;
+  background: #ededf0;
+  color: #111113;
 }
 
 .send-btn:hover:not(:disabled) {
-  background: #2292ff;
+  background: #ffffff;
 }
 
 .stop-btn {
-  background: rgba(255, 107, 99, 0.18);
-  border: 1px solid rgba(255, 107, 99, 0.36);
+  background: rgba(241, 106, 99, 0.15);
+  border: 1px solid rgba(241, 106, 99, 0.32);
   color: #ffb8b3;
 }
 
 .stop-btn:hover {
-  background: rgba(255, 107, 99, 0.28);
+  background: rgba(241, 106, 99, 0.24);
 }
 
 /* ---------- 弹出菜单卡片 ---------- */
 .popover-card {
   border-radius: 12px;
-  background: rgba(28, 28, 28, 0.98);
+  background: rgba(24, 24, 27, 0.96);
   border: 1px solid var(--line-strong);
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.52);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
@@ -1763,12 +1767,12 @@ h1, h2, h3, p {
 .context-menu {
   position: fixed;
   z-index: 80;
-  min-width: 176px;
+  min-width: 184px;
   padding: 5px;
-  border-radius: 10px;
-  background: rgba(30, 30, 30, 0.98);
+  border-radius: 11px;
+  background: rgba(24, 24, 27, 0.96);
   border: 1px solid var(--line-strong);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.54);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
@@ -1779,15 +1783,15 @@ h1, h2, h3, p {
   gap: 8px;
   width: 100%;
   padding: 7px 10px;
-  border-radius: 6px;
+  border-radius: 7px;
   text-align: left;
   font-size: 12.5px;
   color: var(--dim);
 }
 
 .context-menu button:hover {
-  background: var(--accent-strong);
-  color: #fff;
+  background: var(--active);
+  color: var(--text);
 }
 
 .context-menu button.danger {
@@ -1976,13 +1980,13 @@ h1, h2, h3, p {
 }
 
 .btn-primary {
-  background: var(--accent-strong);
-  color: #fff;
+  background: #ededf0;
+  color: #111113;
   font-weight: 600;
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: #2392ff;
+  background: #ffffff;
 }
 
 .btn-outline {
@@ -2097,7 +2101,7 @@ h1, h2, h3, p {
 }
 
 .settings-nav {
-  background: #151515;
+  background: var(--panel);
   border-right: 1px solid var(--line);
   padding: 20px 12px;
   display: flex;
@@ -2442,13 +2446,13 @@ h1, h2, h3, p {
   width: 100%;
   padding: 6px 10px;
   border-radius: 7px;
-  color: var(--dim);
+  color: #e4e4e7;
   font-size: 13px;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
 .nav-entry-btn .ico {
-  color: var(--dimmer);
+  color: var(--dim);
 }
 
 .nav-entry-btn:hover {
@@ -2526,13 +2530,13 @@ h1, h2, h3, p {
   align-items: center;
   gap: 8px;
   padding: 5.5px 9px;
-  color: var(--dim);
+  color: #e4e4e7;
   font-size: 12.5px;
   text-align: left;
 }
 
 .project-toggle .ico {
-  color: var(--dimmer);
+  color: var(--dim);
 }
 
 .project-name {
@@ -2583,6 +2587,10 @@ h1, h2, h3, p {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.session-bot-avatar {
+  flex: none;
 }
 
 .unread-dot {
@@ -3514,9 +3522,9 @@ h1, h2, h3, p {
   width: min(520px, 92vw);
   max-height: min(640px, 86vh);
   border-radius: 16px;
-  background: #1c1c1c;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.68);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.65);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -3986,8 +3994,8 @@ h1, h2, h3, p {
   padding: 8px 12px;
   border-radius: 13px;
   background: var(--accent-surface);
-  border: 1px solid rgba(70, 154, 255, 0.3);
-  color: #fff;
+  border: 1px solid var(--line-strong);
+  color: var(--text);
   font-size: 12.5px;
   line-height: 1.55;
   white-space: pre-wrap;
@@ -4318,30 +4326,30 @@ h1, h2, h3, p {
   background: rgba(255, 255, 255, 0.025);
 }
 
-/* ---------- 原生 macOS 浅色模式完整主题适配 ---------- */
+/* ---------- 原生 macOS 浅色模式完整主题适配（瓷白极简 v3） ---------- */
 :root[data-theme="light"] {
   --bg: #ffffff;
-  --panel: #f5f5f7;
+  --panel: #f6f6f7;
   --surface: #ffffff;
-  --raised: #e8e8ed;
-  --hover: rgba(0, 0, 0, 0.045);
-  --active: rgba(0, 0, 0, 0.08);
-  --line: rgba(0, 0, 0, 0.08);
-  --line-strong: rgba(0, 0, 0, 0.14);
-  --text: #1d1d1f;
+  --raised: #ececef;
+  --hover: rgba(0, 0, 0, 0.04);
+  --active: rgba(0, 0, 0, 0.065);
+  --line: rgba(0, 0, 0, 0.065);
+  --line-strong: rgba(0, 0, 0, 0.11);
+  --text: #18181b;
   --dim: #2f2f36;
   --dimmer: #55555e;
   --accent: #007aff;
   --accent-strong: #0066d6;
-  --accent-surface: #007aff;
+  --accent-surface: #f1f1f3;
   --accent-text: #ffffff;
   --green: #1a7f37;
   --amber: #b26a00;
   --purple: #6b3fd4;
   --red: #d93025;
   --red-text: #b42318;
-  --shadow-dialog: 0 18px 50px rgba(15, 23, 42, 0.16);
-  --backdrop: rgba(15, 23, 42, 0.28);
+  --shadow-dialog: 0 18px 50px rgba(15, 23, 42, 0.14);
+  --backdrop: rgba(15, 23, 42, 0.24);
   color-scheme: light;
 }
 
@@ -4379,17 +4387,21 @@ h1, h2, h3, p {
   opacity: 1;
 }
 
-/* 浅色模式下为珠光白行舟图标增加柔和轮廓阴影，确保高对比辨识度 */
+/* 浅色模式自动切换深海蓝高对比度行舟图标 */
 :root[data-theme="light"] .brand-mark {
   color: #1d1d1f;
 }
 
-:root[data-theme="light"] .brand-mark .brand-icon-img {
-  filter: drop-shadow(0 1px 2.5px rgba(15, 23, 42, 0.34)) drop-shadow(0 0 1px rgba(15, 23, 42, 0.22));
+:root[data-theme="light"] .brand-icon-dark {
+  display: none;
+}
+
+:root[data-theme="light"] .brand-icon-light {
+  display: block;
 }
 
 :root[data-theme="light"] .empty-hero-mark .ico {
-  filter: drop-shadow(0 4px 12px rgba(15, 23, 42, 0.24)) drop-shadow(0 1px 2px rgba(15, 23, 42, 0.28));
+  filter: drop-shadow(0 4px 12px rgba(15, 23, 42, 0.14));
 }
 
 /* 侧栏与顶栏 */
@@ -4412,6 +4424,21 @@ h1, h2, h3, p {
 
 :root[data-theme="light"] .session-item.selected {
   background: rgba(0, 0, 0, 0.08);
+}
+
+:root[data-theme="light"] .session-title,
+:root[data-theme="light"] .nav-entry-btn,
+:root[data-theme="light"] .project-toggle {
+  color: var(--dim);
+}
+
+:root[data-theme="light"] .nav-entry-btn .ico,
+:root[data-theme="light"] .project-toggle .ico {
+  color: var(--dimmer);
+}
+
+:root[data-theme="light"] .session-item.selected .session-title {
+  color: var(--text);
 }
 
 :root[data-theme="light"] .status-badge {
@@ -4479,8 +4506,20 @@ h1, h2, h3, p {
 /* 对话气泡、图片、错误条与 Markdown */
 :root[data-theme="light"] .user-bubble,
 :root[data-theme="light"] .side-user-bubble {
-  border-color: rgba(0, 102, 214, 0.22);
-  box-shadow: 0 2px 10px rgba(0, 122, 255, 0.16);
+  border-color: var(--line);
+  color: var(--text);
+  box-shadow: none;
+}
+
+:root[data-theme="light"] .send-btn,
+:root[data-theme="light"] .btn-primary {
+  background: #18181b;
+  color: #ffffff;
+}
+
+:root[data-theme="light"] .send-btn:hover:not(:disabled),
+:root[data-theme="light"] .btn-primary:hover:not(:disabled) {
+  background: #2e2e34;
 }
 
 :root[data-theme="light"] .msg-image-thumb {

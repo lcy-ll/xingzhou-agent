@@ -420,10 +420,10 @@ func (a *App) LoadUiPrefs() UiPrefs {
 	if rw == 0 {
 		rw = parsed.ContentWidth
 	}
-	if fs >= 12 && fs <= 15 {
+	if fs >= 12 && fs <= 18 {
 		defaults.FontSize = fs
 	}
-	if parsed.CodeFontSize >= 11 && parsed.CodeFontSize <= 14 {
+	if parsed.CodeFontSize >= 11 && parsed.CodeFontSize <= 16 {
 		defaults.CodeFontSize = parsed.CodeFontSize
 	}
 	if rw >= 640 && rw <= 1080 {
@@ -452,10 +452,10 @@ func (a *App) SaveUiPrefs(prefs UiPrefs) error {
 	if prefs.Theme != "system" && prefs.Theme != "light" && prefs.Theme != "dark" {
 		prefs.Theme = "system"
 	}
-	if prefs.FontSize < 12 || prefs.FontSize > 15 {
+	if prefs.FontSize < 12 || prefs.FontSize > 18 {
 		prefs.FontSize = 13
 	}
-	if prefs.CodeFontSize < 11 || prefs.CodeFontSize > 14 {
+	if prefs.CodeFontSize < 11 || prefs.CodeFontSize > 16 {
 		prefs.CodeFontSize = 12
 	}
 	if prefs.ReadingWidth < 640 || prefs.ReadingWidth > 1080 {

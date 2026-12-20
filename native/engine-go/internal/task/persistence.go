@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"xingzhou-agent/native/engine-go/internal/storage"
 )
+
+const assistantDeltaPersistInterval = 500 * time.Millisecond
 
 type storedRun struct {
 	Record          Record
@@ -62,7 +66,7 @@ func loadEntries[T any](db *storage.DB, kind string, consume func(string, T) err
 	return nil
 }
 
-// restore 按依赖顺序加载持久化表并校验事件序号完整性，将残留的 running/queued 任务结算为 interrupted。
+// restore 按依赖顺序加载持久化表并校验事件序号完整性，对单条损坏/截断任务隔离降级而不阻断整个 Profile 启动，并将残留的 running/queued 任务结算为 interrupted。
 func (s *Service) restore() error {
 	if err := loadEntries(s.db, "project", func(_ string, project Project) error {
 		s.projects = append(s.projects, project)
@@ -151,18 +155,43 @@ func (s *Service) restore() error {
 	}); err != nil {
 		return err
 	}
-	for _, run := range s.runs {
-		if run.user == nil || run.assistant == nil || len(run.events) != min(MaxEvents, run.lastSeq) {
-			return errors.New("聊天消息或任务事件记录不完整")
+	for id, run := range s.runs {
+		if run.user == nil || run.assistant == nil {
+			fmt.Fprintf(os.Stderr, "[task.restore] 跳过缺失消息记录的任务 %s\n", id)
+			delete(s.runs, id)
+			if run.chat != nil {
+				delete(run.chat.sent, run.clientMessageID)
+			}
+			continue
 		}
 		sort.Slice(run.events, func(i, j int) bool { return run.events[i].Seq < run.events[j].Seq })
-		for index, event := range run.events {
-			if event.Seq != run.firstSeq()+index {
-				return errors.New("任务事件序号不连续")
+		degraded := false
+		if len(run.events) != min(MaxEvents, run.lastSeq) {
+			degraded = true
+		} else {
+			for index, event := range run.events {
+				if event.Seq != run.firstSeq()+index {
+					degraded = true
+					break
+				}
 			}
 		}
+		if degraded {
+			// 断电/强杀/异步写尾差可能导致单个任务事件截断或不连续，仅保留末尾连续段并对齐 lastSeq，避免阻断整个 Profile 启动。
+			if len(run.events) > 0 {
+				start := len(run.events) - 1
+				for start > 0 && run.events[start].Seq == run.events[start-1].Seq+1 {
+					start--
+				}
+				run.events = append([]Event(nil), run.events[start:]...)
+				run.lastSeq = run.events[len(run.events)-1].Seq
+			} else {
+				run.lastSeq = 0
+			}
+			fmt.Fprintf(os.Stderr, "[task.restore] 任务 %s 事件记录不完整，已降级对齐至 lastSeq=%d（保留 %d 条连续事件）\n", id, run.lastSeq, len(run.events))
+		}
 		run.restoreActivity()
-		if run.record.Status == "running" || run.record.Status == "queued" {
+		if run.record.Status == "running" || run.record.Status == "queued" || (degraded && run.record.Status == "") {
 			run.record.Status = "interrupted"
 			run.record.Error = &Error{Code: "interrupted", Message: "上次运行中断，任务未重新执行。"}
 			run.settleToolSteps(run.record.Status)
@@ -273,7 +302,7 @@ func (s *Service) removeRecords(keys []storage.Key, collections []string) error 
 	return s.storageFailure
 }
 
-// persistEvent 按事件类型持久化任务快照、环形槽位事件与关联结果；纯增量流式事件走异步落盘。
+// persistEvent 按事件类型持久化任务快照、环形槽位事件与关联结果；纯增量流式事件走异步落盘并节流完整消息快照。
 func (s *Service) persistEvent(run *runState, event Event, extra []change) error {
 	if s.db == nil {
 		return nil
@@ -285,7 +314,11 @@ func (s *Service) persistEvent(run *runState, event Event, extra []change) error
 		change{"event", fmt.Sprintf("%s/%03d", run.record.ID, event.Seq%MaxEvents), event})
 	switch event.Type {
 	case "message.delta":
-		changes = append(changes, change{"message", run.assistant.ID, *run.assistant})
+		now := event.At
+		if run.lastAssistantPersist.IsZero() || now.Sub(run.lastAssistantPersist) >= assistantDeltaPersistInterval {
+			changes = append(changes, change{"message", run.assistant.ID, *run.assistant})
+			run.lastAssistantPersist = now
+		}
 		if len(extra) == 0 {
 			return s.saveAsync(changes...)
 		}
@@ -294,6 +327,7 @@ func (s *Service) persistEvent(run *runState, event Event, extra []change) error
 			return s.saveAsync(changes...)
 		}
 	case "task.finished":
+		run.lastAssistantPersist = event.At
 		changes = append(changes, change{"message", run.assistant.ID, *run.assistant},
 			change{"chat", run.chat.chat.ID, run.chat.chat}, change{"result", run.record.ID, run.result})
 	case "file.preview", "search.source", "task.undo", "task.usage", "command.result", "tool.status":

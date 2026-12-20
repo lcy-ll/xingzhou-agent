@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,96 @@ func languageTool() model.Tool {
 	}
 	t.Function.Parameters["properties"] = props
 	return t
+}
+
+// resolveTypeScriptEntry 校验候选路径是否指向真实存在的 typescript.js 入口文件。
+func resolveTypeScriptEntry(candidate string) string {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" || !filepath.IsAbs(candidate) {
+		return ""
+	}
+	probes := []string{
+		candidate,
+		filepath.Join(candidate, "lib", "typescript.js"),
+		filepath.Join(candidate, "typescript", "lib", "typescript.js"),
+		filepath.Join(candidate, "node_modules", "typescript", "lib", "typescript.js"),
+	}
+	for _, p := range probes {
+		info, err := os.Stat(p)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if filepath.Ext(p) != ".js" && filepath.Ext(p) != ".cjs" {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			return resolved
+		}
+		return filepath.Clean(p)
+	}
+	return ""
+}
+
+// resolveTrustedTypeScript 仅从受信任路径（显式配置、应用自身资源/前端依赖、Node 全局目录）解析 typescript，
+// 绝不从待分析的目标工作区 node_modules 加载，防止打开不可信仓库时自动执行任意 JS。
+func resolveTrustedTypeScript(nodeBin string) string {
+	var candidates []string
+	add := func(p string) {
+		if p != "" {
+			candidates = append(candidates, p)
+		}
+	}
+
+	// 1. 显式环境变量覆盖。
+	if envPath := strings.TrimSpace(os.Getenv("XINGZHOU_TYPESCRIPT_PATH")); envPath != "" {
+		add(envPath)
+	}
+
+	// 2. 应用自身随包资源（.app/Contents/Resources/node_modules/typescript 等）。
+	exeDirs := make([]string, 0, 2)
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		exeDirs = append(exeDirs, filepath.Dir(exe))
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil && filepath.Dir(resolved) != filepath.Dir(exe) {
+			exeDirs = append(exeDirs, filepath.Dir(resolved))
+		}
+	}
+	for _, dir := range exeDirs {
+		add(filepath.Join(dir, "..", "Resources", "node_modules", "typescript"))
+		add(filepath.Join(dir, "node_modules", "typescript"))
+	}
+
+	// 3. Node 全局 node_modules（覆盖 Homebrew、/usr/local、nvm、fnm、mise、volta 等）。
+	if nodeBin != "" && filepath.IsAbs(nodeBin) {
+		add(filepath.Join(filepath.Dir(nodeBin), "..", "lib", "node_modules", "typescript"))
+		if resolved, err := filepath.EvalSymlinks(nodeBin); err == nil && resolved != nodeBin {
+			add(filepath.Join(filepath.Dir(resolved), "..", "lib", "node_modules", "typescript"))
+		}
+	}
+	add("/opt/homebrew/lib/node_modules/typescript")
+	add("/usr/local/lib/node_modules/typescript")
+	add("/usr/lib/node_modules/typescript")
+	for _, entry := range filepath.SplitList(os.Getenv("NODE_PATH")) {
+		if filepath.IsAbs(entry) {
+			add(filepath.Join(entry, "typescript"))
+		}
+	}
+
+	// 4. 开发态/本仓库自带受信任前端依赖（native/desktop-wails/frontend/node_modules/typescript）。
+	for _, dir := range exeDirs {
+		add(filepath.Join(dir, "..", "..", "desktop-wails", "frontend", "node_modules", "typescript"))
+		add(filepath.Join(dir, "..", "desktop-wails", "frontend", "node_modules", "typescript"))
+		add(filepath.Join(dir, "..", "..", "..", "..", "frontend", "node_modules", "typescript"))
+	}
+	if _, srcFile, _, ok := runtime.Caller(0); ok && filepath.IsAbs(srcFile) {
+		add(filepath.Join(filepath.Dir(srcFile), "..", "..", "..", "desktop-wails", "frontend", "node_modules", "typescript"))
+	}
+
+	for _, c := range candidates {
+		if entry := resolveTypeScriptEntry(c); entry != "" {
+			return entry
+		}
+	}
+	return ""
 }
 
 // languageQuery 按文件扩展名调用 gopls 或 node/TypeScript 服务执行诊断、查引用或跳定义（限 20 秒超时）。
@@ -60,13 +151,19 @@ func languageQuery(ctx context.Context, target, action string, line, col int) (s
 		} else {
 			cmd = workspace.LocalTool(ctx, bin, action, fmt.Sprintf("%s:%d:%d", target, line, col))
 		}
+		cmd.Dir = filepath.Dir(target)
+		cmd.Env = append(cmd.Env, "PWD="+cmd.Dir)
 	case ".ts", ".tsx":
 		cmd = workspace.LocalTool(ctx, "node", "-e", tsQuery, target, action, fmt.Sprint(line), fmt.Sprint(col))
+		tsPath := resolveTrustedTypeScript(cmd.Path)
+		if tsPath == "" {
+			return "", errors.New("未找到受信任的 typescript（可全局安装 npm i -g typescript 或设置 XINGZHOU_TYPESCRIPT_PATH）")
+		}
+		cmd.Dir = os.TempDir()
+		cmd.Env = append(cmd.Env, "XZ_TRUSTED_TYPESCRIPT="+tsPath, "PWD="+cmd.Dir)
 	default:
 		return "", errors.New("支持 .go、.ts 和 .tsx 文件")
 	}
-	cmd.Dir = filepath.Dir(target)
-	cmd.Env = append(cmd.Env, "PWD="+cmd.Dir)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		return "", ctx.Err()

@@ -1,12 +1,62 @@
-// language.cjs 为 code_intelligence 提供 TypeScript/TSX 诊断、引用与定义跳转脚本，复用目标工程自身的 TypeScript 与 tsconfig。
+// language.cjs 为 code_intelligence 提供 TypeScript/TSX 诊断、引用与定义跳转脚本。
+// 为防止打开不可信仓库时自动执行工作区 node_modules 中的任意代码，仅从受信任路径加载 typescript。
+const fs = require('node:fs');
 const path = require('node:path');
-const [file, action, line, column] = process.argv.slice(1);
+const argv =
+  typeof __filename === 'string' && process.argv[1] && path.resolve(process.argv[1]) === __filename
+    ? process.argv.slice(2)
+    : process.argv.slice(1);
+const [rawFile, action, line, column] = argv;
+const file = path.resolve(rawFile);
 const dir = path.dirname(file);
+
+function resolveTrustedTypeScript() {
+  const candidates = [];
+  if (process.env.XZ_TRUSTED_TYPESCRIPT) candidates.push(process.env.XZ_TRUSTED_TYPESCRIPT);
+  if (process.env.XINGZHOU_TYPESCRIPT_PATH) candidates.push(process.env.XINGZHOU_TYPESCRIPT_PATH);
+  const execDir = path.dirname(process.execPath);
+  candidates.push(path.resolve(execDir, '../lib/node_modules/typescript'));
+  try {
+    const realExecDir = path.dirname(fs.realpathSync(process.execPath));
+    if (realExecDir !== execDir) candidates.push(path.resolve(realExecDir, '../lib/node_modules/typescript'));
+  } catch {}
+  candidates.push('/opt/homebrew/lib/node_modules/typescript');
+  candidates.push('/usr/local/lib/node_modules/typescript');
+  candidates.push('/usr/lib/node_modules/typescript');
+  if (process.env.NODE_PATH) {
+    for (const entry of process.env.NODE_PATH.split(path.delimiter)) {
+      if (entry && path.isAbsolute(entry)) candidates.push(path.join(entry, 'typescript'));
+    }
+  }
+  if (typeof __dirname === 'string' && __dirname) {
+    candidates.push(path.resolve(__dirname, '../../../desktop-wails/frontend/node_modules/typescript'));
+  }
+  for (const base of candidates) {
+    if (!base || !path.isAbsolute(base)) continue;
+    const probes = [
+      base,
+      path.join(base, 'lib', 'typescript.js'),
+      path.join(base, 'typescript', 'lib', 'typescript.js'),
+      path.join(base, 'node_modules', 'typescript', 'lib', 'typescript.js'),
+    ];
+    for (const p of probes) {
+      try {
+        if ((p.endsWith('.js') || p.endsWith('.cjs')) && fs.statSync(p).isFile()) {
+          return fs.realpathSync(p);
+        }
+      } catch {}
+    }
+  }
+  return '';
+}
+
 let ts;
 try {
-  ts = require(require.resolve('typescript', { paths: [dir] }));
+  const resolved = resolveTrustedTypeScript();
+  if (!resolved) throw new Error('not found');
+  ts = require(resolved);
 } catch {
-  console.error('请在项目中安装 typescript');
+  console.error('未找到受信任的 typescript（为防止执行不可信仓库代码，已禁用自动加载工作区 node_modules/typescript；可全局安装 npm i -g typescript 或设置 XINGZHOU_TYPESCRIPT_PATH）');
   process.exit(1);
 }
 const config = ts.findConfigFile(dir, ts.sys.fileExists);

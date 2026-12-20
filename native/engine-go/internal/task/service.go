@@ -49,6 +49,7 @@ type Service struct {
 	groups         map[string]*groupState
 	groupChats     map[string]*chatState
 	werewolfGames  map[string]*werewolfGame
+	botLookup      BotLookup
 	runs           map[string]*runState
 	images         map[string]storedImage
 	imageBytes     int
@@ -57,6 +58,13 @@ type Service struct {
 	db             *storage.DB
 	storageFailure error
 	workers        sync.WaitGroup
+}
+
+// SetBotLookup 注入新版 Bot 查询器，使群聊成员解析与执行支持新版 bots 表成员。
+func (s *Service) SetBotLookup(lookup BotLookup) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.botLookup = lookup
 }
 
 // New 创建纯内存任务服务并默认选中第一个可用模型（持久化模式请使用 NewPersistent）。

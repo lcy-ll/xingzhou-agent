@@ -40,12 +40,24 @@ func computerAccessFrom(cfg interface {
 }
 
 // tools 根据搜索开关、视觉能力、只读计划模式与协作 Bot 配置组装本轮可用工具声明。
-// toolsFor 按运行场景返回工具定义：纯聊天群聊（DisableTools）不加载任何工具，省去每次请求的工具定义开销。
+// toolsFor 按运行场景返回工具定义：纯聊天群聊（DisableTools）默认不加载常规工具，若启用 start_work 则仅暴露 start_work。
 func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage bool, access computerAccess) []model.Tool {
 	if input.DisableTools {
+		if input.OnStartWork != nil {
+			return []model.Tool{startWorkTool()}
+		}
 		return nil
 	}
 	tools := r.tools(input, canSearch, supportsImage)
+	if input.OnStartWork != nil {
+		tools = append(tools, startWorkTool())
+	}
+	if input.OnHandoffToBot != nil {
+		tools = append(tools, handoffToBotTool())
+	}
+	if input.SSHTool != nil {
+		tools = append(tools, sshTools()...)
+	}
 	if input.TeamRole == "" {
 		if access.readOnly {
 			tools = append(tools, desktopInspectTool())
@@ -66,6 +78,28 @@ func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage bool, ac
 		}
 	}
 	return tools
+}
+
+func startWorkTool() model.Tool {
+	return model.Tool{
+		Type: "function",
+		Function: model.ToolDefinition{
+			Name:        "start_work",
+			Description: "在已授权的本机项目目录派发一个独立的工作会话执行工程任务，完成后将结果摘要回写到当前对话。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"projectPath": map[string]any{"type": "string", "description": "目标项目的绝对目录路径"},
+					"title":       map[string]any{"type": "string", "description": "简短的工作会话标题"},
+					"prompt":      map[string]any{"type": "string", "description": "需要在这个项目目录里执行的具体任务说明"},
+					"worktree":    map[string]any{"type": "boolean", "description": "是否在独立 Git worktree 中隔离执行（可选）"},
+					"visibility":  map[string]any{"type": "string", "enum": []string{"project", "private"}, "description": "工作会话在项目侧栏中的可见性，默认 project"},
+				},
+				"required":             []string{"projectPath", "title", "prompt"},
+				"additionalProperties": false,
+			},
+		},
+	}
 }
 
 func (r *Runner) tools(input task.RunInput, canSearch, supportsImage bool) []model.Tool {

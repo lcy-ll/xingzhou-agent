@@ -551,7 +551,9 @@ function ComposerView({
                 onClick={() => setOpenMenu((m) => (m === 'model' ? null : 'model'))}
               >
                 <span className="truncate-label">
-                  {activeModel ? `${activeModel.name}${activeModel.supportsImage ? '' : '（纯文本）'}` : '未配置模型'}
+                  {activeModel
+                    ? `${activeModel.name}${activeModel.geminiDock ? '（子代理）' : activeModel.supportsImage ? '' : '（纯文本）'}`
+                    : '未配置模型'}
                 </span>
                 <IconChevronDown className="ico chevron" />
               </button>
@@ -587,8 +589,9 @@ function ComposerView({
                           <div className="menu-row-main">
                             <span>{m.name}</span>
                             <small>
-                              {m.supportsImage ? '支持视觉' : '纯文本'}
-                              {m.contextWindow ? ` · ${formatCompactTokens(m.contextWindow)}` : ''}
+                              {m.geminiDock
+                                ? '通过 Gemini.app 任务模式执行 · 纯文本'
+                                : `${m.supportsImage ? '支持视觉' : '纯文本'}${m.contextWindow ? ` · ${formatCompactTokens(m.contextWindow)}` : ''}`}
                             </small>
                           </div>
                         </button>

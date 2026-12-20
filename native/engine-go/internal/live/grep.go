@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"regexp"
@@ -22,19 +23,24 @@ type grepFile struct{ path, display string }
 
 // 小批并行读，按遍历顺序合并，保证命中顺序和截断位置可复现。
 func scanBatch(ctx context.Context, batch []grepFile, re *regexp.Regexp, lines int, total *grepHits) error {
+	return scanBatchInRoot(ctx, nil, batch, re, lines, total)
+}
+
+// scanBatchInRoot 在可选 os.Root 边界内并行扫描一批文件，消除遍历与读取之间的 TOCTOU 窗口。
+func scanBatchInRoot(ctx context.Context, root *os.Root, batch []grepFile, re *regexp.Regexp, lines int, total *grepHits) error {
 	results := make([]grepHits, len(batch))
 	var wg sync.WaitGroup
 	for i, f := range batch {
 		wg.Go(func() {
 			if ctx.Err() == nil {
-				results[i] = scanMatches(f.path, f.display, re, lines)
+				results[i] = scanLimitedInRoot(root, f.path, f.display, re, lines, maxGrepMatches)
 			}
 		})
 	}
 	wg.Wait()
 	for i, part := range results {
 		if total.count+part.count > maxGrepMatches {
-			part = scanLimited(batch[i].path, batch[i].display, re, lines, maxGrepMatches-total.count)
+			part = scanLimitedInRoot(root, batch[i].path, batch[i].display, re, lines, maxGrepMatches-total.count)
 		}
 		total.count += part.count
 		total.lines = append(total.lines, part.lines...)
@@ -44,13 +50,19 @@ func scanBatch(ctx context.Context, batch []grepFile, re *regexp.Regexp, lines i
 	}
 	return ctx.Err()
 }
+
 // scanMatches 以全局默认上限扫描单个文件中的正则命中行。
 func scanMatches(path, name string, re *regexp.Regexp, lines int) grepHits {
-	return scanLimited(path, name, re, lines, maxGrepMatches)
+	return scanLimitedInRoot(nil, path, name, re, lines, maxGrepMatches)
 }
 
 // scanLimited 跳过超大文件与二进制文件，按指定上限收集正则命中行及其可选前后上下文。
 func scanLimited(filePath, displayPath string, re *regexp.Regexp, contextLines, limit int) grepHits {
+	return scanLimitedInRoot(nil, filePath, displayPath, re, contextLines, limit)
+}
+
+// scanLimitedInRoot 在可选 os.Root 约束下读取并扫描单个普通文本文件，跳过符号链接越界、超大文件与二进制文件。
+func scanLimitedInRoot(root *os.Root, filePath, displayPath string, re *regexp.Regexp, contextLines, limit int) grepHits {
 	var hits grepHits
 	clipLine := func(s string) string {
 		trimmed := strings.TrimRight(s, "\r\n")
@@ -61,13 +73,25 @@ func scanLimited(filePath, displayPath string, re *regexp.Regexp, contextLines, 
 		return trimmed
 	}
 
-	st, err := os.Stat(filePath)
-	if err != nil || st.Size() > 2*1024*1024 {
+	const maxScanBytes = 2 * 1024 * 1024
+	var f *os.File
+	var err error
+	if root != nil {
+		f, err = root.Open(displayPath)
+	} else {
+		f, err = os.Open(filePath)
+	}
+	if err != nil {
 		return hits
 	}
-	data, err := os.ReadFile(filePath)
-	if err != nil || bytes.IndexByte(data[:min(len(data), 4096)], 0) >= 0 {
-		return hits // 跳过二进制文件
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > maxScanBytes {
+		return hits
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxScanBytes+1))
+	if err != nil || len(data) > maxScanBytes || bytes.IndexByte(data[:min(len(data), 4096)], 0) >= 0 {
+		return hits // 跳过二进制或超限文件
 	}
 	lines := strings.Split(string(data), "\n")
 	var hitIdx []int

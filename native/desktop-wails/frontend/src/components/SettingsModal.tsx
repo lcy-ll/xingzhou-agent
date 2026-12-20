@@ -21,9 +21,10 @@ import {
 } from './Icons';
 
 import { AgentSettings } from './AgentSettings';
+import { SshSettingsPanel } from '../features/ssh/SshSettingsPanel';
 
 /** 设置弹窗左侧导航标签页类型。 */
-type SettingsTab = 'providers' | 'search' | 'general' | 'agent';
+type SettingsTab = 'providers' | 'search' | 'general' | 'agent' | 'ssh';
 
 /** 常用模型提供商快捷预设模板。 */
 interface ProviderPreset {
@@ -66,18 +67,20 @@ interface SettingsModalProps {
   uiPrefs: UiPrefs;
   onUpdateUiPrefs: (next: UiPrefs) => void;
   onEngineConfigChanged: () => Promise<void>;
+  onSshServersChanged?: () => void;
   onRestartEngine?: () => Promise<void>;
   onRunRoutine?: (prompt: string, projectId: string) => Promise<boolean>;
   onClose: () => void;
 }
 
-/** 应用全局设置弹窗，涵盖模型提供商、联网搜索、常规外观与智能体工具配置。 */
+/** 应用全局设置弹窗，涵盖模型提供商、联网搜索、常规外观、智能体工具与 SSH 服务器配置。 */
 export function SettingsModal({
   providerSettingsEnabled,
   engineVersion,
   uiPrefs,
   onUpdateUiPrefs,
   onEngineConfigChanged,
+  onSshServersChanged,
   onRestartEngine,
   onRunRoutine,
   onClose,
@@ -402,7 +405,7 @@ export function SettingsModal({
 
   const workspaceRoot = config?.workspaceRoot || '';
 
-  const tabTitle = tab === 'agent' ? '智能体与工具' : tab === 'providers' ? '模型提供商' : tab === 'search' ? '联网搜索' : '常规与外观';
+  const tabTitle = tab === 'agent' ? '智能体与工具' : tab === 'ssh' ? 'SSH 服务器' : tab === 'providers' ? '模型提供商' : tab === 'search' ? '联网搜索' : '常规与外观';
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -443,6 +446,14 @@ export function SettingsModal({
             <IconBot />
             <span>智能体与工具</span>
           </button>
+          <button
+            type="button"
+            className={`settings-nav-item ${tab === 'ssh' ? 'active' : ''}`}
+            onClick={() => setTab('ssh')}
+          >
+            <IconGlobe />
+            <span>SSH 服务器</span>
+          </button>
         </aside>
 
         <section className="settings-content">
@@ -456,6 +467,7 @@ export function SettingsModal({
 
           <div className="settings-scroll">
             {tab === 'agent' && <AgentSettings onRestartEngine={onRestartEngine} onRunRoutine={onRunRoutine} />}
+            {tab === 'ssh' && <SshSettingsPanel onServersChanged={onSshServersChanged} />}
 
             {tab === 'providers' && (
               <div className="settings-pane">
@@ -799,6 +811,9 @@ export function SettingsModal({
                         { label: '13px', value: 13 },
                         { label: '14px', value: 14 },
                         { label: '15px', value: 15 },
+                        { label: '16px', value: 16 },
+                        { label: '17px', value: 17 },
+                        { label: '18px', value: 18 },
                       ].map((opt) => (
                         <button
                           key={opt.value}
@@ -818,6 +833,8 @@ export function SettingsModal({
                         { label: '12px', value: 12 },
                         { label: '13px', value: 13 },
                         { label: '14px', value: 14 },
+                        { label: '15px', value: 15 },
+                        { label: '16px', value: 16 },
                       ].map((opt) => (
                         <button
                           key={opt.value}

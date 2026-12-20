@@ -8,6 +8,9 @@ import { BotModelFields } from './BotModelFields';
 import { TeamArchiveHistory } from './TeamArchiveHistory';
 import { TeamHistory } from './TeamHistory';
 import { isActiveTeam, isPausedTeam, type TeamHistoryResult, type TeamMode, type TeamRun } from './useProjectTeams';
+import { CrewAvatar } from '../crew-avatars/CrewAvatar';
+import { CrewAvatarInlinePicker, CrewAvatarModal } from '../crew-avatars/CrewAvatarPicker';
+import { setBotAvatarId, type CrewAvatarId } from '../crew-avatars/crewAvatars';
 import './projectBots.css';
 
 /** 多 Bot 指挥台弹窗属性。 */
@@ -37,6 +40,8 @@ export function ProjectBotsDialog({
 }: Props) {
   const [creating, setCreating] = useState(bots.length === 0);
   const [name, setName] = useState('');
+  const [newAvatarId, setNewAvatarId] = useState<CrewAvatarId>('captain');
+  const [avatarTarget, setAvatarTarget] = useState<{ id: string; name: string } | null>(null);
   const [selectedModel, setSelectedModel] = useState('');
   const [selectedLead, setSelectedLead] = useState('');
   const [helperIDs, setHelperIDs] = useState<string[]>([]);
@@ -132,6 +137,7 @@ export function ProjectBotsDialog({
     event.preventDefault();
     void run(async () => {
       const bot = await createBot({ projectId: project.id, name: name.trim(), modelId });
+      setBotAvatarId(bot.id, newAvatarId);
       setSelectedLead(bot.id);
       setHelperIDs((ids) => ids.filter((id) => id !== bot.id));
       setName('');
@@ -207,6 +213,10 @@ export function ProjectBotsDialog({
           {creating && (
             <form className="bot-new" onSubmit={addBot}>
               <label>名称<input autoFocus value={name} maxLength={80} placeholder="例如 代码审查 / 架构师 / Codex 开发" onChange={(e) => setName(e.target.value)} /></label>
+              <div className="bot-avatar-field">
+                <span className="bot-avatar-field-label">船员头像</span>
+                <CrewAvatarInlinePicker value={newAvatarId} onChange={setNewAvatarId} compact />
+              </div>
               <BotModelFields
                 projectId={project.id}
                 models={models}
@@ -265,6 +275,12 @@ export function ProjectBotsDialog({
                 return (
                   <li key={bot.id}>
                     <span className="bot-roster-name" title={bot.title}>
+                      <CrewAvatar
+                        botId={bot.id}
+                        size={26}
+                        title={`${bot.title}（点击更换船员头像）`}
+                        onClick={() => setAvatarTarget({ id: bot.id, name: bot.title })}
+                      />
                       <i className={`step-dot ${running ? 'st-running' : locked ? 'st-waiting' : 'st-completed'}`} />
                       <span>{bot.title}</span>
                     </span>
@@ -378,6 +394,7 @@ export function ProjectBotsDialog({
                             disabled={!canHelp(bot) || reserved || (helpers.length >= 3 && !helperIDs.includes(bot.id))}
                             onChange={(event) => setHelperIDs((ids) => event.target.checked ? [...ids, bot.id] : ids.filter((id) => id !== bot.id))}
                           />
+                          <CrewAvatar botId={bot.id} size={18} />
                           <span>{bot.title}{!canHelp(bot) ? '（不支持只读）' : reserved ? '（协作中）' : ''}</span>
                         </label>
                       );
@@ -519,6 +536,13 @@ export function ProjectBotsDialog({
           />
         </div>
       </section>
+      {avatarTarget && (
+        <CrewAvatarModal
+          botId={avatarTarget.id}
+          botName={avatarTarget.name}
+          onClose={() => setAvatarTarget(null)}
+        />
+      )}
     </div>
   );
 }

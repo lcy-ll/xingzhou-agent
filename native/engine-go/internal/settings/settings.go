@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"xingzhou-agent/native/engine-go/internal/agentcli"
+	"xingzhou-agent/native/engine-go/internal/geminidock"
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/search"
 	"xingzhou-agent/native/engine-go/internal/storage"
@@ -344,6 +345,9 @@ func (s *Store) Models() []task.Model {
 	}
 	if s.env.ID != "" {
 		models = append(models, task.Model{ID: s.env.ID, Name: s.env.Name, SupportsImage: s.env.SupportsImage})
+	}
+	if geminidock.Available() {
+		models = append(models, task.Model{ID: geminidock.ModelID, Name: geminidock.ModelName, GeminiDock: true})
 	}
 	return append(models, cliModels(s.clis)...)
 }

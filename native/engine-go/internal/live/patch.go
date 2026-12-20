@@ -16,7 +16,10 @@ import (
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
 
-const maxPatchOperations = 24
+const (
+	maxPatchOperations = 24
+	maxPatchReadBytes  = 2 * 1024 * 1024
+)
 
 type patchOperation struct {
 	Action string         `json:"action"` // create | update | delete
@@ -343,9 +346,12 @@ func (r *Runner) runApplyPatch(
 					if st.IsDir() {
 						return nil, fmt.Errorf("第 %d 项操作不能覆盖目录 (%s)（整批未落盘）", i+1, op.Path)
 					}
-					data, rErr := os.ReadFile(target)
+					data, totalSize, truncatedByCap, rErr := readFileCapped(target, maxPatchReadBytes)
 					if rErr != nil {
 						return nil, fmt.Errorf("第 %d 项操作无法读取已有文件 %s: %w（整批未落盘）", i+1, op.Path, rErr)
+					}
+					if truncatedByCap {
+						return nil, fmt.Errorf("第 %d 项操作已有文件超过 2 MiB 上限 (%s, %d 字节)（整批未落盘）", i+1, op.Path, totalSize)
 					}
 					existed = true
 					beforeText = string(data)
@@ -368,9 +374,12 @@ func (r *Runner) runApplyPatch(
 			}
 			currentText, ok := virtualContent[target]
 			if !ok {
-				data, rErr := os.ReadFile(target)
+				data, totalSize, truncatedByCap, rErr := readFileCapped(target, maxPatchReadBytes)
 				if rErr != nil {
 					return nil, fmt.Errorf("第 %d 项操作无法读取 %s: %w（整批未落盘）", i+1, op.Path, rErr)
+				}
+				if truncatedByCap {
+					return nil, fmt.Errorf("第 %d 项操作目标文件超过 2 MiB 上限 (%s, %d 字节)（整批未落盘）", i+1, op.Path, totalSize)
 				}
 				if !utf8.Valid(data) {
 					return nil, fmt.Errorf("第 %d 项操作 %s 不是 UTF-8 文本（整批未落盘）", i+1, op.Path)
@@ -400,9 +409,12 @@ func (r *Runner) runApplyPatch(
 				if st.IsDir() {
 					return nil, fmt.Errorf("第 %d 项操作不能删除目录 (%s)（整批未落盘）", i+1, op.Path)
 				}
-				data, rErr := os.ReadFile(target)
+				data, totalSize, truncatedByCap, rErr := readFileCapped(target, maxPatchReadBytes)
 				if rErr != nil {
 					return nil, fmt.Errorf("第 %d 项操作无法读取待删除文件 %s: %w（整批未落盘）", i+1, op.Path, rErr)
+				}
+				if truncatedByCap {
+					return nil, fmt.Errorf("第 %d 项操作待删除文件超过 2 MiB 上限 (%s, %d 字节)（整批未落盘）", i+1, op.Path, totalSize)
 				}
 				beforeText = string(data)
 				existed = true

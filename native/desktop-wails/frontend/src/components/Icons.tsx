@@ -2,6 +2,7 @@
 
 import type { SVGProps } from 'react';
 import brandIconUrl from '../assets/brand-icon.png';
+import brandIconLightUrl from '../assets/brand-icon-light.png';
 
 /** 通用 SVG 图标属性。 */
 type IconProps = SVGProps<SVGSVGElement>;
@@ -198,15 +199,24 @@ export const IconTrash = (p: IconProps) => (
   </BaseIcon>
 );
 
-/** 行舟品牌图标（位图资源）。 */
+/** 行舟品牌图标（深色珠光白 / 浅色深海蓝双版本自动切换）。 */
 export const IconBoat = ({ className = 'ico' }: { className?: string }) => (
-  <img
-    src={brandIconUrl}
-    alt=""
-    draggable={false}
-    aria-hidden="true"
-    className={`brand-icon-img ${className}`}
-  />
+  <>
+    <img
+      src={brandIconUrl}
+      alt=""
+      draggable={false}
+      aria-hidden="true"
+      className={`brand-icon-img brand-icon-dark ${className}`}
+    />
+    <img
+      src={brandIconLightUrl}
+      alt=""
+      draggable={false}
+      aria-hidden="true"
+      className={`brand-icon-img brand-icon-light ${className}`}
+    />
+  </>
 );
 
 // 侧栏、分支、终端、抽屉与多 Bot 图标

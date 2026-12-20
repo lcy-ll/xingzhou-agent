@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -27,8 +28,9 @@ import (
 )
 
 const (
-	defaultReadLineWindow = 400
-	maxReadWindowBytes    = 96 * 1024
+	defaultReadLineWindow = 250
+	maxReadWindowBytes    = 48 * 1024
+	maxReadNumberedBytes  = 16 * 1024 * 1024
 	maxGrepMatches        = 80
 	maxFindResults        = 150
 	maxReadImageBytes     = 4 * 1024 * 1024
@@ -248,9 +250,17 @@ func previewScreenshotTool() model.Tool {
 
 // readLocalFileNumbered 读取 UTF-8 文本文件指定行窗口并附加 1-based 行号，防止单次返回过大。
 func readLocalFileNumbered(target string, startLine, endLine int) (map[string]any, error) {
-	data, err := os.ReadFile(target)
+	return readLocalFileNumberedInProject(nil, target, startLine, endLine)
+}
+
+// readLocalFileNumberedInProject 在项目边界内通过 os.Root 原子读取 UTF-8 文本文件指定行窗口并附加 1-based 行号。
+func readLocalFileNumberedInProject(project *task.Project, target string, startLine, endLine int) (map[string]any, error) {
+	data, totalSize, truncatedByCap, err := readFileCappedInProject(project, target, maxReadNumberedBytes)
 	if err != nil {
 		return nil, fmt.Errorf("无法读取文件 %s: %w", target, err)
+	}
+	if truncatedByCap {
+		return nil, fmt.Errorf("文件体积超过 16 MiB 上限（当前 %d 字节），请改用 grep_search 或 run_command 按需查看", totalSize)
 	}
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 		return nil, errors.New("目标不是 UTF-8 文本文件（图片请用 read_image，二进制文件请用 run_command）")
@@ -456,9 +466,12 @@ func (r *Runner) applyEditFileBatch(
 		}
 		hunks = []fileEditHunk{{OldText: oldText, NewText: newText, ReplaceAll: replaceAll}}
 	}
-	data, err := os.ReadFile(target)
+	data, totalSize, truncatedByCap, err := readFileCappedInProject(input.Project, target, maxReadNumberedBytes)
 	if err != nil {
 		return nil, nil, fmt.Errorf("无法读取待编辑文件 %s: %w", rawPath, err)
+	}
+	if truncatedByCap {
+		return nil, nil, fmt.Errorf("待编辑文件超过 16 MiB 上限（当前 %d 字节）", totalSize)
 	}
 	if !utf8.Valid(data) {
 		return nil, nil, errors.New("目标文件不是 UTF-8 文本，无法使用 edit_file")
@@ -490,6 +503,11 @@ func runGrepSearch(ctx context.Context, root string, pattern, glob string, caseS
 
 // runGrepSearchWithContext 优先使用本机 ripgrep 搜索，不可用时回退至遵循 .gitignore 的纯 Go 并发扫描。
 func runGrepSearchWithContext(ctx context.Context, root string, pattern, glob string, caseSensitive bool, contextLines int) (map[string]any, error) {
+	return runGrepSearchInProject(ctx, nil, root, pattern, glob, caseSensitive, contextLines)
+}
+
+// runGrepSearchInProject 在项目边界内执行目录或单文件搜索，单文件扫描通过 os.Root 防止符号链接越界与 TOCTOU。
+func runGrepSearchInProject(ctx context.Context, project *task.Project, root string, pattern, glob string, caseSensitive bool, contextLines int) (map[string]any, error) {
 	if strings.TrimSpace(pattern) == "" {
 		return nil, errors.New("pattern 不能为空")
 	}
@@ -505,69 +523,93 @@ func runGrepSearchWithContext(ctx context.Context, root string, pattern, glob st
 		if res, ok := tryRipgrepSearch(ctx, root, pattern, glob, caseSensitive, contextLines); ok {
 			return res, nil
 		}
+		return runGrepSearchGoFallback(ctx, root, pattern, glob, caseSensitive, contextLines)
 	}
 
+	re := compileGrepRegexp(pattern, caseSensitive)
+	var hits grepHits
+	if base, rel, inside := projectRelativePath(project, root); inside {
+		rootFS, openErr := os.OpenRoot(base)
+		if openErr != nil {
+			return nil, fmt.Errorf("无法打开项目根目录: %w", openErr)
+		}
+		defer rootFS.Close()
+		hits = scanLimitedInRoot(rootFS, root, filepath.ToSlash(rel), re, contextLines, maxGrepMatches)
+	} else {
+		hits = scanMatches(root, filepath.Base(root), re, contextLines)
+	}
+	return map[string]any{"matches": hits.lines, "count": hits.count, "truncated": hits.count >= maxGrepMatches}, ctx.Err()
+}
+
+// compileGrepRegexp 编译搜索正则表达式，非法正则时自动退化为精确字面量匹配。
+func compileGrepRegexp(pattern string, caseSensitive bool) *regexp.Regexp {
 	expr := pattern
 	if !caseSensitive {
 		expr = "(?i)" + expr
 	}
 	re, err := regexp.Compile(expr)
 	if err != nil {
-		// 若不是合法正则，自动退化为精确字面量搜索
 		lit := regexp.QuoteMeta(pattern)
 		if !caseSensitive {
 			lit = "(?i)" + lit
 		}
 		re = regexp.MustCompile(lit)
 	}
+	return re
+}
+
+// runGrepSearchGoFallback 是无 ripgrep 时的纯 Go 目录并发扫描回退路径；与 rg 默认行为一致，自动跳过隐藏目录/隐藏文件及敏感路径，并通过 os.Root 锁定根目录防符号链接越界。
+func runGrepSearchGoFallback(ctx context.Context, root, pattern, glob string, caseSensitive bool, contextLines int) (map[string]any, error) {
+	re := compileGrepRegexp(pattern, caseSensitive)
+	rootFS, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("无法打开搜索根目录: %w", err)
+	}
+	defer rootFS.Close()
 
 	ignoreRules := loadGitignoreRules(root)
 	var hits grepHits
 	batch := make([]grepFile, 0, grepParallelism)
-	if !info.IsDir() {
-		hits = scanMatches(root, filepath.Base(root), re, contextLines)
-	} else {
-		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-			if ctx.Err() != nil {
-				return ctx.Err()
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if walkErr != nil {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, p)
+		if relErr != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if d.IsDir() {
+			if p != root && (strings.HasPrefix(d.Name(), ".") || ignoredWalkDirs[d.Name()] || isSensitivePath(p) || ignoreRules.matches(d.Name(), relSlash, true)) {
+				return filepath.SkipDir
 			}
-			if walkErr != nil {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") || isSensitivePath(p) || ignoreRules.matches(d.Name(), relSlash, false) {
+			return nil
+		}
+		if glob != "" {
+			matched, _ := filepath.Match(glob, d.Name())
+			if !matched {
 				return nil
 			}
-			rel, relErr := filepath.Rel(root, p)
-			if relErr != nil {
-				rel = p
-			}
-			relSlash := filepath.ToSlash(rel)
-			if d.IsDir() {
-				if p != root && (ignoredWalkDirs[d.Name()] || ignoreRules.matches(d.Name(), relSlash, true)) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if ignoreRules.matches(d.Name(), relSlash, false) {
-				return nil
-			}
-			if glob != "" {
-				matched, _ := filepath.Match(glob, d.Name())
-				if !matched {
-					return nil
-				}
-			}
-			if !d.Type().IsRegular() {
-				return nil
-			}
-			batch = append(batch, grepFile{p, relSlash})
-			if len(batch) < cap(batch) {
-				return nil
-			}
-			err := scanBatch(ctx, batch, re, contextLines, &hits)
-			batch = batch[:0]
-			return err
-		})
-	}
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		batch = append(batch, grepFile{p, relSlash})
+		if len(batch) < cap(batch) {
+			return nil
+		}
+		err := scanBatchInRoot(ctx, rootFS, batch, re, contextLines, &hits)
+		batch = batch[:0]
+		return err
+	})
 	if len(batch) > 0 {
-		_ = scanBatch(ctx, batch, re, contextLines, &hits)
+		_ = scanBatchInRoot(ctx, rootFS, batch, re, contextLines, &hits)
 	}
 	return map[string]any{"matches": hits.lines, "count": hits.count, "truncated": hits.count >= maxGrepMatches}, ctx.Err()
 }
@@ -597,7 +639,6 @@ func tryRipgrepSearch(ctx context.Context, root, pattern, glob string, caseSensi
 			"--no-heading",
 			"--color=never",
 			"--max-filesize=2M",
-			"--glob=!.git/**",
 			"--glob=!node_modules/**",
 			"--glob=!dist/**",
 		}
@@ -610,6 +651,13 @@ func tryRipgrepSearch(ctx context.Context, root, pattern, glob string, caseSensi
 		if glob != "" {
 			args = append(args, "--glob="+glob)
 		}
+		// 敏感路径排除规则置于用户 glob 之后，防止显式 glob=".env*" 绕过隐藏文件过滤。
+		args = append(args,
+			"--glob=!.git/**",
+			"--glob=!.ssh/**",
+			"--glob=!.env",
+			"--glob=!.env.*",
+		)
 		if fixed {
 			args = append(args, "--fixed-strings")
 		}
@@ -777,12 +825,12 @@ func runFindFiles(ctx context.Context, root, pattern string) (map[string]any, er
 		}
 		relSlash := filepath.ToSlash(rel)
 		if d.IsDir() {
-			if p != root && (ignoredWalkDirs[d.Name()] || ignoreRules.matches(d.Name(), relSlash, true)) {
+			if p != root && (ignoredWalkDirs[d.Name()] || isSensitivePath(p) || ignoreRules.matches(d.Name(), relSlash, true)) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if ignoreRules.matches(d.Name(), relSlash, false) {
+		if isSensitivePath(p) || ignoreRules.matches(d.Name(), relSlash, false) {
 			return nil
 		}
 		ok := false
@@ -814,12 +862,17 @@ func runFindFiles(ctx context.Context, root, pattern string) (map[string]any, er
 
 // readLocalImage 校验图片体积与 MIME 类型后编码为 data URL，供后续多模态视觉消息注入。
 func readLocalImage(target, displayPath string) (map[string]any, *injectedImage, error) {
-	data, err := os.ReadFile(target)
+	return readProjectImage(nil, target, displayPath)
+}
+
+// readProjectImage 在项目边界内通过 os.Root 原子读取并校验图片，防符号链接越界与 TOCTOU。
+func readProjectImage(project *task.Project, target, displayPath string) (map[string]any, *injectedImage, error) {
+	data, totalSize, truncatedByCap, err := readFileCappedInProject(project, target, maxReadImageBytes)
 	if err != nil {
 		return nil, nil, fmt.Errorf("无法读取图片 %s: %w", displayPath, err)
 	}
-	if len(data) == 0 || len(data) > maxReadImageBytes {
-		return nil, nil, fmt.Errorf("图片体积无效或超过 4 MiB 上限（当前 %d 字节）", len(data))
+	if len(data) == 0 || truncatedByCap {
+		return nil, nil, fmt.Errorf("图片体积无效或超过 4 MiB 上限（当前 %d 字节）", totalSize)
 	}
 	mediaType := http.DetectContentType(data)
 	switch mediaType {
@@ -840,11 +893,22 @@ func readLocalImage(target, displayPath string) (map[string]any, *injectedImage,
 	}, nil
 }
 
+// safeGitArgs 返回禁用外部 diff/textconv/fsmonitor/hooks/sshCommand 的安全 Git 前置参数。
+func safeGitArgs(subcommand ...string) []string {
+	args := []string{
+		"-c", "core.fsmonitor=false",
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "diff.external=",
+		"-c", "core.sshCommand=false",
+	}
+	return append(args, subcommand...)
+}
+
 // runGitStatus 查询目录的 Git 分支、未提交文件清单及 diff stat，非 Git 仓库返回友好提示。
 func runGitStatus(ctx context.Context, dir string) (map[string]any, error) {
 	gitCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(gitCtx, "git", "status", "--porcelain=v1", "--branch")
+	cmd := workspace.LocalTool(gitCtx, "git", safeGitArgs("status", "--porcelain=v1", "--branch")...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -869,7 +933,7 @@ func runGitStatus(ctx context.Context, dir string) (map[string]any, error) {
 			dirtyFiles = append(dirtyFiles, line)
 		}
 	}
-	statCmd := exec.CommandContext(gitCtx, "git", "diff", "--stat")
+	statCmd := workspace.LocalTool(gitCtx, "git", safeGitArgs("diff", "--no-ext-diff", "--no-textconv", "--stat")...)
 	statCmd.Dir = dir
 	statOut, _ := statCmd.Output()
 	diffStat := strings.TrimSpace(string(statOut))
@@ -890,7 +954,7 @@ func runGitStatus(ctx context.Context, dir string) (map[string]any, error) {
 func runGitDiff(ctx context.Context, baseDir, relOrPath string, staged bool) (map[string]any, error) {
 	gitCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	args := []string{"diff", "--no-color"}
+	args := safeGitArgs("diff", "--no-color", "--no-ext-diff", "--no-textconv")
 	if staged {
 		args = append(args, "--staged")
 	}
@@ -898,7 +962,7 @@ func runGitDiff(ctx context.Context, baseDir, relOrPath string, staged bool) (ma
 	if trimmed != "" && trimmed != "." {
 		args = append(args, "--", trimmed)
 	}
-	cmd := exec.CommandContext(gitCtx, "git", args...)
+	cmd := workspace.LocalTool(gitCtx, "git", args...)
 	cmd.Dir = baseDir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -1013,14 +1077,24 @@ func runPreviewScreenshot(ctx context.Context, project *task.Project, rawPath st
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--hide-scrollbars",
-		"--allow-file-access-from-files",
 		"--user-data-dir=" + profileDir,
 		fmt.Sprintf("--window-size=%d,%d", width, height),
 		fmt.Sprintf("--virtual-time-budget=%d", waitMs),
 		"--screenshot=" + pngPath,
 		targetURL,
 	}
-	cmd := exec.CommandContext(shotCtx, browser, args...)
+	cmd := workspace.LocalTool(shotCtx, browser, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 750 * time.Millisecond
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return os.ErrProcessDone
+		}
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		return nil
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if shotCtx.Err() == context.DeadlineExceeded {

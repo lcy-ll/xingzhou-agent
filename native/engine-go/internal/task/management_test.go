@@ -578,7 +578,8 @@ func TestTaskScopedComputerGrantExpiresWithTask(t *testing.T) {
 		}
 	}
 
-	// 第 1 个任务：首次审批选择「本任务内允许」，后续桌面与浏览器请求应自动放行。
+	// 第 1 个任务：对 desktop_read 选择「本任务内允许」后，不能自动放行 desktop_control；
+	// 对 desktop_control 选择「本任务内允许」后，后续同类别 desktop_control 自动放行。
 	first, err := svc.Send(SendInput{ChatID: chat.ID, ClientMessageID: "grant-1", Text: "操作电脑", RequireApproval: true})
 	if err != nil {
 		t.Fatal(err)
@@ -588,12 +589,18 @@ func TestTaskScopedComputerGrantExpiresWithTask(t *testing.T) {
 	if err != nil || res["decision"] != "allow_task" || res["approved"] != true {
 		t.Fatalf("任务级授权审批失败: res=%v err=%v", res, err)
 	}
+	// 只读授权绝不能自动放行高危键鼠操控，必须重新弹窗。
+	pending = waitApproval(first.Task.ID, "desktop_action", "click")
+	res, err = svc.Approve(first.Task.ID, pending.ID, "allow_task")
+	if err != nil || res["decision"] != "allow_task" || res["approved"] != true {
+		t.Fatalf("desktop_control 任务级授权审批失败: res=%v err=%v", res, err)
+	}
 	waitDone(first.Task.ID)
 	runner.mu.Lock()
 	gotFirst := append([]bool(nil), runner.results...)
 	runner.mu.Unlock()
 	if len(gotFirst) != 3 || !gotFirst[0] || !gotFirst[1] || !gotFirst[2] {
-		t.Fatalf("任务级授权后同任务三次操控均应放行: %+v", gotFirst)
+		t.Fatalf("同类别任务级授权后三次操控均应放行: %+v", gotFirst)
 	}
 	// 任务级授权不应写入会话缓存。
 	svc.mu.Lock()

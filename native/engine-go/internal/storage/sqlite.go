@@ -45,7 +45,9 @@ type DB struct {
 	errMu      sync.Mutex
 	fatalErr   error
 	mu         sync.RWMutex
-	closed     bool
+	// sqlMu 串行化关系表回调与后台批量写事务，避免两者在单连接池上互相争抢连接。
+	sqlMu  sync.Mutex
+	closed bool
 }
 
 // errClosed 表示存储已关闭，拒绝后续读写而不是向已关闭的写队列发送。
@@ -101,13 +103,13 @@ func Open(dir string) (*DB, error) {
 // ProfileDir 返回当前数据库所在的资料目录绝对路径。
 func (db *DB) ProfileDir() string { return db.dir }
 
-// initialize 检查库结构版本、启用 WAL/NORMAL 模式，并在新库中创建 state 表。
+// initialize 检查库结构版本、启用 WAL/NORMAL 模式，并在新库/旧库中增量迁移关系表（保留既有 state 表不变）。
 func (db *DB) initialize() error {
 	var version int
 	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != 0 && version != 1 {
+	if version < 0 || version > 2 {
 		return fmt.Errorf("不支持的资料版本 %d", version)
 	}
 	// WAL 模式下 synchronous=NORMAL 兼顾崩溃一致性与高吞吐，避免流式输出时每批都触发同步 fsync 阻塞。
@@ -115,12 +117,13 @@ func (db *DB) initialize() error {
 		"PRAGMA busy_timeout = 3000",
 		"PRAGMA journal_mode = WAL",
 		"PRAGMA synchronous = NORMAL",
+		"PRAGMA foreign_keys = ON",
 	} {
 		if _, err := db.db.Exec(statement); err != nil {
 			return err
 		}
 	}
-	if version == 1 {
+	if version == 2 {
 		return nil
 	}
 	tx, err := db.db.Begin()
@@ -128,18 +131,39 @@ func (db *DB) initialize() error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`CREATE TABLE state (
-		kind TEXT NOT NULL,
-		key TEXT NOT NULL,
-		value BLOB NOT NULL,
-		PRIMARY KEY (kind, key)
-	)`); err != nil {
-		return err
+	if version == 0 {
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS state (
+			kind TEXT NOT NULL,
+			key TEXT NOT NULL,
+			value BLOB NOT NULL,
+			PRIMARY KEY (kind, key)
+		)`); err != nil {
+			return err
+		}
 	}
-	if _, err := tx.Exec("PRAGMA user_version = 1"); err != nil {
+	// 第一阶段最终版关系表结构：全部使用 IF NOT EXISTS，保留既有 state 表与旧数据不动。
+	for _, ddl := range schemaV2Statements {
+		if _, err := tx.Exec(ddl); err != nil {
+			return fmt.Errorf("初始化关系表失败: %w", err)
+		}
+	}
+	if _, err := tx.Exec("PRAGMA user_version = 2"); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// WithSQL 先刷新异步写队列，再在 sqlMu 串行保护下执行关系表读写回调（避免与后台写事务争抢单连接）。
+// 回调内不得再调用 DB.Save/SaveAsync/Flush 等会等待写协程的方法，否则会与 runWriter 互相等待。
+func (db *DB) WithSQL(fn func(*sql.DB) error) error {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if err := db.flushLocked(); err != nil {
+		return err
+	}
+	db.sqlMu.Lock()
+	defer db.sqlMu.Unlock()
+	return fn(db.db)
 }
 
 // runWriter 作为唯一写者循环消费 writeCh，将连续写操作批量合并提交并记录首个异步写错误。
@@ -193,6 +217,8 @@ func fatalStorageError(err error) bool {
 
 // commitBatch 在单个事务中提交一批写删操作；纯写入批次按 (kind, key) 去重以减少写放大。
 func (db *DB) commitBatch(batch []writeOp) error {
+	db.sqlMu.Lock()
+	defer db.sqlMu.Unlock()
 	// 若本批全部是纯 save（最常见的流式场景），按 (kind, key) 去重只保留最新值，消除 O(n^2) 重复写盘。
 	hasDelete := false
 	hasSave := false

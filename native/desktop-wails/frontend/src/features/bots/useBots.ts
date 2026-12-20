@@ -1,0 +1,321 @@
+/** Bot / 工作会话 / 项目元数据 / 工作流 / 例行 / SSH 服务器数据管理与实时事件订阅 Hook。 */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { engineCall } from '../../bridge';
+import type {
+  BotAvatar,
+  BotChatRecord,
+  BotCreateInput,
+  BotMemoryRecord,
+  BotRecord,
+  BotStreamEvent,
+  BotUpdateInput,
+  BotWorkRecord,
+  ChatCancelResult,
+  ChatHistoryResult,
+  ChatSendResult,
+  ProjectMeta,
+  RoutineRecord,
+  SSHServerRecord,
+  SessionDetail,
+  SessionRecord,
+  WorkflowRecord,
+  WorkflowTaskRecord,
+} from './types';
+
+export function useBots(connected: boolean) {
+  const [bots, setBots] = useState<BotRecord[]>([]);
+  const [workSessions, setWorkSessions] = useState<SessionRecord[]>([]);
+  const [projectMetas, setProjectMetas] = useState<ProjectMeta[]>([]);
+  const [workflows, setWorkflows] = useState<WorkflowRecord[]>([]);
+  const [workflowTasks, setWorkflowTasks] = useState<WorkflowTaskRecord[]>([]);
+  const [routines, setRoutines] = useState<RoutineRecord[]>([]);
+  const [sshServers, setSshServers] = useState<SSHServerRecord[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const eventListenersRef = useRef(new Set<(ev: BotStreamEvent) => void>());
+
+  const clearError = useCallback(() => setError(''), []);
+  const fail = useCallback((err: unknown) => {
+    setError(err instanceof Error ? err.message : String(err || '操作失败'));
+  }, []);
+
+  const reloadWorkSessions = useCallback(async () => {
+    if (!connected) return;
+    try {
+      const list = await engineCall<SessionRecord[]>('sessions.list', { kind: 'bot_work' });
+      setWorkSessions(Array.isArray(list) ? list : []);
+    } catch {
+      // 忽略暂不可用错误
+    }
+  }, [connected]);
+
+  const reload = useCallback(async () => {
+    if (!connected) return;
+    setLoading(true);
+    try {
+      const results = await Promise.allSettled([
+        engineCall<BotRecord[]>('bots.list'),
+        engineCall<ProjectMeta[]>('projects.meta.list'),
+        engineCall<WorkflowRecord[]>('workflows.list'),
+        engineCall<WorkflowTaskRecord[]>('workflows.tasks.list', { projectPath: '' }),
+        engineCall<RoutineRecord[]>('routines.list'),
+        engineCall<SSHServerRecord[]>('ssh.servers.list'),
+        engineCall<SessionRecord[]>('sessions.list', { kind: 'bot_work' }),
+      ]);
+      const value = <T,>(idx: number, fallback: T): T =>
+        results[idx].status === 'fulfilled' && results[idx].value !== undefined ? (results[idx].value as T) : fallback;
+      const failed = results.find((r) => r.status === 'rejected');
+      if (failed && failed.status === 'rejected') fail(failed.reason);
+      setBots(Array.isArray(value(0, [])) ? value<BotRecord[]>(0, []) : []);
+      setProjectMetas(Array.isArray(value(1, [])) ? value<ProjectMeta[]>(1, []) : []);
+      setWorkflows(Array.isArray(value(2, [])) ? value<WorkflowRecord[]>(2, []) : []);
+      setWorkflowTasks(Array.isArray(value(3, [])) ? value<WorkflowTaskRecord[]>(3, []) : []);
+      setRoutines(Array.isArray(value(4, [])) ? value<RoutineRecord[]>(4, []) : []);
+      setSshServers(Array.isArray(value(5, [])) ? value<SSHServerRecord[]>(5, []) : []);
+      setWorkSessions(Array.isArray(value(6, [])) ? value<SessionRecord[]>(6, []) : []);
+    } finally {
+      setLoading(false);
+    }
+  }, [connected, fail]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  // 订阅引擎实时事件（bot.chat.* / bot.work.updated），并分发给工作台与侧栏。
+  useEffect(() => {
+    if (!connected) return;
+    const rt = window.runtime;
+    if (!rt?.EventsOn) return;
+    const off = rt.EventsOn('engine:event', (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return;
+      const ev = raw as BotStreamEvent;
+      if (typeof ev.type !== 'string') return;
+      if (!ev.type.startsWith('bot.chat.') && ev.type !== 'bot.work.updated') return;
+
+      // 更新 Bot 运行态圆点
+      if (ev.type === 'bot.chat.delta' || ev.type === 'bot.chat.tool') {
+        const botId = String(ev.data?.botId || '');
+        if (botId) {
+          setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, runtimeStatus: 'running' } : b)));
+        }
+      } else if (ev.type === 'bot.chat.done' || ev.type === 'bot.chat.error') {
+        const botId = String(ev.data?.botId || '');
+        if (botId) {
+          setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, runtimeStatus: 'idle' } : b)));
+        }
+      } else if (ev.type === 'bot.work.updated') {
+        void reloadWorkSessions();
+      }
+
+      for (const listener of eventListenersRef.current) {
+        try {
+          listener(ev);
+        } catch {
+          // 忽略单个监听器异常
+        }
+      }
+    });
+    return () => {
+      if (typeof off === 'function') off();
+    };
+  }, [connected, reloadWorkSessions]);
+
+  const subscribeBotEvents = useCallback((listener: (ev: BotStreamEvent) => void) => {
+    eventListenersRef.current.add(listener);
+    return () => {
+      eventListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  // 写操作统一捕获错误并提示，同时继续抛出给调用方做局部处理（如表单校验提示）。
+  const call = useCallback(async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
+    try {
+      const out = await engineCall<T>(method, params);
+      setError('');
+      return out;
+    } catch (err) {
+      fail(err);
+      throw err;
+    }
+  }, [fail]);
+
+  const createBot = useCallback(async (input: BotCreateInput): Promise<BotRecord> => {
+    const created = await call<BotRecord>('bots.create', input as unknown as Record<string, unknown>);
+    setBots((prev) => [...prev, created]);
+    return created;
+  }, [call]);
+
+  const updateBot = useCallback(async (input: BotUpdateInput): Promise<BotRecord> => {
+    const updated = await call<BotRecord>('bots.update', input as unknown as Record<string, unknown>);
+    setBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    return updated;
+  }, [call]);
+
+  const setBotAvatar = useCallback(async (id: string, avatar: BotAvatar): Promise<BotRecord> => {
+    const updated = await call<BotRecord>('bots.setAvatar', { id, avatar });
+    setBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    return updated;
+  }, [call]);
+
+  const deleteBot = useCallback(async (id: string): Promise<void> => {
+    await call('bots.delete', { id });
+    setBots((prev) => prev.filter((b) => b.id !== id));
+  }, [call]);
+
+  const listBotChats = useCallback(async (botId: string): Promise<BotChatRecord[]> => {
+    return (await call<BotChatRecord[]>('bots.chats.list', { botId }).catch(() => [])) || [];
+  }, [call]);
+
+  const createBotChat = useCallback(async (botId: string, title: string): Promise<BotChatRecord> => {
+    return call<BotChatRecord>('bots.chats.create', { botId, title });
+  }, [call]);
+
+  const listBotWork = useCallback(async (botId: string): Promise<BotWorkRecord[]> => {
+    return (await call<BotWorkRecord[]>('bot.work.list', { botId }).catch(() => [])) || [];
+  }, [call]);
+
+  const getBotChatHistory = useCallback(
+    async (botId: string, chatId?: string, afterSeq = 0): Promise<ChatHistoryResult> => {
+      return call<ChatHistoryResult>('bot.chat.history', { botId, chatId: chatId || '', afterSeq });
+    },
+    [call],
+  );
+
+  const sendBotChat = useCallback(
+    async (botId: string, chatId: string, text: string): Promise<ChatSendResult> => {
+      return call<ChatSendResult>('bot.chat.send', { botId, chatId, text });
+    },
+    [call],
+  );
+
+  const cancelBotChat = useCallback(
+    async (botId: string, chatId: string): Promise<ChatCancelResult> => {
+      return call<ChatCancelResult>('bot.chat.cancel', { botId, chatId });
+    },
+    [call],
+  );
+
+  const getSessionDetail = useCallback(
+    async (id: string): Promise<SessionDetail> => {
+      return call<SessionDetail>('sessions.get', { id });
+    },
+    [call],
+  );
+
+  const listBotMemory = useCallback(async (botId: string): Promise<BotMemoryRecord[]> => {
+    return (await call<BotMemoryRecord[]>('bots.memory.list', { botId }).catch(() => [])) || [];
+  }, [call]);
+
+  const addBotMemory = useCallback(
+    async (botId: string, text: string, kind: BotMemoryRecord['kind'] = 'fact'): Promise<BotMemoryRecord> => {
+      return call<BotMemoryRecord>('bots.memory.add', {
+        botId,
+        scope: 'global',
+        kind,
+        text,
+        source: 'user',
+      });
+    },
+    [call],
+  );
+
+  const deleteBotMemory = useCallback(async (id: string): Promise<void> => {
+    await call('bots.memory.delete', { id });
+  }, [call]);
+
+  const upsertProjectMeta = useCallback(async (meta: ProjectMeta): Promise<ProjectMeta> => {
+    const saved = await call<ProjectMeta>('projects.meta.upsert', meta as unknown as Record<string, unknown>);
+    setProjectMetas((prev) => {
+      const idx = prev.findIndex((item) => item.path === saved.path);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = saved;
+        return next;
+      }
+      return [...prev, saved];
+    });
+    return saved;
+  }, [call]);
+
+  const createWorkflow = useCallback(async (name: string, yaml = ''): Promise<WorkflowRecord> => {
+    const saved = await call<WorkflowRecord>('workflows.create', { name, yaml, source: 'local' });
+    setWorkflows((prev) => [saved, ...prev]);
+    return saved;
+  }, [call]);
+
+  const deleteWorkflow = useCallback(async (id: string): Promise<void> => {
+    await call('workflows.delete', { id });
+    setWorkflows((prev) => prev.filter((item) => item.id !== id));
+  }, [call]);
+
+  const upsertRoutine = useCallback(async (routine: Partial<RoutineRecord> & { name: string }): Promise<RoutineRecord> => {
+    const saved = await call<RoutineRecord>('routines.upsert', routine as unknown as Record<string, unknown>);
+    setRoutines((prev) => {
+      const idx = prev.findIndex((item) => item.id === saved.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = saved;
+        return next;
+      }
+      return [saved, ...prev];
+    });
+    return saved;
+  }, [call]);
+
+  const deleteRoutine = useCallback(async (id: string): Promise<void> => {
+    await call('routines.delete', { id });
+    setRoutines((prev) => prev.filter((item) => item.id !== id));
+  }, [call]);
+
+  const upsertSshServer = useCallback(async (server: Partial<SSHServerRecord> & { host: string }): Promise<SSHServerRecord> => {
+    const saved = await call<SSHServerRecord>('ssh.servers.upsert', server as unknown as Record<string, unknown>);
+    setSshServers((prev) => {
+      const idx = prev.findIndex((item) => item.id === saved.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = saved;
+        return next;
+      }
+      return [saved, ...prev];
+    });
+    return saved;
+  }, [call]);
+
+  return {
+    bots,
+    workSessions,
+    projectMetas,
+    workflows,
+    workflowTasks,
+    routines,
+    sshServers,
+    loading,
+    error,
+    clearError,
+    reload,
+    reloadWorkSessions,
+    subscribeBotEvents,
+    createBot,
+    updateBot,
+    setBotAvatar,
+    deleteBot,
+    listBotChats,
+    createBotChat,
+    listBotWork,
+    getBotChatHistory,
+    sendBotChat,
+    cancelBotChat,
+    getSessionDetail,
+    listBotMemory,
+    addBotMemory,
+    deleteBotMemory,
+    upsertProjectMeta,
+    createWorkflow,
+    deleteWorkflow,
+    upsertRoutine,
+    deleteRoutine,
+    upsertSshServer,
+  };
+}

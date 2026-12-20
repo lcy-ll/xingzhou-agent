@@ -12,9 +12,12 @@ import (
 
 const (
 	defaultCompactionTokens = 48000
-	extremeToolRunes        = 8000
-	maxTrackedReadFiles     = 28
-	maxTrackedCommands      = 16
+	// 即使模型上下文窗口很大，也最多撑到 64000 估算 token 就压缩，避免每轮重复发送超长历史烧 token。
+	maxCompactionTokens = 64000
+	compactionRatio     = 60
+	extremeToolRunes    = 8000
+	maxTrackedReadFiles = 28
+	maxTrackedCommands  = 16
 )
 
 type commandRecord struct {
@@ -163,15 +166,20 @@ func (m *workingMemory) summaryText() string {
 	return strings.TrimSpace(b.String())
 }
 
+// compactionThreshold 计算触发上下文压缩的估算 token 阈值：已知窗口取 60%，并封顶 64000。
+func compactionThreshold(contextWindow int) int {
+	if contextWindow <= 0 {
+		return defaultCompactionTokens
+	}
+	return min(contextWindow*compactionRatio/100, maxCompactionTokens)
+}
+
 // 压缩时保留当前用户消息原文和最近完整的工具批次。
 func compactConversation(messages []model.Message, tools []model.Tool, contextWindow, turnStart int, mem *workingMemory) ([]model.Message, int) {
 	if len(messages) <= 4 {
 		return messages, turnStart
 	}
-	threshold := defaultCompactionTokens
-	if contextWindow > 0 {
-		threshold = contextWindow * 72 / 100
-	}
+	threshold := compactionThreshold(contextWindow)
 	if estimatePrompt(messages, tools) < threshold {
 		trimOversizedToolMessages(messages, keepRecentToolMessages, extremeToolRunes)
 		return messages, turnStart
@@ -234,12 +242,16 @@ func trimOversizedToolMessages(messages []model.Message, keepRecent, maxRunes in
 		if len(runes) <= maxRunes {
 			continue
 		}
-		head := string(runes[:1200])
-		tail := string(runes[len(runes)-600:])
-		messages[idx].Content = fmt.Sprintf(
-			"%s\n…[已精简 %d 字符的早期工具输出以节省上下文，如需完整内容可重新读取]…\n%s",
-			head, len(runes)-1800, tail,
-		)
+		// 保留首尾摘录：始终压到 1800 字以内，且不超过触发阈值本身（1600 字档不会越裁越长）。
+		keep := min(1800, maxRunes)
+		headLen := keep * 2 / 3
+		tailLen := keep - headLen
+		marker := fmt.Sprintf("\n…[已精简 %d 字符的早期工具输出以节省上下文，如需完整内容可重新读取]…\n", len(runes)-keep)
+		trimmed := string(runes[:headLen]) + marker + string(runes[len(runes)-tailLen:])
+		if len([]rune(trimmed)) >= len(runes) {
+			continue
+		}
+		messages[idx].Content = trimmed
 	}
 }
 

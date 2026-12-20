@@ -69,6 +69,17 @@ func TestUiPrefsPersistence(t *testing.T) {
 	if loaded != want {
 		t.Fatalf("读取已保存偏好失败: got=%+v want=%+v", loaded, want)
 	}
+
+	// 界面字号上限 18px、代码字号上限 16px 应可保存并读回。
+	largest := want
+	largest.FontSize = 18
+	largest.CodeFontSize = 16
+	if err := app.SaveUiPrefs(largest); err != nil {
+		t.Fatalf("保存大字号偏好失败: %v", err)
+	}
+	if got := app.LoadUiPrefs(); got.FontSize != 18 || got.CodeFontSize != 16 {
+		t.Fatalf("大字号偏好未生效: got=%+v", got)
+	}
 }
 
 func TestReadProjectTextPreview(t *testing.T) {

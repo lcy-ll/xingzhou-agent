@@ -8,12 +8,16 @@ export interface GroupReplyMode {
   botId?: string;
 }
 
+import type { BotAvatar } from '../bots/types';
+
 /** 群聊成员 Bot 摘要。 */
 export interface GroupMember {
   botId: string;
   name: string;
+  handle?: string;
   modelId?: string;
   modelName?: string;
+  avatar?: BotAvatar;
 }
 
 /** 用户消息引用的原消息或 Bot 回复摘要。 */
@@ -59,6 +63,13 @@ export interface GroupInfo {
   latestPreview?: string;
   latestAt?: string;
   running?: boolean;
+  /** 强制压缩后的群聊上下文摘要；未压缩过时为空。 */
+  compactedSummary?: string;
+  /** 已被摘要覆盖的最后一条消息 ID。 */
+  compactedBeforeId?: string;
+  /** 摘要累计覆盖的消息条数。 */
+  compactedMessages?: number;
+  compactedAt?: string;
   createdAt: string;
   updatedAt: string;
 }

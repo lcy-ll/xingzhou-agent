@@ -240,6 +240,14 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.ControlGroupDiscussion(p)
+	case "bot.group.compact":
+		p, err := params[struct {
+			GroupID string `json:"groupId"`
+		}](req)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.CompactGroup(p.GroupID)
 	case "bot.group.retry":
 		p, err := params[task.GroupRetryInput](req)
 		if err != nil {
@@ -490,6 +498,9 @@ func (s *Server) dispatch(req request) (any, error) {
 		}
 		return s.taskAction(req.Method, p.TaskID)
 	default:
+		if res, handled, err := s.dispatchV2(req); handled {
+			return res, err
+		}
 		return nil, &task.Error{Code: "unknown_method", Message: "引擎不支持该请求方法。"}
 	}
 }

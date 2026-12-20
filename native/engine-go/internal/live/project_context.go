@@ -21,7 +21,7 @@ type checkCommand struct {
 
 // readProjectFile 按行号分段读取项目文件，并附带当前目录对应的局部约定和推荐验证命令。
 func readProjectFile(project *task.Project, target, displayPath string, start, end int) (map[string]any, error) {
-	result, err := readLocalFileNumbered(target, start, end)
+	result, err := readLocalFileNumberedInProject(project, target, start, end)
 	if err != nil {
 		return nil, err
 	}

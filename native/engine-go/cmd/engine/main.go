@@ -10,14 +10,29 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"xingzhou-agent/native/engine-go/internal/bots"
+	"xingzhou-agent/native/engine-go/internal/host"
 	"xingzhou-agent/native/engine-go/internal/ipc"
 	"xingzhou-agent/native/engine-go/internal/live"
+	"xingzhou-agent/native/engine-go/internal/routines"
 	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/storage"
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
 const version = "0.4.0-beta.1"
+
+type botRoutineDispatcher struct {
+	chat *bots.ChatService
+}
+
+func (d botRoutineDispatcher) DispatchBotRoutine(botID, prompt string) error {
+	if d.chat == nil {
+		return fmt.Errorf("Bot 对话服务尚未就绪")
+	}
+	_, err := d.chat.SendRoutine(botID, prompt)
+	return err
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -42,6 +57,7 @@ func run() error {
 	defer stop()
 	var service *task.Service
 	var config *settings.Store
+	var stores *host.Stores
 	if *mode == "mock" {
 		service = task.New(ctx, task.MockRunner{})
 		service.SeedMock()
@@ -58,18 +74,31 @@ func run() error {
 			return fmt.Errorf("无法打开新版 SQLite 资料: %w", err)
 		}
 		defer db.Close()
+		stores = host.NewStores(db)
 		runner, err := live.New(db)
 		if err != nil {
 			return err
 		}
+		stores.BotChat = bots.NewChatService(ctx, db, stores.Bots, runner)
+		stores.BotChat.SetSSHStore(stores.SSH)
 		config = runner.Settings()
 		service, err = task.NewPersistent(ctx, runner, db)
 		if err != nil {
 			return fmt.Errorf("无法恢复新版 SQLite 资料: %w", err)
 		}
+		service.SetBotLookup(stores.BotChat)
+		routines.NewScheduler(stores.Routines, botRoutineDispatcher{chat: stores.BotChat}).Start(ctx)
 	}
-	err := ipc.New(service, *mode, version, config).Serve(ctx, os.Stdin, os.Stdout)
+	server := ipc.New(service, *mode, version, config)
+	server.SetHostStores(stores)
+	if stores != nil && stores.BotChat != nil {
+		stores.BotChat.SetEventSink(server.PushEvent)
+	}
+	err := server.Serve(ctx, os.Stdin, os.Stdout)
 	stop()
 	service.Wait()
+	if stores != nil && stores.BotChat != nil {
+		stores.BotChat.Wait()
+	}
 	return err
 }

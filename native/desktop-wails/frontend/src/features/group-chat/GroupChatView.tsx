@@ -8,9 +8,12 @@ import { IconChevronDown, IconChevronRight, IconClose, IconCopy, IconPlus, IconQ
 import { TurnNav, type TurnMarker } from '../../components/TurnNav';
 import { filesToDraftImages } from '../../draftImages';
 import type { DraftImage, ImageMeta } from '../../types';
+import { CrewAvatar } from '../crew-avatars/CrewAvatar';
+import { CrewAvatarModal } from '../crew-avatars/CrewAvatarPicker';
+import { BotAvatarBadge } from '../bots/BotAvatarBadge';
 import { WerewolfPanel } from './WerewolfPanel';
 import { MahjongPanel } from './MahjongPanel';
-import type { GroupDetailData, GroupDiscussion, GroupMember, GroupMessage, GroupReplyMode, GroupReplyTo, GroupStance, GroupTurn } from './types';
+import type { GroupDetailData, GroupDiscussion, GroupInfo, GroupMember, GroupMessage, GroupReplyMode, GroupReplyTo, GroupStance, GroupTurn } from './types';
 import './groupChat.css';
 
 /** 群聊主视图属性。 */
@@ -22,6 +25,7 @@ interface Props {
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
   onSend: (text: string, images: DraftImage[], replyTo: GroupReplyTo | null) => Promise<unknown>;
+  onCompactContext: () => Promise<GroupInfo | null>;
   onStop: () => Promise<void>;
   onUpdateReplyMode: (mode: GroupReplyMode) => Promise<unknown>;
   onUpdateDiscussion: (discussion: GroupDiscussion) => Promise<unknown>;
@@ -46,28 +50,66 @@ export function avatarTone(id: string): number {
   return hash % 6;
 }
 
-/** 取 Bot 名称首字符作为头像文字。 */
-function avatarInitial(name: string): string {
-  const clean = (name || '?').trim();
-  return clean ? Array.from(clean)[0].toUpperCase() : '?';
-}
+/** 群成员宫格头像组件（支持 1～9 人自适应 1/2/3 列宫格，如 4 人 2×2、6 人 3×2、9 人 3×3）。 */
+export function GroupAvatarStack({
+  members,
+  size = 'md',
+}: {
+  members: GroupMember[];
+  size?: 'sm' | 'md' | 'lg';
+}) {
+  const shown = members.slice(0, 9);
+  const cols = shown.length <= 1 ? 1 : shown.length <= 4 ? 2 : 3;
+  const cellPx =
+    size === 'sm'
+      ? cols === 1
+        ? 17
+        : cols === 2
+          ? 9
+          : 6
+      : size === 'lg'
+        ? cols === 1
+          ? 42
+          : cols === 2
+            ? 23
+            : 15
+        : cols === 1
+          ? 26
+          : cols === 2
+            ? 14
+            : 10;
+  const label = members.length > 0 ? members.map((m) => m.name).join('、') : '暂无成员';
 
-/** 群成员头像叠放组件。 */
-export function GroupAvatarStack({ members, size = 'md' }: { members: GroupMember[]; size?: 'sm' | 'md' }) {
-  const shown = members.slice(0, 2);
   return (
-    <span className={`group-avatar-stack ${size}`}>
-      {shown.length === 0 && <span className={`group-avatar av-0 ${size}`}>?</span>}
-      {shown.map((member, index) => (
-        <span
-          key={member.botId}
-          className={`group-avatar av-${avatarTone(member.botId)} ${size}`}
-          style={{ zIndex: 2 - index }}
-          title={member.name}
-        >
-          {avatarInitial(member.name)}
-        </span>
-      ))}
+    <span
+      className={`group-avatar-grid ${size}`}
+      data-cols={cols}
+      title={label}
+      aria-label={`群成员：${label}`}
+    >
+      {shown.length === 0 ? (
+        <span className="group-avatar-empty">?</span>
+      ) : (
+        shown.map((member) =>
+          member.avatar ? (
+            <BotAvatarBadge
+              key={member.botId}
+              avatar={member.avatar}
+              name={member.name}
+              size={cellPx}
+              className="group-avatar-cell"
+            />
+          ) : (
+            <CrewAvatar
+              key={member.botId}
+              botId={member.botId}
+              size={cellPx}
+              className="group-avatar-cell"
+              title={member.name}
+            />
+          ),
+        )
+      )}
     </span>
   );
 }
@@ -270,7 +312,7 @@ function extractGroupMarkers(messages: GroupMessage[]): TurnMarker[] {
 /** 渲染群聊消息流与底部输入区。 */
 export function GroupChatView({
   detail, loading, error, projectName, sidebarCollapsed, onToggleSidebar,
-  onSend, onStop, onUpdateReplyMode, onUpdateDiscussion, onResolveApproval, onRetryTurn, onReactTurn, onDiscussionAction, onManageMembers,
+  onSend, onCompactContext, onStop, onUpdateReplyMode, onUpdateDiscussion, onResolveApproval, onRetryTurn, onReactTurn, onDiscussionAction, onManageMembers,
 }: Props) {
   const { group, messages } = detail;
   const members = group.members || [];
@@ -282,10 +324,13 @@ export function GroupChatView({
   const [mention, setMention] = useState<MentionState | null>(null);
   const [replyMenuOpen, setReplyMenuOpen] = useState(false);
   const [updatingDiscussion, setUpdatingDiscussion] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [compactOpen, setCompactOpen] = useState(false);
   const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const [showJump, setShowJump] = useState(false);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [avatarTarget, setAvatarTarget] = useState<{ id: string; name: string } | null>(null);
   const [werewolfOpen, setWerewolfOpen] = useState(false);
   const [mahjongOpen, setMahjongOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -666,6 +711,22 @@ export function GroupChatView({
     }
   }
 
+  // 强制压缩群聊上下文：已压缩消息只保留摘要，原始消息仍留在界面中可回看。
+  const handleCompactContext = async () => {
+    if (compacting) return;
+    setCompacting(true);
+    setLocalError('');
+    try {
+      await onCompactContext();
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCompacting(false);
+    }
+  };
+
+  const compactedSummary = group.compactedSummary || '';
+
   return (
     <section className="group-chat" aria-label={`群聊 ${group.name}`}>
       <TurnNav turns={turns} activeTurnId={activeTurnId} onJump={jumpToMessage} />
@@ -736,6 +797,15 @@ export function GroupChatView({
               麻将
             </button>
           )}
+          <button
+            type="button"
+            className="btn-outline sm group-compact-btn"
+            disabled={compacting || running || messages.length === 0}
+            onClick={() => void handleCompactContext()}
+            title="把此前的群聊记录强制压缩为前情摘要，减少后续每次请求的上下文长度；原始消息仍可在界面回看"
+          >
+            {compacting ? '压缩中…' : '压缩上下文'}
+          </button>
           <button type="button" className="btn-outline sm" onClick={onManageMembers}>管理成员</button>
         </div>
       </header>
@@ -744,12 +814,30 @@ export function GroupChatView({
         <div className="group-chat-inner">
           {messages.length === 0 && !loading && (
             <div className="group-empty">
-              <GroupAvatarStack members={members} />
+              <GroupAvatarStack members={members} size="lg" />
               <h3>{group.name}</h3>
               <p>
                 这个群聊中的 Bot 共享同一份对话上下文。发消息时用 <code>@名称</code> 或 <code>@everyone</code> 指定成员回复；
                 不 @ 时按下方「回复」设置决定谁来回答。Bot 回复中 @ 其他成员也会自动接话。
               </p>
+            </div>
+          )}
+          {compactedSummary && (
+            <div className={`group-compact-notice ${compactOpen ? 'open' : ''}`}>
+              <button
+                type="button"
+                className="group-compact-head"
+                aria-expanded={compactOpen}
+                onClick={() => setCompactOpen((open) => !open)}
+              >
+                <IconChevronRight className={`ico sm group-turn-chevron ${compactOpen ? 'open' : ''}`} />
+                <span className="group-compact-title">
+                  上下文已强制压缩 · 覆盖 {group.compactedMessages ?? 0} 条消息
+                  {group.compactedAt ? ` · ${formatClock(group.compactedAt)}` : ''}
+                </span>
+                <em>{compactOpen ? '收起摘要' : '查看摘要'}</em>
+              </button>
+              {compactOpen && <pre className="group-compact-body">{compactedSummary}</pre>}
             </div>
           )}
           {messages.map((message) => (
@@ -810,9 +898,25 @@ export function GroupChatView({
                           </div>
                         )}
                         <article className={`group-turn st-${turn.status} ${collapsed ? 'collapsed' : ''}`}>
-                          <span className={`group-avatar av-${avatarTone(turn.botId)}`} title={turn.botName}>
-                            {avatarInitial(turn.botName)}
-                          </span>
+                          {(() => {
+                            const turnMember = members.find((m) => m.botId === turn.botId);
+                            return turnMember?.avatar ? (
+                              <BotAvatarBadge
+                                avatar={turnMember.avatar}
+                                name={turn.botName}
+                                size={30}
+                                className="group-turn-avatar"
+                              />
+                            ) : (
+                              <CrewAvatar
+                                botId={turn.botId}
+                                size={30}
+                                className="group-turn-avatar"
+                                title={`${turn.botName}（点击更换船员头像）`}
+                                onClick={() => setAvatarTarget({ id: turn.botId, name: turn.botName })}
+                              />
+                            );
+                          })()}
                           <div className="group-turn-main">
                             <div className="group-turn-head">
                               <strong>{turn.botName}</strong>
@@ -842,7 +946,7 @@ export function GroupChatView({
                                 title={collapsed ? '展开回复' : '收起回复'}
                                 aria-expanded={!collapsed}
                               >
-                                <span className="group-turn-meta">{turnStatusLabel(turn)}</span>
+                                <span className={`group-turn-meta ${turn.status === 'cancelled' || turn.status === 'interrupted' ? 'is-stopped' : ''}`}>{turnStatusLabel(turn)}</span>
                                 <IconChevronRight className={`ico sm group-turn-chevron ${collapsed ? '' : 'open'}`} />
                               </button>
                             </div>
@@ -1046,7 +1150,7 @@ export function GroupChatView({
                   {item.everyone ? (
                     <span className="group-avatar av-4">@</span>
                   ) : (
-                    <span className={`group-avatar av-${avatarTone(item.botId || item.key)}`}>{avatarInitial(item.label)}</span>
+                    <CrewAvatar botId={item.botId || item.key} size={22} title={item.label} />
                   )}
                   <span className="group-mention-name">{item.label}</span>
                   <small>{item.sub}</small>
@@ -1133,7 +1237,7 @@ export function GroupChatView({
                       className={`group-reply-option ${group.replyMode.kind === 'bot' && group.replyMode.botId === member.botId ? 'chosen' : ''}`}
                       onClick={() => void chooseReplyMode({ kind: 'bot', botId: member.botId })}
                     >
-                      <span className={`group-avatar sm av-${avatarTone(member.botId)}`}>{avatarInitial(member.name)}</span>
+                      <CrewAvatar botId={member.botId} size={20} title={member.name} />
                       <span>{member.name}</span>
                       {group.replyMode.kind === 'bot' && group.replyMode.botId === member.botId && <span className="group-check">✓</span>}
                     </button>
@@ -1214,6 +1318,13 @@ export function GroupChatView({
         </div>
         {localError && <p className="bot-error" role="alert">{localError}</p>}
       </div>
+      {avatarTarget && (
+        <CrewAvatarModal
+          botId={avatarTarget.id}
+          botName={avatarTarget.name}
+          onClose={() => setAvatarTarget(null)}
+        />
+      )}
       {werewolfOpen && (
         <WerewolfPanel
           groupId={group.id}

@@ -1,17 +1,31 @@
-/** 新建 / 编辑群聊弹窗：选择所属项目（可不绑定项目纯聊天）、群名、成员与顺序讨论设置，支持删除群聊。 */
+/** 新建 / 编辑群聊弹窗：选择所属项目（可不绑定项目纯聊天）、群名、成员（兼容旧版与新版 Bot）与顺序讨论设置，支持删除群聊。 */
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
 import { IconClose, IconTrash } from '../../components/Icons';
-import { GroupAvatarStack, avatarTone } from './GroupChatView';
+import { CrewAvatar } from '../crew-avatars/CrewAvatar';
+import { BotAvatarBadge } from '../bots/BotAvatarBadge';
+import type { BotAvatar, BotRecord } from '../bots/types';
+import { GroupAvatarStack } from './GroupChatView';
 import type { GroupDiscussion, GroupInfo } from './types';
 import './groupChat.css';
+
+interface CandidateBot {
+  id: string;
+  name: string;
+  handle?: string;
+  modelId?: string;
+  projectId?: string | null;
+  avatar?: BotAvatar;
+  isNewBot: boolean;
+}
 
 /** 群聊弹窗属性。 */
 interface Props {
   mode: 'create' | 'edit';
   projects: ProjectRecord[];
   bots: ChatRecord[];
+  newBots?: BotRecord[];
   models: ModelInfo[];
   initial?: GroupInfo | null;
   defaultProjectId?: string | null;
@@ -21,18 +35,38 @@ interface Props {
 }
 
 /** 渲染新建或编辑群聊弹窗。 */
-export function GroupDialog({ mode, projects, bots, models, initial, defaultProjectId, onSave, onDelete, onClose }: Props) {
-  const availableBots = useMemo(
-    () => bots.filter((bot) => Boolean(bot.botModelId) && !bot.archived),
-    [bots],
-  );
+export function GroupDialog({ mode, projects, bots, newBots = [], models, initial, defaultProjectId, onSave, onDelete, onClose }: Props) {
+  const availableBots = useMemo<CandidateBot[]>(() => {
+    const legacyList: CandidateBot[] = bots
+      .filter((bot) => Boolean(bot.botModelId) && !bot.archived)
+      .map((bot) => ({
+        id: bot.id,
+        name: bot.title,
+        modelId: bot.botModelId,
+        projectId: bot.projectId,
+        isNewBot: false,
+      }));
+    const v2List: CandidateBot[] = newBots
+      .filter((bot) => !bot.paused)
+      .map((bot) => ({
+        id: `bot:${bot.id}`,
+        name: bot.name,
+        handle: bot.handle,
+        modelId: bot.model,
+        projectId: null,
+        avatar: bot.avatar,
+        isNewBot: true,
+      }));
+    return [...v2List, ...legacyList];
+  }, [bots, newBots]);
+
   // 优先选当前项目或拥有至少两个 Bot 的项目；都不满足时默认不绑定项目，直接列出全部 Bot 供纯聊天讨论
   const pickDefaultProject = () => {
     if (defaultProjectId) {
-      const count = availableBots.filter((bot) => bot.projectId === defaultProjectId).length;
+      const count = availableBots.filter((bot) => bot.isNewBot || bot.projectId === defaultProjectId).length;
       if (count >= 2) return defaultProjectId;
     }
-    const withTwo = projects.find((p) => availableBots.filter((bot) => bot.projectId === p.id).length >= 2);
+    const withTwo = projects.find((p) => availableBots.filter((bot) => bot.isNewBot || bot.projectId === p.id).length >= 2);
     if (withTwo) return withTwo.id;
     return '';
   };
@@ -57,9 +91,11 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  // 未绑定项目时展示全部可用 Bot；绑定项目时展示该项目下的 Bot，并保留编辑模式下已在群内的其他成员，避免已选数量与列表不一致
+  // 未绑定项目时展示全部可用 Bot；绑定项目时展示全部新版 Bot 与该项目下的旧版 Bot
   const projectBots = useMemo(() => {
-    const scoped = projectId ? availableBots.filter((bot) => bot.projectId === projectId) : availableBots;
+    const scoped = projectId
+      ? availableBots.filter((bot) => bot.isNewBot || bot.projectId === projectId)
+      : availableBots;
     if (mode !== 'edit') return scoped;
     const extras = availableBots.filter(
       (bot) => selected.includes(bot.id) && !scoped.some((item) => item.id === bot.id),
@@ -67,7 +103,7 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
     return extras.length > 0 ? [...scoped, ...extras] : scoped;
   }, [availableBots, projectId, mode, selected]);
   const project = projects.find((p) => p.id === projectId);
-  const modelName = (id?: string) => (id ? models.find((m) => m.id === id)?.name || id : '');
+  const modelName = (id?: string) => (id ? models.find((m) => m.id === id)?.name || id : '默认模型');
 
   // 切换项目时移除不属于该项目的已选成员
   useEffect(() => {
@@ -210,8 +246,8 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
             {projectBots.length < 2 ? (
               <p className="group-dialog-hint">
                 {projectId
-                  ? '该项目下至少需要 2 个可用 Bot 才能创建群聊，请先在 Bot 指挥台创建 Bot，或改为不绑定项目与全部 Bot 讨论。'
-                  : '至少需要 2 个可用 Bot 才能创建群聊，请先在 Bot 指挥台创建 Bot。'}
+                  ? '该项目下至少需要 2 个可用 Bot 才能创建群聊，请先新建 Bot，或改为不绑定项目与全部 Bot 讨论。'
+                  : '至少需要 2 个可用 Bot 才能创建群聊，请先在侧栏点击「新建 Bot」创建。'}
               </p>
             ) : (
               <div className="group-member-options">
@@ -220,10 +256,17 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
                   return (
                     <label key={bot.id} className={`group-member-option ${checked ? 'checked' : ''}`}>
                       <input type="checkbox" checked={checked} onChange={() => toggleMember(bot.id)} />
-                      <span className={`group-avatar sm av-${avatarTone(bot.id)}`}>{Array.from(bot.title || '?')[0]?.toUpperCase()}</span>
+                      {bot.avatar ? (
+                        <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={22} />
+                      ) : (
+                        <CrewAvatar botId={bot.id} size={22} />
+                      )}
                       <span className="group-member-option-main">
-                        <strong>{bot.title}</strong>
-                        <small>{modelName(bot.botModelId)}</small>
+                        <strong>
+                          {bot.name}
+                          {bot.handle ? ` (@${bot.handle})` : ''}
+                        </strong>
+                        <small>{modelName(bot.modelId)}</small>
                       </span>
                     </label>
                   );
@@ -262,11 +305,11 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
                   <ol className="group-discussion-order">
                     {discussOrder.map((botId, index) => {
                       const bot = availableBots.find((item) => item.id === botId);
-                      const label = bot?.title || botId;
+                      const label = bot?.name || botId;
                       return (
                         <li key={botId}>
                           <span className="group-discussion-rank">{index + 1}</span>
-                          <GroupAvatarStack members={[{ botId, name: label }]} size="sm" />
+                          <GroupAvatarStack members={[{ botId, name: label, avatar: bot?.avatar }]} size="sm" />
                           <strong>{label}</strong>
                           <span className="group-discussion-move">
                             <button
@@ -309,7 +352,7 @@ export function GroupDialog({ mode, projects, bots, models, initial, defaultProj
             {mode === 'edit' && onDelete && (
               <button
                 type="button"
-                className={`btn-ghost sm ${confirmDelete ? 'danger-text' : 'danger-text'}`}
+                className="btn-ghost sm danger-text"
                 disabled={busy}
                 onClick={() => void removeGroup()}
               >

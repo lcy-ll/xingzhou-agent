@@ -27,6 +27,8 @@ const messages = Array.from({ length: 100 }, (_, i) => ({
 const reply = (x) => ({ result: JSON.stringify(x) });
 const botChats = [];
 const botRequests = [];
+const botsStore = [];
+const botCreateRequests = [];
 const renameRequests = [];
 const reactRequests = [];
 const teams = [];
@@ -74,6 +76,34 @@ w.go = {
           botChats.push(bot);
           return reply(bot);
         }
+        if (name === 'bots.list') return reply(botsStore);
+        if (name === 'bots.create') {
+          botCreateRequests.push(params);
+          const created = {
+            id: 'nb' + (botsStore.length + 1),
+            handle: params.handle,
+            name: params.name,
+            description: '',
+            avatar: params.avatar || { kind: 'preset', presetId: 'captain' },
+            agentId: params.agentId || '',
+            model: params.model || '',
+            effort: params.effort || '',
+            roleMd: params.roleMd || '',
+            grants: params.grants || [],
+            limits: { maxConcurrent: null, maxDaily: null, timeLimitMinutes: null, maxUnattendedRounds: null },
+            chatLevel: params.chatLevel || 'read',
+            collab: { acceptHandoffs: true, private: false, exceptions: [] },
+            paused: false,
+            mainSessionId: 'ms' + (botsStore.length + 1),
+            defaultChatId: 'dc' + (botsStore.length + 1),
+            showWorkInProjects: true,
+            createdAt: '2026-01-01',
+            updatedAt: '2026-01-01',
+          };
+          botsStore.push(created);
+          return reply(created);
+        }
+        if (name === 'bots.chats.list' || name === 'bots.work.list' || name === 'bots.memory.list') return reply([]);
         if (name === 'cli.remove') {
           const idx = localCLIs.findIndex((item) => item.id === params.id);
           if (idx >= 0) localCLIs.splice(idx, 1);
@@ -234,10 +264,20 @@ w.go = {
     },
   },
 };
+// Wails 允许同一事件注册多个监听器，测试桩按名称收集并在 bus 上统一分发，避免后注册覆盖先注册。
+const busHandlers = {};
 w.runtime = {
   EventsOn: (name, handler) => {
-    bus[name] = handler;
-    return () => delete bus[name];
+    const list = (busHandlers[name] = busHandlers[name] || []);
+    list.push(handler);
+    bus[name] = (...args) => {
+      for (const fn of [...list]) fn(...args);
+    };
+    return () => {
+      const idx = list.indexOf(handler);
+      if (idx >= 0) list.splice(idx, 1);
+      if (list.length === 0) delete bus[name];
+    };
   },
 };
 w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
@@ -419,7 +459,7 @@ async function test() {
     button.click();
     await wait();
   };
-  q('.project-bots-entry').click();
+  q('.header-team-btn').click();
   await wait();
   assert(q('.project-bots'));
   await setText(q('.bot-new input'), '开发 Bot');
@@ -468,7 +508,7 @@ async function test() {
     ['p', 'bot0', ['bot1'], '修复分页重复加载', true, 3]);
   // 发令成功后指挥台自动关闭，由主屏实时横幅接续展示；重新打开可看到并行协作提示、占用状态与协作记录。
   assert.equal(q('.project-bots'), null);
-  q('.project-bots-entry').click();
+  q('.header-team-btn').click();
   await wait();
   assert(q('.project-bots'));
   assert(q('.team-busy-note')?.textContent.includes('已有 1 条协作占用部分 Bot'));
@@ -497,40 +537,21 @@ async function test() {
 
   q('.project-bots > header .icon-btn').click();
   await wait();
-  await press('.sidebar-actions button', '新建 Bot');
-  assert(q('.new-bot-dialog'));
-  assert.equal(q('.new-bot-dialog .bot-new select').value, 'p');
-  assert.equal(q('.new-bot-dialog .bot-new input').value, '新 Bot');
-  assert.equal(q('.new-bot-dialog .bot-model-row select').value, 'local:custom');
-  const projectSelect = q('.new-bot-dialog .bot-new select');
-  assert.equal(projectSelect.options[0].value, '');
-  assert(projectSelect.options[0].textContent.includes('不绑定项目'));
-  await press('.new-bot-dialog button', '创建并打开');
-  assert.deepEqual(botRequests[4], { projectId: 'p', name: '新 Bot', modelId: 'local:custom' });
-  assert.equal(q('.new-bot-dialog'), null);
+  // 侧栏「新建 → 新建 Bot」进入三段式新建 Bot 页，填写名称后创建，Bot 出现在侧栏 Bots 区。
+  await press('.sb-top-nav button', '新建');
+  await press('.sb-create-menu button', '新建 Bot');
+  assert(q('.wb-page'), '应进入三段式新建 Bot 页');
+  await setText(q('.wb-page .wb-input'), '新 Bot');
+  await press('.wb-page button', '创建 Bot');
   await wait(150);
-  assert(q('.session-item.selected')?.textContent.includes('新 Bot'));
-  console.log('sidebar new bot shortcut OK');
-
-  // 新建 Bot 支持不绑定项目（纯聊天）：选择「不绑定项目」后创建，会话出现在最近会话并标记 Bot。
-  await press('.sidebar-actions button', '新建 Bot');
-  assert(q('.new-bot-dialog'));
-  const pureSelect = q('.new-bot-dialog .bot-new select');
-  pureSelect.value = '';
-  pureSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
-  await wait();
-  await setText(q('.new-bot-dialog .bot-new input'), '闲聊助手');
-  assert(q('.new-bot-dialog .bot-command-foot').textContent.includes('不绑定项目'));
-  await press('.new-bot-dialog button', '创建并打开');
-  assert.deepEqual(botRequests[5], { projectId: '', name: '闲聊助手', modelId: 'local:custom' });
-  assert.equal(q('.new-bot-dialog'), null);
-  await wait(150);
-  assert(q('.session-item.selected')?.textContent.includes('闲聊助手'));
-  // 未绑定项目的 Bot 会话用船员头像标记（旧版为 Bot 文字标签）。
-  assert(q('.session-item.selected')?.querySelector('.session-bot-avatar') || q('.session-item.selected')?.textContent.includes('Bot'));
-  console.log('create bot without project OK');
-  // 切回项目内 Bot 会话，供后续项目协作界面断言使用
-  Array.from(w.document.querySelectorAll('.session-item')).find((el) => el.textContent.includes('新 Bot'))?.click();
+  assert.equal(q('.wb-page'), null, '创建成功后应离开新建 Bot 页');
+  assert.equal(botCreateRequests.length, 1);
+  assert.equal(botCreateRequests[0].name, '新 Bot');
+  assert.equal(botCreateRequests[0].model, 'local:custom');
+  assert(q('.sb-bot-row')?.textContent.includes('新 Bot'), '新建的 Bot 应出现在侧栏 Bots 区');
+  console.log('sidebar new bot page OK');
+  // 切回项目内会话，供后续项目协作界面断言使用
+  q('.session-item').click();
   await wait(200);
 
   // 验证顶栏「多 Bot」按钮与主屏实时协作横幅可见，且可切换独立评议并排对比。
@@ -640,6 +661,59 @@ async function test() {
   await press('.context-menu button', '删除聊天');
   assert.equal(q('textarea.composer-textarea').value, '');
   console.log('empty-state send failure migrates and clears draft OK');
+
+  // 空白新聊天防重复：当前已是未动过的新聊天时，再点「新聊天」保持原页且不调用 chat.create；写了草稿后再点才新建。
+  w.document.getElementById('root').innerHTML = '';
+  const blankChats = [];
+  let blankCreateCalls = 0;
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'chat.list') return reply({ items: blankChats });
+    if (name === 'chat.create') {
+      blankCreateCalls += 1;
+      const created = {
+        id: 'blank' + blankCreateCalls,
+        projectId: params.projectId ?? null,
+        title: '新聊天',
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+        activeTaskId: null,
+      };
+      blankChats.unshift(created);
+      return reply(created);
+    }
+    if (name === 'chat.get') return reply(blankChats.find((c) => c.id === params.chatId) || null);
+    if (name === 'chat.messages') return reply({ items: [] });
+    if (name === 'chat.delete') {
+      const idx = blankChats.findIndex((c) => c.id === params.chatId);
+      if (idx >= 0) blankChats.splice(idx, 1);
+      return reply({ ok: true });
+    }
+    return baseCall(name, raw);
+  };
+  w.eval(bundle);
+  await wait(350);
+  const clickNewChat = async () => {
+    await press('.sb-top-nav button', '新建');
+    await press('.sb-create-menu button', '新对话');
+    await wait(200);
+  };
+  assert(q('.sb-top-nav'), '应显示侧栏新建入口');
+  await clickNewChat();
+  assert.equal(blankCreateCalls, 1, '首次点击应创建一条新聊天');
+  await clickNewChat();
+  assert.equal(blankCreateCalls, 1, '空白新聊天未做任何修改时再次点击不应再创建');
+  assert.equal(blankChats.length, 1);
+  assert(q('.session-item.selected')?.textContent.includes('新聊天'));
+  const blankArea = q('textarea.composer-textarea');
+  assert(blankArea);
+  Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(blankArea, '先写点东西');
+  blankArea.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await wait();
+  await clickNewChat();
+  assert.equal(blankCreateCalls, 2, '已有草稿时再点新聊天应创建新的空白聊天');
+  assert.equal(blankChats.length, 2);
+  console.log('new chat dedup + draft creates new OK');
 
   // 协作步骤简报：折叠为一行摘要，不再以大段用户气泡展示；点开可查看完整内部指令。
   w.document.getElementById('root').innerHTML = '';
@@ -860,7 +934,7 @@ async function test() {
   w.eval(bundle);
   await wait(400);
   assert(q('.team-live-bar')?.textContent.includes('旧功能'));
-  q('.project-bots-entry').click();
+  q('.header-team-btn').click();
   await wait(150);
   assert(q('.project-bots'));
   assert.equal(q('.bot-archive'), null);

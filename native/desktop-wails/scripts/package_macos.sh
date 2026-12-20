@@ -71,6 +71,20 @@ echo "4/5 签名并严格验证应用包..."
 if [ -f "$wails_dir/assets/icon.icns" ]; then
   cp "$wails_dir/assets/icon.icns" "$res_dir/icon.icns"
 fi
+ts_src="$wails_dir/frontend/node_modules/typescript"
+if [ ! -f "$ts_src/lib/typescript.js" ]; then
+  printf '未找到随包 TypeScript 入口：%s/lib/typescript.js（请先在 %s/frontend 运行 npm install）\n' "$ts_src" "$wails_dir" >&2
+  exit 1
+fi
+ts_dst="$res_dir/node_modules/typescript"
+mkdir -p "$ts_dst"
+cp -R "$ts_src/lib" "$ts_dst/lib"
+if [ -f "$ts_src/package.json" ]; then
+  cp "$ts_src/package.json" "$ts_dst/package.json"
+fi
+if [ -f "$ts_src/LICENSE.txt" ]; then
+  cp "$ts_src/LICENSE.txt" "$ts_dst/LICENSE.txt"
+fi
 cat > "$staged_bundle/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

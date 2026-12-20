@@ -1,0 +1,300 @@
+/** 第一阶段最终版前端领域类型定义：Bot、BotChat、BotWork、BotMemory、项目元数据、工作流、例行与 SSH 服务器。 */
+
+export type LocalGrantLevel = 'read' | 'write' | 'commands' | 'full';
+export type SSHGrantLevel = 'read' | 'exec';
+
+export type GrantKind = 'project' | 'folder' | 'computer' | 'ssh' | 'mcp_tool';
+
+export interface BotGrant {
+  kind: GrantKind;
+  target: string;
+  label?: string;
+  level: LocalGrantLevel | SSHGrantLevel;
+  production?: boolean;
+}
+
+export interface BotLimits {
+  maxConcurrent: number | null;
+  maxDaily: number | null;
+  timeLimitMinutes: number | null;
+  maxUnattendedRounds: number | null;
+}
+
+export interface BotCollab {
+  acceptHandoffs: boolean;
+  private: boolean;
+  exceptions: string[];
+}
+
+export interface BotAvatar {
+  kind: 'preset' | 'monogram' | 'upload';
+  presetId?: string;
+  color?: string;
+  text?: string;
+  dataUrl?: string;
+}
+
+export type BotStatus = 'needs_you' | 'running' | 'paused' | 'idle';
+
+export interface BotRecord {
+  id: string;
+  handle: string;
+  name: string;
+  description: string;
+  avatar: BotAvatar;
+  agentId: string;
+  model: string;
+  effort: string;
+  roleMd: string;
+  grants: BotGrant[];
+  limits: BotLimits;
+  chatLevel: LocalGrantLevel;
+  collab: BotCollab;
+  paused: boolean;
+  mainSessionId: string;
+  defaultChatId: string;
+  showWorkInProjects: boolean;
+  createdAt: string;
+  updatedAt: string;
+  /** 前端展示态（运行时可由会话状态推导）。 */
+  runtimeStatus?: BotStatus;
+}
+
+export interface BotChatRecord {
+  id: string;
+  botId: string;
+  kind: 'main' | 'user' | 'channel';
+  sessionId: string;
+  title: string;
+  archived: boolean;
+  level: LocalGrantLevel;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BotWorkRecord {
+  id: string;
+  botId: string;
+  chatId: string;
+  title: string;
+  prompt: string;
+  projectPath?: string;
+  sessionId: string;
+  visibility: 'project' | 'private';
+  level: LocalGrantLevel;
+  worktree: boolean;
+  status: string;
+  parentWorkId?: string;
+  summary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BotMemoryRecord {
+  id: string;
+  botId: string;
+  scope: 'global' | 'project';
+  projectPath?: string;
+  kind: 'preference' | 'correction' | 'fact';
+  text: string;
+  source: string;
+  createdAt: string;
+}
+
+export interface BotCreateInput {
+  handle: string;
+  name: string;
+  avatar: BotAvatar;
+  agentId: string;
+  model: string;
+  effort: string;
+  roleMd: string;
+  grants: BotGrant[];
+  chatLevel: LocalGrantLevel;
+  showWorkInProjects?: boolean;
+}
+
+export interface BotUpdateInput {
+  id: string;
+  handle?: string;
+  name?: string;
+  description?: string;
+  avatar?: BotAvatar;
+  agentId?: string;
+  model?: string;
+  effort?: string;
+  roleMd?: string;
+  grants?: BotGrant[];
+  limits?: BotLimits;
+  chatLevel?: LocalGrantLevel;
+  collab?: BotCollab;
+  paused?: boolean;
+  showWorkInProjects?: boolean;
+}
+
+export interface ProjectScript {
+  id: string;
+  name: string;
+  command: string;
+}
+
+export interface ProjectMeta {
+  path: string;
+  name: string;
+  icon: { kind?: string; value?: string; color?: string };
+  folders: string[];
+  groupId: string;
+  pinnedAt?: string | null;
+  archivedAt?: string | null;
+  scripts: ProjectScript[];
+  worktreeDefault: boolean;
+  sessionSort: 'updated_desc' | 'created_desc' | 'title_asc';
+  settings: {
+    modelOverride?: string;
+    mcpNote?: string;
+  };
+}
+
+export interface WorkflowRecord {
+  id: string;
+  name: string;
+  yaml: string;
+  hash: string;
+  approvedHash: string;
+  enabled: boolean;
+  source: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkflowTaskRecord {
+  id: string;
+  workflowId: string;
+  workflowHash: string;
+  projectPath?: string;
+  title: string;
+  text: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RoutineRecord {
+  id: string;
+  name: string;
+  schedule: string;
+  target: {
+    kind?: string;
+    id?: string;
+    botId?: string;
+    projectPath?: string;
+    lastTriggeredAt?: string;
+    lastStatus?: string;
+    lastError?: string;
+  };
+  prompt: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ThreadEntry {
+  sessionId: string;
+  seq: number;
+  kind: 'user' | 'assistant' | 'tool' | 'work_result' | 'system' | string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface SessionRecord {
+  id: string;
+  kind: string;
+  origin: string;
+  projectPath?: string;
+  agentId: string;
+  model: string;
+  effort: string;
+  mode: string;
+  title: string;
+  status: string;
+  botId?: string;
+  botChatId?: string;
+  botName?: string;
+  botAvatar?: BotAvatar;
+  workId?: string;
+  workStatus?: string;
+  workSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SessionDetail {
+  session: SessionRecord;
+  entries: ThreadEntry[];
+  work?: BotWorkRecord;
+}
+
+export interface ChatHistoryResult {
+  botId: string;
+  chatId: string;
+  sessionId: string;
+  running: boolean;
+  entries: ThreadEntry[];
+}
+
+export interface ChatSendResult {
+  botId: string;
+  chatId: string;
+  sessionId: string;
+  userEntry: ThreadEntry;
+  status: string;
+}
+
+export interface ChatCancelResult {
+  botId: string;
+  chatId: string;
+  cancelled: boolean;
+}
+
+export interface BotStreamEvent {
+  type: string;
+  data?: Record<string, unknown>;
+}
+
+export interface SSHServerRecord {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  production: boolean;
+  credentialId: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 顶层主视图切换类型。 */
+export type ActiveView =
+  | { kind: 'chat' }
+  | { kind: 'group' }
+  | { kind: 'overview' }
+  | { kind: 'workflows' }
+  | { kind: 'routines' }
+  | { kind: 'new_bot' }
+  | { kind: 'bot'; botId: string; tab?: BotRightTab }
+  | { kind: 'project'; projectId: string; tab?: 'sessions' | 'tasks' };
+
+export type BotRightTab = 'work' | 'memory' | 'files' | 'routines' | 'channels' | 'settings';
+
+export const BOT_HANDLE_REGEX = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export const MAX_BOT_NAME_LEN = 60;
+export const MAX_ROLE_MD_LEN = 20000;
+
+export const GRANT_LEVEL_LABELS: Record<LocalGrantLevel | SSHGrantLevel, string> = {
+  read: '只读',
+  write: '读写文件',
+  commands: '读写 + 命令',
+  full: '完全访问',
+  exec: '可执行',
+};

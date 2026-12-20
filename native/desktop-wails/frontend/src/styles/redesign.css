@@ -193,16 +193,24 @@
 }
 .sidebar-actions {
   padding: 6px 12px 10px;
-  gap: 4px;
+  gap: 8px;
+}
+.sidebar-create-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
 }
 .new-chat-btn {
-  height: 36px;
-  padding: 0 11px;
-  border-radius: 12px;
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 11px;
   background: var(--surface);
   border: 1px solid var(--line);
   color: var(--text);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 550;
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
 }
@@ -216,7 +224,8 @@
   height: 15px;
 }
 .new-chat-btn kbd {
-  font: 10px var(--mono);
+  margin-left: auto;
+  font: 9.5px var(--mono);
   color: var(--dimmer);
   opacity: 0.75;
   transition: opacity 0.14s ease;
@@ -241,9 +250,36 @@
 .nav-entry-btn:hover .ico {
   color: var(--accent);
 }
+/* 与「新聊天」并排的「新建 Bot」按钮：同高同圆角，弱化存在感但保留文字可读性 */
+.sidebar-create-row .new-bot-btn {
+  flex: none;
+  width: auto;
+  min-height: 34px;
+  padding: 0 10px;
+  gap: 5px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.sidebar-create-row .new-bot-btn .ico {
+  width: 14px;
+  height: 14px;
+}
+.sidebar-create-row .new-bot-btn:hover {
+  background: var(--raised);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+.sidebar-create-row .new-bot-btn:hover .ico {
+  color: var(--accent);
+}
 .sidebar-search {
   height: 34px;
-  margin-top: 3px;
+  margin-top: 0;
   padding: 0 10px;
   border-radius: 11px;
   background: var(--surface);
@@ -422,14 +458,14 @@
   color: var(--text);
 }
 .project-bots-entry.has-bots {
-  color: var(--accent);
-  border-color: rgba(255, 106, 43, 0.32);
-  background: var(--accent-soft);
+  color: var(--dim);
+  border-color: var(--line-strong);
+  background: var(--surface);
 }
 .project-bots-entry.has-bots:hover {
-  color: var(--accent);
-  border-color: rgba(255, 106, 43, 0.5);
-  background: var(--accent-surface);
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.22);
+  background: var(--raised);
 }
 .project-add-chat {
   width: 23px;
@@ -449,6 +485,21 @@
 }
 .project-children .session-item {
   padding-left: 8px;
+}
+/* 混合列表（项目同时有普通聊天和 Bot）中给普通聊天一个等宽占位图标，标题起始位置保持对齐 */
+.session-chat-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--dimmer);
+}
+.session-chat-icon .ico {
+  width: 13px;
+  height: 13px;
+  opacity: 0.78;
 }
 .sidebar-footer {
   padding: 10px 12px 12px;
@@ -1727,6 +1778,8 @@
 }
 .segmented-group {
   padding: 3px;
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 .segmented-group button {
   border-radius: 7px;
@@ -1880,14 +1933,23 @@
   background: var(--raised);
 }
 :root[data-theme="light"] .project-bots-entry.has-bots {
-  background: var(--accent-soft);
-  border-color: rgba(234, 90, 31, 0.28);
-  color: var(--accent);
+  background: var(--surface);
+  border-color: var(--line-strong);
+  color: var(--dim);
 }
 :root[data-theme="light"] .project-bots-entry.has-bots:hover {
-  background: var(--accent-surface);
-  border-color: rgba(234, 90, 31, 0.45);
-  color: var(--accent);
+  background: var(--raised);
+  border-color: rgba(0, 0, 0, 0.2);
+  color: var(--text);
+}
+:root[data-theme="light"] .sidebar-create-row .new-bot-btn {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--dim);
+}
+:root[data-theme="light"] .sidebar-create-row .new-bot-btn:hover {
+  background: var(--raised);
+  color: var(--text);
 }
 :root[data-theme="light"] .header-team-btn {
   background: var(--surface);

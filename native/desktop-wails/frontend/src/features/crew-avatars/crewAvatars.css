@@ -1,0 +1,224 @@
+/* 船员小动物头像与选择器样式（深浅双模式高对比圆形瓷底） */
+
+.crew-avatar,
+.crew-avatar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 2px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: radial-gradient(circle at 32% 26%, #404046 0%, #323236 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  user-select: none;
+  vertical-align: middle;
+}
+
+.crew-avatar-btn {
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.crew-avatar-btn:hover {
+  transform: scale(1.08);
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.32);
+}
+
+.crew-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+}
+
+/* 新建 Bot 内联 2×5 圆形头像选择器 */
+.crew-inline-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+}
+.crew-inline-picker {
+  display: grid;
+  grid-template-columns: repeat(5, 36px);
+  justify-content: flex-start;
+  gap: 7px;
+}
+.crew-inline-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 2px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  transition: background 0.13s ease, border-color 0.13s ease, transform 0.13s ease;
+}
+.crew-inline-item:hover {
+  background: var(--hover);
+  border-color: var(--line-strong);
+  transform: translateY(-1px);
+}
+.crew-inline-item.selected {
+  border-color: var(--text);
+  background: var(--active);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.08);
+}
+.crew-inline-item img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 26%, #404046 0%, #323236 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+}
+.crew-inline-current {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--dimmer);
+}
+.crew-inline-wrap.compact .crew-inline-picker {
+  grid-template-columns: repeat(5, 32px);
+  gap: 6px;
+}
+.crew-inline-wrap.compact .crew-inline-item {
+  width: 32px;
+  height: 32px;
+}
+.crew-inline-wrap.compact .crew-inline-current {
+  font-size: 11px;
+}
+
+/* 独立更换头像弹窗 */
+.crew-picker-modal {
+  width: min(600px, calc(100vw - 40px));
+  max-height: calc(100vh - 72px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.56);
+  overflow: hidden;
+}
+
+.crew-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.crew-picker-head-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.crew-picker-current {
+  width: 36px;
+  height: 36px;
+  padding: 2px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 26%, #404046 0%, #323236 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  object-fit: contain;
+  flex: none;
+}
+
+.crew-picker-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.crew-picker-head small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--dimmer);
+}
+
+.crew-picker-grid {
+  padding: 16px 18px 18px;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.crew-picker-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 12px 6px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: transparent;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+
+.crew-picker-card:hover {
+  background: var(--hover);
+  border-color: var(--line-strong);
+  transform: translateY(-1px);
+}
+
+.crew-picker-card.selected {
+  background: var(--active);
+  border-color: var(--text);
+}
+
+.crew-picker-card img {
+  width: 48px;
+  height: 48px;
+  padding: 3px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 26%, #404046 0%, #323236 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  object-fit: contain;
+  display: block;
+}
+
+.crew-picker-card strong {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.crew-picker-card small {
+  font-size: 10.5px;
+  color: var(--dimmer);
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .crew-picker-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+:root[data-theme="light"] .crew-avatar,
+:root[data-theme="light"] .crew-avatar-btn,
+:root[data-theme="light"] .crew-inline-item img,
+:root[data-theme="light"] .crew-picker-current,
+:root[data-theme="light"] .crew-picker-card img {
+  background: radial-gradient(circle at 32% 26%, #f7f7f8 0%, #e8e8ec 100%);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+:root[data-theme="light"] .crew-picker-modal {
+  box-shadow: 0 22px 58px rgba(15, 23, 42, 0.16);
+}

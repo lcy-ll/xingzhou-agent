@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,5 +141,29 @@ func TestChatWorkspaceDirUsesConfiguredRoot(t *testing.T) {
 	if chat2.WorkspaceDir != "" || plain.localWorkspace(chat2.Chat) !=
 		filepath.Join(plainDB.ProfileDir(), "workspaces", chat2.CreatedAt.UTC().Format(time.DateOnly), chat2.ID) {
 		t.Fatalf("未配置保存位置时应沿用内置工作区: %q %q", chat2.WorkspaceDir, plain.localWorkspace(chat2.Chat))
+	}
+}
+
+func TestClipHistoryTextKeepsRecentAndTrimsOld(t *testing.T) {
+	longAssistant := strings.Repeat("详细汇报内容", 300)
+	if got := clipHistoryText("assistant", longAssistant, recentHistoryFull-1); got != longAssistant {
+		t.Fatalf("最近 %d 条历史应保留原文", recentHistoryFull)
+	}
+	withTail := "这是开头。" + strings.Repeat("详细汇报内容", 300) + "最终结论：采用方案 B。"
+	got := clipHistoryText("assistant", withTail, recentHistoryFull)
+	if !strings.Contains(got, "…（较早消息中段已节选）…") || !strings.HasSuffix(got, "最终结论：采用方案 B。") {
+		t.Fatalf("较早助手回复应保留结尾结论，实际: %s", got[len(got)-40:])
+	}
+	if len([]rune(got)) != historyAssistantMaxRunes+len([]rune("…（较早消息中段已节选）…")) {
+		t.Fatalf("较早助手回复应按 %d 字节选，实际 %d 字", historyAssistantMaxRunes, len([]rune(got)))
+	}
+	longUser := strings.Repeat("用户背景说明", 700) + "末尾诉求：记住蓝色大象。"
+	userGot := clipHistoryText("user", longUser, recentHistoryFull)
+	if len([]rune(userGot)) != historyUserMaxRunes+len([]rune("…（较早消息中段已节选）…")) || !strings.HasSuffix(userGot, "末尾诉求：记住蓝色大象。") {
+		t.Fatalf("较早用户消息应保留末尾诉求，实际 %d 字", len([]rune(userGot)))
+	}
+	short := "短消息"
+	if clipHistoryText("user", short, 20) != short {
+		t.Fatal("未超限的历史消息不应被改写")
 	}
 }

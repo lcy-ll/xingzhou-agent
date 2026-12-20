@@ -170,6 +170,7 @@ export interface MessageRecord {
 export interface ModelInfo {
   cliEngineId?: string;
   cliCanReview?: boolean;
+  geminiDock?: boolean;
   id: string;
   name: string;
   supportsImage: boolean;

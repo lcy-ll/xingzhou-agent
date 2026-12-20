@@ -45,12 +45,41 @@ func turnNotes(r *runState) string {
 	return "[" + strings.Join(notes, "。") + "]"
 }
 
-// contextTurns 在持有 s.mu 下从后向前截取最多 20 条历史消息（限 256 KiB 文本与 8 张图），超出部分折叠为摘要。
+// 单聊历史上下文预算：最多带最近 12 条消息、100 KiB 文本与 8 张图；
+// 其中最近 6 条保留原文，更早消息按角色节选（用户 3000 字、助手 1200 字），避免长回复反复占用输入 token。
+const (
+	recentHistoryWindow      = 12
+	recentHistoryFull        = 6
+	historyTextBudget        = 100 * 1024
+	historyUserMaxRunes      = 3000
+	historyAssistantMaxRunes = 1200
+)
+
+// clipHistoryText 按距当前轮次的位置节选历史消息：较近消息保留原文，较早消息保留开头与结尾并标注省略中段。
+// 保留结尾可避免长消息里的最终结论、用户诉求或群聊提示词末尾的当前消息被切掉。
+func clipHistoryText(role, text string, indexFromLatest int) string {
+	if indexFromLatest < recentHistoryFull {
+		return text
+	}
+	limit := historyUserMaxRunes
+	if role != "user" {
+		limit = historyAssistantMaxRunes
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	head := limit * 3 / 4
+	tail := limit - head
+	return string(runes[:head]) + "…（较早消息中段已节选）…" + string(runes[len(runes)-tail:])
+}
+
+// contextTurns 在持有 s.mu 下从后向前截取最多 12 条历史消息（限 100 KiB 文本与 8 张图），超出部分折叠为摘要。
 func (s *Service) contextTurns(run *runState) ([]Turn, error) {
 	messages := run.chat.messages[:len(run.chat.messages)-1]
-	const recentWindow = 20
+	const recentWindow = recentHistoryWindow
 	turns := make([]Turn, 0, min(recentWindow+1, len(messages)))
-	imagesLeft, textLeft := 8, 256*1024
+	imagesLeft, textLeft := 8, historyTextBudget
 	earliestIncluded := len(messages)
 	for i := len(messages) - 1; i >= 0 && len(turns) < recentWindow; i-- {
 		message := messages[i]
@@ -58,11 +87,12 @@ func (s *Service) contextTurns(run *runState) ([]Turn, error) {
 			break
 		}
 		textLeft -= len(message.Text)
-		turnText := message.Text
+		body := clipHistoryText(message.Role, message.Text, len(turns))
+		turnText := body
 		if message.Role == "assistant" {
 			if prev := s.runs[message.TaskID]; prev != nil {
 				if note := turnNotes(prev); note != "" {
-					turnText = strings.TrimSpace(turnText + "\n\n" + note)
+					turnText = strings.TrimSpace(body + "\n\n" + note)
 				}
 			}
 		}

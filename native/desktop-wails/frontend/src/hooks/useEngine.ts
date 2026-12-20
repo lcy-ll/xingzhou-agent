@@ -128,8 +128,11 @@ export function useEngine() {
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const chatListRef = useRef(chats);
   chatListRef.current = chats;
+  const creatingChatRef = useRef(false);
 
   const [messagesByChat, setMessagesByChat] = useState<Record<string, MessageRecord[]>>({});
+  const messagesByChatRef = useRef(messagesByChat);
+  messagesByChatRef.current = messagesByChat;
   const { activityByTask, setActivityByTask, flushDeltas, scheduleDelta } = useTasks(setMessagesByChat);
   const [tasksById, setTasksById] = useState<Record<string, TaskInfo>>({});
   const [resultsByTask, setResultsByTask] = useState<Record<string, TaskResult>>({});
@@ -750,11 +753,31 @@ export function useEngine() {
     }
   }, [bootstrapFromHello, raiseNotice, reportError]);
 
-  /** 创建一条新聊天并自动设为当前活动会话，默认继承当前项目绑定。 */
+  /** 判断指定会话是否仍是未发送消息、未写草稿、未改标题的空白新聊天。 */
+  const isUntouchedBlankChat = useCallback((chat: ChatRecord | undefined, projectId: string | null) => {
+    if (!chat || chat.archived || chat.hidden || chat.botModelId || chat.activeTaskId) return false;
+    if ((chat.projectId ?? null) !== projectId) return false;
+    if ((chat.title || '新聊天') !== '新聊天') return false;
+    const messages = messagesByChatRef.current[chat.id];
+    if (!messages || messages.length > 0) return false;
+    const { draftTextByChat, draftImagesByChat, contextByChat, retryByChat } = composerStateRef.current;
+    if ((draftTextByChat[chat.id] || '').trim()) return false;
+    if ((draftImagesByChat[chat.id]?.length ?? 0) > 0) return false;
+    const ctx = contextByChat[chat.id];
+    if (ctx && (ctx.references.length > 0 || ctx.goal.trim() || ctx.planOnly || ctx.quote.trim())) return false;
+    if (retryByChat[chat.id]) return false;
+    if ((pendingRef.current[chat.id]?.length ?? 0) > 0) return false;
+    return true;
+  }, []);
+
+  /** 创建一条新聊天并自动设为当前活动会话，默认继承当前项目绑定；当前已是未动过的空白新聊天时保持原页不重复创建。 */
   const createNewChat = useCallback(
     async (explicitProjectId?: string | null) => {
-      const current = chats.find((c) => c.id === activeChatId);
+      if (creatingChatRef.current) return;
+      const current = chatListRef.current.find((c) => c.id === activeChatRef.current);
       const projectId = explicitProjectId !== undefined ? explicitProjectId : (current?.projectId ?? null);
+      if (isUntouchedBlankChat(current, projectId ?? null)) return;
+      creatingChatRef.current = true;
       try {
         const created = await engineCall<ChatRecord>('chat.create', { projectId });
         preferredChatRef.current = created.id;
@@ -763,9 +786,11 @@ export function useEngine() {
         setActiveChatId(created.id);
       } catch (err) {
         reportError(err);
+      } finally {
+        creatingChatRef.current = false;
       }
     },
-    [activeChatId, chats, reportError],
+    [isUntouchedBlankChat, reportError],
   );
 
   /** 修改指定会话绑定的项目目录（会话执行中由引擎拒绝）。 */

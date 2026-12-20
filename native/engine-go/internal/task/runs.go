@@ -24,29 +24,32 @@ type approvalResolvedData struct {
 }
 
 type runState struct {
-	record          Record
-	chat            *chatState
-	user            *Message
-	assistant       *Message
-	inputHash       [32]byte
-	cancel          context.CancelFunc
-	result          Result
-	events          []Event
-	lastSeq         int
-	clientMessageID string
-	steering        []string
-	closing         bool
-	pendingApproval *pendingApproval
-	draft           *ComposerDraft
-	retryTaskID     string
-	planOnly        bool
-	scenario        string
-	effectsTracked  bool
-	delegated       bool
-	computerGranted bool
-	groupID         string
-	groupMessageID  string
-	groupTurnID     string
+	record               Record
+	chat                 *chatState
+	user                 *Message
+	assistant            *Message
+	inputHash            [32]byte
+	cancel               context.CancelFunc
+	result               Result
+	events               []Event
+	lastSeq              int
+	clientMessageID      string
+	steering             []string
+	closing              bool
+	pendingApproval      *pendingApproval
+	draft                *ComposerDraft
+	retryTaskID          string
+	planOnly             bool
+	scenario             string
+	effectsTracked       bool
+	delegated            bool
+	taskGrants           map[string]bool
+	lastAssistantPersist time.Time
+	groupID              string
+	groupMessageID       string
+	groupTurnID          string
+	groupBotRoleMD       string
+	groupBotProfile      *BotProfile
 	// werewolfGroupID 非空表示该任务属于某群的狼人杀对局轮次，结束时由 finishWerewolfRunLocked 结算动作。
 	werewolfGroupID string
 }
@@ -414,6 +417,24 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 		if run.chat.chat.ProjectID == nil {
 			input.DisableTools = true
 		}
+		if run.groupBotRoleMD != "" {
+			input.RoleMD = run.groupBotRoleMD
+		}
+		if run.groupBotProfile != nil {
+			profile := run.groupBotProfile
+			groupID := run.groupID
+			input.BotID = profile.ID
+			if profile.Effort != "" && input.ReasoningEffort == "" {
+				input.ReasoningEffort = profile.Effort
+			}
+			if profile.StartWork != nil {
+				input.OnStartWork = func(wCtx context.Context, req StartWorkRequest) (StartWorkResult, error) {
+					return profile.StartWork(wCtx, req, func(title, status, summary string) {
+						s.appendGroupWorkSummary(groupID, profile.Name, title, status, summary)
+					})
+				}
+			}
+		}
 		turn := Turn{Role: "user", Text: run.user.Text}
 		for _, image := range run.user.Images {
 			if data, imgErr := s.imageData(s.images[image.ID]); imgErr == nil {
@@ -606,8 +627,8 @@ func (s *Service) requestApproval(ctx context.Context, run *runState, req Approv
 		s.mu.Unlock()
 		return true, nil
 	}
-	// 用户已对当前任务授予「本任务内允许电脑操控」时，后续电脑/浏览器操控直接放行直到任务结束。
-	if req.AllowTaskGrant && run.computerGranted {
+	// 用户已对当前任务授予对应风险类别的「本任务内允许」时，仅同类别请求自动放行直到任务结束（避免只读授权升级为键鼠/脚本操控）。
+	if req.AllowTaskGrant && run.taskGrants[req.Category] {
 		s.mu.Unlock()
 		return true, nil
 	}
@@ -647,7 +668,7 @@ func (s *Service) awaitChoice(ctx context.Context, run *runState, req ApprovalRe
 	return decision, retErr
 }
 
-// Approve 加锁写入用户审批决定，按需更新会话级类别/全局放行缓存或本任务电脑操控授权，并唤醒等待中的执行协程。
+// Approve 加锁写入用户审批决定，按需更新会话级类别/全局放行缓存或本任务同类别授权，并唤醒等待中的执行协程。
 func (s *Service) Approve(taskID, approvalID, decision string) (map[string]any, error) {
 	switch decision {
 	case "allow_once", "allow_category", "allow_all", "allow_task", "deny":
@@ -669,8 +690,13 @@ func (s *Service) Approve(taskID, approvalID, decision string) (map[string]any, 
 	}
 	effective := decision
 	if effective == "allow_task" {
-		// 任务级授权只挂在当前 task 的运行态上，任务结束后自动失效，不写入会话或全局缓存。
-		run.computerGranted = true
+		// 任务级授权按 Category 隔离并仅挂在当前 task 运行态上，任务结束后自动失效，不写入会话或全局缓存。
+		if run.taskGrants == nil {
+			run.taskGrants = make(map[string]bool)
+		}
+		if pa.req.Category != "" {
+			run.taskGrants[pa.req.Category] = true
+		}
 	} else if pa.req.NoCache && (decision == "allow_category" || decision == "allow_all") {
 		// 电脑/浏览器操控等不可缓存审批只放行本次，绝不写入会话级别名或通配放行。
 		effective = "allow_once"

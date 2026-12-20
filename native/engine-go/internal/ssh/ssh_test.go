@@ -1,0 +1,265 @@
+package ssh
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"xingzhou-agent/native/engine-go/internal/storage"
+	"xingzhou-agent/native/engine-go/internal/task"
+)
+
+type memKeychain struct {
+	data map[string]string
+}
+
+func (m *memKeychain) Set(account, secret string) error {
+	if m.data == nil {
+		m.data = map[string]string{}
+	}
+	m.data[account] = secret
+	return nil
+}
+
+func (m *memKeychain) Get(account string) (string, error) {
+	v, ok := m.data[account]
+	if !ok {
+		return "", errors.New("not found")
+	}
+	return v, nil
+}
+
+func (m *memKeychain) Delete(account string) error {
+	delete(m.data, account)
+	return nil
+}
+
+func openTestSSHStore(t *testing.T) *Store {
+	t.Helper()
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	st := NewStore(db)
+	st.SetKeychain(&memKeychain{data: map[string]string{}})
+	return st
+}
+
+func TestHighRiskCommandAndPolicy(t *testing.T) {
+	risky := []string{
+		"rm -rf /var/log/app",
+		"sudo mkfs.ext4 /dev/sdb1",
+		"dd if=/dev/zero of=/dev/sda bs=1M",
+		"systemctl stop nginx",
+		"kill -9 1234",
+		"chmod -R 777 /srv",
+		"docker system prune -af",
+		"truncate -s 0 /var/log/syslog",
+		"echo x > /dev/sda",
+		"reboot",
+	}
+	for _, cmd := range risky {
+		if ok, _ := HighRiskCommand(cmd); !ok {
+			t.Errorf("expected high-risk detection for %q", cmd)
+		}
+	}
+	if ok, _ := HighRiskCommand("ls -la /var/log && uptime"); ok {
+		t.Errorf("did not expect high-risk detection for benign command")
+	}
+
+	dev := Server{ID: "s1", Name: "dev", Host: "10.0.0.1", Production: false}
+	prod := Server{ID: "s2", Name: "prod", Host: "10.0.0.2", Production: true}
+
+	if d := EvaluatePolicy(dev, "read", "ssh_exec", "uptime"); d.Allowed {
+		t.Errorf("read grant must not allow ssh_exec")
+	}
+	if d := EvaluatePolicy(dev, "read", "ssh_read_file", ""); !d.Allowed || d.NeedsApproval {
+		t.Errorf("read grant on dev ssh_read_file should be allowed without approval")
+	}
+	if d := EvaluatePolicy(prod, "read", "ssh_read_file", ""); !d.Allowed || !d.NeedsApproval || !d.BypassLease {
+		t.Errorf("production server read must require approval and bypass lease")
+	}
+	if d := EvaluatePolicy(dev, "exec", "ssh_exec", "rm -rf /tmp/x"); !d.NeedsApproval || !d.BypassLease {
+		t.Errorf("high-risk command must require approval and bypass lease")
+	}
+	if d := EvaluatePolicy(dev, "exec", "ssh_exec", "uptime"); !d.Allowed || !d.NeedsApproval || d.BypassLease {
+		t.Errorf("non-prod normal exec should allow lease after initial approval")
+	}
+}
+
+func TestParseSSHConfigSkipsWildcards(t *testing.T) {
+	raw := `
+# comment
+Host *
+  ServerAliveInterval 60
+
+Host *.internal
+  User ops
+
+Host prod-api
+  HostName 10.1.2.3
+  User deploy
+  Port 2222
+  IdentityFile ~/.ssh/id_prod
+
+Host staging-box
+  HostName 10.1.2.4
+  User ubuntu
+`
+	hosts, skipped, err := ParseSSHConfig(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("ParseSSHConfig: %v", err)
+	}
+	if skipped != 2 {
+		t.Fatalf("expected 2 skipped wildcard entries, got %d", skipped)
+	}
+	if len(hosts) != 2 {
+		t.Fatalf("expected 2 parsed hosts, got %d", len(hosts))
+	}
+	if hosts[0].Alias != "prod-api" || hosts[0].HostName != "10.1.2.3" || hosts[0].Port != 2222 || hosts[0].User != "deploy" {
+		t.Fatalf("unexpected first host: %+v", hosts[0])
+	}
+	if hosts[1].Alias != "staging-box" || hosts[1].Port != 22 {
+		t.Fatalf("unexpected second host: %+v", hosts[1])
+	}
+}
+
+func TestCredentialsNoPlaintextAndPermissions(t *testing.T) {
+	st := openTestSSHStore(t)
+
+	// managed_key: 私钥仅写 Keychain，返回的 JSON 和 SQLite 绝不包含明文
+	secretPEM := "-----BEGIN OPENSSH PRIVATE KEY-----\nSUPER_SECRET_MATERIAL_DO_NOT_LEAK\n-----END OPENSSH PRIVATE KEY-----\n"
+	cred, err := st.CreateCredential(CreateCredentialInput{
+		Label:      "托管测试私钥",
+		Kind:       "managed_key",
+		PrivateKey: secretPEM,
+	})
+	if err != nil {
+		t.Fatalf("CreateCredential managed_key: %v", err)
+	}
+	rawJSON, _ := json.Marshal(cred)
+	if strings.Contains(string(rawJSON), "SUPER_SECRET_MATERIAL") {
+		t.Fatalf("credential JSON leaked plaintext secret: %s", string(rawJSON))
+	}
+	if cred.Fingerprint == "" || cred.Mask == "" {
+		t.Fatalf("expected fingerprint and mask to be populated: %+v", cred)
+	}
+
+	// key_file: 0644 权限应被拒绝，0600 应通过
+	tmpDir := t.TempDir()
+	badKey := filepath.Join(tmpDir, "bad_key")
+	_ = os.WriteFile(badKey, []byte("dummy"), 0o644)
+	if _, err := st.CreateCredential(CreateCredentialInput{
+		Label:   "权限过宽",
+		Kind:    "key_file",
+		KeyPath: badKey,
+	}); err == nil {
+		t.Fatalf("expected 0644 key_file to be rejected")
+	}
+
+	goodKey := filepath.Join(tmpDir, "good_key")
+	_ = os.WriteFile(goodKey, []byte("dummy"), 0o600)
+	kf, err := st.CreateCredential(CreateCredentialInput{
+		Label:   "安全私钥",
+		Kind:    "key_file",
+		KeyPath: goodKey,
+	})
+	if err != nil {
+		t.Fatalf("expected 0600 key_file to succeed: %v", err)
+	}
+	if kf.Kind != "key_file" {
+		t.Fatalf("unexpected kind: %s", kf.Kind)
+	}
+}
+
+func TestAuditAndLeaseLifecycle(t *testing.T) {
+	st := openTestSSHStore(t)
+
+	code := 0
+	if err := st.RecordAudit(AuditEntry{
+		ServerID:  "srv_1",
+		BotID:     "bot_1",
+		SessionID: "sess_1",
+		Command:   "uptime",
+		ExitCode:  &code,
+	}); err != nil {
+		t.Fatalf("RecordAudit: %v", err)
+	}
+	entries, err := st.ListAudit("srv_1", 10)
+	if err != nil || len(entries) != 1 || entries[0].Command != "uptime" {
+		t.Fatalf("unexpected audit entries: %+v err=%v", entries, err)
+	}
+
+	active, err := st.HasActiveLease("sess_1", "bot_1", "srv_1", "exec")
+	if err != nil || active {
+		t.Fatalf("expected no active lease initially")
+	}
+	lease, err := st.GrantLease("sess_1", "bot_1", "srv_1", "exec", 30*time.Minute)
+	if err != nil {
+		t.Fatalf("GrantLease: %v", err)
+	}
+	active, err = st.HasActiveLease("sess_1", "bot_1", "srv_1", "exec")
+	if err != nil || !active {
+		t.Fatalf("expected active lease after grant")
+	}
+	if err := st.RevokeLease(lease.ID); err != nil {
+		t.Fatalf("RevokeLease: %v", err)
+	}
+	active, err = st.HasActiveLease("sess_1", "bot_1", "srv_1", "exec")
+	if err != nil || active {
+		t.Fatalf("expected lease to be inactive after revoke")
+	}
+}
+
+func TestExecuteToolGrantsAndApprovalAudit(t *testing.T) {
+	st := openTestSSHStore(t)
+	sv, err := st.UpsertServer(Server{
+		Name:       "prod-web",
+		Host:       "127.0.0.1",
+		Port:       22,
+		User:       "root",
+		Production: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertServer: %v", err)
+	}
+
+	// read 授权调用 ssh_exec 应直接拒绝并写审计日志
+	_, err = st.ExecuteTool(context.Background(), ToolContext{
+		BotID:     "bot_a",
+		SessionID: "sess_a",
+		Grants:    []BotGrant{{ServerID: sv.ID, Level: "read"}},
+	}, "ssh_exec", map[string]any{"server_id": sv.ID, "command": "uptime"})
+	if err == nil {
+		t.Fatalf("expected ssh_exec to be denied under read grant")
+	}
+
+	// prod 服务器 exec 必须走 Approve 且 NoCache=true
+	calledApprove := false
+	_, err = st.ExecuteTool(context.Background(), ToolContext{
+		BotID:     "bot_a",
+		SessionID: "sess_a",
+		Grants:    []BotGrant{{ServerID: sv.ID, Level: "exec"}},
+		Approve: func(_ context.Context, req task.ApprovalRequest) (bool, error) {
+			calledApprove = true
+			if !req.NoCache || req.Category != "ssh_production" {
+				t.Errorf("expected production approval with NoCache=true, got %+v", req)
+			}
+			return false, nil
+		},
+	}, "ssh_exec", map[string]any{"server_id": sv.ID, "command": "uptime"})
+	if err == nil || !calledApprove {
+		t.Fatalf("expected approval callback to be invoked and reject execution")
+	}
+
+	audits, err := st.ListAudit(sv.ID, 10)
+	if err != nil || len(audits) < 2 {
+		t.Fatalf("expected audit records for denied and rejected attempts, got %d", len(audits))
+	}
+}

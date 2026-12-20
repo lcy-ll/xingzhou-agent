@@ -1,7 +1,9 @@
-/** 新建 Bot 独立弹窗，可选择是否绑定项目、填写名称与模型并打开新 Bot 会话；不绑定项目时仅用于聊天。 */
+/** 新建 Bot 独立弹窗，可选择是否绑定项目、填写名称、船员头像与模型并打开新 Bot 会话；不绑定项目时仅用于聊天。 */
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { IconBot, IconClose } from '../../components/Icons';
+import { setBotAvatarId, type CrewAvatarId } from '../crew-avatars/crewAvatars';
+import { CrewAvatarInlinePicker } from '../crew-avatars/CrewAvatarPicker';
 import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
 import { BotModelFields } from './BotModelFields';
 import './projectBots.css';
@@ -19,7 +21,7 @@ interface Props {
   close: () => void;
 }
 
-/** 侧栏左上角「新建 Bot」入口：选好项目（或选择不绑定项目仅聊天）、名称与模型后一步创建并打开会话。 */
+/** 侧栏左上角「新建 Bot」入口：选好项目（或选择不绑定项目仅聊天）、名称、船员头像与模型后一步创建并打开会话。 */
 export function NewBotDialog({
   projects, models, defaultProjectId, defaultModelId, createBot, openBot, openSettings, addProject, close,
 }: Props) {
@@ -29,6 +31,7 @@ export function NewBotDialog({
     : '';
   const [projectId, setProjectId] = useState(initialProject);
   const [name, setName] = useState('新 Bot');
+  const [avatarId, setAvatarId] = useState<CrewAvatarId>('captain');
   const [modelId, setModelId] = useState(initialModel);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -45,7 +48,7 @@ export function NewBotDialog({
     return () => window.removeEventListener('keydown', escape);
   }, [busy, close]);
 
-  // 提交表单创建 Bot 会话并在成功后立即跳转打开
+  // 提交表单创建 Bot 会话、保存船员头像并在成功后立即跳转打开
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !modelId) return;
@@ -53,6 +56,7 @@ export function NewBotDialog({
     setError('');
     try {
       const bot = await createBot({ projectId, name: name.trim() || '新 Bot', modelId });
+      setBotAvatarId(bot.id, avatarId);
       openBot(bot.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -105,6 +109,10 @@ export function NewBotDialog({
                 onChange={(event) => setName(event.target.value)}
               />
             </label>
+            <div className="bot-avatar-field">
+              <span>船员头像</span>
+              <CrewAvatarInlinePicker value={avatarId} onChange={setAvatarId} />
+            </div>
             <BotModelFields
               projectId={projectId}
               models={models}
@@ -123,8 +131,8 @@ export function NewBotDialog({
           <div className="project-bots-row bot-command-foot">
             <small title={project?.path}>
               {project
-                ? `创建后显示在「${project.name}」下并标记 Bot`
-                : '不绑定项目，显示在「最近会话」并标记 Bot，仅用于聊天'}
+                ? `创建后显示在「${project.name}」下并展示所选船员头像`
+                : '不绑定项目，显示在「最近会话」，仅用于聊天'}
             </small>
             <button
               type="submit"

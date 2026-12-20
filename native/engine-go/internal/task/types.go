@@ -113,6 +113,7 @@ type Message struct {
 type Model struct {
 	CLIEngineID       string   `json:"cliEngineId,omitempty"`
 	CLICanReview      bool     `json:"cliCanReview,omitempty"`
+	GeminiDock        bool     `json:"geminiDock,omitempty"`
 	ID                string   `json:"id"`
 	Name              string   `json:"name"`
 	SupportsImage     bool     `json:"supportsImage"`
@@ -264,13 +265,32 @@ type DelegateResult struct {
 	Usage   *Usage   `json:"usage,omitempty"`
 }
 
+// StartWorkRequest 描述 Bot 通过 start_work 工具派发项目工作会话的参数。
+type StartWorkRequest struct {
+	ProjectPath string `json:"projectPath"`
+	Title       string `json:"title"`
+	Prompt      string `json:"prompt"`
+	Worktree    bool   `json:"worktree,omitempty"`
+	Visibility  string `json:"visibility,omitempty"`
+}
+
+// StartWorkResult 描述 start_work 工具返回的工作会话标识与初始状态。
+type StartWorkResult struct {
+	WorkID    string `json:"workId"`
+	SessionID string `json:"sessionId"`
+	Status    string `json:"status"`
+}
+
 // RunInput 是任务服务向底层 Runner 传递的单次执行上下文与全部交互回调函数集合。
 type RunInput struct {
-	Title    func(string)
-	ID       string
-	BotName  string
-	TeamRole string
-	Scenario string
+	Title     func(string)
+	ID        string
+	BotID     string
+	BotChatID string
+	BotName   string
+	RoleMD    string
+	TeamRole  string
+	Scenario  string
 	// DisableTools 为纯聊天群聊开启：不加载工具定义也不连接外部 MCP，避免每次请求重复携带工具开销与工具循环。
 	DisableTools    bool
 	ModelID         string
@@ -283,9 +303,29 @@ type RunInput struct {
 	Recovery        []RecoveryRun
 	ProjectBots     []BotBrief
 	DelegateBot     func(ctx context.Context, botRef, goal string, readOnly bool) (DelegateResult, error)
+	OnStartWork     func(ctx context.Context, req StartWorkRequest) (StartWorkResult, error)
+	OnHandoffToBot  func(ctx context.Context, req HandoffRequest) (HandoffResult, error)
+	SSHTool         func(ctx context.Context, toolName string, args map[string]any) (string, error)
 	Steering        func(final bool) []string
 	Ask             func(context.Context, ApprovalRequest) (string, error)
 	Approve         func(ctx context.Context, req ApprovalRequest) (bool, error)
+}
+
+// HandoffRequest 描述 Bot 通过 handoff_to_bot 工具向其他 Bot 发起交接的参数。
+type HandoffRequest struct {
+	Target      string `json:"target"`
+	Prompt      string `json:"prompt"`
+	ProjectPath string `json:"projectPath,omitempty"`
+}
+
+// HandoffResult 描述 handoff_to_bot 交接执行后的结果摘要。
+type HandoffResult struct {
+	TargetBotID  string `json:"targetBotId"`
+	TargetHandle string `json:"targetHandle"`
+	TargetName   string `json:"targetName"`
+	SessionID    string `json:"sessionId"`
+	Status       string `json:"status"`
+	Summary      string `json:"summary"`
 }
 
 // Result 汇总单次任务产生的决策记录、文件变更、搜索来源、命令输出、工具轨迹与用量数据。

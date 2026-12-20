@@ -7,7 +7,7 @@ import { MessageContext } from './components/ContextUsagePopover';
 import { DesktopActions } from './components/DesktopActions';
 import { Composer } from './components/Composer';
 import { Header } from './components/Header';
-import { IconClose, IconRefresh } from './components/Icons';
+import { IconClose, IconRefresh, IconSidebar } from './components/Icons';
 import { MessageList } from './components/MessageList';
 import { ReviewDrawer } from './components/ReviewDrawer';
 import { SideAskDrawer } from './components/SideAskDrawer';
@@ -15,7 +15,6 @@ import { Sidebar } from './components/Sidebar';
 import { handleTitlebarDoubleClick, setDockBadge, openProjectFile } from './bridge';
 import { useEngine } from './hooks/useEngine';
 import { ProjectBotsDialog } from './features/project-bots/ProjectBotsDialog';
-import { NewBotDialog } from './features/project-bots/NewBotDialog';
 import { TeamLiveBar } from './features/project-bots/TeamLiveBar';
 import { hasWaitingStep, isActiveTeam, useProjectTeams } from './features/project-bots/useProjectTeams';
 import { ComputerPip } from './features/computer-use/ComputerPip';
@@ -23,6 +22,16 @@ import { GroupChatView } from './features/group-chat/GroupChatView';
 import { GroupDialog } from './features/group-chat/GroupDialog';
 import { useGroups } from './features/group-chat/useGroups';
 import type { GroupInfo } from './features/group-chat/types';
+import { useBots } from './features/bots/useBots';
+import { NewBotPage } from './features/bots/NewBotPage';
+import { BotWorkspaceView } from './features/bots/BotWorkspaceView';
+import { OverviewPage } from './features/bots/OverviewPage';
+import { WorkflowsPage } from './features/bots/WorkflowsPage';
+import { RoutinesPage } from './features/bots/RoutinesPage';
+import { ProjectPage } from './features/bots/ProjectPage';
+import { BotAvatarBadge } from './features/bots/BotAvatarBadge';
+import { MarkdownView } from './components/MarkdownView';
+import type { ActiveView, SessionDetail, SessionRecord } from './features/bots/types';
 import { Workbench } from './features/workbench/Workbench';
 import type { WorkbenchTab } from './features/workbench/Workbench';
 import type { EditorTarget } from './types';
@@ -103,6 +112,8 @@ function clamp(val: number, min: number, max: number): number {
 /** 行舟桌面端根组件，协调侧边栏、主对话区、右侧抽屉与各类弹窗。 */
 export function App() {
   const engine = useEngine();
+  const botStore = useBots(engine.connected);
+  const [activeView, setActiveView] = useState<ActiveView>({ kind: 'chat' });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>(readStoredWorkbenchTab);
@@ -112,8 +123,8 @@ export function App() {
   const [editor, setEditor] = useState<EditorTarget | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [botsProjectId, setBotsProjectId] = useState<string | null>(null);
-  const [newBotOpen, setNewBotOpen] = useState(false);
   const [groupDialog, setGroupDialog] = useState<{ mode: 'create' } | { mode: 'edit'; group: GroupInfo } | null>(null);
+  const [workSessionModal, setWorkSessionModal] = useState<{ loading: boolean; detail: SessionDetail | null; error: string } | null>(null);
   const botsProject = engine.projects.find((project) => project.id === botsProjectId);
   const botsEnabled = Boolean(engine.connected && engine.hello?.capabilities.projectBots);
   const groups = useGroups(botsEnabled);
@@ -133,8 +144,6 @@ export function App() {
   const activeTeamRunning = activeProjectTeams.some(isActiveTeam);
   const activeTeamWaiting = activeProjectTeams.some(hasWaitingStep);
   const closeBots = useCallback(() => setBotsProjectId(null), []);
-  const openNewBot = useCallback(() => setNewBotOpen(true), []);
-  const closeNewBot = useCallback(() => setNewBotOpen(false), []);
   const openActiveProjectBots = useCallback(() => {
     if (activeProjectId) setBotsProjectId(activeProjectId);
   }, [activeProjectId]);
@@ -144,6 +153,7 @@ export function App() {
   const [workbenchWidth, setWorkbenchWidth] = useState(() => readStoredWidth(WORKBENCH_WIDTH_KEY, DEFAULT_WORKBENCH_WIDTH));
   const [resizingSide, setResizingSide] = useState<'left' | 'right' | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const startNewChatRef = useRef<(projectId?: string | null) => void>(() => {});
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
@@ -227,7 +237,7 @@ export function App() {
       if (editor || !(e.metaKey || e.ctrlKey)) return;
       if (e.key.toLowerCase() === 'n') {
         e.preventDefault();
-        void engine.createNewChat(null);
+        startNewChatRef.current(null);
       } else if (e.key.toLowerCase() === 'f') {
         e.preventDefault();
         searchInputRef.current?.focus();
@@ -261,12 +271,32 @@ export function App() {
   );
   const clearActiveGroup = groups.clearActiveGroup;
   const selectGroup = groups.selectGroup;
+  const openNewBot = useCallback(() => {
+    clearActiveGroup();
+    setActiveView({ kind: 'new_bot' });
+  }, [clearActiveGroup]);
+  const handleNavigate = useCallback((view: ActiveView) => {
+    if (view.kind !== 'group') clearActiveGroup();
+    setActiveView(view);
+  }, [clearActiveGroup]);
+  const handleOpenProjectPage = useCallback((projectId: string) => {
+    clearActiveGroup();
+    setActiveView({ kind: 'project', projectId });
+  }, [clearActiveGroup]);
+  const handleSelectWorkSession = useCallback((sess: SessionRecord) => {
+    setWorkSessionModal({ loading: true, detail: null, error: '' });
+    void botStore.getSessionDetail(sess.id)
+      .then((detail) => setWorkSessionModal({ loading: false, detail, error: '' }))
+      .catch((err) => setWorkSessionModal({ loading: false, detail: null, error: err instanceof Error ? err.message : '加载会话失败' }));
+  }, [botStore.getSessionDetail]);
   const selectChatFromSidebar = useCallback((chatId: string) => {
     clearActiveGroup();
+    setActiveView({ kind: 'chat' });
     actions.selectChat(chatId);
   }, [clearActiveGroup, actions]);
   const handleSelectGroup = useCallback((groupId: string) => {
     setGroupDialog(null);
+    setActiveView({ kind: 'group' });
     selectGroup(groupId);
   }, [selectGroup]);
   const openNewGroup = useCallback(() => setGroupDialog({ mode: 'create' }), []);
@@ -279,8 +309,13 @@ export function App() {
   engineRef.current = engine;
   const startNewChat = useCallback((projectId?: string | null) => {
     clearActiveGroup();
+    setActiveView({ kind: 'chat' });
     void engineRef.current.createNewChat(projectId);
   }, [clearActiveGroup]);
+  startNewChatRef.current = startNewChat;
+  useEffect(() => {
+    if (botStore.error) engineRef.current.raiseNotice('error', botStore.error);
+  }, [botStore.error]); // eslint-disable-line react-hooks/exhaustive-deps
   const reviewFocus = reviewSelection?.chatId === engine.activeChatId ? reviewSelection : null;
   const activeReviewTaskId = reviewFocus?.taskId || engine.activeTask?.id || engine.latestResult?.taskId || null;
   const activeReviewResult =
@@ -402,7 +437,7 @@ export function App() {
             onPickProjectForChat={engine.pickAndAddProjectForChat}
             searchInputRef={searchInputRef}
             onNewChat={startNewChat}
-            onNewBot={botsEnabled ? openNewBot : undefined}
+            onNewBot={openNewBot}
             onSelectChat={selectChatFromSidebar}
             groups={groups.groups}
             activeGroupId={groups.activeGroupId}
@@ -426,7 +461,12 @@ export function App() {
             onDeleteChat={engine.deleteChat}
             onToggleCollapse={actions.collapse}
             onOpenSettings={actions.openSettings}
-            onOpenProjectBots={botsEnabled ? setBotsProjectId : undefined}
+            activeView={activeView}
+            bots={botStore.bots}
+            workSessions={botStore.workSessions}
+            onNavigate={handleNavigate}
+            onOpenProjectPage={handleOpenProjectPage}
+            onSelectWorkSession={handleSelectWorkSession}
           />
           <div
             className={`pane-resizer ${resizingSide === 'left' ? 'active' : ''}`}
@@ -441,7 +481,95 @@ export function App() {
       )}
 
       <main className="center-pane">
-        {groupActive && activeGroup ? (
+        {sidebarCollapsed && activeView.kind !== 'chat' && !groupActive && (
+          <button
+            type="button"
+            className="sb-expand-floating"
+            onClick={() => setSidebarCollapsed(false)}
+            title="展开侧栏（⌘\）"
+            aria-label="展开侧栏"
+          >
+            <IconSidebar className="ico sm" />
+          </button>
+        )}
+        {activeView.kind === 'new_bot' ? (
+          <NewBotPage
+            existingBots={botStore.bots}
+            models={engine.models}
+            projects={engine.projects}
+            sshServers={botStore.sshServers}
+            defaultModelId={engine.activeModelId}
+            onCreate={botStore.createBot}
+            onRetryAvatar={botStore.setBotAvatar}
+            onCreated={(created) => setActiveView({ kind: 'bot', botId: created.id })}
+            onCancel={() => setActiveView({ kind: 'overview' })}
+            onOpenSettings={actions.openSettings}
+          />
+        ) : activeView.kind === 'bot' && botStore.bots.find((b) => b.id === activeView.botId) ? (
+          <BotWorkspaceView
+            bot={botStore.bots.find((b) => b.id === activeView.botId)!}
+            initialTab={activeView.tab}
+            models={engine.models}
+            listChats={botStore.listBotChats}
+            createChat={botStore.createBotChat}
+            listWork={botStore.listBotWork}
+            getChatHistory={botStore.getBotChatHistory}
+            sendChat={botStore.sendBotChat}
+            cancelChat={botStore.cancelBotChat}
+            subscribeBotEvents={botStore.subscribeBotEvents}
+            listMemory={botStore.listBotMemory}
+            addMemory={botStore.addBotMemory}
+            deleteMemory={botStore.deleteBotMemory}
+            onUpdateBot={botStore.updateBot}
+            onDeleteBot={botStore.deleteBot}
+            onDeleted={() => setActiveView({ kind: 'overview' })}
+          />
+        ) : activeView.kind === 'overview' ? (
+          <OverviewPage
+            bots={botStore.bots}
+            projects={engine.projects}
+            groups={groups.groups}
+            workflows={botStore.workflows}
+            routines={botStore.routines}
+            onNewBot={openNewBot}
+            onNewGroup={botsEnabled ? openNewGroup : undefined}
+            onOpenBot={(botId) => setActiveView({ kind: 'bot', botId })}
+            onOpenProject={handleOpenProjectPage}
+            onOpenWorkflows={() => setActiveView({ kind: 'workflows' })}
+          />
+        ) : activeView.kind === 'workflows' ? (
+          <WorkflowsPage
+            workflows={botStore.workflows}
+            tasks={botStore.workflowTasks}
+            onCreate={botStore.createWorkflow}
+            onDelete={botStore.deleteWorkflow}
+          />
+        ) : activeView.kind === 'routines' ? (
+          <RoutinesPage
+            routines={botStore.routines}
+            bots={botStore.bots}
+            onUpsert={botStore.upsertRoutine}
+            onDelete={botStore.deleteRoutine}
+          />
+        ) : activeView.kind === 'project' && engine.projects.find((p) => p.id === activeView.projectId) ? (
+          (() => {
+            const proj = engine.projects.find((p) => p.id === activeView.projectId)!;
+            return (
+              <ProjectPage
+                key={proj.id}
+                project={proj}
+                meta={botStore.projectMetas.find((m) => m.path === proj.path)}
+                chats={engine.chats.filter((c) => c.projectId === proj.id && !c.archived)}
+                tasks={botStore.workflowTasks.filter((t) => t.projectPath === proj.path)}
+                models={engine.models}
+                onNewChat={startNewChat}
+                onSelectChat={selectChatFromSidebar}
+                onRenameProject={engine.renameProject}
+                onUpsertMeta={botStore.upsertProjectMeta}
+              />
+            );
+          })()
+        ) : groupActive && activeGroup ? (
           <GroupChatView
             key={activeGroup.id}
             detail={groups.detail && groups.detail.group.id === activeGroup.id ? groups.detail : { group: activeGroup, messages: [] }}
@@ -451,6 +579,7 @@ export function App() {
             sidebarCollapsed={sidebarCollapsed}
             onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
             onSend={(text, images, replyTo) => groups.sendMessage(text, images, replyTo, !engine.uiPrefs.fullAccess)}
+            onCompactContext={() => groups.compactGroup()}
             onStop={groups.stopGroup}
             onUpdateReplyMode={(mode) => groups.updateGroup(activeGroup.id, { replyMode: mode })}
             onUpdateDiscussion={(discussion) => groups.updateGroup(activeGroup.id, { discussion })}
@@ -740,24 +869,12 @@ export function App() {
           close={closeBots}
         />
       )}
-      {botsEnabled && newBotOpen && (
-        <NewBotDialog
-          projects={engine.projects}
-          models={engine.models}
-          defaultProjectId={engine.activeProject?.id || engine.activeChat?.projectId || null}
-          defaultModelId={engine.activeModelId}
-          createBot={engine.createProjectBot}
-          openBot={(chatId) => { setNewBotOpen(false); selectChatFromSidebar(chatId); }}
-          openSettings={actions.openSettings}
-          addProject={actions.addProject}
-          close={closeNewBot}
-        />
-      )}
       {botsEnabled && groupDialog && (
         <GroupDialog
           mode={groupDialog.mode}
           projects={engine.projects}
           bots={engine.chats.filter((chat) => Boolean(chat.botModelId) && !chat.archived)}
+          newBots={botStore.bots}
           models={engine.models}
           initial={groupDialog.mode === 'edit' ? groupDialog.group : null}
           defaultProjectId={activeProjectId}
@@ -766,7 +883,7 @@ export function App() {
               await groups.updateGroup(groupId, { name, memberIds, discussion });
             } else {
               const created = await groups.createGroup({ projectId, name, memberIds, discussion });
-              groups.selectGroup(created.id);
+              handleSelectGroup(created.id);
             }
           }}
           onDelete={groupDialog.mode === 'edit' ? () => groups.deleteGroup(groupDialog.group.id) : undefined}
@@ -781,6 +898,7 @@ export function App() {
             uiPrefs={engine.uiPrefs}
             onUpdateUiPrefs={engine.updateUiPrefs}
             onEngineConfigChanged={() => engine.refreshModelsAndHello()}
+            onSshServersChanged={() => void botStore.reload()}
             onRestartEngine={engine.handleRestartEngine}
             onRunRoutine={async (prompt, projectId) => {
               setSettingsOpen(false);
@@ -789,6 +907,87 @@ export function App() {
             onClose={() => setSettingsOpen(false)}
           />
         </Suspense>
+      )}
+      {workSessionModal && (
+        <div className="modal-backdrop" onMouseDown={() => setWorkSessionModal(null)}>
+          <section
+            className="work-session-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Bot 工作会话详情"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <header className="work-session-modal-head">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                {workSessionModal.detail?.session.botAvatar && (
+                  <BotAvatarBadge
+                    avatar={workSessionModal.detail.session.botAvatar}
+                    name={workSessionModal.detail.session.botName || 'Bot'}
+                    size={24}
+                  />
+                )}
+                <div style={{ minWidth: 0 }}>
+                  <h3 style={{ margin: 0, fontSize: 14 }}>
+                    {workSessionModal.detail?.session.title || '工作会话'}
+                  </h3>
+                  {workSessionModal.detail?.session.projectPath && (
+                    <small style={{ color: 'var(--dimmer)' }}>
+                      {workSessionModal.detail.session.botName ? `${workSessionModal.detail.session.botName} · ` : ''}
+                      {workSessionModal.detail.session.projectPath}
+                    </small>
+                  )}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {workSessionModal.detail?.session.botId && (
+                  <button
+                    type="button"
+                    className="wb-btn-ghost"
+                    onClick={() => {
+                      const botId = workSessionModal.detail?.session.botId;
+                      setWorkSessionModal(null);
+                      if (botId) handleNavigate({ kind: 'bot', botId, tab: 'work' });
+                    }}
+                  >
+                    前往 Bot 任务面板
+                  </button>
+                )}
+                <button type="button" className="icon-btn" onClick={() => setWorkSessionModal(null)} aria-label="关闭">
+                  <IconClose />
+                </button>
+              </div>
+            </header>
+            <div className="work-session-modal-body">
+              {workSessionModal.loading ? (
+                <div className="wb-empty">正在加载工作会话详情…</div>
+              ) : workSessionModal.error ? (
+                <p className="wb-error">{workSessionModal.error}</p>
+              ) : workSessionModal.detail ? (
+                <div className="bot-chat-list">
+                  {workSessionModal.detail.entries.length === 0 ? (
+                    <div className="wb-empty">暂无线程记录。</div>
+                  ) : (
+                    workSessionModal.detail.entries.map((entry) => (
+                      <div key={entry.seq} className={`bot-entry bot-entry-${entry.kind}`}>
+                        <div className="bot-work-card">
+                          <div className="bot-work-card-head">
+                            <strong>
+                              {entry.kind === 'user' ? '任务指令' : entry.kind === 'tool' ? `工具 · ${String(entry.payload?.name || '')}` : '执行结果'}
+                            </strong>
+                            <small style={{ color: 'var(--dimmer)' }}>{entry.kind}</small>
+                          </div>
+                          <div className="bot-work-summary">
+                            <MarkdownView text={String(entry.payload?.text || entry.payload?.output || entry.payload?.summary || '')} />
+                          </div>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              ) : null}
+            </div>
+          </section>
+        </div>
       )}
       <ComputerPip active={computerActive} status={computerStatus} />
     </div>

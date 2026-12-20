@@ -110,11 +110,27 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 		}
 		_ = json.Unmarshal([]byte(call.Arguments), &args)
 		if call.Name == "preview_screenshot" && isLocalPreviewURL(args.Path) {
-			return nil, false
+			return &task.ApprovalRequest{
+				Tool:     call.Name,
+				Action:   "截图预览本机服务页面",
+				Target:   strings.TrimSpace(args.Path),
+				Detail:   "将使用无头浏览器访问该本机地址并截取画面发送给模型",
+				Category: "local_read",
+			}, true
 		}
 		target, err := resolveLocalPath(input.Project, args.Path)
 		if err != nil {
 			return nil, false
+		}
+		if call.Name != "git_status" && call.Name != "git_diff" && isSensitivePath(target) {
+			return &task.ApprovalRequest{
+				Tool:     call.Name,
+				Action:   "访问敏感文件或目录",
+				Target:   target,
+				Detail:   "该路径涉及凭据或敏感元数据（如 .env / .ssh / .git）",
+				Category: "sensitive_read",
+				NoCache:  true,
+			}, true
 		}
 		if input.Project != nil && isInsideDir(input.Project.Path, target) {
 			return nil, false
@@ -328,6 +344,7 @@ func computerApproval(call model.Function) (*task.ApprovalRequest, bool, bool) {
 		} else if act == "eval" {
 			detail = "将在当前页面执行自定义 JavaScript（高风险）"
 		}
+		allowTaskGrant := act != "eval"
 		return &task.ApprovalRequest{
 			Tool:           call.Name,
 			Action:         action,
@@ -335,7 +352,7 @@ func computerApproval(call model.Function) (*task.ApprovalRequest, bool, bool) {
 			Detail:         detail,
 			Category:       cat,
 			NoCache:        true,
-			AllowTaskGrant: true,
+			AllowTaskGrant: allowTaskGrant,
 		}, true, true
 	case "computer_use":
 		var args struct {
@@ -364,13 +381,58 @@ func computerApproval(call model.Function) (*task.ApprovalRequest, bool, bool) {
 	}
 }
 
-// isInsideDir 判断目标路径是否位于基准目录内部（或等于基准目录），用于区分工作区内外读取。
+// resolveRealPath 解析目标路径的真实物理路径；若目标尚不存在，则沿父目录向上解析首个已存在目录后再拼接剩余部分。
+func resolveRealPath(p string) string {
+	cleaned := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(resolved)
+	}
+	var tail []string
+	cur := cleaned
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved)
+		}
+	}
+}
+
+// isInsideDir 判断目标路径（解析符号链接后）是否位于基准目录内部（或等于基准目录），用于区分工作区内外访问。
 func isInsideDir(base, target string) bool {
-	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(target))
+	realBase := resolveRealPath(base)
+	realTarget := resolveRealPath(target)
+	rel, err := filepath.Rel(realBase, realTarget)
 	if err != nil {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// isSensitivePath 判断路径是否命中敏感凭据或元数据文件/目录（如 .env、.ssh、.git）。
+func isSensitivePath(target string) bool {
+	resolved := resolveRealPath(target)
+	parts := strings.Split(filepath.ToSlash(strings.ToLower(resolved)), "/")
+	for _, seg := range parts {
+		if seg == ".ssh" || seg == ".git" {
+			return true
+		}
+		if seg == ".env" {
+			return true
+		}
+		if strings.HasPrefix(seg, ".env.") &&
+			seg != ".env.example" && seg != ".env.sample" && seg != ".env.template" && seg != ".env.dist" {
+			return true
+		}
+	}
+	return false
 }
 
 // previewWriteFile 在审批前读取现有文件并生成写入后的 unified diff 预览（不落盘、不修改任何状态）。

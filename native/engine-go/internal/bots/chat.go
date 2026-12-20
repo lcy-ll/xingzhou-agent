@@ -1,0 +1,1022 @@
+// Bot 主对话执行、线程记录与 start_work 工作会话调度服务。
+package bots
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"xingzhou-agent/native/engine-go/internal/ssh"
+	"xingzhou-agent/native/engine-go/internal/storage"
+	"xingzhou-agent/native/engine-go/internal/task"
+)
+
+var (
+	ErrChatNotFound = errors.New("未找到指定的 Bot 对话")
+	ErrChatBusy     = errors.New("当前对话正在运行，请等待完成或先停止")
+	ErrBotPaused    = errors.New("该 Bot 已暂停，请先恢复后再对话")
+	ErrGrantDenied  = errors.New("该 Bot 未获授权在目标路径执行工作")
+	ErrEmptyPrompt  = errors.New("消息内容不能为空")
+)
+
+// ThreadEntry 表示 thread_entries 表中的单条持久化线程记录（seq 单调递增）。
+type ThreadEntry struct {
+	SessionID string         `json:"sessionId"`
+	Seq       int            `json:"seq"`
+	Kind      string         `json:"kind"` // user | assistant | tool | work_result | system
+	Payload   map[string]any `json:"payload"`
+	CreatedAt string         `json:"createdAt"`
+}
+
+// SessionRecord 表示 sessions 表记录，附带可选的 Bot 展示元数据（供侧栏项目工作会话渲染）。
+type SessionRecord struct {
+	ID          string  `json:"id"`
+	Kind        string  `json:"kind"`
+	Origin      string  `json:"origin"`
+	ProjectPath *string `json:"projectPath,omitempty"`
+	AgentID     string  `json:"agentId"`
+	Model       string  `json:"model"`
+	Effort      string  `json:"effort"`
+	Mode        string  `json:"mode"`
+	Title       string  `json:"title"`
+	Status      string  `json:"status"`
+	BotID       *string `json:"botId,omitempty"`
+	BotChatID   *string `json:"botChatId,omitempty"`
+	BotName     string  `json:"botName,omitempty"`
+	BotAvatar   *Avatar `json:"botAvatar,omitempty"`
+	WorkID      string  `json:"workId,omitempty"`
+	WorkStatus  string  `json:"workStatus,omitempty"`
+	WorkSummary string  `json:"workSummary,omitempty"`
+	CreatedAt   string  `json:"createdAt"`
+	UpdatedAt   string  `json:"updatedAt"`
+}
+
+// SessionDetail 包含会话元数据与完整 thread_entries。
+type SessionDetail struct {
+	Session SessionRecord `json:"session"`
+	Entries []ThreadEntry `json:"entries"`
+	Work    *BotWork      `json:"work,omitempty"`
+}
+
+// ChatHistoryResult 为 bot.chat.history 返回结果。
+type ChatHistoryResult struct {
+	BotID     string        `json:"botId"`
+	ChatID    string        `json:"chatId"`
+	SessionID string        `json:"sessionId"`
+	Running   bool          `json:"running"`
+	Entries   []ThreadEntry `json:"entries"`
+}
+
+// ChatSendResult 为 bot.chat.send 返回结果。
+type ChatSendResult struct {
+	BotID     string      `json:"botId"`
+	ChatID    string      `json:"chatId"`
+	SessionID string      `json:"sessionId"`
+	UserEntry ThreadEntry `json:"userEntry"`
+	Status    string      `json:"status"`
+}
+
+// ChatCancelResult 为 bot.chat.cancel 返回结果。
+type ChatCancelResult struct {
+	BotID     string `json:"botId"`
+	ChatID    string `json:"chatId"`
+	Cancelled bool   `json:"cancelled"`
+}
+
+type activeChatRun struct {
+	cancel context.CancelFunc
+}
+
+// ChatService 管理 Bot 主对话线程读写、流式执行、取消以及 start_work 派发。
+type ChatService struct {
+	ctx      context.Context
+	db       *storage.DB
+	store    *Store
+	runner   task.Runner
+	sshStore *ssh.Store
+	mu       sync.Mutex
+	active   map[string]*activeChatRun // chatID -> active run
+	onEvent  func(task.Event)
+	wg       sync.WaitGroup
+}
+
+// NewChatService 创建绑定 SQLite 与 Runner 的 Bot 对话服务。
+func NewChatService(ctx context.Context, db *storage.DB, store *Store, runner task.Runner) *ChatService {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &ChatService{
+		ctx:    ctx,
+		db:     db,
+		store:  store,
+		runner: runner,
+		active: make(map[string]*activeChatRun),
+	}
+}
+
+// SetEventSink 注册实时事件回调（通常由 IPC Server 接入，以流式推送至前端）。
+func (s *ChatService) SetEventSink(fn func(task.Event)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onEvent = fn
+}
+
+// Wait 等待所有正在进行的 Bot 对话与工作会话协程退出。
+func (s *ChatService) Wait() {
+	s.wg.Wait()
+}
+
+func (s *ChatService) emit(taskID, evType string, data any) {
+	s.mu.Lock()
+	sink := s.onEvent
+	s.mu.Unlock()
+	if sink == nil {
+		return
+	}
+	sink(task.Event{
+		TaskID: taskID,
+		Seq:    0,
+		At:     time.Now().UTC(),
+		Type:   evType,
+		Data:   data,
+	})
+}
+
+// resolveChat 定位目标 Bot 及对应 BotChat；chatID 为空时默认使用 DefaultChatID。
+func (s *ChatService) resolveChat(botID, chatID string) (Bot, BotChat, error) {
+	if s == nil || s.store == nil || s.db == nil {
+		return Bot{}, BotChat{}, errors.New("Bot 服务尚未就绪")
+	}
+	bot, err := s.store.Get(botID)
+	if err != nil {
+		return Bot{}, BotChat{}, err
+	}
+	if strings.TrimSpace(chatID) == "" {
+		chatID = bot.DefaultChatID
+	}
+	var chat BotChat
+	err = s.db.WithSQL(func(conn *sql.DB) error {
+		var arch int
+		err := conn.QueryRow(`SELECT id, bot_id, kind, session_id, title, archived, level, created_at, updated_at
+			FROM bot_chats WHERE id=? AND bot_id=?`, chatID, bot.ID).
+			Scan(&chat.ID, &chat.BotID, &chat.Kind, &chat.SessionID, &chat.Title, &arch, &chat.Level, &chat.CreatedAt, &chat.UpdatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrChatNotFound
+		}
+		chat.Archived = arch != 0
+		return err
+	})
+	if err != nil {
+		return Bot{}, BotChat{}, err
+	}
+	return bot, chat, nil
+}
+
+// AppendEntry 向指定 session_id 原子追加一条 seq 单调递增的 thread_entries 记录。
+func (s *ChatService) AppendEntry(sessionID, kind string, payload map[string]any) (ThreadEntry, error) {
+	if s == nil || s.db == nil {
+		return ThreadEntry{}, errors.New("存储尚未就绪")
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return ThreadEntry{}, err
+	}
+	now := nowISO()
+	entry := ThreadEntry{
+		SessionID: sessionID,
+		Kind:      kind,
+		Payload:   payload,
+		CreatedAt: now,
+	}
+	err = s.db.WithSQL(func(conn *sql.DB) error {
+		tx, err := conn.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		var maxSeq int
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM thread_entries WHERE session_id=?`, sessionID).Scan(&maxSeq); err != nil {
+			return err
+		}
+		entry.Seq = maxSeq + 1
+		if _, err := tx.Exec(`INSERT INTO thread_entries (session_id, seq, kind, payload_json, created_at)
+			VALUES (?, ?, ?, ?, ?)`, sessionID, entry.Seq, entry.Kind, string(raw), now); err != nil {
+			return err
+		}
+		_, _ = tx.Exec(`UPDATE sessions SET updated_at=? WHERE id=?`, now, sessionID)
+		return tx.Commit()
+	})
+	return entry, err
+}
+
+// ListEntries 按 seq 升序读取指定会话中 seq > afterSeq 的所有线程条目。
+func (s *ChatService) ListEntries(sessionID string, afterSeq int) ([]ThreadEntry, error) {
+	if s == nil || s.db == nil {
+		return []ThreadEntry{}, nil
+	}
+	var out []ThreadEntry
+	err := s.db.WithSQL(func(conn *sql.DB) error {
+		rows, err := conn.Query(`SELECT session_id, seq, kind, payload_json, created_at
+			FROM thread_entries WHERE session_id=? AND seq>? ORDER BY seq ASC`, sessionID, afterSeq)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var e ThreadEntry
+			var raw string
+			if err := rows.Scan(&e.SessionID, &e.Seq, &e.Kind, &raw, &e.CreatedAt); err != nil {
+				return err
+			}
+			_ = json.Unmarshal([]byte(raw), &e.Payload)
+			if e.Payload == nil {
+				e.Payload = map[string]any{}
+			}
+			out = append(out, e)
+		}
+		return rows.Err()
+	})
+	if out == nil {
+		out = []ThreadEntry{}
+	}
+	return out, err
+}
+
+// History 读取 Bot 指定对话的线程历史与当前运行状态，支持 afterSeq 增量拉取。
+func (s *ChatService) History(botID, chatID string, afterSeq int) (ChatHistoryResult, error) {
+	bot, chat, err := s.resolveChat(botID, chatID)
+	if err != nil {
+		return ChatHistoryResult{}, err
+	}
+	entries, err := s.ListEntries(chat.SessionID, afterSeq)
+	if err != nil {
+		return ChatHistoryResult{}, err
+	}
+	s.mu.Lock()
+	running := s.active[chat.ID] != nil
+	s.mu.Unlock()
+	return ChatHistoryResult{
+		BotID:     bot.ID,
+		ChatID:    chat.ID,
+		SessionID: chat.SessionID,
+		Running:   running,
+		Entries:   entries,
+	}, nil
+}
+
+func (s *ChatService) pickModel(bot Bot) string {
+	if strings.TrimSpace(bot.Model) != "" {
+		return strings.TrimSpace(bot.Model)
+	}
+	if s.runner != nil {
+		models := s.runner.Models()
+		if len(models) > 0 {
+			return models[0].ID
+		}
+	}
+	return ""
+}
+
+func (s *ChatService) updateSessionStatus(sessionID, status string) {
+	if s == nil || s.db == nil {
+		return
+	}
+	now := nowISO()
+	_ = s.db.WithSQL(func(conn *sql.DB) error {
+		_, err := conn.Exec(`UPDATE sessions SET status=?, updated_at=? WHERE id=?`, status, now, sessionID)
+		return err
+	})
+}
+
+func (s *ChatService) touchChat(chatID string) {
+	if s == nil || s.db == nil {
+		return
+	}
+	now := nowISO()
+	_ = s.db.WithSQL(func(conn *sql.DB) error {
+		_, err := conn.Exec(`UPDATE bot_chats SET updated_at=? WHERE id=?`, now, chatID)
+		return err
+	})
+}
+
+// Send 向 Bot 指定对话追加用户消息并启动异步流式执行（同一对话同时仅允许 1 个活跃运行）。
+func (s *ChatService) Send(botID, chatID, text string) (ChatSendResult, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ChatSendResult{}, ErrEmptyPrompt
+	}
+	if s.runner == nil {
+		return ChatSendResult{}, errors.New("当前引擎未启用模型执行")
+	}
+	bot, chat, err := s.resolveChat(botID, chatID)
+	if err != nil {
+		return ChatSendResult{}, err
+	}
+	if bot.Paused {
+		return ChatSendResult{}, ErrBotPaused
+	}
+
+	s.mu.Lock()
+	if s.active[chat.ID] != nil {
+		s.mu.Unlock()
+		return ChatSendResult{}, ErrChatBusy
+	}
+	runCtx, cancel := context.WithCancel(s.ctx)
+	s.active[chat.ID] = &activeChatRun{cancel: cancel}
+	s.mu.Unlock()
+
+	userEntry, err := s.AppendEntry(chat.SessionID, "user", map[string]any{"text": text})
+	if err != nil {
+		cancel()
+		s.mu.Lock()
+		delete(s.active, chat.ID)
+		s.mu.Unlock()
+		return ChatSendResult{}, err
+	}
+	s.touchChat(chat.ID)
+	s.updateSessionStatus(chat.SessionID, "running")
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.executeChat(runCtx, bot, chat)
+	}()
+
+	return ChatSendResult{
+		BotID:     bot.ID,
+		ChatID:    chat.ID,
+		SessionID: chat.SessionID,
+		UserEntry: userEntry,
+		Status:    "running",
+	}, nil
+}
+
+// Cancel 取消 Bot 指定对话当前正在进行的流式生成。
+func (s *ChatService) Cancel(botID, chatID string) (ChatCancelResult, error) {
+	bot, chat, err := s.resolveChat(botID, chatID)
+	if err != nil {
+		return ChatCancelResult{}, err
+	}
+	s.mu.Lock()
+	active := s.active[chat.ID]
+	s.mu.Unlock()
+	if active == nil {
+		return ChatCancelResult{BotID: bot.ID, ChatID: chat.ID, Cancelled: false}, nil
+	}
+	active.cancel()
+	return ChatCancelResult{BotID: bot.ID, ChatID: chat.ID, Cancelled: true}, nil
+}
+
+func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
+	defer func() {
+		s.mu.Lock()
+		delete(s.active, chat.ID)
+		s.mu.Unlock()
+		s.updateSessionStatus(chat.SessionID, "idle")
+	}()
+
+	taskKey := "bot:" + bot.ID
+	entries, _ := s.ListEntries(chat.SessionID, 0)
+	turns := make([]task.Turn, 0, len(entries))
+	for _, e := range entries {
+		switch e.Kind {
+		case "user":
+			if t, _ := e.Payload["text"].(string); strings.TrimSpace(t) != "" {
+				turns = append(turns, task.Turn{Role: "user", Text: t})
+			}
+		case "assistant":
+			if t, _ := e.Payload["text"].(string); strings.TrimSpace(t) != "" {
+				turns = append(turns, task.Turn{Role: "assistant", Text: t})
+			}
+		case "work_result":
+			title, _ := e.Payload["title"].(string)
+			status, _ := e.Payload["status"].(string)
+			summary, _ := e.Payload["summary"].(string)
+			if summary != "" {
+				turns = append(turns, task.Turn{
+					Role: "assistant",
+					Text: fmt.Sprintf("[工作会话完成 · %s（%s）]\n%s", title, status, summary),
+				})
+			}
+		}
+	}
+
+	wsPath := filepath.Join(s.db.ProfileDir(), "bot-workspaces", bot.ID, chat.ID)
+	modelID := s.pickModel(bot)
+	planOnly := chat.Level == "read" || bot.ChatLevel == "read"
+	approver := s.BuildApprover(bot, chat.SessionID, chat.ID, "", planOnly)
+	input := task.RunInput{
+		ID:              newID("brun"),
+		BotID:           bot.ID,
+		BotChatID:       chat.ID,
+		BotName:         bot.Name,
+		RoleMD:          s.BuildRoleWithMemory(bot, ""),
+		Scenario:        "reply",
+		ModelID:         modelID,
+		ReasoningEffort: bot.Effort,
+		PlanOnly:        planOnly,
+		WorkspacePath:   wsPath,
+		Turns:           turns,
+		Approve:         approver,
+		SSHTool:         s.BuildSSHTool(bot, chat.SessionID, approver),
+		OnStartWork: func(wCtx context.Context, req task.StartWorkRequest) (task.StartWorkResult, error) {
+			return s.StartWork(wCtx, bot.ID, chat.ID, req, nil)
+		},
+		OnHandoffToBot: func(hCtx context.Context, req task.HandoffRequest) (task.HandoffResult, error) {
+			return s.HandoffToBot(hCtx, bot, chat.ID, nil, req)
+		},
+	}
+
+	var buf strings.Builder
+	err := s.runner.Run(ctx, input, func(u task.Update) {
+		switch {
+		case u.Text != "":
+			buf.WriteString(u.Text)
+			s.emit(taskKey, "bot.chat.delta", map[string]any{
+				"botId":     bot.ID,
+				"chatId":    chat.ID,
+				"sessionId": chat.SessionID,
+				"text":      u.Text,
+			})
+		case u.ToolName != "":
+			s.emit(taskKey, "bot.chat.tool", map[string]any{
+				"botId":     bot.ID,
+				"chatId":    chat.ID,
+				"sessionId": chat.SessionID,
+				"name":      u.ToolName,
+				"status":    u.ToolStatus,
+				"detail":    u.ToolDetail,
+				"output":    u.ToolOutput,
+			})
+			if u.ToolStatus == "completed" || u.ToolStatus == "failed" {
+				_, _ = s.AppendEntry(chat.SessionID, "tool", map[string]any{
+					"name":   u.ToolName,
+					"status": u.ToolStatus,
+					"detail": u.ToolDetail,
+					"output": truncateRunes(u.ToolOutput, 1200),
+				})
+			}
+		}
+	})
+
+	s.touchChat(chat.ID)
+	switch {
+	case ctx.Err() != nil:
+		var saved *ThreadEntry
+		if partial := strings.TrimSpace(buf.String()); partial != "" {
+			if e, aErr := s.AppendEntry(chat.SessionID, "assistant", map[string]any{
+				"text":      partial,
+				"partial":   true,
+				"cancelled": true,
+			}); aErr == nil {
+				saved = &e
+			}
+		}
+		s.emit(taskKey, "bot.chat.done", map[string]any{
+			"botId":     bot.ID,
+			"chatId":    chat.ID,
+			"sessionId": chat.SessionID,
+			"status":    "cancelled",
+			"entry":     saved,
+		})
+	case err != nil:
+		msg := err.Error()
+		var pe *task.Error
+		if errors.As(err, &pe) && pe.Message != "" {
+			msg = pe.Message
+		}
+		if partial := strings.TrimSpace(buf.String()); partial != "" {
+			_, _ = s.AppendEntry(chat.SessionID, "assistant", map[string]any{
+				"text":    partial,
+				"partial": true,
+			})
+		}
+		sysEntry, _ := s.AppendEntry(chat.SessionID, "system", map[string]any{
+			"error": msg,
+			"text":  msg,
+		})
+		s.emit(taskKey, "bot.chat.error", map[string]any{
+			"botId":     bot.ID,
+			"chatId":    chat.ID,
+			"sessionId": chat.SessionID,
+			"error":     msg,
+			"entry":     sysEntry,
+		})
+	default:
+		text := strings.TrimSpace(buf.String())
+		var saved *ThreadEntry
+		if text != "" {
+			if e, aErr := s.AppendEntry(chat.SessionID, "assistant", map[string]any{
+				"text": text,
+			}); aErr == nil {
+				saved = &e
+			}
+		}
+		s.emit(taskKey, "bot.chat.done", map[string]any{
+			"botId":     bot.ID,
+			"chatId":    chat.ID,
+			"sessionId": chat.SessionID,
+			"status":    "completed",
+			"entry":     saved,
+		})
+	}
+}
+
+func grantRank(level string) int {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "write":
+		return 1
+	case "commands":
+		return 2
+	case "full":
+		return 3
+	default:
+		return 0
+	}
+}
+
+func resolveRealPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", errors.New("项目路径不能为空")
+	}
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[2:])
+		}
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(real), nil
+	}
+	return filepath.Clean(abs), nil
+}
+
+// CheckWorkGrant 校验 Bot 的 grants 是否允许在 projectPath 启动工作会话（必须为 write/commands/full）。
+func CheckWorkGrant(bot Bot, projectPath string) (canonicalPath string, matchedLevel string, err error) {
+	canon, err := resolveRealPath(projectPath)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrGrantDenied, err)
+	}
+	bestRank := 0
+	bestLevel := ""
+	for _, g := range bot.Grants {
+		rank := grantRank(g.Level)
+		if rank == 0 {
+			continue
+		}
+		matched := false
+		switch strings.ToLower(strings.TrimSpace(g.Kind)) {
+		case "computer":
+			t := strings.ToLower(strings.TrimSpace(g.Target))
+			if t == "" || t == "local" || t == "*" {
+				matched = true
+			}
+		case "project":
+			if gCanon, gErr := resolveRealPath(g.Target); gErr == nil && gCanon == canon {
+				matched = true
+			}
+		case "folder":
+			if gCanon, gErr := resolveRealPath(g.Target); gErr == nil {
+				if canon == gCanon || strings.HasPrefix(canon, gCanon+string(filepath.Separator)) {
+					matched = true
+				}
+			}
+		}
+		if matched && rank > bestRank {
+			bestRank = rank
+			bestLevel = strings.ToLower(strings.TrimSpace(g.Level))
+		}
+	}
+	if bestRank == 0 {
+		return "", "", fmt.Errorf("%w：路径 %s 未命中任何 write/commands/full 授权", ErrGrantDenied, canon)
+	}
+	return canon, bestLevel, nil
+}
+
+// StartWork 校验权限后创建 bot_work + sessions(kind='bot_work') 并在后台执行工作会话，完成后回写摘要。
+func (s *ChatService) StartWork(
+	_ context.Context,
+	botID, chatID string,
+	req task.StartWorkRequest,
+	onComplete func(BotWork),
+) (task.StartWorkResult, error) {
+	if s == nil || s.store == nil || s.db == nil || s.runner == nil {
+		return task.StartWorkResult{}, errors.New("Bot 工作服务尚未就绪")
+	}
+	bot, err := s.store.Get(botID)
+	if err != nil {
+		return task.StartWorkResult{}, err
+	}
+	if bot.Paused {
+		return task.StartWorkResult{}, ErrBotPaused
+	}
+	req.Title = strings.TrimSpace(req.Title)
+	req.Prompt = strings.TrimSpace(req.Prompt)
+	if req.Prompt == "" {
+		return task.StartWorkResult{}, errors.New("start_work 缺少 prompt")
+	}
+	if req.Title == "" {
+		req.Title = truncateRunes(req.Prompt, 36)
+	}
+	if err := s.CheckWorkLimits(bot); err != nil {
+		return task.StartWorkResult{}, err
+	}
+	canonPath, level, err := CheckWorkGrant(bot, req.ProjectPath)
+	if err != nil {
+		return task.StartWorkResult{}, err
+	}
+	visibility := strings.TrimSpace(req.Visibility)
+	if visibility != "private" {
+		visibility = "project"
+	}
+	now := nowISO()
+	workID := newID("bwork")
+	sessionID := newID("sess")
+	modelID := s.pickModel(bot)
+	wtInt := 0
+	if req.Worktree {
+		wtInt = 1
+	}
+
+	err = s.db.WithSQL(func(conn *sql.DB) error {
+		tx, err := conn.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(`INSERT INTO sessions (
+			id, kind, origin, project_path, agent_id, model, effort, mode, title, status, bot_id, bot_chat_id, created_at, updated_at
+		) VALUES (?, 'bot_work', 'bot_work', ?, ?, ?, ?, 'work', ?, 'running', ?, ?, ?, ?)`,
+			sessionID, canonPath, bot.AgentID, modelID, bot.Effort, req.Title, bot.ID, chatID, now, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO bot_work (
+			id, bot_id, chat_id, title, prompt, project_path, session_id, visibility, level, worktree, status, summary, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', '', ?, ?)`,
+			workID, bot.ID, chatID, req.Title, req.Prompt, canonPath, sessionID, visibility, level, wtInt, now, now); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
+	if err != nil {
+		return task.StartWorkResult{}, err
+	}
+
+	_, _ = s.AppendEntry(sessionID, "user", map[string]any{
+		"title":       req.Title,
+		"text":        req.Prompt,
+		"projectPath": canonPath,
+	})
+
+	work := BotWork{
+		ID:          workID,
+		BotID:       bot.ID,
+		ChatID:      chatID,
+		Title:       req.Title,
+		Prompt:      req.Prompt,
+		ProjectPath: &canonPath,
+		SessionID:   sessionID,
+		Visibility:  visibility,
+		Level:       level,
+		Worktree:    req.Worktree,
+		Status:      "running",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	s.emit("bot:"+bot.ID, "bot.work.updated", work)
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.executeWork(bot, work, modelID, onComplete)
+	}()
+
+	return task.StartWorkResult{
+		WorkID:    workID,
+		SessionID: sessionID,
+		Status:    "running",
+	}, nil
+}
+
+func (s *ChatService) executeWork(bot Bot, work BotWork, modelID string, onComplete func(BotWork)) {
+	projPath := ""
+	if work.ProjectPath != nil {
+		projPath = *work.ProjectPath
+	}
+	proj := &task.Project{
+		ID:   newID("wproj"),
+		Name: filepath.Base(projPath),
+		Path: projPath,
+	}
+	if wr, ok := s.runner.(task.WorkspaceRunner); ok && projPath != "" {
+		if canonical, key, err := wr.ResolveProject(projPath); err == nil {
+			proj.Path = canonical
+			proj.DirectoryKey = key
+		}
+	}
+
+	workCtx := s.ctx
+	var cancelTimeout context.CancelFunc
+	if timeout := WorkTimeout(bot); timeout > 0 {
+		workCtx, cancelTimeout = context.WithTimeout(s.ctx, timeout)
+		defer cancelTimeout()
+	}
+	approver := s.BuildApprover(bot, work.SessionID, work.ChatID, projPath, false)
+	input := task.RunInput{
+		ID:              newID("bworkrun"),
+		BotID:           bot.ID,
+		BotChatID:       work.ChatID,
+		BotName:         bot.Name,
+		RoleMD:          s.BuildRoleWithMemory(bot, projPath),
+		Scenario:        "reply",
+		ModelID:         modelID,
+		ReasoningEffort: bot.Effort,
+		PlanOnly:        false,
+		Project:         proj,
+		Turns:           []task.Turn{{Role: "user", Text: work.Prompt}},
+		Approve:         approver,
+		SSHTool:         s.BuildSSHTool(bot, work.SessionID, approver),
+		OnHandoffToBot: func(hCtx context.Context, req task.HandoffRequest) (task.HandoffResult, error) {
+			return s.HandoffToBot(hCtx, bot, work.ChatID, nil, req)
+		},
+	}
+
+	var buf strings.Builder
+	err := s.runner.Run(workCtx, input, func(u task.Update) {
+		switch {
+		case u.Text != "":
+			buf.WriteString(u.Text)
+		case u.ToolName != "":
+			if u.ToolStatus == "completed" || u.ToolStatus == "failed" {
+				_, _ = s.AppendEntry(work.SessionID, "tool", map[string]any{
+					"name":   u.ToolName,
+					"status": u.ToolStatus,
+					"detail": u.ToolDetail,
+					"output": truncateRunes(u.ToolOutput, 1200),
+				})
+			}
+		}
+	})
+
+	finalStatus := "done"
+	sessStatus := "idle"
+	summary := strings.TrimSpace(buf.String())
+	if s.ctx.Err() != nil {
+		finalStatus = "cancelled"
+		if summary == "" {
+			summary = "工作会话已取消。"
+		}
+	} else if errors.Is(workCtx.Err(), context.DeadlineExceeded) {
+		finalStatus = "failed"
+		sessStatus = "failed"
+		timeoutMsg := fmt.Sprintf("工作会话超过单次时长上限（%d 分钟），已自动取消。", *bot.Limits.TimeLimitMinutes)
+		if summary != "" {
+			summary = summary + "\n\n" + timeoutMsg
+		} else {
+			summary = timeoutMsg
+		}
+	} else if err != nil {
+		finalStatus = "failed"
+		sessStatus = "failed"
+		msg := err.Error()
+		var pe *task.Error
+		if errors.As(err, &pe) && pe.Message != "" {
+			msg = pe.Message
+		}
+		if summary != "" {
+			summary = summary + "\n\n错误：" + msg
+		} else {
+			summary = "执行失败：" + msg
+		}
+	} else if summary == "" {
+		summary = "工作会话已完成（无文本输出）。"
+	}
+
+	_, _ = s.AppendEntry(work.SessionID, "assistant", map[string]any{
+		"text":   summary,
+		"status": finalStatus,
+	})
+
+	shortSummary := truncateRunes(summary, 600)
+	now := nowISO()
+	work.Status = finalStatus
+	work.Summary = shortSummary
+	work.UpdatedAt = now
+	_ = s.db.WithSQL(func(conn *sql.DB) error {
+		_, _ = conn.Exec(`UPDATE bot_work SET status=?, summary=?, updated_at=? WHERE id=?`,
+			work.Status, work.Summary, now, work.ID)
+		_, _ = conn.Exec(`UPDATE sessions SET status=?, updated_at=? WHERE id=?`,
+			sessStatus, now, work.SessionID)
+		return nil
+	})
+
+	s.RecordAutoWorkMemory(bot, work)
+	s.emit("bot:"+bot.ID, "bot.work.updated", work)
+
+	if onComplete != nil {
+		onComplete(work)
+		return
+	}
+	if work.ChatID != "" {
+		if _, chat, cErr := s.resolveChat(bot.ID, work.ChatID); cErr == nil {
+			entry, aErr := s.AppendEntry(chat.SessionID, "work_result", map[string]any{
+				"workId":      work.ID,
+				"sessionId":   work.SessionID,
+				"title":       work.Title,
+				"projectPath": projPath,
+				"status":      work.Status,
+				"summary":     work.Summary,
+			})
+			if aErr == nil {
+				s.emit("bot:"+bot.ID, "bot.chat.work_result", map[string]any{
+					"botId":     bot.ID,
+					"chatId":    chat.ID,
+					"sessionId": chat.SessionID,
+					"entry":     entry,
+					"work":      work,
+				})
+			}
+		}
+	}
+}
+
+// ListSessions 查询 sessions 表（支持按 kind、projectPath 过滤），并关联 Bot 头像与名称。
+func (s *ChatService) ListSessions(kind, projectPath string) ([]SessionRecord, error) {
+	if s == nil || s.db == nil {
+		return []SessionRecord{}, nil
+	}
+	var out []SessionRecord
+	err := s.db.WithSQL(func(conn *sql.DB) error {
+		query := `SELECT s.id, s.kind, s.origin, s.project_path, s.agent_id, s.model, s.effort,
+			s.mode, s.title, s.status, s.bot_id, s.bot_chat_id, s.created_at, s.updated_at,
+			COALESCE(b.name, ''), COALESCE(b.avatar_json, ''),
+			COALESCE(w.id, ''), COALESCE(w.status, ''), COALESCE(w.summary, '')
+			FROM sessions s
+			LEFT JOIN bots b ON b.id = s.bot_id
+			LEFT JOIN bot_work w ON w.session_id = s.id
+			WHERE s.archived_at IS NULL`
+		var args []any
+		if strings.TrimSpace(kind) != "" {
+			query += ` AND s.kind = ?`
+			args = append(args, strings.TrimSpace(kind))
+		}
+		if strings.TrimSpace(projectPath) != "" {
+			canon, cErr := resolveRealPath(projectPath)
+			if cErr == nil {
+				query += ` AND (s.project_path = ? OR s.project_path = ?)`
+				args = append(args, strings.TrimSpace(projectPath), canon)
+			} else {
+				query += ` AND s.project_path = ?`
+				args = append(args, strings.TrimSpace(projectPath))
+			}
+		}
+		query += ` ORDER BY s.updated_at DESC LIMIT 200`
+		rows, err := conn.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r SessionRecord
+			var avatarJSON string
+			if err := rows.Scan(
+				&r.ID, &r.Kind, &r.Origin, &r.ProjectPath, &r.AgentID, &r.Model, &r.Effort,
+				&r.Mode, &r.Title, &r.Status, &r.BotID, &r.BotChatID, &r.CreatedAt, &r.UpdatedAt,
+				&r.BotName, &avatarJSON, &r.WorkID, &r.WorkStatus, &r.WorkSummary,
+			); err != nil {
+				return err
+			}
+			if avatarJSON != "" && avatarJSON != "{}" {
+				var av Avatar
+				if json.Unmarshal([]byte(avatarJSON), &av) == nil && av.Kind != "" {
+					r.BotAvatar = &av
+				}
+			}
+			out = append(out, r)
+		}
+		return rows.Err()
+	})
+	if out == nil {
+		out = []SessionRecord{}
+	}
+	return out, err
+}
+
+// GetSession 返回指定会话的元数据、完整 thread_entries 及关联的 BotWork（若存在）。
+func (s *ChatService) GetSession(id string) (SessionDetail, error) {
+	if s == nil || s.db == nil {
+		return SessionDetail{}, ErrNotFound
+	}
+	var rec SessionRecord
+	var avatarJSON string
+	err := s.db.WithSQL(func(conn *sql.DB) error {
+		err := conn.QueryRow(`SELECT s.id, s.kind, s.origin, s.project_path, s.agent_id, s.model, s.effort,
+			s.mode, s.title, s.status, s.bot_id, s.bot_chat_id, s.created_at, s.updated_at,
+			COALESCE(b.name, ''), COALESCE(b.avatar_json, ''),
+			COALESCE(w.id, ''), COALESCE(w.status, ''), COALESCE(w.summary, '')
+			FROM sessions s
+			LEFT JOIN bots b ON b.id = s.bot_id
+			LEFT JOIN bot_work w ON w.session_id = s.id
+			WHERE s.id = ?`, id).
+			Scan(
+				&rec.ID, &rec.Kind, &rec.Origin, &rec.ProjectPath, &rec.AgentID, &rec.Model, &rec.Effort,
+				&rec.Mode, &rec.Title, &rec.Status, &rec.BotID, &rec.BotChatID, &rec.CreatedAt, &rec.UpdatedAt,
+				&rec.BotName, &avatarJSON, &rec.WorkID, &rec.WorkStatus, &rec.WorkSummary,
+			)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	})
+	if err != nil {
+		return SessionDetail{}, err
+	}
+	if avatarJSON != "" && avatarJSON != "{}" {
+		var av Avatar
+		if json.Unmarshal([]byte(avatarJSON), &av) == nil && av.Kind != "" {
+			rec.BotAvatar = &av
+		}
+	}
+	entries, err := s.ListEntries(rec.ID, 0)
+	if err != nil {
+		return SessionDetail{}, err
+	}
+	var work *BotWork
+	if rec.WorkID != "" {
+		_ = s.db.WithSQL(func(conn *sql.DB) error {
+			var w BotWork
+			var wt int
+			err := conn.QueryRow(`SELECT id, bot_id, chat_id, title, prompt, project_path, session_id,
+				visibility, level, worktree, status, parent_work_id, summary, created_at, updated_at
+				FROM bot_work WHERE id=?`, rec.WorkID).
+				Scan(&w.ID, &w.BotID, &w.ChatID, &w.Title, &w.Prompt, &w.ProjectPath, &w.SessionID,
+					&w.Visibility, &w.Level, &wt, &w.Status, &w.ParentWorkID, &w.Summary, &w.CreatedAt, &w.UpdatedAt)
+			if err == nil {
+				w.Worktree = wt != 0
+				work = &w
+			}
+			return nil
+		})
+	}
+	return SessionDetail{Session: rec, Entries: entries, Work: work}, nil
+}
+
+// LookupBot 实现 task.BotLookup，按 "bot:<id>" 或原始 Bot ID 查询新版 Bot 信息并绑定群聊 start_work 回调。
+func (s *ChatService) LookupBot(id string) (*task.BotProfile, bool) {
+	if s == nil || s.store == nil {
+		return nil, false
+	}
+	rawID := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(id), "bot:"))
+	if rawID == "" {
+		return nil, false
+	}
+	bot, err := s.store.Get(rawID)
+	if err != nil {
+		return nil, false
+	}
+	modelID := s.pickModel(bot)
+	avatar := bot.Avatar
+	return &task.BotProfile{
+		ID:      bot.ID,
+		Handle:  bot.Handle,
+		Name:    bot.Name,
+		ModelID: modelID,
+		Effort:  bot.Effort,
+		RoleMD:  bot.RoleMD,
+		Avatar:  avatar,
+		Paused:  bot.Paused,
+		StartWork: func(ctx context.Context, req task.StartWorkRequest, onDone func(title, status, summary string)) (task.StartWorkResult, error) {
+			var cb func(BotWork)
+			if onDone != nil {
+				cb = func(w BotWork) {
+					onDone(w.Title, w.Status, w.Summary)
+				}
+			}
+			return s.StartWork(ctx, bot.ID, "", req, cb)
+		},
+	}, true
+}
+
+func truncateRunes(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) <= maxLen {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:maxLen]) + "…"
+}

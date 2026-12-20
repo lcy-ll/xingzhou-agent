@@ -1634,3 +1634,209 @@ func TestGroupHandoffDirectivesAndNeutralizesBoundaries(t *testing.T) {
 		t.Fatalf("提示词应只有一个合法的 </quoted_room_history> 结束标记，实际出现 %d 次", strings.Count(last, "</quoted_room_history>"))
 	}
 }
+
+func TestGroupForceCompactContext(t *testing.T) {
+	var mu sync.Mutex
+	lastPrompt := ""
+	replies := 0
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, input RunInput, emit func(Update)) error {
+			mu.Lock()
+			lastPrompt = input.Turns[0].Text
+			replies++
+			n := replies
+			mu.Unlock()
+			emit(Update{Text: fmt.Sprintf("第%02d条回复：详细分析内容", n)})
+			return nil
+		},
+	}
+	svc := New(context.Background(), runner)
+	botA, _ := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	botB, _ := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	group, err := svc.CreateGroup(GroupInput{
+		Name: "压缩群", MemberIDs: []string{botA.ID, botB.ID},
+		ReplyMode: &GroupReplyMode{Kind: groupReplyMentions},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	longTail := strings.Repeat("长尾巴", 40) + "末尾唯一标记"
+	var lastID string
+	for i := 0; i < 3; i++ {
+		msg, err := svc.SendGroupMessage(GroupSendInput{
+			GroupID: group.ID, ClientMessageID: fmt.Sprintf("compact-%d", i),
+			Text: fmt.Sprintf("@甲 旧话题%d：记住蓝色大象%s", i+1, longTail),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := waitGroupMessage(t, svc, group.ID, msg.ID, allTurnsDone)
+		lastID = done.ID
+	}
+	info, err := svc.CompactGroup(group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.CompactedBeforeID != lastID || info.CompactedMessages != 3 || info.CompactedAt == nil {
+		t.Fatalf("压缩覆盖范围异常: %+v", info)
+	}
+	if !strings.Contains(info.CompactedSummary, "旧话题1：记住蓝色大象") {
+		t.Fatalf("摘要应保留用户诉求节选，实际:\n%s", info.CompactedSummary)
+	}
+	if !strings.Contains(info.CompactedSummary, "成员最新观点") || !strings.Contains(info.CompactedSummary, "第03条回复") {
+		t.Fatalf("摘要应保留成员最近观点，实际:\n%s", info.CompactedSummary)
+	}
+	if strings.Contains(info.CompactedSummary, "第01条回复") {
+		t.Fatalf("同一成员只应保留最近一次观点，实际:\n%s", info.CompactedSummary)
+	}
+	if strings.Contains(info.CompactedSummary, "末尾唯一标记") {
+		t.Fatalf("超长用户消息应被节选压缩，实际:\n%s", info.CompactedSummary)
+	}
+	if runes := []rune(info.CompactedSummary); len(runes) > groupSummaryMax+1 {
+		t.Fatalf("摘要长度应受预算约束，实际 %d 字", len(runes))
+	}
+	// 没有新消息时再次压缩应被拒绝。
+	if _, err := svc.CompactGroup(group.ID); err == nil || !strings.Contains(err.Error(), "没有新的群聊消息可压缩") {
+		t.Fatalf("无新消息应拒绝压缩，实际 err=%v", err)
+	}
+	final, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "compact-final", Text: "@甲 压缩之后的新问题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitGroupMessage(t, svc, group.ID, final.ID, allTurnsDone)
+	mu.Lock()
+	prompt := lastPrompt
+	mu.Unlock()
+	if strings.Count(prompt, "<compacted_group_context>\n") != 1 || strings.Count(prompt, "</compacted_group_context>") != 1 {
+		t.Fatalf("提示词应只携带一个压缩摘要区块，实际:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "旧话题1：记住蓝色大象") || !strings.Contains(prompt, "第03条回复") {
+		t.Fatalf("压缩后提示词应包含摘要要点，实际:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "此前群聊记录已压缩为摘要，暂无未被压缩的群聊记录") {
+		t.Fatalf("已压缩消息不应再以原文进入历史，实际:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "末尾唯一标记") || strings.Contains(prompt, "第01条回复") {
+		t.Fatalf("压缩后不应再携带旧消息原文，实际:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "压缩之后的新问题") {
+		t.Fatalf("提示词应包含当前新消息，实际:\n%s", prompt)
+	}
+	// 新消息完成后再压缩：应合并上一次摘要并累计覆盖条数。
+	after, err := svc.CompactGroup(group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.CompactedMessages != 4 || after.CompactedBeforeID != final.ID {
+		t.Fatalf("再次压缩应累计覆盖到 4 条消息，实际 %+v", after)
+	}
+	if !strings.Contains(after.CompactedSummary, "此前压缩摘要") || !strings.Contains(after.CompactedSummary, "压缩之后的新问题") {
+		t.Fatalf("再次压缩应合并旧摘要并包含新消息诉求，实际:\n%s", after.CompactedSummary)
+	}
+}
+
+func TestGroupCompactRejectsWhileRunning(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, _ RunInput, emit func(Update)) error {
+			once.Do(func() { close(started) })
+			<-release
+			emit(Update{Text: "完成"})
+			return nil
+		},
+	}
+	svc := New(context.Background(), runner)
+	botA, _ := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	botB, _ := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	group, err := svc.CreateGroup(GroupInput{
+		Name: "运行中群", MemberIDs: []string{botA.ID, botB.ID},
+		ReplyMode: &GroupReplyMode{Kind: groupReplyMentions},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "busy-1", Text: "@甲 正在回复"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待群成员开始回复超时")
+	}
+	if _, err := svc.CompactGroup(group.ID); err == nil || !strings.Contains(err.Error(), "正在回复") {
+		t.Fatalf("回复进行中应拒绝压缩，实际 err=%v", err)
+	}
+	close(release)
+	waitGroupMessage(t, svc, group.ID, msg.ID, allTurnsDone)
+	if _, err := svc.CompactGroup(group.ID); err != nil {
+		t.Fatalf("回复结束后应允许压缩: %v", err)
+	}
+}
+
+func TestGroupCompactPersistsAcrossRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+	db, err := storage.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &scriptRunner{
+		models: []Model{{ID: "m1", Name: "Model 1"}},
+		handler: func(_ context.Context, _ RunInput, emit func(Update)) error {
+			emit(Update{Text: "可持久化的回复"})
+			return nil
+		},
+	}
+	svc, err := NewPersistent(ctx, runner, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	botA, _ := svc.CreateBot(BotInput{Name: "甲", ModelID: "m1"})
+	botB, _ := svc.CreateBot(BotInput{Name: "乙", ModelID: "m1"})
+	group, err := svc.CreateGroup(GroupInput{Name: "压缩持久化群", MemberIDs: []string{botA.ID, botB.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := svc.SendGroupMessage(GroupSendInput{GroupID: group.ID, ClientMessageID: "persist-compact-1", Text: "记住红色大象"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitGroupMessage(t, svc, group.ID, msg.ID, allTurnsDone)
+	compacted, err := svc.CompactGroup(group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Wait()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := storage.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	svc2, err := NewPersistent(ctx, runner, db2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc2.Wait()
+	groups := svc2.Groups()
+	if len(groups) != 1 || groups[0].CompactedSummary != compacted.CompactedSummary || groups[0].CompactedBeforeID != msg.ID || groups[0].CompactedMessages != 1 {
+		t.Fatalf("重启后应恢复压缩摘要与覆盖范围，实际 %+v", groups)
+	}
+	// 重启后压缩边界仍然有效：已压缩消息不再进入原文历史。
+	svc2.mu.Lock()
+	gs := svc2.groups[group.ID]
+	recent, summary, _ := svc2.groupRoomContextLocked(gs, "no-such-message")
+	svc2.mu.Unlock()
+	if summary == "" || !strings.Contains(recent, "已压缩为摘要") {
+		t.Fatalf("重启后压缩边界应继续生效，recent=%q summary=%q", recent, summary)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/settings"
@@ -21,14 +22,17 @@ import (
 // mcpCallTimeout 限制单次 MCP 工具调用时长；超时或调用方取消时终止子进程以解除阻塞读取。
 var mcpCallTimeout = 2 * time.Minute
 
+const maxDiscoverPages = 20
+
 // client 维护单个本地 MCP stdio 子进程及其 JSON-RPC 读写句柄。
 type client struct {
-	cmd    *exec.Cmd
-	in     io.WriteCloser
-	out    *bufio.Scanner
-	id     int
-	mu     sync.Mutex
-	closed sync.Once
+	cmd     *exec.Cmd
+	in      io.WriteCloser
+	outFile io.Closer
+	out     *bufio.Scanner
+	id      int
+	mu      sync.Mutex
+	closed  sync.Once
 }
 
 // Binding 将注册给模型的工具名绑定到对应的 MCP 子进程和远端原始工具名。
@@ -51,23 +55,26 @@ func (s *Session) Close() {
 	}
 }
 
-// close 关闭子进程标准输入并强制结束进程，避免任务结束后残留后台进程。
+// close 先向进程组发强杀信号并关闭 stdio 管道（不预先抢占 c.mu，避免与阻塞中的 exchange 死锁），再等待子进程回收。
 func (c *client) close() {
 	c.closed.Do(func() {
-		c.mu.Lock()
-		_ = c.in.Close()
-		if c.cmd.Process != nil {
-			_ = c.cmd.Process.Kill()
+		c.killProcess()
+		if c.in != nil {
+			_ = c.in.Close()
 		}
-		c.mu.Unlock()
+		if c.outFile != nil {
+			_ = c.outFile.Close()
+		}
 		_ = c.cmd.Wait()
 	})
 }
 
-// killProcess 在调用超时或取消时终止子进程，让阻塞中的管道读取立即返回。
+// killProcess 在关闭、调用超时或取消时终止整个 MCP 进程组（含 npx/uvx 等孙进程），让阻塞中的管道读取立即返回。
 func (c *client) killProcess() {
 	if c.cmd != nil && c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
+		if err := syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+			_ = c.cmd.Process.Kill()
+		}
 	}
 }
 
@@ -182,6 +189,7 @@ func (s *Session) Connect(ctx context.Context, server settings.Server, dir strin
 	cmd := workspace.LocalTool(ctx, server.Command, server.Args...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Env, "PWD="+dir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -193,9 +201,10 @@ func (s *Session) Connect(ctx context.Context, server settings.Server, dir strin
 	}
 	if err := cmd.Start(); err != nil {
 		_ = in.Close()
+		_ = out.Close()
 		return err
 	}
-	c := &client{cmd: cmd, in: in, out: bufio.NewScanner(out)}
+	c := &client{cmd: cmd, in: in, outFile: out, out: bufio.NewScanner(out)}
 	c.out.Buffer(nil, 8<<20)
 	timer := time.AfterFunc(12*time.Second, c.killProcess)
 	defer timer.Stop()
@@ -220,7 +229,7 @@ func (s *Session) Connect(ctx context.Context, server settings.Server, dir strin
 	return nil
 }
 
-// discover 执行 MCP initialize 握手并分页拉取服务端暴露的全部工具定义。
+// discover 执行 MCP initialize 握手并分页拉取服务端暴露的全部工具定义（限制最大页数并防止 cursor 死循环）。
 func (c *client) discover(ctx context.Context) ([]tool, error) {
 	var hello struct{ ProtocolVersion string }
 	params := map[string]any{"protocolVersion": "2025-06-18", "capabilities": struct{}{}, "clientInfo": map[string]string{"name": "xingzhou", "version": "1"}}
@@ -235,7 +244,8 @@ func (c *client) discover(ctx context.Context) ([]tool, error) {
 	}
 	var all []tool
 	query := map[string]string{}
-	for {
+	seenCursors := map[string]bool{}
+	for page := 0; page < maxDiscoverPages; page++ {
 		var list struct {
 			Tools      []tool
 			NextCursor string
@@ -244,9 +254,11 @@ func (c *client) discover(ctx context.Context) ([]tool, error) {
 			return nil, err
 		}
 		all = append(all, list.Tools...)
-		if list.NextCursor == "" {
+		if list.NextCursor == "" || seenCursors[list.NextCursor] {
 			return all, nil
 		}
+		seenCursors[list.NextCursor] = true
 		query["cursor"] = list.NextCursor
 	}
+	return all, nil
 }

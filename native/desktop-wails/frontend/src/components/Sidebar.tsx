@@ -7,12 +7,18 @@ import { formatRelativeTime } from '../format';
 import type { ChatRecord, ProjectRecord } from '../types';
 import { GroupAvatarStack } from '../features/group-chat/GroupChatView';
 import type { GroupInfo } from '../features/group-chat/types';
+import { CrewAvatar } from '../features/crew-avatars/CrewAvatar';
+import { CrewAvatarModal } from '../features/crew-avatars/CrewAvatarPicker';
+import { BotAvatarBadge } from '../features/bots/BotAvatarBadge';
+import type { ActiveView, BotRecord, SessionRecord } from '../features/bots/types';
 import {
   IconArchive,
   IconBoat,
   IconBot,
   IconBranch,
+  IconChat,
   IconChevronRight,
+  IconCompass,
   IconCopy,
   IconDownload,
   IconEdit,
@@ -24,6 +30,8 @@ import {
   IconSearch,
   IconSettings,
   IconSidebar,
+  IconSliders,
+  IconTarget,
   IconTrash,
 } from './Icons';
 
@@ -54,7 +62,6 @@ interface SidebarProps {
   onDeleteChat: (chatId: string) => void;
   onToggleCollapse: () => void;
   onOpenSettings: () => void;
-  onOpenProjectBots?: (projectId: string) => void;
   onChangeChatProject?: (chatId: string, projectId: string | null) => void;
   onPickProjectForChat?: (chatId: string) => void;
   groups?: GroupInfo[];
@@ -64,6 +71,13 @@ interface SidebarProps {
   onRenameGroup?: (groupId: string, name: string) => void | Promise<unknown>;
   onManageGroup?: (group: GroupInfo) => void;
   onDeleteGroup?: (group: GroupInfo) => void | Promise<unknown>;
+  /** 最终版三段式导航与 Bot 工作会话扩展 props。 */
+  activeView?: ActiveView;
+  bots?: BotRecord[];
+  workSessions?: SessionRecord[];
+  onNavigate?: (view: ActiveView) => void;
+  onOpenProjectPage?: (projectId: string) => void;
+  onSelectWorkSession?: (session: SessionRecord) => void;
 }
 
 /** 侧栏右键菜单当前激活项状态。 */
@@ -107,7 +121,6 @@ function SidebarView({
   onDeleteChat,
   onToggleCollapse,
   onOpenSettings,
-  onOpenProjectBots,
   onChangeChatProject,
   onPickProjectForChat,
   groups = [],
@@ -117,15 +130,25 @@ function SidebarView({
   onRenameGroup,
   onManageGroup,
   onDeleteGroup,
+  activeView = { kind: 'chat' },
+  bots = [],
+  workSessions = [],
+  onNavigate,
+  onOpenProjectPage,
+  onSelectWorkSession,
 }: SidebarProps) {
   const [query, setQuery] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const [searchCollapsedProjects, setSearchCollapsedProjects] = useState<Record<string, boolean>>({});
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [groupsExpanded, setGroupsExpanded] = useState(true);
+  const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({});
   const [menu, setMenu] = useState<ContextMenuState>(null);
   const [copySubOpen, setCopySubOpen] = useState(false);
   const [projectSubOpen, setProjectSubOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget>(null);
+  const [avatarTarget, setAvatarTarget] = useState<{ id: string; name: string } | null>(null);
   const [groupDeleteTarget, setGroupDeleteTarget] = useState<GroupInfo | null>(null);
   const [groupDeleteError, setGroupDeleteError] = useState('');
   const [groupDeleteBusy, setGroupDeleteBusy] = useState(false);
@@ -181,8 +204,13 @@ function SidebarView({
     return Boolean(proj && proj.name.toLowerCase().includes(q));
   };
 
+  // 未绑定项目的会话按「普通聊天 / Bot」分开列出，避免两种条目混在同一个列表里难以分辨。
+  const botChats = useMemo(
+    () => chats.filter((c) => !c.projectId && !c.archived && Boolean(c.botModelId) && matchesQuery(c)),
+    [chats, projectMap, q], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const recentChats = useMemo(
-    () => chats.filter((c) => !c.projectId && !c.archived && matchesQuery(c)),
+    () => chats.filter((c) => !c.projectId && !c.archived && !c.botModelId && matchesQuery(c)),
     [chats, projectMap, q], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const archivedChats = useMemo(() => chats.filter((c) => Boolean(c.archived) && matchesQuery(c)), [chats, projectMap, q]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -244,8 +272,8 @@ function SidebarView({
     });
   };
 
-  // 渲染单条会话列表项（含未读点、Bot 标签、运行态及相对时间）
-  const renderChatRow = (chat: ChatRecord, showProjectSub: boolean) => {
+  // 渲染单条会话列表项（含未读点、Bot 头像或普通聊天占位图标、运行态及相对时间）
+  const renderChatRow = (chat: ChatRecord, showProjectSub: boolean, showChatIcon = false) => {
     const selected = !activeGroupId && chat.id === activeChatId;
     const proj = showProjectSub && chat.projectId ? projectMap.get(chat.projectId) : null;
     const rel = formatRelativeTime(chat.updatedAt || chat.createdAt, nowTick);
@@ -260,8 +288,19 @@ function SidebarView({
         <div className="session-row-top">
           <span className="session-title-wrap">
             {chat.unread && <i className="unread-dot" aria-label="未读" />}
+            {chat.botModelId ? (
+              <CrewAvatar
+                botId={chat.id}
+                size={20}
+                className="session-bot-avatar"
+                title={`${chat.title || 'Bot'} · ${chat.botModelId}`}
+              />
+            ) : showChatIcon ? (
+              <span className="session-chat-icon" aria-hidden="true">
+                <IconChat />
+              </span>
+            ) : null}
             <span className="session-title">{chat.title || '新聊天'}</span>
-            {chat.botModelId && <small className="bot-session-tag" title={chat.botModelId}>Bot</small>}
           </span>
           <span className="session-meta">
             {chat.activeTaskId && <i className="running-dot" />}
@@ -298,22 +337,101 @@ function SidebarView({
       </div>
 
       <div className="sidebar-actions">
-        <button type="button" className="new-chat-btn" onClick={() => onNewChat(null)} title="新建不绑定项目的聊天（⌘N）；在某个项目里新建请点该项目右侧的 ＋">
-          <IconNewChat />
-          <span>新聊天</span>
-          <kbd>⌘N</kbd>
-        </button>
-
-        {onNewBot && (
-          <button
-            type="button"
-            className="nav-entry-btn"
-            onClick={onNewBot}
-            title="新建 Bot：可绑定项目协作，也可不绑定项目纯聊天"
-          >
-            <IconBot />
-            <span>新建 Bot</span>
-          </button>
+        {onNavigate ? (
+          <nav className="sb-top-nav" aria-label="主导航">
+            <button
+              type="button"
+              className="sb-nav-item"
+              onClick={() => setCreateMenuOpen((v) => !v)}
+              aria-expanded={createMenuOpen}
+            >
+              <IconPlus />
+              <span>新建</span>
+            </button>
+            {createMenuOpen && (
+              <div className="sb-create-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setCreateMenuOpen(false);
+                    onNewChat(null);
+                  }}
+                >
+                  <IconNewChat className="ico sm" />
+                  <span>新对话</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setCreateMenuOpen(false);
+                    if (onNewBot) onNewBot();
+                    else onNavigate({ kind: 'new_bot' });
+                  }}
+                >
+                  <IconBot className="ico sm" />
+                  <span>新建 Bot</span>
+                </button>
+                {onNewGroup && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setCreateMenuOpen(false);
+                      onNewGroup();
+                    }}
+                  >
+                    <IconChat className="ico sm" />
+                    <span>新建群聊</span>
+                  </button>
+                )}
+              </div>
+            )}
+            <button
+              type="button"
+              className={`sb-nav-item ${activeView.kind === 'overview' ? 'active' : ''}`}
+              onClick={() => onNavigate({ kind: 'overview' })}
+            >
+              <IconCompass />
+              <span>概览</span>
+            </button>
+            <button
+              type="button"
+              className={`sb-nav-item ${activeView.kind === 'workflows' ? 'active' : ''}`}
+              onClick={() => onNavigate({ kind: 'workflows' })}
+            >
+              <IconTarget />
+              <span>工作流</span>
+            </button>
+            <button
+              type="button"
+              className={`sb-nav-item ${activeView.kind === 'routines' ? 'active' : ''}`}
+              onClick={() => onNavigate({ kind: 'routines' })}
+            >
+              <IconSliders />
+              <span>例行</span>
+            </button>
+          </nav>
+        ) : (
+          <div className="sidebar-create-row">
+            <button type="button" className="new-chat-btn" onClick={() => onNewChat(null)} title="新建不绑定项目的聊天（⌘N）">
+              <IconNewChat />
+              <span>新聊天</span>
+              <kbd>⌘N</kbd>
+            </button>
+            {onNewBot && (
+              <button
+                type="button"
+                className="nav-entry-btn new-bot-btn"
+                onClick={onNewBot}
+                title="新建 Bot"
+              >
+                <IconBot />
+                <span>新建 Bot</span>
+              </button>
+            )}
+          </div>
         )}
 
         <label className="sidebar-search">
@@ -326,148 +444,260 @@ function SidebarView({
               setQuery(e.target.value);
               setSearchCollapsedProjects({});
             }}
-            placeholder="搜索聊天或项目…"
+            placeholder="搜索 Bot、群聊、项目或会话…"
           />
         </label>
       </div>
 
       <div className="sidebar-list-wrap">
-        {/* 群聊：多个 Bot 共享上下文的讨论室 */}
-        {(onNewGroup || groups.length > 0) && (
-          <div className="sidebar-group-section">
-            <div className="sidebar-section-head">
-              <span className="sidebar-section-label">群聊</span>
-              {onNewGroup && (
-                <button type="button" className="section-icon-btn" onClick={onNewGroup} title="新建群聊">
-                  <IconPlus />
-                </button>
-              )}
-            </div>
-            {filteredGroups.length === 0 ? (
-              <div className="sidebar-group-empty">
-                {q ? '没有匹配的群聊' : '还没有群聊，点击 ＋ 让多个 Bot 在共享上下文里讨论'}
-              </div>
-            ) : (
-              <div className="group-list">
-                {filteredGroups.map((group) => {
-                  const selected = group.id === activeGroupId;
-                  const rel = formatRelativeTime(group.latestAt || group.updatedAt, nowTick);
-                  const proj = group.projectId ? projectMap.get(group.projectId) : null;
-                  return (
-                    <button
-                      key={group.id}
-                      type="button"
-                      className={`group-row ${selected ? 'selected' : ''}`}
-                      onClick={() => onSelectGroup?.(group.id)}
-                      onContextMenu={(e) => openGroupMenu(e, group)}
-                      title={group.name}
-                    >
-                      <GroupAvatarStack members={group.members} />
-                      <span className="group-row-main">
-                        <span className="group-row-top">
-                          <span className="group-row-name">{group.name}</span>
-                          {group.running && <i className="running-dot" />}
-                          <span className="group-row-time">{rel}</span>
-                        </span>
-                        <span className="group-row-preview">{group.latestPreview || '还没有消息'}</span>
-                        {proj && <span className="group-row-sub">{proj.name}</span>}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+        {/* 第 2 段：Bots 区（含可折叠群聊子分组与 ＋ 新建 Bot） */}
+        <section className="sb-section" aria-label="Bots">
+          <div className="sidebar-section-head">
+            <span className="sidebar-section-label">Bots</span>
+            {onNewBot && (
+              <button type="button" className="section-icon-btn" onClick={onNewBot} title="新建 Bot">
+                <IconPlus />
+              </button>
             )}
           </div>
-        )}
 
-        {/* 项目目录树 */}
-        <div className="sidebar-section-head">
-          <span className="sidebar-section-label">项目</span>
-          <button
-            type="button"
-            className="section-icon-btn"
-            onClick={onPickAddProject}
-            title="添加本地项目目录"
-          >
-            <IconPlus />
-          </button>
-        </div>
-
-        {projects.length === 0 ? (
-          <div className="sidebar-hint">点击右侧 ＋ 绑定本地项目目录</div>
-        ) : (
-          <div className="project-tree">
-            {projects.map((proj) => {
-              const allProjChats = chatsByProject.get(proj.id) || [];
-              const projChats = allProjChats.filter(matchesQuery);
-              const projBotCount = allProjChats.filter((c) => Boolean(c.botModelId)).length;
-              const collapsed = Boolean((q ? searchCollapsedProjects : collapsedProjects)[proj.id]);
-              const setCollapsed = q ? setSearchCollapsedProjects : setCollapsedProjects;
+          {bots
+            .filter((b) => !q || b.name.toLowerCase().includes(q) || b.handle.toLowerCase().includes(q))
+            .map((bot) => {
+              const selected = activeView.kind === 'bot' && activeView.botId === bot.id;
+              const expanded = Boolean(expandedBots[bot.id]);
+              const st = bot.paused ? 'paused' : bot.runtimeStatus || 'idle';
               return (
-                <div key={proj.id} className="project-branch">
-                  <div
-                    className="project-row"
-                    title={proj.path}
-                    onContextMenu={(e) => openProjectMenu(e, proj)}
-                  >
+                <div key={bot.id} className="sb-bot-item">
+                  <div className={`sb-bot-row ${selected ? 'selected' : ''}`}>
                     <button
                       type="button"
-                      className="project-toggle"
-                      onClick={() =>
-                        setCollapsed((prev) => ({ ...prev, [proj.id]: !prev[proj.id] }))
-                      }
+                      className={`sb-bot-chevron ${expanded ? 'expanded' : ''}`}
+                      aria-label={expanded ? '收起 Bot 对话' : '展开 Bot 对话'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setExpandedBots((prev) => ({ ...prev, [bot.id]: !prev[bot.id] }));
+                      }}
                     >
-                      {collapsed ? <IconFolder className="ico" /> : <IconFolderOpen className="ico" />}
-                      <span className="project-name">{proj.name}</span>
+                      <IconChevronRight className="ico sm" />
                     </button>
-                    {onOpenProjectBots && (
-                      <button
-                        type="button"
-                        className={`project-bots-entry ${projBotCount > 0 ? 'has-bots' : ''}`}
-                        title={`打开「${proj.name}」的 Bot 指挥台${projBotCount > 0 ? `（${projBotCount} 个 Bot）` : ''}`}
-                        onClick={() => onOpenProjectBots(proj.id)}
-                      >
-                        <IconBot className="ico xs" />
-                        <span>Bot</span>
-                        {projBotCount > 0 && <em className="project-bots-count">{projBotCount}</em>}
-                      </button>
-                    )}
                     <button
                       type="button"
-                      className="project-add-chat"
-                      title={`在「${proj.name}」中新建聊天`}
-                      onClick={() => onNewChat(proj.id)}
+                      className="sb-bot-row-btn"
+                      onClick={() => onNavigate?.({ kind: 'bot', botId: bot.id })}
                     >
-                      <IconPlus className="ico sm" />
+                      <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={20} />
+                      <span className="sb-bot-main">
+                        <span className="sb-bot-name">{bot.name}</span>
+                        <span className="sb-bot-handle">@{bot.handle}</span>
+                      </span>
+                      <span className={`status-dot ${st}`} title={st} />
                     </button>
                   </div>
-                  {!collapsed && projChats.length > 0 && (
-                    <div className="project-children">{projChats.map((c) => renderChatRow(c, false))}</div>
+                  {expanded && (
+                    <div className="sb-bot-children">
+                      <button
+                        type="button"
+                        className="sb-subrow-btn"
+                        onClick={() => onNavigate?.({ kind: 'bot', botId: bot.id, tab: 'work' })}
+                      >
+                        主对话
+                      </button>
+                      <button
+                        type="button"
+                        className="sb-subrow-btn"
+                        onClick={() => onNavigate?.({ kind: 'bot', botId: bot.id, tab: 'settings' })}
+                      >
+                        设置与授权
+                      </button>
+                    </div>
                   )}
                 </div>
               );
             })}
-          </div>
-        )}
 
-        {/* 最近聊天：不绑定项目的纯聊天 */}
-        <div className="sidebar-section-head spaced">
-          <span className="sidebar-section-label">最近</span>
-          <button
-            type="button"
-            className="section-icon-btn"
-            onClick={() => onNewChat(null)}
-            title="新建不绑定项目的聊天（纯聊天）"
-            aria-label="新建不绑定项目的聊天"
-          >
-            <IconPlus />
-          </button>
-        </div>
-        {recentChats.length === 0 ? (
-          <div className="sidebar-empty">{q ? '没有匹配的未绑定聊天' : '暂无未绑定项目的聊天，点右侧 ＋ 新建纯聊天'}</div>
-        ) : (
-          <div className="session-list">{recentChats.map((chat) => renderChatRow(chat, false))}</div>
-        )}
+          {botChats.length > 0 && (
+            <div className="session-list">{botChats.map((chat) => renderChatRow(chat, false))}</div>
+          )}
+
+          {/* 群聊子分组（归位到 Bots 区内，可折叠） */}
+          {(onNewGroup || groups.length > 0) && (
+            <div className="sidebar-group-section">
+              <div className="sb-subgroup-head">
+                <button
+                  type="button"
+                  className="sb-subgroup-toggle"
+                  onClick={() => setGroupsExpanded((v) => !v)}
+                >
+                  <span className={`sb-bot-chevron ${groupsExpanded ? 'expanded' : ''}`}>
+                    <IconChevronRight className="ico sm" />
+                  </span>
+                  <span>群聊</span>
+                  <span>({filteredGroups.length})</span>
+                </button>
+                {onNewGroup && (
+                  <button type="button" className="section-icon-btn" onClick={onNewGroup} title="新建群聊">
+                    <IconPlus />
+                  </button>
+                )}
+              </div>
+              {groupsExpanded && (
+                filteredGroups.length === 0 ? (
+                  <div className="sidebar-group-empty">
+                    {q ? '没有匹配的群聊' : '还没有群聊'}
+                  </div>
+                ) : (
+                  <div className="group-list">
+                    {filteredGroups.map((group) => {
+                      const selected = group.id === activeGroupId;
+                      const rel = formatRelativeTime(group.latestAt || group.updatedAt, nowTick);
+                      const proj = group.projectId ? projectMap.get(group.projectId) : null;
+                      return (
+                        <button
+                          key={group.id}
+                          type="button"
+                          className={`group-row ${selected ? 'selected' : ''}`}
+                          onClick={() => onSelectGroup?.(group.id)}
+                          onContextMenu={(e) => openGroupMenu(e, group)}
+                          title={group.name}
+                        >
+                          <GroupAvatarStack members={group.members} />
+                          <span className="group-row-main">
+                            <span className="group-row-top">
+                              <span className="group-row-name">{group.name}</span>
+                              {group.running && <span className="status-dot running" />}
+                              <span className="group-row-time">{rel}</span>
+                            </span>
+                            <span className="group-row-preview">
+                              {group.latestPreview || '还没有消息'}
+                            </span>
+                            {proj && <span className="sb-proj-chip">{proj.name}</span>}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )
+              )}
+            </div>
+          )}
+
+          {onNewBot && (
+            <button type="button" className="sb-inline-add" onClick={onNewBot}>
+              <IconPlus />
+              <span>新建 Bot</span>
+            </button>
+          )}
+        </section>
+
+        {/* 第 3 段：Projects 区 + 无项目临时会话 */}
+        <section className="sb-section" aria-label="Projects">
+          <div className="sidebar-section-head">
+            <span className="sidebar-section-label">Projects</span>
+            <button
+              type="button"
+              className="section-icon-btn"
+              onClick={onPickAddProject}
+              title="添加本地项目目录"
+            >
+              <IconPlus />
+            </button>
+          </div>
+
+          {projects.length === 0 ? (
+            <div className="sidebar-hint">点击右侧 ＋ 绑定本地项目目录</div>
+          ) : (
+            <div className="project-tree">
+              {projects.map((proj) => {
+                const allProjChats = chatsByProject.get(proj.id) || [];
+                const projChats = allProjChats.filter(matchesQuery);
+                const normProjPath = proj.path.replace(/\/+$/, '');
+                const projWorkSessions = workSessions.filter((ws) => {
+                  const wp = (ws.projectPath || '').replace(/\/+$/, '');
+                  if (!wp || wp !== normProjPath) return false;
+                  if (!q) return true;
+                  return (ws.title || '').toLowerCase().includes(q) || (ws.botName || '').toLowerCase().includes(q);
+                });
+                const projHasBots = projChats.some((c) => Boolean(c.botModelId));
+                const collapsed = Boolean((q ? searchCollapsedProjects : collapsedProjects)[proj.id]);
+                const setCollapsed = q ? setSearchCollapsedProjects : setCollapsedProjects;
+                const isProjActive = activeView.kind === 'project' && activeView.projectId === proj.id;
+                return (
+                  <div key={proj.id} className="project-branch">
+                    <div
+                      className={`project-row ${isProjActive ? 'selected' : ''}`}
+                      title={proj.path}
+                      onContextMenu={(e) => openProjectMenu(e, proj)}
+                    >
+                      <button
+                        type="button"
+                        className="project-collapse-btn"
+                        aria-label={collapsed ? '展开项目' : '折叠项目'}
+                        title={collapsed ? '展开项目' : '折叠项目'}
+                        onClick={() => setCollapsed((prev) => ({ ...prev, [proj.id]: !prev[proj.id] }))}
+                      >
+                        {collapsed ? <IconFolder className="ico" /> : <IconFolderOpen className="ico" />}
+                      </button>
+                      <button
+                        type="button"
+                        className="project-toggle"
+                        title={proj.path}
+                        onClick={() => onOpenProjectPage?.(proj.id)}
+                      >
+                        <span className="project-name">{proj.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="project-add-chat"
+                        title={`在「${proj.name}」中新建会话`}
+                        onClick={() => onNewChat(proj.id)}
+                      >
+                        <IconPlus className="ico sm" />
+                      </button>
+                    </div>
+                    {!collapsed && (projChats.length > 0 || projWorkSessions.length > 0) && (
+                      <div className={`project-children ${projHasBots ? 'has-bots' : ''}`}>
+                        {projChats.map((c) => renderChatRow(c, false, projHasBots))}
+                        {projWorkSessions.map((ws) => (
+                          <button
+                            key={ws.id}
+                            type="button"
+                            className="session-item sb-work-row"
+                            onClick={() => onSelectWorkSession?.(ws)}
+                            title={`${ws.title}${ws.botName ? ` · 由 ${ws.botName} 发起` : ''}`}
+                          >
+                            <div className="session-row-top">
+                              <span className="session-title-wrap">
+                                {ws.botAvatar ? (
+                                  <BotAvatarBadge avatar={ws.botAvatar} name={ws.botName || 'Bot'} size={18} />
+                                ) : null}
+                                <span className="session-title">{ws.title || '工作会话'}</span>
+                              </span>
+                              <span className="session-meta">
+                                {ws.botName && <span className="sb-bot-tag">{ws.botName}</span>}
+                                <span className={`status-dot ${ws.workStatus === 'running' || ws.status === 'running' ? 'running' : ws.workStatus === 'done' ? 'done' : 'idle'}`} />
+                              </span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 无项目：存放未绑定项目的临时会话（取代旧“最近聊天”平行列表） */}
+          <div className="sidebar-section-head spaced">
+            <span className="sidebar-section-label">无项目</span>
+          </div>
+          {recentChats.length === 0 ? (
+            <div className="sidebar-empty">{q ? '没有匹配的临时会话' : '暂无未绑定项目的会话'}</div>
+          ) : (
+            <div className="session-list">{recentChats.map((chat) => renderChatRow(chat, false))}</div>
+          )}
+        </section>
 
         {/* 已归档抽屉 */}
         {archivedChats.length > 0 && (
@@ -508,6 +738,18 @@ function SidebarView({
             <IconEdit />
             <span>重命名…</span>
           </button>
+          {menu.chat.botModelId && (
+            <button
+              type="button"
+              onClick={() => {
+                setAvatarTarget({ id: menu.chat.id, name: menu.chat.title || 'Bot' });
+                setMenu(null);
+              }}
+            >
+              <IconBot />
+              <span>更换船员头像…</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -848,6 +1090,14 @@ function SidebarView({
             </div>
           </form>
         </div>
+      )}
+
+      {avatarTarget && (
+        <CrewAvatarModal
+          botId={avatarTarget.id}
+          botName={avatarTarget.name}
+          onClose={() => setAvatarTarget(null)}
+        />
       )}
     </aside>
   );

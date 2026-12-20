@@ -1,6 +1,7 @@
 package live
 
 import (
+	"unicode/utf8"
 	"context"
 	"encoding/base64"
 	"os"
@@ -246,5 +247,62 @@ func TestComputerToolsExposedByGranularAccess(t *testing.T) {
 	planned := names(computerAccess{readOnly: true, action: true, browser: true}, true)
 	if planned["desktop_action"] || planned["browser_control"] || planned["computer_use"] {
 		t.Fatalf("计划模式下不应暴露写操作或子任务工具: %v", planned)
+	}
+}
+
+func TestConciseReplyRulesInPrompts(t *testing.T) {
+	ctx := context.Background()
+	job := buildSystemPrompt(ctx, task.RunInput{BotName: "工程Bot", Turns: []task.Turn{{Role: "user", Text: "改一下按钮样式"}}}, true)
+	for _, want := range []string{"## 回复要精炼", "先给结论或结果", "不写开场白", "工具调用之间不加过程旁白", "不重复贴代码全文"} {
+		if !strings.Contains(job, want) {
+			t.Fatalf("工程会话系统提示缺少精炼回复要求 %q", want)
+		}
+	}
+	chat := buildSystemPrompt(ctx, task.RunInput{DisableTools: true, BotName: "讨论Bot"}, true)
+	for _, want := range []string{"群聊发言像聊天", "默认 2–4 句", "不写标题层级", "群聊纯讨论场景"} {
+		if !strings.Contains(chat, want) {
+			t.Fatalf("群聊系统提示缺少精炼发言要求 %q", want)
+		}
+	}
+	if strings.Contains(chat, "## 工程任务") {
+		t.Fatal("纯聊天群聊不应注入工程任务指引")
+	}
+}
+
+func TestCompactionThresholdCapsTokenBudget(t *testing.T) {
+	cases := map[int]int{0: defaultCompactionTokens, 20000: 12000, 128000: maxCompactionTokens, 1000000: maxCompactionTokens}
+	for window, want := range cases {
+		if got := compactionThreshold(window); got != want {
+			t.Fatalf("contextWindow=%d 压缩阈值应为 %d，实际 %d", window, want, got)
+		}
+	}
+}
+
+func TestTrimOversizedToolMessagesHonorsBudget(t *testing.T) {
+	long := strings.Repeat("工具输出内容", 500) // 3000 runes
+	msgs := []model.Message{
+		{Role: "user", Content: "查日志"},
+		{Role: "assistant", Content: "调用"},
+		{Role: "tool", Content: long},
+		{Role: "assistant", Content: "再来"},
+		{Role: "tool", Content: strings.Repeat("最近输出", 200)},
+	}
+	trimOversizedToolMessages(msgs, 1, staleToolMaxRunes)
+	old := msgs[2].Content.(string)
+	if !strings.Contains(old, "已精简") {
+		t.Fatal("较早的超长工具输出应被精简")
+	}
+	if got := utf8.RuneCountInString(old); got > staleToolMaxRunes+60 {
+		t.Fatalf("精简后应接近 %d 字预算，实际 %d", staleToolMaxRunes, got)
+	}
+	if got := msgs[4].Content.(string); got != strings.Repeat("最近输出", 200) {
+		t.Fatal("最近一条工具输出应保留原文")
+	}
+	// 刚好略高于阈值的长输出不应越裁越长。
+	edge := strings.Repeat("字", staleToolMaxRunes+80)
+	msgs[2].Content = edge
+	trimOversizedToolMessages(msgs, 1, staleToolMaxRunes)
+	if got := utf8.RuneCountInString(msgs[2].Content.(string)); got >= utf8.RuneCountInString(edge) {
+		t.Fatalf("精简结果不应比原文更长: %d >= %d", got, len([]rune(edge)))
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"xingzhou-agent/native/engine-go/internal/host"
 	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/task"
 )
@@ -27,6 +28,7 @@ const (
 // Server 维护单连接 stdio IPC 会话状态、任务事件订阅游标及配置请求并发槽位。
 type Server struct {
 	service       *task.Service
+	stores        *host.Stores
 	mode          string
 	version       string
 	ready         bool
@@ -35,12 +37,24 @@ type Server struct {
 	pending       sync.WaitGroup
 	slots         chan struct{}
 	completed     chan response
+	extraEvents   chan task.Event
 }
 
 // New 创建 IPC 服务器实例，配置类请求默认限制最多 4 个并发。
 func New(service *task.Service, mode, version string, config *settings.Store) *Server {
 	return &Server{service: service, mode: mode, version: version, config: config, subscriptions: make(map[string]int),
-		slots: make(chan struct{}, 4), completed: make(chan response)}
+		slots: make(chan struct{}, 4), completed: make(chan response), extraEvents: make(chan task.Event, 256)}
+}
+
+// PushEvent 向 IPC 主写循环推入非 task.Service 产生的实时事件（如 Bot 主对话流式增量与工作会话状态变更）。
+func (s *Server) PushEvent(ev task.Event) {
+	if s == nil || s.extraEvents == nil {
+		return
+	}
+	select {
+	case s.extraEvents <- ev:
+	default:
+	}
 }
 
 type request struct {
@@ -132,6 +146,10 @@ func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) e
 			}
 		case reply := <-s.completed:
 			if err := write(reply); err != nil {
+				return err
+			}
+		case ev := <-s.extraEvents:
+			if err := write(eventFrame{Type: "event", Event: ev}); err != nil {
 				return err
 			}
 		case <-s.service.Changed():

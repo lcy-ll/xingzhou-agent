@@ -13,3 +13,4 @@ models.json
 credentials.json
 release/
 .workbuddy/
+.gemini-task/

@@ -100,6 +100,7 @@ func (a *App) startup(ctx context.Context) {
 			runtime.EventsEmit(ctx, "engine:connected", string(hello))
 		},
 		OnDisconnected: func(reason string) {
+			a.appendEngineLog("引擎断开：" + reason)
 			runtime.EventsEmit(ctx, "engine:disconnected", reason)
 		},
 		OnEvent: func(event json.RawMessage) {
@@ -114,6 +115,7 @@ func (a *App) startup(ctx context.Context) {
 				"error":  string(errPayload),
 			})
 		},
+		OnStderr: a.appendEngineLog,
 	})
 	if err != nil {
 		runtime.EventsEmit(ctx, "engine:disconnected", err.Error())
@@ -172,7 +174,12 @@ func (a *App) EngineCall(method string, paramsJSON string) CallResponse {
 	if a.client == nil {
 		return CallResponse{Error: &bridge.CallError{Code: "disconnected", Message: "引擎未连接。"}}
 	}
-	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+	// 工作流自动规划需要等待模型输出完整 YAML，单独放宽到 3 分钟；其余请求保持 20 秒上限。
+	timeout := 20 * time.Second
+	if method == "workflows.plan" {
+		timeout = 3 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, timeout)
 	defer cancel()
 	var params json.RawMessage
 	if strings.TrimSpace(paramsJSON) != "" {
@@ -374,6 +381,22 @@ func (a *App) prefsPath() string {
 		}
 	}
 	return filepath.Join(dir, "desktop-ui-prefs.json")
+}
+
+// appendEngineLog 将引擎 stderr 追加到资料目录的 engine.log，崩溃后可据此定位；超过 512KB 时仅保留后半段。
+func (a *App) appendEngineLog(line string) {
+	path := filepath.Join(filepath.Dir(a.prefsPath()), "engine.log")
+	if info, err := os.Stat(path); err == nil && info.Size() > 512*1024 {
+		if data, readErr := os.ReadFile(path); readErr == nil && len(data) > 256*1024 {
+			_ = os.WriteFile(path, data[len(data)-256*1024:], 0o600)
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().Format("2006-01-02 15:04:05"), line)
 }
 
 // LoadUiPrefs 读取本地界面外观与操作偏好。

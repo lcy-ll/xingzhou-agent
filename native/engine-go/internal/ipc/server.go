@@ -188,9 +188,20 @@ func scanFrames(ctx context.Context, input io.Reader, out chan<- frame) {
 }
 
 // handle 校验请求帧格式、握手状态与持久化健康度，将配置类请求派发至异步槽位或同步执行核心方法。
-func (s *Server) handle(ctx context.Context, line []byte) (response, bool) {
-	reply := response{Type: "response"}
+func (s *Server) handle(ctx context.Context, line []byte) (reply response, subscribe bool) {
+	reply = response{Type: "response"}
 	var req request
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			failed := response{Type: "response", Error: &task.Error{Code: "internal_error", Message: "引擎处理请求时发生内部错误，请重试。"}}
+			if req.ID != "" {
+				id := req.ID
+				failed.ID = &id
+			}
+			reply = failed
+			subscribe = false
+		}
+	}()
 	if !utf8.Valid(line) || !utf8Object(line) || json.Unmarshal(line, &req) != nil {
 		reply.Error = &task.Error{Code: "invalid_request", Message: "请求必须是 UTF-8 JSON 对象。"}
 		return reply, false

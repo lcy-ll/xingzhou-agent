@@ -173,3 +173,19 @@ func TestStreamRetriesOnConnectionReset(t *testing.T) {
 		t.Fatalf("重试结果异常：文本 %q，请求次数 %d", text, attempts)
 	}
 }
+
+func TestStreamAllowsNilCallbacks(t *testing.T) {
+	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"无回调也能读\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\ndata: [DONE]\n\n"
+	text, _, _, err := readStream(strings.NewReader(sse), nil, nil, nil)
+	if err != nil || text != "无回调也能读" {
+		t.Fatalf("nil 回调应正常解析流：文本 %q，错误 %v", text, err)
+	}
+}
+
+func TestResponsesStreamAllowsNilCallbacks(t *testing.T) {
+	sse := "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"无回调\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}}\n\n"
+	text, _, _, err := readResponsesStream(strings.NewReader(sse), nil, nil, nil)
+	if err != nil || text != "无回调" {
+		t.Fatalf("nil 回调应正常解析 Responses 流：文本 %q，错误 %v", text, err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -263,6 +264,52 @@ func ensureHumanDecision(def *Definition) {
 	})
 }
 
+// canonicalDefinition 返回用于输出 YAML 的副本：清掉已由 options 或 output 表达的旧写法重复字段，保持 format 2 整洁。
+func canonicalDefinition(def Definition) *Definition {
+	out := def
+	out.Steps = append([]Step(nil), def.Steps...)
+	for i := range out.Steps {
+		st := out.Steps[i]
+		if st.Output == "document" && st.HandIn == HandInDocument {
+			st.HandIn = ""
+		}
+		if opt := st.Options; opt != nil {
+			if opt.ReviewOf != "" && st.ReviewOf == opt.ReviewOf {
+				st.ReviewOf = ""
+			}
+			if len(opt.Tools) > 0 && slices.Equal(st.Tools, opt.Tools) {
+				st.Tools = nil
+			}
+			if opt.Host != "" && st.Host == opt.Host {
+				st.Host = ""
+			}
+			if opt.Project != "" && st.Project == opt.Project {
+				st.Project = ""
+			}
+			if opt.Role != "" && st.Role == opt.Role {
+				st.Role = ""
+			}
+			if opt.ModelHint != "" && st.ModelHint == opt.ModelHint {
+				st.ModelHint = ""
+			}
+			if opt.Permission != "" && st.Permission == opt.Permission {
+				st.Permission = ""
+			}
+			if opt.Agent != "" && st.Agent == opt.Agent {
+				st.Agent = ""
+			}
+			if opt.Model != "" && st.Model == opt.Model {
+				st.Model = ""
+			}
+			if opt.Effort != "" && st.Effort == opt.Effort {
+				st.Effort = ""
+			}
+		}
+		out.Steps[i] = st
+	}
+	return &out
+}
+
 // Plan 调用模型生成或微调工作流；校验失败时把错误反馈给模型尝试修复；返回规整后的 YAML 与定义。
 func Plan(ctx context.Context, call PlannerCall, opts PlanOptions) (PlanResult, error) {
 	opts.Description = strings.TrimSpace(opts.Description)
@@ -340,7 +387,7 @@ func Plan(ctx context.Context, call PlannerCall, opts PlanOptions) (PlanResult, 
 			)
 			continue
 		}
-		out, marshalErr := yaml.Marshal(&def)
+		out, marshalErr := yaml.Marshal(canonicalDefinition(def))
 		if marshalErr != nil {
 			return PlanResult{}, fmt.Errorf("生成工作流 YAML 失败：%w", marshalErr)
 		}

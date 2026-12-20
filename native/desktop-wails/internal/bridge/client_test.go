@@ -121,3 +121,24 @@ func TestBridgeMockLifecycleAndEvents(t *testing.T) {
 		t.Fatalf("预期收到多条流式事件，实际: %v", got)
 	}
 }
+
+func TestStderrTailPrefersPanicLine(t *testing.T) {
+	lines := []string{
+		"warning: something",
+		"panic: runtime error: invalid memory address or nil pointer dereference",
+		"[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x123]",
+		"goroutine 1 [running]:",
+		"main.main()",
+	}
+	got := stderrTail(lines, 2)
+	want := "panic: runtime error: invalid memory address or nil pointer dereference | [signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x123]"
+	if got != want {
+		t.Fatalf("崩溃摘要异常：%q", got)
+	}
+	if tail := stderrTail([]string{"  ", ""}, 2); tail != "" {
+		t.Fatalf("空日志应返回空串：%q", tail)
+	}
+	if tail := stderrTail(nil, 2); tail != "" {
+		t.Fatalf("nil 日志应返回空串：%q", tail)
+	}
+}

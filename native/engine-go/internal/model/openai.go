@@ -506,6 +506,15 @@ func (r streamActivityReader) Read(buffer []byte) (int, error) {
 
 // readStream 逐行解析 Chat Completions SSE 事件流，聚合文本、思考链、用量与分段工具调用。
 func readStream(reader io.Reader, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, string, error) {
+	if emit == nil {
+		emit = func(string) {}
+	}
+	if usage == nil {
+		usage = func(Usage) {}
+	}
+	if progress == nil {
+		progress = func(StreamProgress) {}
+	}
 	scan := bufio.NewScanner(reader)
 	scan.Buffer(make([]byte, 4096), 1024*1024)
 	gate := textGate{}

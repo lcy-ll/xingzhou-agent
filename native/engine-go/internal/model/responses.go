@@ -207,6 +207,15 @@ type responsesEvent struct {
 
 // readResponsesStream 解析 Responses API 的 SSE 事件流，聚合文本、思考摘要、用量与工具调用。
 func readResponsesStream(reader io.Reader, emit func(string), usage func(Usage), progress func(StreamProgress)) (string, []Call, string, error) {
+	if emit == nil {
+		emit = func(string) {}
+	}
+	if usage == nil {
+		usage = func(Usage) {}
+	}
+	if progress == nil {
+		progress = func(StreamProgress) {}
+	}
 	scan := bufio.NewScanner(reader)
 	scan.Buffer(make([]byte, 4096), 1024*1024)
 

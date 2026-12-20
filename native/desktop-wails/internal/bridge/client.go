@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -367,6 +368,10 @@ func (c *Client) waitExit(cmd *exec.Cmd, done chan struct{}, readers *sync.WaitG
 	reason := "Go 引擎进程已退出，可点击重新连接恢复。"
 	if err != nil {
 		reason = fmt.Sprintf("Go 引擎异常退出（%v），可点击重新连接恢复。", err)
+		// 把引擎 stderr 的最后几行附在提示里，界面和日志可直接看到崩溃原因。
+		if tail := stderrTail(c.stderrBuf, 3); tail != "" {
+			reason = fmt.Sprintf("Go 引擎异常退出（%v）：%s。可点击重新连接恢复。", err, tail)
+		}
 	}
 	c.failAllPendingLocked(&CallError{Code: "disconnected", Message: reason})
 	c.mu.Unlock()
@@ -420,6 +425,42 @@ func (c *Client) removePending(id string) *pendingCall {
 	p := c.pending[id]
 	delete(c.pending, id)
 	return p
+}
+
+// stderrTail 提取崩溃摘要：优先取 panic/fatal 行及其后一行，否则取最后 n 行，合并为单行并截断。
+func stderrTail(lines []string, n int) string {
+	if len(lines) == 0 || n <= 0 {
+		return ""
+	}
+	picked := make([]string, 0, n)
+	for i, line := range lines {
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "panic:") || strings.HasPrefix(lower, "fatal error:") {
+			picked = append(picked, line)
+			for j := i + 1; j < len(lines) && len(picked) < n; j++ {
+				if text := strings.TrimSpace(lines[j]); text != "" {
+					picked = append(picked, text)
+				}
+			}
+			break
+		}
+	}
+	if len(picked) == 0 {
+		start := len(lines) - n
+		if start < 0 {
+			start = 0
+		}
+		for _, line := range lines[start:] {
+			if text := strings.TrimSpace(line); text != "" {
+				picked = append(picked, text)
+			}
+		}
+	}
+	joined := strings.Join(picked, " | ")
+	if len(joined) > 240 {
+		joined = joined[:240] + "…"
+	}
+	return joined
 }
 
 // failAllPendingLocked 在锁内批量结束所有挂起请求，向其投递指定错误。

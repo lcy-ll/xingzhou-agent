@@ -26,6 +26,16 @@ func configMethod(name string) bool {
 func (s *Server) respondConfig(ctx context.Context, req request, reply response) {
 	defer s.pending.Done()
 	defer func() { <-s.slots }()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			reply.Result = nil
+			reply.Error = &task.Error{Code: "internal_error", Message: "引擎处理设置请求时发生内部错误，请重试。"}
+			select {
+			case s.completed <- reply:
+			case <-ctx.Done():
+			}
+		}
+	}()
 	result, err := s.requestConfig(ctx, req)
 	if err != nil {
 		reply.Error = task.ProtocolError(err)

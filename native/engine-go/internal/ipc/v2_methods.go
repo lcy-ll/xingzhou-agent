@@ -45,6 +45,9 @@ func mapBotErr(err error) error {
 
 // dispatchV2 处理第一阶段新增的领域 CRUD 方法；未匹配时返回 handled=false。
 func (s *Server) dispatchV2(req request) (any, bool, error) {
+	if res, handled, err := s.dispatchWorkflowV2(req); handled {
+		return res, true, err
+	}
 	switch req.Method {
 	case "bots.list":
 		if s.stores == nil {

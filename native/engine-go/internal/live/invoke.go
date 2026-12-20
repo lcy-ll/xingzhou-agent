@@ -92,6 +92,17 @@ func (r *Runner) invoke(
 		res, err := input.SSHTool(ctx, call.Name, args)
 		return res, nil, nil, err
 	}
+	if call.Name == "report_step" {
+		if input.OnReportStep == nil {
+			return nil, nil, nil, errors.New("当前步骤不支持 report_step 回报")
+		}
+		var req task.ReportStepRequest
+		if err := json.Unmarshal([]byte(call.Arguments), &req); err != nil {
+			return nil, nil, nil, errors.New("report_step 参数无效")
+		}
+		res, err := input.OnReportStep(ctx, req)
+		return res, nil, nil, err
+	}
 	if call.Name == "desktop_inspect" {
 		res, img, err := r.runDesktopInspect(ctx, call.Arguments, rt)
 		return res, img, nil, err

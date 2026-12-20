@@ -43,10 +43,14 @@ func computerAccessFrom(cfg interface {
 // toolsFor 按运行场景返回工具定义：纯聊天群聊（DisableTools）默认不加载常规工具，若启用 start_work 则仅暴露 start_work。
 func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage bool, access computerAccess) []model.Tool {
 	if input.DisableTools {
+		var only []model.Tool
 		if input.OnStartWork != nil {
-			return []model.Tool{startWorkTool()}
+			only = append(only, startWorkTool())
 		}
-		return nil
+		if input.OnReportStep != nil {
+			only = append(only, reportStepTool())
+		}
+		return only
 	}
 	tools := r.tools(input, canSearch, supportsImage)
 	if input.OnStartWork != nil {
@@ -57,6 +61,9 @@ func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage bool, ac
 	}
 	if input.SSHTool != nil {
 		tools = append(tools, sshTools()...)
+	}
+	if input.OnReportStep != nil {
+		tools = append(tools, reportStepTool())
 	}
 	if input.TeamRole == "" {
 		if access.readOnly {
@@ -96,6 +103,27 @@ func startWorkTool() model.Tool {
 					"visibility":  map[string]any{"type": "string", "enum": []string{"project", "private"}, "description": "工作会话在项目侧栏中的可见性，默认 project"},
 				},
 				"required":             []string{"projectPath", "title", "prompt"},
+				"additionalProperties": false,
+			},
+		},
+	}
+}
+
+func reportStepTool() model.Tool {
+	return model.Tool{
+		Type: "function",
+		Function: model.ToolDefinition{
+			Name:        "report_step",
+			Description: "提交当前工作流步骤的结果并推进流程。只能在完成本步骤后调用一次；outcome 必须是步骤说明中列出的可选结果之一。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"outcome":      map[string]any{"type": "string", "description": "本步骤的结果名称，必须是步骤说明中列出的 outcome"},
+					"note":         map[string]any{"type": "string", "description": "本次完成情况、结论或需要后续步骤知道的信息"},
+					"documentRef":  map[string]any{"type": "string", "description": "当步骤要求交付文档（handIn=document）时必填，填写文档标识或路径"},
+					"deliverables": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "本次改动或产出的文件路径列表（可选）"},
+				},
+				"required":             []string{"outcome"},
 				"additionalProperties": false,
 			},
 		},

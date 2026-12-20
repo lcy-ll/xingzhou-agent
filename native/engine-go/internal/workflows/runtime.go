@@ -32,6 +32,9 @@ type RunStepRequest struct {
 	StepName     string
 	Attempt      int
 	Prompt       string
+	// FallbackOutcome 在步骤只定义了一个 outcome 且不要求文档时非空：
+	// 若步骤会话正常结束却没有调用 report_step，执行器可用它自动回报，避免任务卡住。
+	FallbackOutcome string
 }
 
 // StepExecutor 由运行时实现：为步骤创建 task_step 会话并异步执行 Prompt。
@@ -231,17 +234,22 @@ func (s *Service) drive(ctx context.Context, rc *runContext) error {
 					Project:    ptrValue(rc.task.ProjectPath),
 					Worktree:   ptrValue(rc.task.WorktreeJSON),
 				})
+				fallback := ""
+				if len(step.Outcomes) == 1 && step.HandIn != HandInDocument {
+					fallback = step.Outcomes[0].Name
+				}
 				req := RunStepRequest{
-					TaskID:       rc.task.ID,
-					TaskTitle:    rc.task.Title,
-					TaskText:     rc.task.Text,
-					ProjectPath:  ptrValue(rc.task.ProjectPath),
-					WorkflowName: rc.def.Name,
-					RoundID:      r.ID,
-					StepID:       step.ID,
-					StepName:     step.Name,
-					Attempt:      r.Attempt,
-					Prompt:       prompt,
+					TaskID:          rc.task.ID,
+					TaskTitle:       rc.task.Title,
+					TaskText:        rc.task.Text,
+					ProjectPath:     ptrValue(rc.task.ProjectPath),
+					WorkflowName:    rc.def.Name,
+					RoundID:         r.ID,
+					StepID:          step.ID,
+					StepName:        step.Name,
+					Attempt:         r.Attempt,
+					Prompt:          prompt,
+					FallbackOutcome: fallback,
 				}
 				sessionID, err := s.executor.StartStep(ctx, req)
 				if err == nil && strings.TrimSpace(sessionID) == "" {

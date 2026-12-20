@@ -18,6 +18,7 @@ import (
 	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/storage"
 	"xingzhou-agent/native/engine-go/internal/task"
+	"xingzhou-agent/native/engine-go/internal/workflows"
 )
 
 const version = "0.4.0-beta.1"
@@ -58,6 +59,7 @@ func run() error {
 	var service *task.Service
 	var config *settings.Store
 	var stores *host.Stores
+	var wfExec *workflows.RunnerExecutor
 	if *mode == "mock" {
 		service = task.New(ctx, task.MockRunner{})
 		service.SeedMock()
@@ -81,6 +83,18 @@ func run() error {
 		}
 		stores.BotChat = bots.NewChatService(ctx, db, stores.Bots, runner)
 		stores.BotChat.SetSSHStore(stores.SSH)
+		wfExec = workflows.NewRunnerExecutor(ctx, db, runner)
+		wfSvc := workflows.NewService(stores.Workflows, wfExec)
+		wfExec.Bind(
+			func(rctx context.Context, taskID string, in workflows.ReportInput) (workflows.Task, error) {
+				return wfSvc.ReportStep(rctx, taskID, in)
+			},
+			func(rctx context.Context, taskID, roundID, message string) error {
+				_, err := wfSvc.FailStepRound(rctx, taskID, roundID, message)
+				return err
+			},
+		)
+		stores.WorkflowSvc = wfSvc
 		config = runner.Settings()
 		service, err = task.NewPersistent(ctx, runner, db)
 		if err != nil {
@@ -99,6 +113,9 @@ func run() error {
 	service.Wait()
 	if stores != nil && stores.BotChat != nil {
 		stores.BotChat.Wait()
+	}
+	if wfExec != nil {
+		wfExec.Wait()
 	}
 	return err
 }

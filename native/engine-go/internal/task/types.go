@@ -281,6 +281,21 @@ type StartWorkResult struct {
 	Status    string `json:"status"`
 }
 
+// ReportStepRequest 描述工作流步骤会话通过 report_step 工具提交的结果。
+type ReportStepRequest struct {
+	Outcome      string   `json:"outcome"`
+	Note         string   `json:"note,omitempty"`
+	DocumentRef  string   `json:"documentRef,omitempty"`
+	Deliverables []string `json:"deliverables,omitempty"`
+}
+
+// ReportStepResult 描述 report_step 被引擎接受后的任务状态与去向步骤。
+type ReportStepResult struct {
+	Accepted   bool     `json:"accepted"`
+	TaskStatus string   `json:"taskStatus,omitempty"`
+	NextSteps  []string `json:"nextSteps,omitempty"`
+}
+
 // RunInput 是任务服务向底层 Runner 传递的单次执行上下文与全部交互回调函数集合。
 type RunInput struct {
 	Title     func(string)
@@ -306,6 +321,7 @@ type RunInput struct {
 	OnStartWork     func(ctx context.Context, req StartWorkRequest) (StartWorkResult, error)
 	OnHandoffToBot  func(ctx context.Context, req HandoffRequest) (HandoffResult, error)
 	SSHTool         func(ctx context.Context, toolName string, args map[string]any) (string, error)
+	OnReportStep    func(ctx context.Context, req ReportStepRequest) (ReportStepResult, error)
 	Steering        func(final bool) []string
 	Ask             func(context.Context, ApprovalRequest) (string, error)
 	Approve         func(ctx context.Context, req ApprovalRequest) (bool, error)

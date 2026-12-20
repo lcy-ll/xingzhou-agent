@@ -12,12 +12,13 @@ import (
 
 // Stores 聚合最终版工作台的持久化存储模块。
 type Stores struct {
-	Bots      *bots.Store
-	BotChat   *bots.ChatService
-	Projects  *projects.Store
-	Workflows *workflows.Store
-	Routines  *routines.Store
-	SSH       *ssh.Store
+	Bots        *bots.Store
+	BotChat     *bots.ChatService
+	Projects    *projects.Store
+	Workflows   *workflows.Store
+	WorkflowSvc *workflows.Service
+	Routines    *routines.Store
+	SSH         *ssh.Store
 }
 
 // NewStores 基于已打开的 SQLite 实例初始化全部领域存储。

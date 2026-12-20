@@ -2785,6 +2785,9 @@ steps:
 
   // 任务：Bot、项目、智能体与模型、提示词。
   await setSelect(q('#rt-bot'), 'b1');
+  assert(Array.from(q('#rt-project').options).some((o) => o.textContent === '无项目'), '项目下拉应提供「无项目」选项');
+  await setSelect(q('#rt-project'), '__none__');
+  assert(q('.rt-project-none-hint')?.textContent.includes('不绑定任何项目'), '选择无项目应显示说明');
   await setSelect(q('#rt-project'), '/tmp/xingzhou-project');
   const modelSelect = q('#rt-model');
   const proHighOption = Array.from(modelSelect.options).find((o) => o.textContent.includes('Pro 4') && o.textContent.includes('high'));
@@ -2882,6 +2885,37 @@ steps:
   await wait(120);
   const onceUpsert = w.__routineCalls.filter((c) => c.name === 'routines.upsert').pop();
   assert.equal(onceUpsert.params.schedule, 'once 2026-12-31 07:30');
+
+  // 无项目 + 无人值守操作浏览器：不绑定项目，仅在开启浏览器授权后保存；只读权限下提示切换权限。
+  const editButtons3 = Array.from(w.document.querySelectorAll('.rt-card button')).filter((b) => b.textContent.trim() === '编辑');
+  editButtons3[0].click();
+  await wait();
+  await setSelect(q('#rt-project'), '__none__');
+  assert(q('.rt-project-none-hint')?.textContent.includes('不绑定任何项目'), '选择无项目应显示说明');
+  q('input[aria-label="只读"]').click();
+  await wait();
+  await switchByLabel('无人值守操作浏览器');
+  assert.equal(q('button[aria-label="无人值守操作浏览器"]').getAttribute('aria-checked'), 'true', '无人值守操作浏览器开关应打开');
+  assert(q('.rt-inline-warn')?.textContent.includes('只读'), '只读权限下开启浏览器操控应提示切换权限');
+  q('input[aria-label="编辑项目"]').click();
+  await wait();
+  assert.equal(q('.rt-inline-warn'), null, '切换为非只读权限后提示应消失');
+  await press('.rt-editor-actions button', '保存修改');
+  await wait(120);
+  const noneUpsert = w.__routineCalls.filter((c) => c.name === 'routines.upsert').pop();
+  assert.equal(noneUpsert.params.target.projectNone, true, '无项目应保存 projectNone');
+  assert.equal(noneUpsert.params.target.projectPath, undefined, '无项目不应携带项目路径');
+  assert.equal(noneUpsert.params.target.unattendedBrowser, true, '应保存无人值守浏览器授权');
+  const noneCard = Array.from(w.document.querySelectorAll('.rt-card')).find((c) => c.textContent.includes('无项目') && c.textContent.includes('可操作浏览器'));
+  assert(noneCard, '卡片应显示无项目与可操作浏览器标签');
+  // 再次编辑：应回填无项目与浏览器授权。
+  const editButtons4 = Array.from(w.document.querySelectorAll('.rt-card button')).filter((b) => b.textContent.trim() === '编辑');
+  editButtons4[0].click();
+  await wait();
+  assert.equal(q('#rt-project').value, '__none__', '编辑无项目任务应回填无项目');
+  assert.equal(q('button[aria-label="无人值守操作浏览器"]').getAttribute('aria-checked'), 'true', '编辑时应回填浏览器授权');
+  await press('.rt-editor-actions button', '取消');
+  await wait();
   console.log('routines page schedule builder and run history OK');
 
   // Git 面板：非 Git 项目显示引导态而非底层报错，并提供一键初始化仓库。

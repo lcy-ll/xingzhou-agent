@@ -480,4 +480,65 @@ func TestRoutineRunOptionsFromTargetAndPathInside(t *testing.T) {
 	if routinePathInside(filepath.Join(dir, "..", "outside.txt"), dir) || routinePathInside("", dir) {
 		t.Fatalf("目录外或空路径不应放行")
 	}
+	none := RoutineRunOptionsFromTarget(map[string]any{"projectNone": true, "unattendedBrowser": true, "permission": "workspace"})
+	if !none.ProjectNone || !none.UnattendedBrowser || none.ProjectPath != "" || !none.DenyCommands || none.PlanOnly {
+		t.Fatalf("无项目与无人值守浏览器开关解析异常: %+v", none)
+	}
+}
+
+func TestRoutineProjectNoneAndUnattendedBrowser(t *testing.T) {
+	var approved bool
+	approvedErr := errors.New("not called")
+	runner := &stubCapRunner{}
+	runner.onRun = func(ctx context.Context, in task.RunInput) (string, error) {
+		approved, approvedErr = in.Approve(ctx, task.ApprovalRequest{
+			Tool: "browser_control", Action: "操控本机浏览器", Target: "open · https://example.com", Category: "browser_control",
+		})
+		if ok, err := in.Approve(ctx, task.ApprovalRequest{
+			Tool: "browser_control", Action: "执行浏览器自定义脚本（eval）", Target: "eval · https://example.com", Category: "browser_control",
+		}); ok || err == nil {
+			t.Errorf("浏览器脚本 eval 不应被无人值守自动批准: ok=%v err=%v", ok, err)
+		}
+		return "已完成网页巡检", nil
+	}
+	st, cs := openCapTestEnv(t, runner)
+	bot, err := st.Create(CreateInput{Handle: "webbot", Name: "网页巡检", RoleMD: "负责网页巡检。"})
+	if err != nil {
+		t.Fatalf("create bot: %v", err)
+	}
+
+	if _, err := cs.SendRoutineWithOptions(bot.ID, "打开 example.com 汇报标题", RoutineRunOptions{
+		ProjectNone:       true,
+		UnattendedBrowser: true,
+		DenyCommands:      true,
+	}); err != nil {
+		t.Fatalf("send routine failed: %v", err)
+	}
+	cs.Wait()
+	if !approved || approvedErr != nil {
+		t.Fatalf("开启无人值守操作浏览器后应自动批准 browser_control: ok=%v err=%v", approved, approvedErr)
+	}
+	ws := filepath.ToSlash(runner.lastIn.WorkspacePath)
+	if !strings.Contains(ws, "routine-scratch") || strings.Contains(ws, "bot-workspaces") {
+		t.Fatalf("无项目任务应落在独立临时空间而不是 Bot 默认工作区: %s", ws)
+	}
+
+	// 未开启开关时，browser_control 不在自动批准白名单内，非交互环境下会被拒绝。
+	denied, denyErr := approved, approvedErr
+	runner.onRun = func(ctx context.Context, in task.RunInput) (string, error) {
+		denied, denyErr = in.Approve(ctx, task.ApprovalRequest{
+			Tool: "browser_control", Action: "操控本机浏览器", Target: "open · https://example.com", Category: "browser_control",
+		})
+		return "未授权", nil
+	}
+	if _, err := cs.SendRoutineWithOptions(bot.ID, "再打开一次", RoutineRunOptions{ProjectNone: true}); err != nil {
+		t.Fatalf("send routine without browser approval failed: %v", err)
+	}
+	cs.Wait()
+	if denied || denyErr == nil {
+		t.Fatalf("未开启开关时不应自动批准 browser_control: ok=%v err=%v", denied, denyErr)
+	}
+	if !strings.Contains(filepath.ToSlash(runner.lastIn.WorkspacePath), "routine-scratch") {
+		t.Fatalf("无项目任务工作区应为临时空间: %s", runner.lastIn.WorkspacePath)
+	}
 }

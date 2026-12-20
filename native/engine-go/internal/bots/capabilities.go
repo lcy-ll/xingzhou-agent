@@ -213,6 +213,8 @@ type RoutineRunOptions struct {
 	ModelID            string
 	Effort             string
 	ProjectPath        string
+	ProjectNone        bool
+	UnattendedBrowser  bool
 	PlanOnly           bool
 	DenyCommands       bool
 	DisableSubSessions bool
@@ -229,6 +231,8 @@ func RoutineRunOptionsFromTarget(target map[string]any) RoutineRunOptions {
 		ModelID:            opts.ModelID,
 		Effort:             opts.Effort,
 		ProjectPath:        opts.ProjectPath,
+		ProjectNone:        opts.ProjectNone,
+		UnattendedBrowser:  opts.UnattendedBrowser,
 		PlanOnly:           opts.Permission == "read",
 		DenyCommands:       opts.Permission == "workspace",
 		DisableSubSessions: !opts.AllowSubSessions,
@@ -239,6 +243,20 @@ func RoutineRunOptionsFromTarget(target map[string]any) RoutineRunOptions {
 		out.TimeLimit = time.Duration(opts.TimeLimitMinutes) * time.Minute
 	}
 	return out
+}
+
+// unattendedBrowserAllowed 判断浏览器操控审批是否可在定时任务无人值守时自动放行：
+// 仅放行页面读取与打开/点击/输入等常规操作，脚本 eval 始终需要人工确认。
+func unattendedBrowserAllowed(req task.ApprovalRequest) bool {
+	category := strings.ToLower(strings.TrimSpace(req.Category))
+	if category == "browser_read" {
+		return true
+	}
+	if category != "browser_control" {
+		return false
+	}
+	first, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(req.Target)), " ")
+	return first != "eval"
 }
 
 // SendRoutine 由例行调度器触发，执行前检查 maxUnattendedRounds 限额并标记 origin="routine"。

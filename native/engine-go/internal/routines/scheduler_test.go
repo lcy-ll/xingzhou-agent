@@ -158,16 +158,16 @@ func TestOnceScheduleNormalizeAndNextRuns(t *testing.T) {
 // 定时任务运行配置的解析、规范化与写回。
 func TestRoutineOptionsNormalize(t *testing.T) {
 	target := map[string]any{
-		"kind":              "bot",
-		"botId":             "b1",
-		"projectPath":       " /tmp/proj ",
-		"permission":        "workspace",
-		"network":           false,
-		"extraReadDirs":     []any{"/a", " /b ", "/a", ""},
-		"timeLimitMinutes":  float64(60),
-		"allowSubSessions":  false,
-		"keepRuns":          float64(500),
-		"sessionMode":       "inherit",
+		"kind":             "bot",
+		"botId":            "b1",
+		"projectPath":      " /tmp/proj ",
+		"permission":       "workspace",
+		"network":          false,
+		"extraReadDirs":    []any{"/a", " /b ", "/a", ""},
+		"timeLimitMinutes": float64(60),
+		"allowSubSessions": false,
+		"keepRuns":         float64(500),
+		"sessionMode":      "inherit",
 	}
 	opts, err := NormalizeOptions(ParseOptions(target))
 	if err != nil {
@@ -196,5 +196,28 @@ func TestRoutineOptionsNormalize(t *testing.T) {
 	legacy := ParseOptions(map[string]any{"kind": "bot", "botId": "b1"})
 	if !legacy.Network || !legacy.AllowSubSessions || legacy.TimeLimitMinutes != 0 || legacy.Permission != "" {
 		t.Fatalf("旧任务默认值应保持兼容: %+v", legacy)
+	}
+	// 「无项目」与具体项目路径互斥；无项目并允许无人值守操作浏览器时可完整写回。
+	both, err := NormalizeOptions(ParseOptions(map[string]any{"projectPath": "/tmp/proj", "projectNone": true}))
+	if err != nil || both.ProjectPath != "/tmp/proj" || both.ProjectNone {
+		t.Fatalf("指定项目路径时应以路径为准并清除无项目标记: %+v, %v", both, err)
+	}
+	noneTarget := map[string]any{"projectNone": true, "unattendedBrowser": true}
+	noneOpts, err := NormalizeOptions(ParseOptions(noneTarget))
+	if err != nil || !noneOpts.ProjectNone || !noneOpts.UnattendedBrowser || noneOpts.ProjectPath != "" {
+		t.Fatalf("无项目配置解析异常: %+v, %v", noneOpts, err)
+	}
+	WriteOptions(noneTarget, noneOpts)
+	if noneTarget["projectNone"] != true || noneTarget["unattendedBrowser"] != true {
+		t.Fatalf("无项目与浏览器授权应写回 target: %+v", noneTarget)
+	}
+	if _, exists := noneTarget["projectPath"]; exists {
+		t.Fatalf("无项目时不应写入 projectPath: %+v", noneTarget)
+	}
+	clearedTarget := map[string]any{"projectPath": "/tmp/proj", "projectNone": true, "unattendedBrowser": true}
+	clearedOpts, _ := NormalizeOptions(ParseOptions(clearedTarget))
+	WriteOptions(clearedTarget, clearedOpts)
+	if _, exists := clearedTarget["projectNone"]; exists {
+		t.Fatalf("有项目路径时应移除无项目标记: %+v", clearedTarget)
 	}
 }

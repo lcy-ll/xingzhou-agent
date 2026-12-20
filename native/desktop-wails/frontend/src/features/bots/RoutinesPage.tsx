@@ -43,9 +43,9 @@ const PRESET_OPTIONS: { value: RoutinePreset; label: string }[] = [
 ];
 
 const PERMISSION_OPTIONS: { value: string; label: string; desc: string }[] = [
-  { value: 'read', label: '只读', desc: '读取和搜索项目。' },
-  { value: 'workspace', label: '编辑项目', desc: '还可以在项目文件夹内创建、更改、移动和删除文件。' },
-  { value: 'commands', label: '编辑并运行命令', desc: '还可以运行命令。这些命令能做你能做的任何事。' },
+  { value: 'read', label: '只读', desc: '读取和搜索文件与网页内容；不写入、不运行命令，也不开放浏览器操控。' },
+  { value: 'workspace', label: '编辑项目', desc: '可操作浏览器，并在工作区内创建、更改、移动和删除文件；不自动运行命令。' },
+  { value: 'commands', label: '编辑并运行命令', desc: '可操作浏览器，还可运行命令。这些命令能做你能做的任何事。' },
 ];
 
 const PERMISSION_LABEL: Record<string, string> = {
@@ -67,6 +67,7 @@ const TIME_LIMIT_OPTIONS: { value: string; label: string }[] = [
 const KEEP_RUNS_OPTIONS = ['10', '50', '100', '200'];
 
 const PROJECT_CUSTOM = '__custom__';
+const PROJECT_NONE = '__none__';
 
 function pad(n: number): string {
   return String(n).padStart(2, '0');
@@ -185,6 +186,7 @@ export function RoutinesPage({
   const [permission, setPermission] = useState('read');
   const [legacyPermission, setLegacyPermission] = useState(false);
   const [network, setNetwork] = useState(true);
+  const [unattendedBrowser, setUnattendedBrowser] = useState(false);
   const [extraReadDirs, setExtraReadDirs] = useState<string[]>([]);
   const [addingDir, setAddingDir] = useState(false);
   const [extraDirInput, setExtraDirInput] = useState('');
@@ -291,6 +293,7 @@ export function RoutinesPage({
     setPermission('read');
     setLegacyPermission(false);
     setNetwork(true);
+    setUnattendedBrowser(false);
     setExtraReadDirs([]);
     setAddingDir(false);
     setExtraDirInput('');
@@ -311,13 +314,14 @@ export function RoutinesPage({
   const openEdit = (rt: RoutineRecord) => {
     const target = rt.target || {};
     const path = (target.projectPath || '').trim();
+    const none = target.projectNone === true;
     setEditingId(rt.id);
     setName(rt.name);
     setBotId(target.kind === 'bot' ? target.botId || target.id || '' : '');
     setPrompt(rt.prompt);
     setEnabled(rt.enabled);
-    setProjectPath(path);
-    setCustomProject(Boolean(path && !projectByPath.has(path)));
+    setProjectPath(none ? PROJECT_NONE : path);
+    setCustomProject(Boolean(!none && path && !projectByPath.has(path)));
     setAgentId(target.agentId || '');
     setModelId(target.modelId || '');
     setEffort(target.effort || '');
@@ -325,6 +329,7 @@ export function RoutinesPage({
     setPermission(perm);
     setLegacyPermission(perm === '');
     setNetwork(target.network !== false);
+    setUnattendedBrowser(target.unattendedBrowser === true);
     setExtraReadDirs(Array.isArray(target.extraReadDirs) ? target.extraReadDirs.filter(Boolean) : []);
     setAddingDir(false);
     setExtraDirInput('');
@@ -406,8 +411,18 @@ export function RoutinesPage({
     };
     if (botId) target.botId = botId;
     else delete target.botId;
-    if (projectPath.trim()) target.projectPath = projectPath.trim();
-    else delete target.projectPath;
+    if (projectPath === PROJECT_NONE) {
+      target.projectNone = true;
+      delete target.projectPath;
+    } else if (projectPath.trim()) {
+      target.projectPath = projectPath.trim();
+      delete target.projectNone;
+    } else {
+      delete target.projectPath;
+      delete target.projectNone;
+    }
+    if (unattendedBrowser) target.unattendedBrowser = true;
+    else delete target.unattendedBrowser;
     if (agentId && modelId) {
       target.agentId = agentId;
       target.modelId = modelId;
@@ -485,7 +500,11 @@ export function RoutinesPage({
     if (!kw) return routines;
     return routines.filter((rt) => {
       const b = rt.target?.kind === 'bot' ? botById.get(rt.target.botId || rt.target.id || '') : undefined;
-      const proj = rt.target?.projectPath ? projectByPath.get(rt.target.projectPath)?.name || rt.target.projectPath : '';
+      const proj = rt.target?.projectNone
+        ? '无项目'
+        : rt.target?.projectPath
+          ? projectByPath.get(rt.target.projectPath)?.name || rt.target.projectPath
+          : '';
       return [rt.name, rt.prompt, rt.schedule, b?.name || '', proj].some((s) => s.toLowerCase().includes(kw));
     });
   }, [routines, search, botById, projectByPath]);
@@ -494,11 +513,13 @@ export function RoutinesPage({
   const editingModelKnown = !editingModelKey || modelChoices.some((c) => c.key === editingModelKey);
   const projectSelectValue = customProject
     ? PROJECT_CUSTOM
-    : projectPath
-      ? projectByPath.has(projectPath)
-        ? projectPath
-        : PROJECT_CUSTOM
-      : '';
+    : projectPath === PROJECT_NONE
+      ? PROJECT_NONE
+      : projectPath
+        ? projectByPath.has(projectPath)
+          ? projectPath
+          : PROJECT_CUSTOM
+        : '';
   const modelSelectValue = editingModelKey;
   const legacyBotId = botId && !botById.has(botId) ? botId : '';
   const editorNextLabel =
@@ -601,6 +622,10 @@ export function RoutinesPage({
                         const value = e.target.value;
                         if (value === PROJECT_CUSTOM) {
                           setCustomProject(true);
+                          if (projectPath === PROJECT_NONE) setProjectPath('');
+                        } else if (value === PROJECT_NONE) {
+                          setCustomProject(false);
+                          setProjectPath(PROJECT_NONE);
                         } else {
                           setCustomProject(false);
                           setProjectPath(value);
@@ -609,6 +634,7 @@ export function RoutinesPage({
                       }}
                     >
                       <option value="">跟随 Bot 的工作区</option>
+                      <option value={PROJECT_NONE}>无项目</option>
                       {projects.map((p) => (
                         <option key={p.id} value={p.path}>
                           {p.name}
@@ -616,6 +642,11 @@ export function RoutinesPage({
                       ))}
                       <option value={PROJECT_CUSTOM}>自定义路径…</option>
                     </select>
+                    {projectSelectValue === PROJECT_NONE && (
+                      <p className="rt-field-hint rt-project-none-hint">
+                        不绑定任何项目，在独立的空白空间运行；适合只用浏览器、联网搜索或查询网页的任务。
+                      </p>
+                    )}
                     {projectSelectValue === PROJECT_CUSTOM && (
                       <input
                         type="text"
@@ -960,6 +991,35 @@ export function RoutinesPage({
                   </div>
                 </div>
 
+                <div className="rt-row rt-row-compact">
+                  <div className="rt-row-label">
+                    <span>无人值守操作浏览器</span>
+                    <small>
+                      到点运行时自动允许打开网页、点击、填写等页面操作，不再等待人工确认；需先在 Agent 设置中开启浏览器操控。页面脚本 eval 仍需人工确认，只读权限不开放浏览器操控。
+                    </small>
+                  </div>
+                  <div className="rt-row-control rt-row-control-end">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={unattendedBrowser}
+                      aria-label="无人值守操作浏览器"
+                      className={`rt-toggle ${unattendedBrowser ? 'on' : ''}`}
+                      onClick={() => {
+                        setUnattendedBrowser((v) => !v);
+                        setDirty(true);
+                      }}
+                    >
+                      <span />
+                    </button>
+                  </div>
+                </div>
+                {unattendedBrowser && permission === 'read' && (
+                  <p className="rt-inline-warn" role="status">
+                    当前权限为「只读」，浏览器操控不会开放；请把上方权限切换为「编辑项目」或「编辑并运行命令」。
+                  </p>
+                )}
+
                 <div className="rt-row">
                   <div className="rt-row-label">
                     <span>额外可读文件夹</span>
@@ -1271,8 +1331,10 @@ export function RoutinesPage({
                       <span className="rt-meta-pill">最近触发 {formatFullTime(rt.target?.lastTriggeredAt)}</span>
                       {proj && <span className="rt-meta-pill">项目：{proj.name}</span>}
                       {!proj && rt.target?.projectPath && <span className="rt-meta-pill">项目：{rt.target.projectPath}</span>}
+                      {rt.target?.projectNone && <span className="rt-meta-pill">无项目</span>}
                       {perm && <span className="rt-meta-pill">权限：{PERMISSION_LABEL[perm] || perm}</span>}
                       {rt.target?.network === false && <span className="rt-meta-pill">无网络</span>}
+                      {rt.target?.unattendedBrowser && <span className="rt-meta-pill">可操作浏览器</span>}
                       {rt.target?.allowSubSessions === false && <span className="rt-meta-pill">禁止子会话</span>}
                       {rt.target?.timeLimitMinutes ? <span className="rt-meta-pill">限时 {rt.target.timeLimitMinutes} 分钟</span> : null}
                       {rt.target?.lastError && <span className="rt-meta-pill err">最近失败：{rt.target.lastError}</span>}

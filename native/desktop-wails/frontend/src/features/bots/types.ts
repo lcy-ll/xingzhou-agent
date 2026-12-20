@@ -225,11 +225,13 @@ export interface RoutineRecord {
     id?: string;
     botId?: string;
     projectPath?: string;
+    projectNone?: boolean;
     agentId?: string;
     modelId?: string;
     effort?: string;
     permission?: 'read' | 'workspace' | 'commands' | string;
     network?: boolean;
+    unattendedBrowser?: boolean;
     extraReadDirs?: string[];
     sessionMode?: string;
     allowSubSessions?: boolean;

@@ -446,8 +446,13 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 	}
 
 	wsPath := filepath.Join(s.db.ProfileDir(), "bot-workspaces", bot.ID, chat.ID)
-	if project := strings.TrimSpace(opts.ProjectPath); project != "" {
+	approvalProject := ""
+	if opts.ProjectNone {
+		// 「无项目」任务不进入任何项目或 Bot 默认工作区，单独落到空白临时空间。
+		wsPath = filepath.Join(s.db.ProfileDir(), "routine-scratch", bot.ID, chat.ID)
+	} else if project := strings.TrimSpace(opts.ProjectPath); project != "" {
 		wsPath = project
+		approvalProject = project
 	}
 	if agentID := strings.TrimSpace(opts.AgentID); agentID != "" {
 		bot.AgentID = agentID
@@ -465,10 +470,6 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 		effort = override
 	}
 	planOnly := chat.Level == "read" || bot.ChatLevel == "read" || opts.PlanOnly
-	approvalProject := ""
-	if project := strings.TrimSpace(opts.ProjectPath); project != "" {
-		approvalProject = project
-	}
 	approver := s.BuildApprover(bot, chat.SessionID, chat.ID, approvalProject, planOnly)
 	if opts.DenyCommands {
 		base := approver
@@ -506,6 +507,24 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 			return base(ctx, req)
 		}
 	}
+	// 定时任务开启「无人值守操作浏览器」后，自动批准页面读取与打开/点击/输入等常规操作；
+	// 脚本 eval 仍需人工确认，避免无人值守时执行任意页面脚本。
+	if opts.UnattendedBrowser {
+		base := approver
+		approver = func(ctx context.Context, req task.ApprovalRequest) (bool, error) {
+			if unattendedBrowserAllowed(req) {
+				_, _ = s.AppendEntry(chat.SessionID, "system", map[string]any{
+					"autoApproved": true,
+					"tool":         req.Tool,
+					"action":       req.Action,
+					"target":       req.Target,
+					"text":         fmt.Sprintf("已按定时任务「无人值守操作浏览器」自动批准（%s）：%s", req.Tool, req.Action),
+				})
+				return true, nil
+			}
+			return base(ctx, req)
+		}
+	}
 	input := task.RunInput{
 		ID:                 newID("brun"),
 		BotID:              bot.ID,
@@ -524,7 +543,7 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 		NetworkDisabled:    opts.NetworkDisabled,
 		Turns:              turns,
 		Approve:            approver,
-		SSHTool:         s.BuildSSHTool(bot, chat.SessionID, approver, planOnly),
+		SSHTool:            s.BuildSSHTool(bot, chat.SessionID, approver, planOnly),
 		OnStartWork: func(wCtx context.Context, req task.StartWorkRequest) (task.StartWorkResult, error) {
 			return s.StartWork(wCtx, bot.ID, chat.ID, req, nil)
 		},
@@ -660,7 +679,6 @@ func resolveRealPath(p string) (string, error) {
 	}
 	return filepath.Clean(abs), nil
 }
-
 
 // routinePathInside 判断 target 是否位于 dir 之内（含自身），用于定时任务额外可读文件夹自动放行。
 func routinePathInside(target, dir string) bool {

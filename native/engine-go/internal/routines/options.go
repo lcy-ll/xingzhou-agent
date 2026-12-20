@@ -19,11 +19,13 @@ const (
 // Options 描述一次定时任务触发时的运行环境与收窄后的权限。
 type Options struct {
 	ProjectPath       string   `json:"projectPath,omitempty"`
+	ProjectNone       bool     `json:"projectNone,omitempty"` // 无项目：不绑定任何项目，在独立临时空间运行
 	AgentID           string   `json:"agentId,omitempty"`
 	ModelID           string   `json:"modelId,omitempty"`
 	Effort            string   `json:"effort,omitempty"`
 	Permission        string   `json:"permission,omitempty"` // 空表示沿用 Bot 授权；read / workspace / commands
 	Network           bool     `json:"network"`
+	UnattendedBrowser bool     `json:"unattendedBrowser,omitempty"` // 无人值守自动批准浏览器页面操作（仍需 Agent 开启浏览器操控）
 	ExtraReadDirs     []string `json:"extraReadDirs,omitempty"`
 	SessionMode       string   `json:"sessionMode,omitempty"` // inherit：由已绑定 Bot 接管
 	AllowSubSessions  bool     `json:"allowSubSessions"`
@@ -43,6 +45,7 @@ func ParseOptions(target map[string]any) Options {
 		return opts
 	}
 	opts.ProjectPath = stringValue(target["projectPath"])
+	opts.ProjectNone = boolValue(target["projectNone"], false)
 	opts.AgentID = stringValue(target["agentId"])
 	opts.ModelID = stringValue(target["modelId"])
 	opts.Effort = stringValue(target["effort"])
@@ -50,6 +53,7 @@ func ParseOptions(target map[string]any) Options {
 	if raw, ok := target["network"]; ok {
 		opts.Network = boolValue(raw, true)
 	}
+	opts.UnattendedBrowser = boolValue(target["unattendedBrowser"], false)
 	if raw, ok := target["allowSubSessions"]; ok {
 		opts.AllowSubSessions = boolValue(raw, true)
 	}
@@ -67,6 +71,10 @@ func ParseOptions(target map[string]any) Options {
 // NormalizeOptions 清理并校验运行配置，补齐默认值。
 func NormalizeOptions(opts Options) (Options, error) {
 	opts.ProjectPath = strings.TrimSpace(opts.ProjectPath)
+	// 「无项目」与具体项目路径互斥：有项目路径时以路径为准。
+	if opts.ProjectPath != "" {
+		opts.ProjectNone = false
+	}
 	opts.AgentID = strings.TrimSpace(opts.AgentID)
 	opts.ModelID = strings.TrimSpace(opts.ModelID)
 	opts.Effort = strings.TrimSpace(opts.Effort)
@@ -118,11 +126,21 @@ func WriteOptions(target map[string]any, opts Options) {
 		}
 	}
 	setOrDelete("projectPath", opts.ProjectPath)
+	if opts.ProjectNone {
+		target["projectNone"] = true
+	} else {
+		delete(target, "projectNone")
+	}
 	setOrDelete("agentId", opts.AgentID)
 	setOrDelete("modelId", opts.ModelID)
 	setOrDelete("effort", opts.Effort)
 	setOrDelete("permission", opts.Permission)
 	target["network"] = opts.Network
+	if opts.UnattendedBrowser {
+		target["unattendedBrowser"] = true
+	} else {
+		delete(target, "unattendedBrowser")
+	}
 	target["sessionMode"] = opts.SessionMode
 	target["allowSubSessions"] = opts.AllowSubSessions
 	target["timeLimitMinutes"] = opts.TimeLimitMinutes

@@ -886,6 +886,17 @@
   font-size: 12px;
 }
 
+.rt-project-none-hint {
+  margin-top: 6px;
+}
+
+.rt-inline-warn {
+  margin: -2px 0 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--danger, #d9534f);
+}
+
 .rt-note {
   margin: 6px 0 12px;
   padding-top: 10px;

@@ -1,13 +1,11 @@
 /** Bot 工作台：顶栏、多对话切换条、完整流式对话区（user/assistant/tool/work_result/system）与右侧 6 标签面板。 */
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { ModelInfo } from '../../types';
 import { MarkdownView } from '../../components/MarkdownView';
 import { IconSend, IconStop } from '../../components/Icons';
 import { BotAvatarBadge } from './BotAvatarBadge';
 import {
   GRANT_LEVEL_LABELS,
-  type BotGrant,
   type BotChatRecord,
   type BotMemoryRecord,
   type BotRecord,
@@ -18,17 +16,12 @@ import {
   type ChatCancelResult,
   type ChatHistoryResult,
   type ChatSendResult,
-  type LocalGrantLevel,
-  type SSHGrantLevel,
-  type SSHServerRecord,
   type ThreadEntry,
 } from './types';
 
 interface Props {
   bot: BotRecord;
   initialTab?: BotRightTab;
-  models: ModelInfo[];
-  sshServers: SSHServerRecord[];
   listChats: (botId: string) => Promise<BotChatRecord[]>;
   createChat: (botId: string, title: string) => Promise<BotChatRecord>;
   listWork: (botId: string) => Promise<BotWorkRecord[]>;
@@ -41,6 +34,7 @@ interface Props {
   deleteMemory: (id: string) => Promise<void>;
   onUpdateBot: (input: BotUpdateInput) => Promise<BotRecord>;
   onDeleteBot: (id: string) => Promise<void>;
+  onEditBot: (botId: string) => void;
   onDeleted: () => void;
 }
 
@@ -79,8 +73,6 @@ function formatEntryClock(iso?: string): string {
 export function BotWorkspaceView({
   bot,
   initialTab = 'work',
-  models,
-  sshServers,
   listChats,
   createChat,
   listWork,
@@ -93,6 +85,7 @@ export function BotWorkspaceView({
   deleteMemory,
   onUpdateBot,
   onDeleteBot,
+  onEditBot,
   onDeleted,
 }: Props) {
   const [sideOpen, setSideOpen] = useState(true);
@@ -111,15 +104,8 @@ export function BotWorkspaceView({
   const [selectedWorkId, setSelectedWorkId] = useState<string | null>(null);
   const [memories, setMemories] = useState<BotMemoryRecord[]>([]);
   const [memInput, setMemInput] = useState('');
-  const [draftRole, setDraftRole] = useState(bot.roleMd);
-  const [draftName, setDraftName] = useState(bot.name);
-  const [draftModel, setDraftModel] = useState(bot.model);
-  const [draftLevel, setDraftLevel] = useState<LocalGrantLevel>(bot.chatLevel || 'read');
-  const [draftGrants, setDraftGrants] = useState<BotGrant[]>(bot.grants || []);
-  const [newSshId, setNewSshId] = useState('');
-  const [newSshLevel, setNewSshLevel] = useState<SSHGrantLevel>('read');
-  const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [settingsNotice, setSettingsNotice] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const isComposingRef = useRef(false);
 
@@ -128,30 +114,14 @@ export function BotWorkspaceView({
     if (initialTab) setTab(initialTab);
   }, [initialTab]);
 
-  // 草稿字段随 Bot 更新同步，但不重置当前对话，也不重复拉取列表。
-  useEffect(() => {
-    setDraftRole(bot.roleMd);
-    setDraftName(bot.name);
-    setDraftModel(bot.model);
-    setDraftLevel(bot.chatLevel || 'read');
-    setDraftGrants(bot.grants || []);
-  }, [bot.id, bot.roleMd, bot.name, bot.model, bot.chatLevel, bot.grants]);
-
-  // SSH 服务器列表变化时补选首个可选服务器。
-  useEffect(() => {
-    const sshGrants = draftGrants.filter((g) => g.kind === 'ssh');
-    const candidate = sshServers.find((s) => !sshGrants.some((g) => g.target === s.id));
-    if (candidate && !sshServers.some((s) => s.id === newSshId)) {
-      setNewSshId(candidate.id);
-    }
-  }, [sshServers, draftGrants, newSshId]);
-
   // 切换 Bot 时拉取聊天 / 工作 / 记忆列表并重置默认对话。
   useEffect(() => {
     let alive = true;
     setActiveChatId(bot.defaultChatId || '');
     setSelectedWorkId(null);
     setChatError('');
+    setSettingsNotice('');
+    setConfirmDelete(false);
     setStreamingText('');
     setLiveTool(null);
     void Promise.all([listChats(bot.id), listWork(bot.id), listMemory(bot.id)]).then(([c, w, m]) => {
@@ -330,23 +300,26 @@ export function BotWorkspaceView({
     setMemInput('');
   };
 
-  const handleSaveSettings = async () => {
-    setSaving(true);
-    setNotice('');
+  const handleTogglePause = async () => {
+    setSettingsNotice('');
     try {
-      await onUpdateBot({
-        id: bot.id,
-        name: draftName.trim() || bot.name,
-        roleMd: draftRole,
-        model: draftModel,
-        chatLevel: draftLevel,
-        grants: draftGrants,
-      });
-      setNotice('设置已保存');
+      await onUpdateBot({ id: bot.id, paused: !bot.paused });
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : '保存失败');
-    } finally {
-      setSaving(false);
+      setSettingsNotice(err instanceof Error ? err.message : '操作失败');
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      return;
+    }
+    setSettingsNotice('');
+    try {
+      await onDeleteBot(bot.id);
+      onDeleted();
+    } catch (err) {
+      setSettingsNotice(err instanceof Error ? err.message : '删除失败');
     }
   };
 
@@ -363,6 +336,9 @@ export function BotWorkspaceView({
           <small>{statusLabel}</small>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
+          <button type="button" className="wb-btn-ghost" onClick={() => onEditBot(bot.id)}>
+            编辑 Bot
+          </button>
           <button type="button" className="wb-btn-ghost" onClick={() => void handleNewChat()}>
             ＋ 新对话
           </button>
@@ -708,158 +684,83 @@ export function BotWorkspaceView({
               {tab === 'settings' && (
                 <>
                   <div className="wb-field">
-                    <label>名称</label>
-                    <input
-                      type="text"
-                      className="wb-input"
-                      value={draftName}
-                      onChange={(e) => setDraftName(e.target.value)}
-                    />
+                    <span className="wb-label">Bot 资料</span>
+                    <div className="wb-list-card">
+                      <div className="wb-list-card-main">
+                        <strong>{bot.name}</strong>
+                        <small>@{bot.handle}</small>
+                        <small>
+                          {bot.agentId || '未指定 Agent'}
+                          {bot.model ? ` · ${bot.model}` : ''}
+                        </small>
+                        <small>默认对话权限：{GRANT_LEVEL_LABELS[bot.chatLevel || 'read']}</small>
+                      </div>
+                      <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={34} />
+                    </div>
+                    {bot.description && (
+                      <small style={{ color: 'var(--dim)', lineHeight: 1.5 }}>{bot.description}</small>
+                    )}
                   </div>
+
                   <div className="wb-field">
-                    <label>ROLE.md</label>
-                    <textarea
-                      className="wb-textarea"
-                      style={{ minHeight: 120 }}
-                      value={draftRole}
-                      onChange={(e) => setDraftRole(e.target.value)}
-                    />
-                  </div>
-                  <div className="wb-field">
-                    <label>模型与默认权限</label>
-                    <select
-                      className="wb-select"
-                      value={draftModel}
-                      onChange={(e) => setDraftModel(e.target.value)}
-                    >
-                      {models.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name || m.id}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      className="wb-select"
-                      value={draftLevel}
-                      onChange={(e) => setDraftLevel(e.target.value as LocalGrantLevel)}
-                    >
-                      <option value="read">只读</option>
-                      <option value="write">读写文件</option>
-                      <option value="commands">读写 + 命令</option>
-                      <option value="full">完全访问</option>
-                    </select>
-                  </div>
-                  <div className="wb-field">
-                    <span className="wb-label">授权（{draftGrants.length}）</span>
-                    {draftGrants.length === 0 ? (
-                      <small style={{ color: 'var(--dimmer)' }}>未配置额外项目或 SSH 授权。</small>
+                    <span className="wb-label">授权（{bot.grants.length}）</span>
+                    {bot.grants.length === 0 ? (
+                      <small style={{ color: 'var(--dimmer)' }}>未配置额外项目、文件夹、电脑或 SSH 授权。</small>
                     ) : (
-                      draftGrants.map((g, i) => (
+                      bot.grants.map((g, i) => (
                         <div key={`${g.kind}:${g.target}:${i}`} className="wb-list-card">
                           <div className="wb-list-card-main">
                             <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                               {g.label || g.target}
                               {g.production && <span className="wb-badge-prod">生产</span>}
                             </strong>
-                            <small>{g.kind} · {GRANT_LEVEL_LABELS[g.level]}</small>
+                            <small>
+                              {g.kind} · {GRANT_LEVEL_LABELS[g.level]}
+                            </small>
                           </div>
-                          {g.kind === 'ssh' && (
-                            <button
-                              type="button"
-                              className="wb-btn-ghost"
-                              onClick={() => setDraftGrants((prev) => prev.filter((_, idx) => idx !== i))}
-                            >
-                              移除
-                            </button>
-                          )}
                         </div>
                       ))
                     )}
                   </div>
+
                   <div className="wb-field">
-                    <span className="wb-label">添加 SSH 服务器授权</span>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                      <select
-                        className="wb-select"
-                        value={newSshId}
-                        onChange={(e) => setNewSshId(e.target.value)}
-                        disabled={sshServers.length === 0}
-                      >
-                        <option value="">
-                          {sshServers.length === 0 ? '暂未配置 SSH 服务器（可在设置 › SSH 服务器添加）' : '选择 SSH 服务器'}
-                        </option>
-                        {sshServers.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name} ({s.host}){s.production ? ' · 生产' : ''}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        className="wb-select"
-                        style={{ maxWidth: 110 }}
-                        value={newSshLevel}
-                        onChange={(e) => setNewSshLevel(e.target.value as SSHGrantLevel)}
-                        disabled={sshServers.length === 0}
-                      >
-                        <option value="read">只读</option>
-                        <option value="exec">可执行</option>
-                      </select>
-                      <button
-                        type="button"
-                        className="wb-btn-ghost"
-                        disabled={!newSshId}
-                        onClick={() => {
-                          const server = sshServers.find((s) => s.id === newSshId);
-                          if (!server) return;
-                          setDraftGrants((prev) => [
-                            ...prev.filter((g) => !(g.kind === 'ssh' && g.target === server.id)),
-                            {
-                              kind: 'ssh',
-                              target: server.id,
-                              label: server.name,
-                              level: newSshLevel,
-                              production: server.production,
-                            },
-                          ]);
-                          setNewSshId('');
-                        }}
-                      >
-                        添加
-                      </button>
+                    <span className="wb-label">运行限额与协作</span>
+                    <div className="wb-list-card">
+                      <div className="wb-list-card-main">
+                        <small>
+                          并发 {bot.limits?.maxConcurrent ?? '不限'} · 每日 {bot.limits?.maxDaily ?? '不限'} · 时长{' '}
+                          {bot.limits?.timeLimitMinutes ? `${bot.limits.timeLimitMinutes} 分钟` : '不限'} · 无人值守轮次{' '}
+                          {bot.limits?.maxUnattendedRounds ?? '不限'}
+                        </small>
+                        <small>
+                          {bot.paused ? '已暂停运行' : '运行中'} ·{' '}
+                          {bot.collab?.acceptHandoffs ? '接收交接' : '不接收交接'}
+                          {bot.collab?.private ? ' · 私有 Bot' : ''}
+                          {bot.showWorkInProjects ? ' · 项目内展示工作会话' : ''}
+                        </small>
+                      </div>
                     </div>
-                    <small style={{ color: 'var(--dimmer)' }}>改完 SSH 授权后点击下方「保存设置」生效。</small>
                   </div>
+
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="wb-btn-ink"
-                      disabled={saving}
-                      onClick={() => void handleSaveSettings()}
-                    >
-                      {saving ? '保存中…' : '保存设置'}
+                    <button type="button" className="wb-btn-ink" onClick={() => onEditBot(bot.id)}>
+                      编辑 Bot
                     </button>
-                    <button
-                      type="button"
-                      className="wb-btn-ghost"
-                      onClick={() => void onUpdateBot({ id: bot.id, paused: !bot.paused })}
-                    >
+                    <button type="button" className="wb-btn-ghost" onClick={() => void handleTogglePause()}>
                       {bot.paused ? '恢复运行' : '暂停 Bot'}
                     </button>
                     <button
                       type="button"
                       className="wb-btn-ghost"
                       style={{ color: 'var(--red)' }}
-                      onClick={async () => {
-                        await onDeleteBot(bot.id);
-                        onDeleted();
-                      }}
+                      onClick={() => void handleDelete()}
                     >
-                      删除 Bot
+                      {confirmDelete ? '确认删除？' : '删除 Bot'}
                     </button>
                   </div>
-                  {notice && <small style={{ color: 'var(--dim)' }}>{notice}</small>}
+                  {settingsNotice && <small style={{ color: 'var(--dim)' }}>{settingsNotice}</small>}
                   <div className="wb-footnote">
-                    <span>删除默认保留其工作会话为项目普通会话。</span>
+                    <span>修改头像、@handle、ROLE.md、Agent、授权、限额与协作设置请点「编辑 Bot」。</span>
                   </div>
                 </>
               )}

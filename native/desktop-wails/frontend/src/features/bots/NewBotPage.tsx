@@ -1,4 +1,4 @@
-/** 新建 Bot 单页三段式表单：身份区、ROLE.md 区、资源区，含完整校验与头像上传幂等重试。 */
+/** Bot 新建与编辑共用完整表单：身份（头像/名称/@handle/Agent）、ROLE.md、资源与授权、限额与协作。 */
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import type { ModelInfo, ProjectRecord } from '../../types';
@@ -19,26 +19,70 @@ import {
   type BotAvatar,
   type BotCreateInput,
   type BotGrant,
+  type BotLimits,
   type BotRecord,
+  type BotUpdateInput,
   type LocalGrantLevel,
   type SSHGrantLevel,
   type SSHServerRecord,
 } from './types';
 
-interface Props {
+interface SharedFormProps {
   existingBots: BotRecord[];
   models: ModelInfo[];
   projects: ProjectRecord[];
   sshServers: SSHServerRecord[];
   defaultModelId?: string | null;
+  onOpenSettings: () => void;
+}
+
+export interface NewBotPageProps extends SharedFormProps {
   onCreate: (input: BotCreateInput) => Promise<BotRecord>;
   onRetryAvatar: (botId: string, avatar: BotAvatar) => Promise<BotRecord>;
   onCreated: (bot: BotRecord) => void;
   onCancel: () => void;
-  onOpenSettings: () => void;
 }
 
-export function NewBotPage({
+export interface EditBotPageProps extends SharedFormProps {
+  bot: BotRecord;
+  onUpdate: (input: BotUpdateInput) => Promise<BotRecord>;
+  onSaved: (bot: BotRecord) => void;
+  onCancel: () => void;
+}
+
+const CURRENT_AGENT_VALUE = '__current_agent__';
+
+const LIMIT_FIELDS: { key: keyof BotLimits; label: string; placeholder: string }[] = [
+  { key: 'maxConcurrent', label: '最大并发会话', placeholder: '不限' },
+  { key: 'maxDaily', label: '每日运行上限', placeholder: '不限' },
+  { key: 'timeLimitMinutes', label: '单次时长上限（分钟）', placeholder: '不限' },
+  { key: 'maxUnattendedRounds', label: '无人值守最大轮次', placeholder: '不限' },
+];
+
+function limitToInput(v: number | null | undefined): string {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? String(v) : '';
+}
+
+function inputToLimit(v: string): number | null {
+  const digits = v.replace(/[^\d]/g, '');
+  if (!digits) return null;
+  const n = Number(digits);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+interface BotFormProps extends SharedFormProps {
+  mode: 'create' | 'edit';
+  bot?: BotRecord;
+  onCreate?: NewBotPageProps['onCreate'];
+  onRetryAvatar?: NewBotPageProps['onRetryAvatar'];
+  onUpdate?: EditBotPageProps['onUpdate'];
+  onDone: (bot: BotRecord) => void;
+  onCancel: () => void;
+}
+
+function BotFormPage({
+  mode,
+  bot,
   existingBots,
   models,
   projects,
@@ -46,21 +90,33 @@ export function NewBotPage({
   defaultModelId,
   onCreate,
   onRetryAvatar,
-  onCreated,
+  onUpdate,
+  onDone,
   onCancel,
   onOpenSettings,
-}: Props) {
-  const [name, setName] = useState('');
-  const [nameEdited, setNameEdited] = useState(false);
-  const [handle, setHandle] = useState('');
-  const [handleEdited, setHandleEdited] = useState(false);
+}: BotFormProps) {
+  const editing = mode === 'edit' && Boolean(bot);
 
-  const [avatarMode, setAvatarMode] = useState<'preset' | 'monogram' | 'upload'>('preset');
-  const [avatar, setAvatar] = useState<BotAvatar>({ kind: 'preset', presetId: 'captain' });
-  const [avatarEdited, setAvatarEdited] = useState(false);
-  const [monogramColor, setMonogramColor] = useState(MONOGRAM_PALETTES[0].colorValue);
-  const [monogramText, setMonogramText] = useState('');
-  const [uploadedDataUrl, setUploadedDataUrl] = useState('');
+  const [name, setName] = useState(bot?.name || '');
+  const [nameEdited, setNameEdited] = useState(Boolean(bot));
+  const [handle, setHandle] = useState(bot?.handle || '');
+  const [handleEdited, setHandleEdited] = useState(Boolean(bot));
+
+  const initialAvatarMode: 'preset' | 'monogram' | 'upload' =
+    bot?.avatar?.kind === 'monogram' || bot?.avatar?.kind === 'upload' ? bot.avatar.kind : 'preset';
+  const [avatarMode, setAvatarMode] = useState<'preset' | 'monogram' | 'upload'>(initialAvatarMode);
+  const [avatar, setAvatar] = useState<BotAvatar>({
+    kind: 'preset',
+    presetId: bot?.avatar?.kind === 'preset' && bot.avatar.presetId ? bot.avatar.presetId : 'captain',
+  });
+  const [avatarEdited, setAvatarEdited] = useState(Boolean(bot));
+  const [monogramColor, setMonogramColor] = useState(
+    bot?.avatar?.kind === 'monogram' && bot.avatar.color ? bot.avatar.color : MONOGRAM_PALETTES[0].colorValue,
+  );
+  const [monogramText, setMonogramText] = useState(bot?.avatar?.kind === 'monogram' ? bot.avatar.text || '' : '');
+  const [uploadedDataUrl, setUploadedDataUrl] = useState(
+    bot?.avatar?.kind === 'upload' ? bot.avatar.dataUrl || '' : '',
+  );
   const fileRef = useRef<HTMLInputElement>(null);
 
   // 统一 Agent 选项：行舟已有 API 模型和已检测到的本地 CLI Agent 统一列出，不做分叉。
@@ -75,24 +131,59 @@ export function NewBotPage({
       })),
     [models],
   );
-  const initialAgent =
-    agentOptions.find((opt) => opt.value === defaultModelId)?.value || agentOptions[0]?.value || '';
-  const [selectedAgent, setSelectedAgent] = useState(initialAgent);
+  const matchedAgent = bot
+    ? agentOptions.find((opt) => opt.agentId === bot.agentId && opt.model === bot.model) ||
+      agentOptions.find((opt) => opt.model === bot.model)
+    : undefined;
+  const defaultAgentValue = bot
+    ? matchedAgent?.value || CURRENT_AGENT_VALUE
+    : agentOptions.find((opt) => opt.value === defaultModelId)?.value || agentOptions[0]?.value || '';
+  const [selectedAgent, setSelectedAgent] = useState(defaultAgentValue);
 
-  // 模型列表异步到达后自动补选首个可用 Agent，避免冷启动直接创建时误报「没有可用 Agent」。
+  // 模型列表异步到达后自动补选（新建补首个可用 Agent，编辑把当前项映射到真实选项）。
   useEffect(() => {
-    if (!selectedAgent && initialAgent) setSelectedAgent(initialAgent);
-  }, [selectedAgent, initialAgent]);
+    if (!bot) {
+      const first = agentOptions.find((opt) => opt.value === defaultModelId)?.value || agentOptions[0]?.value || '';
+      if (!selectedAgent && first) setSelectedAgent(first);
+      return;
+    }
+    if (selectedAgent === CURRENT_AGENT_VALUE && matchedAgent) {
+      setSelectedAgent(matchedAgent.value);
+    }
+  }, [agentOptions, bot, defaultModelId, matchedAgent, selectedAgent]);
+
+  const agentSelectOptions = useMemo(() => {
+    if (bot && selectedAgent === CURRENT_AGENT_VALUE) {
+      return [
+        {
+          value: CURRENT_AGENT_VALUE,
+          label: `当前：${bot.model || bot.agentId || '未设置'}`,
+          agentId: bot.agentId,
+          model: bot.model,
+          effort: bot.effort,
+        },
+        ...agentOptions,
+      ];
+    }
+    return agentOptions;
+  }, [agentOptions, bot, selectedAgent]);
 
   const [templateId, setTemplateId] = useState<RoleTemplate['id']>('blank');
-  const [roleMd, setRoleMd] = useState('');
-  const [grants, setGrants] = useState<BotGrant[]>([]);
+  const [roleMd, setRoleMd] = useState(bot?.roleMd || '');
+  const [grants, setGrants] = useState<BotGrant[]>(bot?.grants ? bot.grants.map((g) => ({ ...g })) : []);
 
   const [newGrantKind, setNewGrantKind] = useState<'project' | 'folder' | 'computer'>('project');
   const [newGrantTarget, setNewGrantTarget] = useState(projects[0]?.path || '');
   const [newGrantLevel, setNewGrantLevel] = useState<LocalGrantLevel>('read');
   const [newSshId, setNewSshId] = useState(sshServers[0]?.id || '');
   const [newSshLevel, setNewSshLevel] = useState<SSHGrantLevel>('read');
+
+  // 项目列表异步到达后补选首项，避免直接点「添加」无反应。
+  useEffect(() => {
+    if (newGrantKind === 'project' && !newGrantTarget && projects[0]?.path) {
+      setNewGrantTarget(projects[0].path);
+    }
+  }, [newGrantKind, newGrantTarget, projects]);
 
   // SSH 服务器列表异步到达后补选首项，避免直接点「添加」无反应。
   useEffect(() => {
@@ -101,19 +192,28 @@ export function NewBotPage({
     }
   }, [sshServers, newSshId]);
 
+  // 编辑模式额外字段：默认权限、限额、协作策略与运行状态。
+  const [chatLevel, setChatLevel] = useState<LocalGrantLevel>(bot?.chatLevel || 'read');
+  const [limitInputs, setLimitInputs] = useState<Record<keyof BotLimits, string>>({
+    maxConcurrent: limitToInput(bot?.limits?.maxConcurrent),
+    maxDaily: limitToInput(bot?.limits?.maxDaily),
+    timeLimitMinutes: limitToInput(bot?.limits?.timeLimitMinutes),
+    maxUnattendedRounds: limitToInput(bot?.limits?.maxUnattendedRounds),
+  });
+  const [acceptHandoffs, setAcceptHandoffs] = useState(bot?.collab?.acceptHandoffs ?? true);
+  const [collabPrivate, setCollabPrivate] = useState(bot?.collab?.private ?? false);
+  const [showWorkInProjects, setShowWorkInProjects] = useState(bot?.showWorkInProjects ?? true);
+  const [paused, setPaused] = useState(bot?.paused ?? false);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   // 创建成功后若仅头像上传失败，保留已建 Bot ID，重试只补传头像避免重复创建。
   const [createdBotPendingAvatar, setCreatedBotPendingAvatar] = useState<BotRecord | null>(null);
 
-  const existingHandles = useMemo(
-    () => new Set(existingBots.map((b) => b.handle.toLowerCase())),
-    [existingBots],
-  );
-
   const effectiveAvatar: BotAvatar = useMemo(() => {
-    if (avatarMode === 'upload' && uploadedDataUrl) {
-      return { kind: 'upload', dataUrl: uploadedDataUrl };
+    if (avatarMode === 'upload') {
+      if (uploadedDataUrl) return { kind: 'upload', dataUrl: uploadedDataUrl };
+      return bot?.avatar || { kind: 'preset', presetId: 'captain' };
     }
     if (avatarMode === 'monogram') {
       return {
@@ -122,8 +222,8 @@ export function NewBotPage({
         text: (monogramText || name || 'B').trim().slice(0, 1).toUpperCase(),
       };
     }
-    return avatar.kind === 'preset' ? avatar : { kind: 'preset', presetId: 'captain' };
-  }, [avatar, avatarMode, monogramColor, monogramText, name, uploadedDataUrl]);
+    return avatar.kind === 'preset' ? avatar : bot?.avatar || { kind: 'preset', presetId: 'captain' };
+  }, [avatar, avatarMode, bot, monogramColor, monogramText, name, uploadedDataUrl]);
 
   const applyTemplate = (id: RoleTemplate['id']) => {
     setTemplateId(id);
@@ -148,7 +248,9 @@ export function NewBotPage({
   const handleNameChange = (val: string) => {
     setName(val.slice(0, MAX_BOT_NAME_LEN));
     setNameEdited(true);
-    if (!handleEdited) {
+    if (!handleEdited && !editing) {
+      setHandle(slugifyHandle(val));
+    } else if (!handleEdited && editing && !handle) {
       setHandle(slugifyHandle(val));
     }
   };
@@ -170,6 +272,10 @@ export function NewBotPage({
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const updateGrantLevel = (idx: number, level: LocalGrantLevel | SSHGrantLevel) => {
+    setGrants((prev) => prev.map((g, i) => (i === idx ? { ...g, level } : g)));
   };
 
   const addLocalGrant = () => {
@@ -212,17 +318,36 @@ export function NewBotPage({
     setGrants((prev) => prev.filter((_, i) => i !== idx));
   };
 
+  const validateIdentity = (): { trimmedName: string; normalizedHandle: string } | null => {
+    const trimmedName = name.trim();
+    const normalizedHandle = handle.trim().toLowerCase();
+    if (!trimmedName) {
+      setError('请填写 Bot 名称。');
+      return null;
+    }
+    if (!BOT_HANDLE_REGEX.test(normalizedHandle)) {
+      setError('@handle 须以小写字母或数字开头，仅含小写字母、数字、下划线或短横线，长度 1–32。');
+      return null;
+    }
+    if (existingBots.some((b) => b.id !== bot?.id && b.handle.toLowerCase() === normalizedHandle)) {
+      setError(`@${normalizedHandle} 已被其他 Bot 使用，请换一个 handle。`);
+      return null;
+    }
+    return { trimmedName, normalizedHandle };
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
     setError('');
 
-    if (createdBotPendingAvatar) {
+    if (!editing && createdBotPendingAvatar) {
+      if (!onRetryAvatar) return;
       setBusy(true);
       try {
         const retried = await onRetryAvatar(createdBotPendingAvatar.id, effectiveAvatar);
         setCreatedBotPendingAvatar(null);
-        onCreated(retried);
+        onDone(retried);
       } catch (err) {
         setError(err instanceof Error ? err.message : '头像上传重试失败');
       } finally {
@@ -231,21 +356,13 @@ export function NewBotPage({
       return;
     }
 
-    const trimmedName = name.trim();
-    const normalizedHandle = handle.trim().toLowerCase();
-    if (!trimmedName) {
-      setError('请填写 Bot 名称。');
-      return;
-    }
-    if (!BOT_HANDLE_REGEX.test(normalizedHandle)) {
-      setError('@handle 须以小写字母或数字开头，仅含小写字母、数字、下划线或短横线，长度 1–32。');
-      return;
-    }
-    if (existingHandles.has(normalizedHandle)) {
-      setError(`@${normalizedHandle} 已被其他 Bot 使用，请换一个 handle。`);
-      return;
-    }
-    const chosenAgent = agentOptions.find((opt) => opt.value === selectedAgent);
+    const identity = validateIdentity();
+    if (!identity) return;
+
+    const chosenAgent =
+      selectedAgent === CURRENT_AGENT_VALUE && bot
+        ? { agentId: bot.agentId, model: bot.model, effort: bot.effort }
+        : agentOptions.find((opt) => opt.value === selectedAgent);
     if (!chosenAgent) {
       setError('当前没有可用 Agent，请先在设置中配置模型或本地 CLI。');
       return;
@@ -253,11 +370,42 @@ export function NewBotPage({
 
     setBusy(true);
     try {
+      if (editing && bot && onUpdate) {
+        const saved = await onUpdate({
+          id: bot.id,
+          handle: identity.normalizedHandle,
+          name: identity.trimmedName,
+          avatar: effectiveAvatar,
+          agentId: chosenAgent.agentId,
+          model: chosenAgent.model,
+          effort: chosenAgent.effort,
+          roleMd,
+          grants,
+          limits: {
+            maxConcurrent: inputToLimit(limitInputs.maxConcurrent),
+            maxDaily: inputToLimit(limitInputs.maxDaily),
+            timeLimitMinutes: inputToLimit(limitInputs.timeLimitMinutes),
+            maxUnattendedRounds: inputToLimit(limitInputs.maxUnattendedRounds),
+          },
+          chatLevel,
+          collab: {
+            acceptHandoffs,
+            private: collabPrivate,
+            exceptions: bot.collab?.exceptions || [],
+          },
+          showWorkInProjects,
+          paused,
+        });
+        onDone(saved);
+        return;
+      }
+
+      if (!onCreate) return;
       const baseAvatar: BotAvatar =
         effectiveAvatar.kind === 'upload' ? { kind: 'preset', presetId: 'captain' } : effectiveAvatar;
       const created = await onCreate({
-        handle: normalizedHandle,
-        name: trimmedName,
+        handle: identity.normalizedHandle,
+        name: identity.trimmedName,
         avatar: baseAvatar,
         agentId: chosenAgent.agentId,
         model: chosenAgent.model,
@@ -268,20 +416,18 @@ export function NewBotPage({
         showWorkInProjects: true,
       });
 
-      if (effectiveAvatar.kind === 'upload' && effectiveAvatar.dataUrl) {
+      if (effectiveAvatar.kind === 'upload' && effectiveAvatar.dataUrl && onRetryAvatar) {
         try {
           const withAvatar = await onRetryAvatar(created.id, effectiveAvatar);
-          onCreated(withAvatar);
+          onDone(withAvatar);
         } catch (avatarErr) {
           setCreatedBotPendingAvatar(created);
           setError(
             `Bot 已创建成功（@${created.handle}），但头像上传失败：${avatarErr instanceof Error ? avatarErr.message : String(avatarErr)}。点击「重试上传头像」即可补传，不会重复创建。`,
           );
-          setBusy(false);
-          return;
         }
       } else {
-        onCreated(created);
+        onDone(created);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -299,15 +445,25 @@ export function NewBotPage({
       <form className="wb-page-inner" onSubmit={handleSubmit}>
         <header className="wb-page-head">
           <div>
-            <h1>新建 Bot</h1>
-            <p>统一配置身份、ROLE.md 与可访问资源；不绑定单一项目，授权范围按项列明。</p>
+            <h1>{editing ? '编辑 Bot' : '新建 Bot'}</h1>
+            <p>
+              {editing
+                ? `修改 @${bot?.handle} 的头像、身份、ROLE.md、Agent、资源授权与运行限额。`
+                : '统一配置身份、ROLE.md 与可访问资源；不绑定单一项目，授权范围按项列明。'}
+            </p>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" className="wb-btn-ghost" onClick={onCancel} disabled={busy}>
               取消
             </button>
             <button type="submit" className="wb-btn-ink" disabled={busy}>
-              {busy ? '处理中…' : createdBotPendingAvatar ? '重试上传头像' : '创建 Bot'}
+              {busy
+                ? '处理中…'
+                : editing
+                  ? '保存修改'
+                  : createdBotPendingAvatar
+                    ? '重试上传头像'
+                    : '创建 Bot'}
             </button>
           </div>
         </header>
@@ -411,6 +567,21 @@ export function NewBotPage({
               </div>
             )}
 
+            {avatarMode === 'upload' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <small style={{ color: 'var(--dimmer)' }}>
+                  {uploadedDataUrl ? '已选择图片，点击右侧可重新选择。' : '尚未选择图片，最多 1 MB。'}
+                </small>
+                <button
+                  type="button"
+                  className="wb-btn-ghost"
+                  onClick={() => fileRef.current?.click()}
+                >
+                  选择图片
+                </button>
+              </div>
+            )}
+
             <input
               ref={fileRef}
               type="file"
@@ -453,7 +624,7 @@ export function NewBotPage({
           <div className="wb-field">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <label htmlFor="nb-agent">Agent 与模型</label>
-              {agentOptions.length === 0 && (
+              {agentSelectOptions.length === 0 && (
                 <button type="button" className="wb-btn-ghost" onClick={onOpenSettings}>
                   去设置添加模型
                 </button>
@@ -464,12 +635,12 @@ export function NewBotPage({
               className="wb-select"
               value={selectedAgent}
               onChange={(e) => setSelectedAgent(e.target.value)}
-              disabled={agentOptions.length === 0}
+              disabled={agentSelectOptions.length === 0}
             >
-              {agentOptions.length === 0 ? (
+              {agentSelectOptions.length === 0 ? (
                 <option value="">暂无可用 Agent</option>
               ) : (
-                agentOptions.map((opt) => (
+                agentSelectOptions.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
@@ -488,19 +659,21 @@ export function NewBotPage({
                 {previewDescription ? `当前简介预览：${previewDescription}` : '写明职责边界、沟通习惯与工作方法。'}
               </p>
             </div>
-            <select
-              className="wb-select"
-              style={{ width: 164 }}
-              aria-label="从示例开始"
-              value={templateId}
-              onChange={(e) => applyTemplate(e.target.value as RoleTemplate['id'])}
-            >
-              {ROLE_TEMPLATES.map((tpl) => (
-                <option key={tpl.id} value={tpl.id}>
-                  从示例开始：{tpl.label}
-                </option>
-              ))}
-            </select>
+            {!editing && (
+              <select
+                className="wb-select"
+                style={{ width: 164 }}
+                aria-label="从示例开始"
+                value={templateId}
+                onChange={(e) => applyTemplate(e.target.value as RoleTemplate['id'])}
+              >
+                {ROLE_TEMPLATES.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    从示例开始：{tpl.label}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <textarea
@@ -533,6 +706,23 @@ export function NewBotPage({
             </div>
             <span className="wb-badge-auto">自动</span>
           </div>
+
+          {editing && (
+            <div className="wb-field">
+              <label htmlFor="nb-chat-level">默认对话权限</label>
+              <select
+                id="nb-chat-level"
+                className="wb-select"
+                value={chatLevel}
+                onChange={(e) => setChatLevel(e.target.value as LocalGrantLevel)}
+              >
+                <option value="read">只读（只读文件，不执行命令）</option>
+                <option value="write">读写文件</option>
+                <option value="commands">读写 + 命令</option>
+                <option value="full">完全访问</option>
+              </select>
+            </div>
+          )}
 
           <div className="wb-field">
             <span className="wb-label">项目和电脑</span>
@@ -597,16 +787,30 @@ export function NewBotPage({
                   const idx = grants.indexOf(g);
                   return (
                     <div key={`${g.kind}:${g.target}`} className="wb-list-card">
-                      <div className="wb-list-card-main">
+                      <div className="wb-list-card-main" style={{ flex: 1 }}>
                         <strong>{g.label || g.target}</strong>
                         <small>
                           {g.kind === 'project' ? '项目' : g.kind === 'folder' ? '文件夹' : '电脑'} ·{' '}
                           {GRANT_LEVEL_LABELS[g.level]}
                         </small>
                       </div>
-                      <button type="button" className="wb-btn-ghost" onClick={() => removeGrant(idx)}>
-                        移除
-                      </button>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <select
+                          className="wb-select"
+                          style={{ width: 118 }}
+                          aria-label={`${g.label || g.target} 权限`}
+                          value={g.level}
+                          onChange={(e) => updateGrantLevel(idx, e.target.value as LocalGrantLevel)}
+                        >
+                          <option value="read">只读</option>
+                          <option value="write">读写文件</option>
+                          <option value="commands">读写 + 命令</option>
+                          <option value="full">完全访问</option>
+                        </select>
+                        <button type="button" className="wb-btn-ghost" onClick={() => removeGrant(idx)}>
+                          移除
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -658,16 +862,28 @@ export function NewBotPage({
                   const idx = grants.indexOf(g);
                   return (
                     <div key={`ssh:${g.target}`} className="wb-list-card">
-                      <div className="wb-list-card-main">
+                      <div className="wb-list-card-main" style={{ flex: 1 }}>
                         <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           {g.label || g.target}
                           {g.production && <span className="wb-badge-prod">生产</span>}
                         </strong>
                         <small>SSH · {GRANT_LEVEL_LABELS[g.level]}</small>
                       </div>
-                      <button type="button" className="wb-btn-ghost" onClick={() => removeGrant(idx)}>
-                        移除
-                      </button>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <select
+                          className="wb-select"
+                          style={{ width: 118 }}
+                          aria-label={`${g.label || g.target} SSH 权限`}
+                          value={g.level}
+                          onChange={(e) => updateGrantLevel(idx, e.target.value as SSHGrantLevel)}
+                        >
+                          <option value="read">只读</option>
+                          <option value="exec">可执行</option>
+                        </select>
+                        <button type="button" className="wb-btn-ghost" onClick={() => removeGrant(idx)}>
+                          移除
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -679,7 +895,116 @@ export function NewBotPage({
             <span>渠道与 Webhook 建好后在 Bot 设置 › 入口与触发 里加。</span>
           </div>
         </section>
+
+        {/* 4. 限额与协作（编辑模式） */}
+        {editing && (
+          <section className="wb-section" aria-label="限额与协作">
+            <div>
+              <h2 className="wb-section-title">限额与协作</h2>
+              <p className="wb-section-sub">留空表示不限；限额只影响之后新发起的任务。</p>
+            </div>
+
+            <div className="wb-grid-4">
+              {LIMIT_FIELDS.map((field) => (
+                <div key={field.key} className="wb-field">
+                  <label htmlFor={`nb-limit-${field.key}`}>{field.label}</label>
+                  <input
+                    id={`nb-limit-${field.key}`}
+                    type="text"
+                    inputMode="numeric"
+                    className="wb-input"
+                    placeholder={field.placeholder}
+                    value={limitInputs[field.key]}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 7);
+                      setLimitInputs((prev) => ({ ...prev, [field.key]: digits }));
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="wb-check-grid">
+              <label className="wb-check-row">
+                <input
+                  type="checkbox"
+                  checked={acceptHandoffs}
+                  onChange={(e) => setAcceptHandoffs(e.target.checked)}
+                />
+                <span>
+                  <strong>接收 Bot 交接</strong>
+                  <small>允许其他 Bot 通过交接把任务转给它。</small>
+                </span>
+              </label>
+              <label className="wb-check-row">
+                <input
+                  type="checkbox"
+                  checked={collabPrivate}
+                  onChange={(e) => setCollabPrivate(e.target.checked)}
+                />
+                <span>
+                  <strong>私有 Bot</strong>
+                  <small>限制在公开协作列表里曝光。</small>
+                </span>
+              </label>
+              <label className="wb-check-row">
+                <input
+                  type="checkbox"
+                  checked={showWorkInProjects}
+                  onChange={(e) => setShowWorkInProjects(e.target.checked)}
+                />
+                <span>
+                  <strong>在项目中展示工作会话</strong>
+                  <small>它开的工作会话会汇总到对应项目下。</small>
+                </span>
+              </label>
+              <label className="wb-check-row">
+                <input type="checkbox" checked={paused} onChange={(e) => setPaused(e.target.checked)} />
+                <span>
+                  <strong>暂停运行</strong>
+                  <small>暂停后不响应消息与交接，直到恢复。</small>
+                </span>
+              </label>
+            </div>
+          </section>
+        )}
+
+        {editing && (
+          <div className="wb-page-foot">
+            <button type="button" className="wb-btn-ghost" onClick={onCancel} disabled={busy}>
+              取消
+            </button>
+            <button type="submit" className="wb-btn-ink" disabled={busy}>
+              {busy ? '保存中…' : '保存修改'}
+            </button>
+          </div>
+        )}
       </form>
     </div>
+  );
+}
+
+export function NewBotPage({ onCreate, onRetryAvatar, onCreated, ...rest }: NewBotPageProps) {
+  return (
+    <BotFormPage
+      mode="create"
+      onCreate={onCreate}
+      onRetryAvatar={onRetryAvatar}
+      onDone={onCreated}
+      {...rest}
+    />
+  );
+}
+
+export function EditBotPage({ bot, onUpdate, onSaved, ...rest }: EditBotPageProps) {
+  return (
+    <BotFormPage
+      key={bot.id}
+      mode="edit"
+      bot={bot}
+      onUpdate={onUpdate}
+      onDone={onSaved}
+      {...rest}
+    />
   );
 }

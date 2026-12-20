@@ -282,6 +282,7 @@ export type ActiveView =
   | { kind: 'workflows' }
   | { kind: 'routines' }
   | { kind: 'new_bot' }
+  | { kind: 'edit_bot'; botId: string }
   | { kind: 'bot'; botId: string; tab?: BotRightTab }
   | { kind: 'project'; projectId: string; tab?: 'sessions' | 'tasks' };
 

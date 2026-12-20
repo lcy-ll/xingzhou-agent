@@ -29,6 +29,7 @@ const botChats = [];
 const botRequests = [];
 const botsStore = [];
 const botCreateRequests = [];
+const botUpdateRequests = [];
 const renameRequests = [];
 const reactRequests = [];
 const teams = [];
@@ -102,6 +103,16 @@ w.go = {
           };
           botsStore.push(created);
           return reply(created);
+        }
+        if (name === 'bots.update') {
+          botUpdateRequests.push(params);
+          const idx = botsStore.findIndex((b) => b.id === params.id);
+          const updated = { ...(idx >= 0 ? botsStore[idx] : {}), ...params, id: params.id };
+          if (idx >= 0) botsStore[idx] = updated;
+          return reply(updated);
+        }
+        if (name === 'bot.chat.history') {
+          return reply({ botId: params.botId, chatId: params.chatId, sessionId: 's', running: false, entries: [] });
         }
         if (name === 'bots.chats.list' || name === 'bots.work.list' || name === 'bots.memory.list') return reply([]);
         if (name === 'cli.remove') {
@@ -550,6 +561,38 @@ async function test() {
   assert.equal(botCreateRequests[0].model, 'local:custom');
   assert(q('.sb-bot-row')?.textContent.includes('新 Bot'), '新建的 Bot 应出现在侧栏 Bots 区');
   console.log('sidebar new bot page OK');
+
+  // Bot 编辑：从工作台顶栏进入完整编辑页，修改名称、ROLE.md、限额与协作后保存。
+  await press('.bot-ws-header button', '编辑 Bot');
+  assert(q('.wb-page h1')?.textContent === '编辑 Bot', '应进入 Bot 编辑页');
+  assert.equal(q('#nb-name').value, '新 Bot');
+  assert.equal(q('#nb-handle').value, 'bot');
+  await setText(q('#nb-name'), '新 Bot 改');
+  await setText(q('.wb-page textarea'), '负责编辑后的角色。');
+  await setText(q('#nb-limit-maxConcurrent'), '3');
+  const pausedCheck = Array.from(w.document.querySelectorAll('.wb-check-row')).find((label) =>
+    label.textContent.includes('暂停运行'),
+  )?.querySelector('input');
+  pausedCheck.click();
+  await wait();
+  await press('.wb-page-foot button', '保存修改');
+  await wait(150);
+  assert.equal(q('.wb-page'), null, '保存后应离开编辑页');
+  assert.equal(botUpdateRequests.length, 1);
+  const editReq = botUpdateRequests[0];
+  assert.equal(editReq.id, 'nb1');
+  assert.equal(editReq.name, '新 Bot 改');
+  assert.equal(editReq.handle, 'bot');
+  assert.equal(editReq.model, 'local:custom');
+  assert.equal(editReq.roleMd, '负责编辑后的角色。');
+  assert.equal(editReq.limits.maxConcurrent, 3);
+  assert.equal(editReq.limits.maxDaily, null);
+  assert.equal(editReq.paused, true);
+  assert.equal(editReq.avatar.kind, 'preset');
+  assert.deepEqual(editReq.grants, []);
+  assert(q('.bot-ws-identity strong')?.textContent === '新 Bot 改', '保存后工作台应显示新名称');
+  assert(q('.bot-ws-side')?.textContent.includes('已暂停运行'), '保存后设置页应显示暂停状态');
+  console.log('bot edit page OK');
   // 切回项目内会话，供后续项目协作界面断言使用
   q('.session-item').click();
   await wait(200);

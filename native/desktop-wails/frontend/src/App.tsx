@@ -23,7 +23,7 @@ import { GroupDialog } from './features/group-chat/GroupDialog';
 import { useGroups } from './features/group-chat/useGroups';
 import type { GroupInfo } from './features/group-chat/types';
 import { useBots } from './features/bots/useBots';
-import { NewBotPage } from './features/bots/NewBotPage';
+import { NewBotPage, EditBotPage } from './features/bots/NewBotPage';
 import { BotWorkspaceView } from './features/bots/BotWorkspaceView';
 import { OverviewPage } from './features/bots/OverviewPage';
 import { WorkflowsPage } from './features/bots/WorkflowsPage';
@@ -505,11 +505,24 @@ export function App() {
             onCancel={() => setActiveView({ kind: 'overview' })}
             onOpenSettings={actions.openSettings}
           />
+        ) : activeView.kind === 'edit_bot' && botStore.bots.find((b) => b.id === activeView.botId) ? (
+          <EditBotPage
+            key={activeView.botId}
+            bot={botStore.bots.find((b) => b.id === activeView.botId)!}
+            existingBots={botStore.bots}
+            models={engine.models}
+            projects={engine.projects}
+            sshServers={botStore.sshServers}
+            defaultModelId={engine.activeModelId}
+            onUpdate={botStore.updateBot}
+            onSaved={(saved) => setActiveView({ kind: 'bot', botId: saved.id, tab: 'settings' })}
+            onCancel={() => setActiveView({ kind: 'bot', botId: activeView.botId, tab: 'settings' })}
+            onOpenSettings={actions.openSettings}
+          />
         ) : activeView.kind === 'bot' && botStore.bots.find((b) => b.id === activeView.botId) ? (
           <BotWorkspaceView
             bot={botStore.bots.find((b) => b.id === activeView.botId)!}
             initialTab={activeView.tab}
-            models={engine.models}
             listChats={botStore.listBotChats}
             createChat={botStore.createBotChat}
             listWork={botStore.listBotWork}
@@ -520,9 +533,9 @@ export function App() {
             listMemory={botStore.listBotMemory}
             addMemory={botStore.addBotMemory}
             deleteMemory={botStore.deleteBotMemory}
-            sshServers={botStore.sshServers}
             onUpdateBot={botStore.updateBot}
             onDeleteBot={botStore.deleteBot}
+            onEditBot={(botId) => setActiveView({ kind: 'edit_bot', botId })}
             onDeleted={() => setActiveView({ kind: 'overview' })}
           />
         ) : activeView.kind === 'overview' ? (

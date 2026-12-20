@@ -574,6 +574,60 @@
   gap: 12px;
 }
 
+.wb-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.wb-check-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.wb-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.wb-check-row input[type='checkbox'] {
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.wb-check-row > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wb-check-row strong {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.wb-check-row small {
+  font-size: 11.5px;
+  color: var(--dimmer);
+  line-height: 1.45;
+}
+
+.wb-page-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
 .wb-footnote {
   font-size: 11.5px;
   color: var(--dimmer);
@@ -1310,5 +1364,9 @@
   }
   .wb-grant-row {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .wb-grid-4,
+  .wb-check-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

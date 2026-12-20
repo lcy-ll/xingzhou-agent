@@ -464,7 +464,8 @@ function SidebarView({
           {bots
             .filter((b) => !q || b.name.toLowerCase().includes(q) || b.handle.toLowerCase().includes(q))
             .map((bot) => {
-              const selected = activeView.kind === 'bot' && activeView.botId === bot.id;
+              const selected =
+                (activeView.kind === 'bot' || activeView.kind === 'edit_bot') && activeView.botId === bot.id;
               const expanded = Boolean(expandedBots[bot.id]);
               const st = bot.paused ? 'paused' : bot.runtimeStatus || 'idle';
               return (
@@ -506,9 +507,9 @@ function SidebarView({
                       <button
                         type="button"
                         className="sb-subrow-btn"
-                        onClick={() => onNavigate?.({ kind: 'bot', botId: bot.id, tab: 'settings' })}
+                        onClick={() => onNavigate?.({ kind: 'edit_bot', botId: bot.id })}
                       >
-                        设置与授权
+                        编辑与授权
                       </button>
                     </div>
                   )}

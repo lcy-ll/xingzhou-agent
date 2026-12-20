@@ -370,6 +370,8 @@ export function BotWorkspaceView({
     }
   };
 
+  // 工具调用记录只在引擎内部留痕，不展示在对话线程中。
+  const visibleEntries = entries.filter((entry) => entry.kind !== 'tool');
   const selectedWork = selectedWorkId ? works.find((w) => w.id === selectedWorkId) || null : null;
 
   return (
@@ -423,14 +425,14 @@ export function BotWorkspaceView({
           <div className="bot-chat-scroll" ref={scrollRef}>
             {historyLoading ? (
               <div className="wb-empty">正在加载对话历史…</div>
-            ) : entries.length === 0 && !running && !streamingText ? (
+            ) : visibleEntries.length === 0 && !running && !streamingText ? (
               <div className="wb-empty">
                 <strong>{bot.name}（@{bot.handle}）已就绪</strong>
                 {bot.description || '还没有填写 ROLE.md 简介。直接输入消息开始对话，或让它启动已授权项目的工作会话。'}
               </div>
             ) : (
               <div className="bot-chat-list">
-                {entries.map((entry) => {
+                {visibleEntries.map((entry) => {
                   const p = entry.payload || {};
                   if (entry.kind === 'user') {
                     return (
@@ -460,18 +462,7 @@ export function BotWorkspaceView({
                     );
                   }
                   if (entry.kind === 'tool') {
-                    return (
-                      <div key={entry.seq} className="bot-entry bot-entry-tool">
-                        <details className="bot-tool-card">
-                          <summary>
-                            <span className="bot-tool-name">工具 · {String(p.name || 'tool')}</span>
-                            <span className="bot-tool-status">{String(p.status || '')}</span>
-                          </summary>
-                          {Boolean(p.detail) && <div className="bot-tool-detail">{String(p.detail)}</div>}
-                          {Boolean(p.output) && <pre className="bot-tool-output">{String(p.output)}</pre>}
-                        </details>
-                      </div>
-                    );
+                    return null;
                   }
                   if (entry.kind === 'work_result') {
                     const workId = String(p.workId || '');

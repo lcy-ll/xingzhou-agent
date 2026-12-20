@@ -2735,8 +2735,14 @@ steps:
     const params = raw ? JSON.parse(raw) : {};
     w.__routineCalls.push({ name, params });
     if (name === 'routines.next') {
-      if (!String(params.schedule || '').trim() || String(params.schedule).includes('bad')) {
+      const sched = String(params.schedule || '').trim();
+      if (!sched || sched.includes('bad')) {
         return reply({ valid: false, nextRuns: [], error: '调度表达式不合法：标准 cron 需要 5 段' });
+      }
+      const onceMatch = /^once\s+(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})$/i.exec(sched);
+      if (onceMatch) {
+        const at = new Date(Number(onceMatch[1]), Number(onceMatch[2]) - 1, Number(onceMatch[3]), Number(onceMatch[4]), Number(onceMatch[5]));
+        return reply({ valid: true, nextRuns: at.getTime() > Date.now() ? [at.toISOString()] : [] });
       }
       return reply({ valid: true, nextRuns: ['2026-12-22T01:00:00Z', '2026-12-23T01:00:00Z', '2026-12-24T01:00:00Z'] });
     }
@@ -2924,6 +2930,8 @@ steps:
   await setText(q('input[aria-label="间隔数值"]'), '15');
   await wait(320);
   assert(q('.rt-schedule-preview')?.textContent.includes('@every 15m'), '间隔调度预览应显示 @every 15m');
+  assert.equal(q('.rt-next-runs-title')?.textContent, '接下来三次', '重复调度应显示「接下来三次」');
+  assert.equal(w.document.querySelectorAll('.rt-next-run').length, 3, '重复调度应列出三次触发时间');
   await press('.rt-editor-actions button', '保存修改');
   await wait(120);
   const intervalUpsert = w.__routineCalls.filter((c) => c.name === 'routines.upsert').pop();
@@ -2950,6 +2958,8 @@ steps:
   await setInput(q('input[aria-label="一次性时间"]'), '07:30');
   await wait(320);
   assert(q('.rt-schedule-preview')?.textContent.includes('once 2026-12-31 07:30'), '一次性调度预览应显示 once 表达式');
+  assert.equal(q('.rt-next-runs-title')?.textContent, '运行时间', '一次性调度标题应为「运行时间」而非「接下来三次」');
+  assert.equal(w.document.querySelectorAll('.rt-next-run').length, 1, '一次性调度只应列出一条运行时间');
   await press('.rt-editor-actions button', '保存修改');
   await wait(120);
   const onceUpsert = w.__routineCalls.filter((c) => c.name === 'routines.upsert').pop();

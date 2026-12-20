@@ -260,7 +260,7 @@ export function RoutinesPage({
     };
   }, [routines]);
 
-  // 编辑器里的调度表达式实时校验并预览接下来三次触发时间。
+  // 编辑器里的调度表达式实时校验并预览接下来的触发时间（一次性任务只运行一次，显示运行时间）。
   useEffect(() => {
     if (!editorOpen) return;
     let alive = true;
@@ -526,6 +526,14 @@ export function RoutinesPage({
     editorPreview?.valid && editorPreview.nextRuns.length > 0
       ? formatUpcoming(editorPreview.nextRuns[0])
       : '';
+  const editorIsOnce = /^once\s/i.test(schedule.trim());
+  const editorPreviewCount = editorPreview?.valid ? editorPreview.nextRuns.length : 0;
+  const editorNextRunsTitle = editorIsOnce
+    ? '运行时间'
+    : editorPreviewCount > 0 && editorPreviewCount < 3
+      ? `接下来${editorPreviewCount === 2 ? '两' : '一'}次`
+      : '接下来三次';
+  const editorNextRunsLimit = editorIsOnce ? 1 : 3;
   const editorRunsCount = editorRuns.length;
 
   // ---------- 编辑器视图（对齐整页详情：左侧任务/计划/权限/限制，右侧运行记录） ----------
@@ -894,7 +902,7 @@ export function RoutinesPage({
 
                 <div className="rt-next-runs">
                   <div className="rt-next-runs-head">
-                    <span className="rt-next-runs-title">接下来三次</span>
+                    <span className="rt-next-runs-title">{editorNextRunsTitle}</span>
                     <span className={`rt-schedule-preview ${editorPreview && !editorPreview.valid ? 'err' : ''}`}>
                       {editorPreview && !editorPreview.valid
                         ? editorPreview.error || '调度表达式不合法'
@@ -904,7 +912,7 @@ export function RoutinesPage({
                   {editorPreview && editorPreview.valid ? (
                     editorPreview.nextRuns.length > 0 ? (
                       <ul className="rt-next-run-list">
-                        {editorPreview.nextRuns.slice(0, 3).map((iso) => (
+                        {editorPreview.nextRuns.slice(0, editorNextRunsLimit).map((iso) => (
                           <li key={iso} className="rt-next-run">
                             {formatUpcoming(iso)}
                             <span>{formatDateTime(iso)}</span>

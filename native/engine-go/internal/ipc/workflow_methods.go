@@ -162,6 +162,28 @@ func (s *Server) dispatchWorkflowV2(req request) (any, bool, error) {
 		})
 		return item, true, mapWorkflowErr(repErr)
 
+	case "workflows.tasks.resume":
+		p, err := params[struct {
+			TaskID        string `json:"taskId"`
+			ExtendRounds  int    `json:"extendRounds"`
+			ExtendMinutes int    `json:"extendMinutes"`
+		}](req)
+		if err != nil {
+			return nil, true, err
+		}
+		if s.stores == nil || s.stores.WorkflowSvc == nil {
+			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持工作流任务。"}
+		}
+		extendRounds, extendMinutes := p.ExtendRounds, p.ExtendMinutes
+		if extendRounds <= 0 {
+			extendRounds = 20
+		}
+		if extendMinutes <= 0 {
+			extendMinutes = 60
+		}
+		item, resumeErr := s.stores.WorkflowSvc.ResumeTask(context.Background(), p.TaskID, extendRounds, extendMinutes)
+		return item, true, mapWorkflowErr(resumeErr)
+
 	case "workflows.tasks.cancel":
 		p, err := params[struct {
 			TaskID string `json:"taskId"`

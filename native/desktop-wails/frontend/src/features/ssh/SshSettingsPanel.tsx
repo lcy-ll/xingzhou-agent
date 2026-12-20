@@ -121,8 +121,9 @@ export function SshSettingsPanel({ onServersChanged }: SshSettingsPanelProps) {
   }, [auditServerFilter]);
 
   useEffect(() => {
-    void loadAll('');
-  }, [loadAll]);
+    // 审计筛选变化时重新拉取；统一由该副作用触发，避免 onChange 与副作用互相覆盖结果。
+    void loadAll(auditServerFilter);
+  }, [auditServerFilter]);
 
   const resetServerForm = () => {
     setEditId('');
@@ -587,7 +588,6 @@ export function SshSettingsPanel({ onServersChanged }: SshSettingsPanelProps) {
                 onChange={(e) => {
                   const next = e.target.value;
                   setAuditServerFilter(next);
-                  void loadAll(next);
                 }}
               >
                 <option value="">全部服务器</option>

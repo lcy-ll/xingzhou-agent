@@ -316,3 +316,52 @@ steps:
 		t.Fatalf("打回额度计算异常: %+v", back)
 	}
 }
+
+func TestServiceResumePausedTaskExtendsLimits(t *testing.T) {
+	svc, store, exec := newTestService(t)
+	const raw = `name: 熔断恢复
+limits:
+  maxRounds: 1
+  sendBack: 10
+steps:
+  - id: loop
+    outcomes:
+      - name: again
+        to: loop
+      - name: stop
+        to: end
+`
+	wf := approvedWorkflow(t, store, raw)
+	started, err := svc.StartTask(context.Background(), wf.ID, StartOptions{Title: "熔断"})
+	if err != nil {
+		t.Fatalf("启动失败: %v", err)
+	}
+	paused, err := svc.ReportStep(context.Background(), started.ID, ReportInput{RoundID: "r1_loop", SessionID: "sess-1", Outcome: "again"})
+	if err != nil {
+		t.Fatalf("回报失败: %v", err)
+	}
+	if paused.Status != TaskStatusPaused {
+		t.Fatalf("应因 maxRounds 暂停: %s", paused.Status)
+	}
+	resumed, err := svc.ResumeTask(context.Background(), started.ID, 5, 30)
+	if err != nil {
+		t.Fatalf("恢复失败: %v", err)
+	}
+	if resumed.Status != TaskStatusRunning {
+		t.Fatalf("恢复后应运行: %s", resumed.Status)
+	}
+	if len(exec.started) != 2 || exec.started[1].StepID != "loop" {
+		t.Fatalf("恢复后应启动下一轮 loop: %+v", exec.started)
+	}
+	detailDef, _ := ParseDefinitionJSON(resumed.WorkflowSnapshotJSON)
+	if detailDef.Limits.MaxRounds != 6 || detailDef.Limits.MaxDurationMinutes != DefaultMaxMinutes+30 {
+		t.Fatalf("限额未写回任务快照: %+v", detailDef.Limits)
+	}
+	done, err := svc.ReportStep(context.Background(), started.ID, ReportInput{RoundID: "r2_loop", SessionID: "sess-2", Outcome: "stop"})
+	if err != nil {
+		t.Fatalf("收尾回报失败: %v", err)
+	}
+	if done.Status != TaskStatusDone {
+		t.Fatalf("应完成: %s", done.Status)
+	}
+}

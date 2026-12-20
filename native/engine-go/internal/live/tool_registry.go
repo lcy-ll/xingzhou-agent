@@ -60,7 +60,18 @@ func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage bool, ac
 		tools = append(tools, handoffToBotTool())
 	}
 	if input.SSHTool != nil {
-		tools = append(tools, sshTools()...)
+		sshToolsList := sshTools()
+		if input.PlanOnly {
+			// 只读模式仅暴露查询类 SSH 工具，执行类工具由服务端 PlanOnly 再次拦截。
+			filtered := make([]model.Tool, 0, len(sshToolsList))
+			for _, t := range sshToolsList {
+				if t.Function.Name != "ssh_exec" {
+					filtered = append(filtered, t)
+				}
+			}
+			sshToolsList = filtered
+		}
+		tools = append(tools, sshToolsList...)
 	}
 	if input.OnReportStep != nil {
 		tools = append(tools, reportStepTool())

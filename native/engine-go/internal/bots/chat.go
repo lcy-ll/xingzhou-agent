@@ -426,10 +426,11 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 		ModelID:         modelID,
 		ReasoningEffort: bot.Effort,
 		PlanOnly:        planOnly,
+		RequireApproval: true,
 		WorkspacePath:   wsPath,
 		Turns:           turns,
 		Approve:         approver,
-		SSHTool:         s.BuildSSHTool(bot, chat.SessionID, approver),
+		SSHTool:         s.BuildSSHTool(bot, chat.SessionID, approver, planOnly),
 		OnStartWork: func(wCtx context.Context, req task.StartWorkRequest) (task.StartWorkResult, error) {
 			return s.StartWork(wCtx, bot.ID, chat.ID, req, nil)
 		},
@@ -587,8 +588,10 @@ func CheckWorkGrant(bot Bot, projectPath string) (canonicalPath string, matchedL
 				matched = true
 			}
 		case "project":
-			if gCanon, gErr := resolveRealPath(g.Target); gErr == nil && gCanon == canon {
-				matched = true
+			if gCanon, gErr := resolveRealPath(g.Target); gErr == nil {
+				if canon == gCanon || strings.HasPrefix(canon, gCanon+string(filepath.Separator)) {
+					matched = true
+				}
 			}
 		case "folder":
 			if gCanon, gErr := resolveRealPath(g.Target); gErr == nil {
@@ -747,10 +750,11 @@ func (s *ChatService) executeWork(bot Bot, work BotWork, modelID string, onCompl
 		ModelID:         modelID,
 		ReasoningEffort: bot.Effort,
 		PlanOnly:        false,
+		RequireApproval: true,
 		Project:         proj,
 		Turns:           []task.Turn{{Role: "user", Text: work.Prompt}},
 		Approve:         approver,
-		SSHTool:         s.BuildSSHTool(bot, work.SessionID, approver),
+		SSHTool:         s.BuildSSHTool(bot, work.SessionID, approver, false),
 		OnHandoffToBot: func(hCtx context.Context, req task.HandoffRequest) (task.HandoffResult, error) {
 			return s.HandoffToBot(hCtx, bot, work.ChatID, nil, req)
 		},
@@ -874,6 +878,9 @@ func (s *ChatService) ListSessions(kind, projectPath string) ([]SessionRecord, e
 		if strings.TrimSpace(kind) != "" {
 			query += ` AND s.kind = ?`
 			args = append(args, strings.TrimSpace(kind))
+		} else {
+			// 未指定类型时默认排除工作流步骤内部会话，避免混入普通/ Bot 会话列表。
+			query += ` AND s.kind <> 'task_step'`
 		}
 		if strings.TrimSpace(projectPath) != "" {
 			canon, cErr := resolveRealPath(projectPath)

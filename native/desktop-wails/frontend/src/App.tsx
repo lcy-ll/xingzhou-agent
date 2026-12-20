@@ -520,6 +520,7 @@ export function App() {
             listMemory={botStore.listBotMemory}
             addMemory={botStore.addBotMemory}
             deleteMemory={botStore.deleteBotMemory}
+            sshServers={botStore.sshServers}
             onUpdateBot={botStore.updateBot}
             onDeleteBot={botStore.deleteBot}
             onDeleted={() => setActiveView({ kind: 'overview' })}
@@ -543,6 +544,7 @@ export function App() {
             tasks={botStore.workflowTasks}
             onCreate={botStore.createWorkflow}
             onDelete={botStore.deleteWorkflow}
+            onChanged={() => void botStore.reload()}
           />
         ) : activeView.kind === 'routines' ? (
           <RoutinesPage

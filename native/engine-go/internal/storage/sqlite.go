@@ -109,7 +109,7 @@ func (db *DB) initialize() error {
 	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 0 || version > 2 {
+	if version < 0 || version > 3 {
 		return fmt.Errorf("不支持的资料版本 %d", version)
 	}
 	// WAL 模式下 synchronous=NORMAL 兼顾崩溃一致性与高吞吐，避免流式输出时每批都触发同步 fsync 阻塞。
@@ -123,7 +123,7 @@ func (db *DB) initialize() error {
 			return err
 		}
 	}
-	if version == 2 {
+	if version == 3 {
 		return nil
 	}
 	tx, err := db.db.Begin()
@@ -147,7 +147,7 @@ func (db *DB) initialize() error {
 			return fmt.Errorf("初始化关系表失败: %w", err)
 		}
 	}
-	if _, err := tx.Exec("PRAGMA user_version = 2"); err != nil {
+	if _, err := tx.Exec("PRAGMA user_version = 3"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -368,6 +368,8 @@ func (db *DB) Load(kind string) ([]Entry, error) {
 	if err := db.flushLocked(); err != nil {
 		return nil, err
 	}
+	db.sqlMu.Lock()
+	defer db.sqlMu.Unlock()
 	rows, err := db.db.Query("SELECT key,value FROM state WHERE kind=? ORDER BY rowid", kind)
 	if err != nil {
 		return nil, err
@@ -391,6 +393,8 @@ func (db *DB) Read(kind, key string) ([]byte, error) {
 	if err := db.flushLocked(); err != nil {
 		return nil, err
 	}
+	db.sqlMu.Lock()
+	defer db.sqlMu.Unlock()
 	var data []byte
 	err := db.db.QueryRow("SELECT value FROM state WHERE kind=? AND key=?", kind, key).Scan(&data)
 	return data, err

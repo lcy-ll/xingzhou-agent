@@ -80,6 +80,9 @@ func knownHostsHasHost(khPath, host string, port int) (bool, string) {
 
 // ensureHostKey 实现首次连接记录主机指纹到独立 known_hosts 与 last_check；若指纹变化则拒绝连接。
 func (s *Store) ensureHostKey(ctx context.Context, sv Server) (khPath string, fingerprint string, err error) {
+	if err := ValidateHost(sv.Host); err != nil {
+		return "", "", err
+	}
 	khPath = s.knownHostsPath()
 	if err := os.MkdirAll(filepath.Dir(khPath), 0o700); err != nil {
 		return "", "", err
@@ -104,7 +107,7 @@ func (s *Store) ensureHostKey(ctx context.Context, sv Server) (khPath string, fi
 	// 首次连接：通过 ssh-keyscan 获取主机公钥并计算 SHA256 指纹
 	scanCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	args := []string{"-T", "5", "-p", strconv.Itoa(sv.Port), sv.Host}
+	args := []string{"-T", "5", "-p", strconv.Itoa(sv.Port), "--", sv.Host}
 	out, scanErr := exec.CommandContext(scanCtx, "/usr/bin/ssh-keyscan", args...).Output()
 	if scanErr != nil || len(bytes.TrimSpace(out)) == 0 {
 		return khPath, "", fmt.Errorf("无法获取服务器 %s:%d 的 SSH 主机指纹，请确认主机可达且 SSH 服务已启动", sv.Host, sv.Port)
@@ -210,11 +213,17 @@ func (s *Store) ExecSSH(ctx context.Context, sv Server, command string, timeoutS
 	if keyPath != "" {
 		args = append(args, "-i", keyPath, "-o", "IdentitiesOnly=yes")
 	}
+	if err := ValidateHost(sv.Host); err != nil {
+		return ExecResult{ExitCode: -1}, fp, err
+	}
+	if err := ValidateUser(sv.User); err != nil {
+		return ExecResult{ExitCode: -1}, fp, err
+	}
 	target := sv.Host
 	if strings.TrimSpace(sv.User) != "" {
 		target = strings.TrimSpace(sv.User) + "@" + sv.Host
 	}
-	args = append(args, target, command)
+	args = append(args, "--", target, command)
 
 	cmd := exec.CommandContext(runCtx, "/usr/bin/ssh", args...)
 	stdoutBuf := &limitedBuffer{limit: MaxOutputBytes}

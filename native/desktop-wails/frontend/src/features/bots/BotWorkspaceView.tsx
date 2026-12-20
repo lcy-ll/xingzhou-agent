@@ -7,6 +7,7 @@ import { IconSend, IconStop } from '../../components/Icons';
 import { BotAvatarBadge } from './BotAvatarBadge';
 import {
   GRANT_LEVEL_LABELS,
+  type BotGrant,
   type BotChatRecord,
   type BotMemoryRecord,
   type BotRecord,
@@ -18,6 +19,8 @@ import {
   type ChatHistoryResult,
   type ChatSendResult,
   type LocalGrantLevel,
+  type SSHGrantLevel,
+  type SSHServerRecord,
   type ThreadEntry,
 } from './types';
 
@@ -25,6 +28,7 @@ interface Props {
   bot: BotRecord;
   initialTab?: BotRightTab;
   models: ModelInfo[];
+  sshServers: SSHServerRecord[];
   listChats: (botId: string) => Promise<BotChatRecord[]>;
   createChat: (botId: string, title: string) => Promise<BotChatRecord>;
   listWork: (botId: string) => Promise<BotWorkRecord[]>;
@@ -76,6 +80,7 @@ export function BotWorkspaceView({
   bot,
   initialTab = 'work',
   models,
+  sshServers,
   listChats,
   createChat,
   listWork,
@@ -110,6 +115,9 @@ export function BotWorkspaceView({
   const [draftName, setDraftName] = useState(bot.name);
   const [draftModel, setDraftModel] = useState(bot.model);
   const [draftLevel, setDraftLevel] = useState<LocalGrantLevel>(bot.chatLevel || 'read');
+  const [draftGrants, setDraftGrants] = useState<BotGrant[]>(bot.grants || []);
+  const [newSshId, setNewSshId] = useState('');
+  const [newSshLevel, setNewSshLevel] = useState<SSHGrantLevel>('read');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -126,7 +134,17 @@ export function BotWorkspaceView({
     setDraftName(bot.name);
     setDraftModel(bot.model);
     setDraftLevel(bot.chatLevel || 'read');
-  }, [bot.id, bot.roleMd, bot.name, bot.model, bot.chatLevel]);
+    setDraftGrants(bot.grants || []);
+  }, [bot.id, bot.roleMd, bot.name, bot.model, bot.chatLevel, bot.grants]);
+
+  // SSH 服务器列表变化时补选首个可选服务器。
+  useEffect(() => {
+    const sshGrants = draftGrants.filter((g) => g.kind === 'ssh');
+    const candidate = sshServers.find((s) => !sshGrants.some((g) => g.target === s.id));
+    if (candidate && !sshServers.some((s) => s.id === newSshId)) {
+      setNewSshId(candidate.id);
+    }
+  }, [sshServers, draftGrants, newSshId]);
 
   // 切换 Bot 时拉取聊天 / 工作 / 记忆列表并重置默认对话。
   useEffect(() => {
@@ -322,6 +340,7 @@ export function BotWorkspaceView({
         roleMd: draftRole,
         model: draftModel,
         chatLevel: draftLevel,
+        grants: draftGrants,
       });
       setNotice('设置已保存');
     } catch (err) {
@@ -731,19 +750,84 @@ export function BotWorkspaceView({
                     </select>
                   </div>
                   <div className="wb-field">
-                    <span className="wb-label">授权（{bot.grants.length}）</span>
-                    {bot.grants.length === 0 ? (
+                    <span className="wb-label">授权（{draftGrants.length}）</span>
+                    {draftGrants.length === 0 ? (
                       <small style={{ color: 'var(--dimmer)' }}>未配置额外项目或 SSH 授权。</small>
                     ) : (
-                      bot.grants.map((g, i) => (
+                      draftGrants.map((g, i) => (
                         <div key={`${g.kind}:${g.target}:${i}`} className="wb-list-card">
                           <div className="wb-list-card-main">
-                            <strong>{g.label || g.target}</strong>
+                            <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              {g.label || g.target}
+                              {g.production && <span className="wb-badge-prod">生产</span>}
+                            </strong>
                             <small>{g.kind} · {GRANT_LEVEL_LABELS[g.level]}</small>
                           </div>
+                          {g.kind === 'ssh' && (
+                            <button
+                              type="button"
+                              className="wb-btn-ghost"
+                              onClick={() => setDraftGrants((prev) => prev.filter((_, idx) => idx !== i))}
+                            >
+                              移除
+                            </button>
+                          )}
                         </div>
                       ))
                     )}
+                  </div>
+                  <div className="wb-field">
+                    <span className="wb-label">添加 SSH 服务器授权</span>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <select
+                        className="wb-select"
+                        value={newSshId}
+                        onChange={(e) => setNewSshId(e.target.value)}
+                        disabled={sshServers.length === 0}
+                      >
+                        <option value="">
+                          {sshServers.length === 0 ? '暂未配置 SSH 服务器（可在设置 › SSH 服务器添加）' : '选择 SSH 服务器'}
+                        </option>
+                        {sshServers.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} ({s.host}){s.production ? ' · 生产' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        className="wb-select"
+                        style={{ maxWidth: 110 }}
+                        value={newSshLevel}
+                        onChange={(e) => setNewSshLevel(e.target.value as SSHGrantLevel)}
+                        disabled={sshServers.length === 0}
+                      >
+                        <option value="read">只读</option>
+                        <option value="exec">可执行</option>
+                      </select>
+                      <button
+                        type="button"
+                        className="wb-btn-ghost"
+                        disabled={!newSshId}
+                        onClick={() => {
+                          const server = sshServers.find((s) => s.id === newSshId);
+                          if (!server) return;
+                          setDraftGrants((prev) => [
+                            ...prev.filter((g) => !(g.kind === 'ssh' && g.target === server.id)),
+                            {
+                              kind: 'ssh',
+                              target: server.id,
+                              label: server.name,
+                              level: newSshLevel,
+                              production: server.production,
+                            },
+                          ]);
+                          setNewSshId('');
+                        }}
+                      >
+                        添加
+                      </button>
+                    </div>
+                    <small style={{ color: 'var(--dimmer)' }}>改完 SSH 授权后点击下方「保存设置」生效。</small>
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <button

@@ -173,6 +173,9 @@ func (s *Store) ImportFromConfig(configPath string) (ImportConfigResult, error) 
 			}
 		}
 
+		if ValidateHost(h.HostName) != nil || ValidateUser(h.User) != nil {
+			continue
+		}
 		sv := Server{
 			Name:         h.Alias,
 			Host:         h.HostName,

@@ -69,6 +69,10 @@ func (e *RunnerExecutor) StartStep(_ context.Context, req RunStepRequest) (strin
 			return "", fmt.Errorf("项目目录不可用：%s", projPath)
 		}
 	}
+	modelID := e.pickModel()
+	if modelID == "" {
+		return "", errors.New("没有可用模型，请先在设置中配置模型后再执行工作流步骤")
+	}
 	sessionID := newID("sess")
 	now := nowISO()
 	title := strings.TrimSpace(req.WorkflowName + " · " + req.StepName)
@@ -82,8 +86,8 @@ func (e *RunnerExecutor) StartStep(_ context.Context, req RunStepRequest) (strin
 	err := e.db.WithSQL(func(conn *sql.DB) error {
 		if _, err := conn.Exec(`INSERT INTO sessions (
 			id, kind, origin, project_path, agent_id, model, effort, mode, title, status, task_id, step_id, created_at, updated_at
-		) VALUES (?, 'task_step', 'task', ?, '', '', '', 'step', ?, 'running', ?, ?, ?, ?)`,
-			sessionID, nullableProject, title, req.TaskID, req.RoundID, now, now); err != nil {
+		) VALUES (?, 'task_step', 'task', ?, '', ?, '', 'step', ?, 'running', ?, ?, ?, ?)`,
+			sessionID, nullableProject, modelID, title, req.TaskID, req.RoundID, now, now); err != nil {
 			return err
 		}
 		return appendThreadEntry(conn, sessionID, "user", map[string]any{
@@ -103,7 +107,7 @@ func (e *RunnerExecutor) StartStep(_ context.Context, req RunStepRequest) (strin
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
-		e.runStep(sctx, req, sessionID, projPath)
+		e.runStep(sctx, req, sessionID, projPath, modelID)
 		e.mu.Lock()
 		delete(e.active, sessionID)
 		e.mu.Unlock()
@@ -124,7 +128,7 @@ func (e *RunnerExecutor) CancelSteps(_ context.Context, sessionIDs []string) err
 	return nil
 }
 
-func (e *RunnerExecutor) runStep(ctx context.Context, req RunStepRequest, sessionID, projPath string) {
+func (e *RunnerExecutor) runStep(ctx context.Context, req RunStepRequest, sessionID, projPath, modelID string) {
 	proj := &task.Project{ID: newID("wfproj"), Path: projPath}
 	if projPath != "" {
 		proj.Name = filepath.Base(projPath)
@@ -157,10 +161,13 @@ func (e *RunnerExecutor) runStep(ctx context.Context, req RunStepRequest, sessio
 	e.hmu.RUnlock()
 
 	input := task.RunInput{
-		ID:       newID("wfrun"),
-		Scenario: "reply",
-		Project:  proj,
-		Turns:    []task.Turn{{Role: "user", Text: req.Prompt}},
+		ID:              newID("wfrun"),
+		Scenario:        "reply",
+		ModelID:         modelID,
+		PlanOnly:        req.PlanOnly,
+		RequireApproval: req.RequireApproval,
+		Project:         proj,
+		Turns:           []task.Turn{{Role: "user", Text: req.Prompt}},
 		OnReportStep: func(rctx context.Context, r task.ReportStepRequest) (task.ReportStepResult, error) {
 			if onReport == nil {
 				return task.ReportStepResult{}, errors.New("工作流回报通道尚未就绪")
@@ -179,6 +186,11 @@ func (e *RunnerExecutor) runStep(ctx context.Context, req RunStepRequest, sessio
 			markReported()
 			return task.ReportStepResult{Accepted: true, TaskStatus: updated.Status}, nil
 		},
+	}
+
+	if req.RequireApproval {
+		// 工作流步骤暂不弹交互审批卡：显式要求审批的任务默认拒绝需要审批的操作。
+		input.Approve = func(context.Context, task.ApprovalRequest) (bool, error) { return false, nil }
 	}
 
 	var buf strings.Builder
@@ -261,6 +273,18 @@ func (e *RunnerExecutor) handleUnreported(
 		"auto":    true,
 		"outcome": fallback,
 	})
+}
+
+// pickModel 选择步骤会话使用的模型：沿用与 Bot 相同的约定，取执行器当前可用模型列表中的第一个。
+func (e *RunnerExecutor) pickModel() string {
+	if e == nil || e.runner == nil {
+		return ""
+	}
+	models := e.runner.Models()
+	if len(models) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(models[0].ID)
 }
 
 func stepErrorMessage(err error) string {

@@ -222,6 +222,37 @@ func (s *Store) SaveTaskState(id string, state *TaskState) (Task, error) {
 	return s.GetTask(id)
 }
 
+// UpdateTaskDefinition 更新任务保存的工作流定义快照（例如恢复暂停任务前调高限额）。
+func (s *Store) UpdateTaskDefinition(id string, def *Definition) (Task, error) {
+	if s == nil || s.db == nil {
+		return Task{}, errors.New("存储尚未就绪")
+	}
+	if def == nil {
+		return Task{}, fmt.Errorf("%w：缺少工作流定义", ErrTaskStateInvalid)
+	}
+	snapshot, err := json.Marshal(def)
+	if err != nil {
+		return Task{}, err
+	}
+	hash := sha256Hex(string(snapshot))
+	updated := nowISO()
+	err = s.db.WithSQL(func(conn *sql.DB) error {
+		res, err := conn.Exec(`UPDATE workflow_tasks SET workflow_snapshot_json=?, workflow_hash=?, updated_at=? WHERE id=?`,
+			string(snapshot), hash, updated, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrTaskNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return Task{}, err
+	}
+	return s.GetTask(id)
+}
+
 // DeleteTask 删除一条工作流任务记录。
 func (s *Store) DeleteTask(id string) error {
 	if s == nil || s.db == nil {

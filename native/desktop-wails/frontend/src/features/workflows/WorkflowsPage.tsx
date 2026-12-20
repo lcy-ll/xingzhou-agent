@@ -15,6 +15,8 @@ interface Props {
   tasks: WorkflowTaskRecord[];
   onCreate: (name: string, yaml: string) => Promise<WorkflowRecord>;
   onDelete: (id: string) => Promise<void>;
+  /** 写操作成功后通知父级刷新 Bot/工作流/任务缓存，避免切换视图后状态回退。 */
+  onChanged?: () => void;
 }
 
 type Mode = 'library' | 'editor' | 'task';
@@ -37,7 +39,7 @@ function taskStatusClass(status: string): string {
   }
 }
 
-export function WorkflowsPage({ workflows, tasks, onCreate, onDelete }: Props) {
+export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, onChanged }: Props) {
   const [localWorkflows, setLocalWorkflows] = useState<WorkflowRecord[]>(workflows);
   const [localTasks, setLocalTasks] = useState<WorkflowTaskRecord[]>(tasks);
   const [mode, setMode] = useState<Mode>('library');
@@ -83,6 +85,10 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete }: Props) {
     }
   }, []);
 
+  useEffect(() => {
+    void refreshTasks();
+  }, [refreshTasks]);
+
   const upsertWorkflow = useCallback((wf: WorkflowRecord) => {
     setLocalWorkflows((prev) => {
       const idx = prev.findIndex((w) => w.id === wf.id);
@@ -120,6 +126,7 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete }: Props) {
       });
       setStartFor(null);
       await refreshTasks();
+      onChanged?.();
       setTaskId(created.id);
       setMode('task');
     } catch (err) {
@@ -139,6 +146,7 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete }: Props) {
       await onDelete(id);
       setLocalWorkflows((prev) => prev.filter((w) => w.id !== id));
       setDeleteConfirmId(null);
+      onChanged?.();
     } catch (err) {
       setPageError(err instanceof Error ? err.message : '删除失败');
     }
@@ -163,6 +171,7 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete }: Props) {
             }
             return [t, ...prev];
           });
+          onChanged?.();
         }}
       />
     );
@@ -179,10 +188,12 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete }: Props) {
             onSaved={(wf) => {
               upsertWorkflow(wf);
               setEditing(wf);
+              onChanged?.();
             }}
             onApproved={(wf) => {
               upsertWorkflow(wf);
               setEditing(wf);
+              onChanged?.();
             }}
             onCancel={() => {
               setEditing(null);

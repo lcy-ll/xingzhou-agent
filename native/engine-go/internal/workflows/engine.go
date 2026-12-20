@@ -433,7 +433,7 @@ func finishRound(st *TaskState, def *Definition, round *Round, outcome *Outcome,
 		return nil
 	}
 
-	for _, to := range outcome.To {
+	for i, to := range outcome.To {
 		if to == EndTarget {
 			continue
 		}
@@ -453,7 +453,8 @@ func finishRound(st *TaskState, def *Definition, round *Round, outcome *Outcome,
 			continue
 		}
 		if err := checkLimitsBeforeLaunch(st, def, now); err != nil {
-			queueTargets(st, def, round, outcome, now, st.PauseReason)
+			// 只把尚未启动的剩余目标入队，避免已启动的前序目标在恢复后被重复执行。
+			queueTargetsSlice(st, round, outcome, outcome.To[i:], now, st.PauseReason)
 			refreshStatus(st, now)
 			return nil
 		}
@@ -467,7 +468,11 @@ func finishRound(st *TaskState, def *Definition, round *Round, outcome *Outcome,
 }
 
 func queueTargets(st *TaskState, def *Definition, round *Round, outcome *Outcome, now time.Time, reason string) {
-	for _, to := range outcome.To {
+	queueTargetsSlice(st, round, outcome, outcome.To, now, reason)
+}
+
+func queueTargetsSlice(st *TaskState, round *Round, outcome *Outcome, targets []string, now time.Time, reason string) {
+	for _, to := range targets {
 		if to == EndTarget {
 			continue
 		}

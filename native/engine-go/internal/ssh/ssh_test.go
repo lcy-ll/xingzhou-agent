@@ -263,3 +263,47 @@ func TestExecuteToolGrantsAndApprovalAudit(t *testing.T) {
 		t.Fatalf("expected audit records for denied and rejected attempts, got %d", len(audits))
 	}
 }
+
+func TestValidateTargetsAndPlanOnlyGuard(t *testing.T) {
+	for _, bad := range []string{"-oProxyCommand=id", "host name", "host;rm -rf /", "--option", "a\nb"} {
+		if ValidateHost(bad) == nil {
+			t.Fatalf("非法主机 %q 应被拒绝", bad)
+		}
+	}
+	for _, good := range []string{"example.com", "10.0.0.8", "2001:db8::1", "[2001:db8::1]", "prod-api.internal"} {
+		if err := ValidateHost(good); err != nil {
+			t.Fatalf("合法主机 %q 不应被拒绝: %v", good, err)
+		}
+	}
+	if ValidateUser("") != nil || ValidateUser("deploy") != nil {
+		t.Fatalf("空用户名与普通用户名应合法")
+	}
+	for _, bad := range []string{"-x", "root@host", "bad user"} {
+		if ValidateUser(bad) == nil {
+			t.Fatalf("非法用户名 %q 应被拒绝", bad)
+		}
+	}
+
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := NewStore(db)
+	store.SetKeychain(&memKeychain{})
+	if _, err := store.UpsertServer(Server{Name: "bad", Host: "-oProxyCommand=id"}); !errors.Is(err, ErrInvalidTarget) {
+		t.Fatalf("UpsertServer 应拒绝注入型主机，实际: %v", err)
+	}
+	if _, err := store.UpsertServer(Server{Name: "bad", Host: "example.com", User: "-oX"}); !errors.Is(err, ErrInvalidTarget) {
+		t.Fatalf("UpsertServer 应拒绝注入型用户名，实际: %v", err)
+	}
+
+	// 只读模式（PlanOnly）下即便有 exec 授权也必须拒绝 ssh_exec，且不依赖服务器存在
+	out, err := store.ExecuteTool(context.Background(), ToolContext{
+		BotID: "b1", SessionID: "s1", PlanOnly: true,
+		Grants: []BotGrant{{ServerID: "*", Level: "exec"}},
+	}, "ssh_exec", map[string]any{"server_id": "any", "command": "id"})
+	if err == nil || out != "" || !strings.Contains(err.Error(), "PlanOnly") {
+		t.Fatalf("PlanOnly 应拒绝 ssh_exec，实际 out=%q err=%v", out, err)
+	}
+}

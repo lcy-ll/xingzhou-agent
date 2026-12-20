@@ -18,7 +18,9 @@ type fakeStepRunner struct {
 	run func(ctx context.Context, input task.RunInput, emit func(task.Update)) error
 }
 
-func (f *fakeStepRunner) Models() []task.Model           { return nil }
+func (f *fakeStepRunner) Models() []task.Model {
+	return []task.Model{{ID: "test-model", Name: "Test Model"}}
+}
 func (f *fakeStepRunner) Validate(string, *string) error { return nil }
 func (f *fakeStepRunner) Run(ctx context.Context, in task.RunInput, emit func(task.Update)) error {
 	return f.run(ctx, in, emit)
@@ -281,4 +283,94 @@ func TestRunnerExecutorCancelStopsRunningStep(t *testing.T) {
 	if got := sessionStatus(t, db, state.Rounds[0].SessionID); got != "idle" {
 		t.Fatalf("取消后会话状态应为 idle，实际 %s", got)
 	}
+}
+
+func TestRunnerExecutorUsesDefaultModelAndPermissions(t *testing.T) {
+	db, store := openTestEnv(t)
+	var captured task.RunInput
+	exec := NewRunnerExecutor(context.Background(), db, &fakeStepRunner{
+		run: func(ctx context.Context, in task.RunInput, emit func(task.Update)) error {
+			captured = in
+			emit(task.Update{Text: "ok"})
+			_, err := in.OnReportStep(ctx, task.ReportStepRequest{Outcome: "ok", Note: "done"})
+			return err
+		},
+	})
+	svc := NewService(store, exec)
+	exec.Bind(
+		func(rctx context.Context, taskID string, in ReportInput) (Task, error) {
+			return svc.ReportStep(rctx, taskID, in)
+		},
+		func(rctx context.Context, taskID, roundID, message string) error {
+			_, err := svc.FailStepRound(rctx, taskID, roundID, message)
+			return err
+		},
+	)
+	wf := approvedWorkflow(t, store, `name: 单步
+steps:
+  - id: solo
+    outcomes:
+      - name: ok
+        to: end
+`)
+	started, err := svc.StartTask(context.Background(), wf.ID, StartOptions{
+		Title: "模型与权限", ProjectPath: t.TempDir(), PermissionJSON: `{"planOnly":true,"requireApproval":true}`,
+	})
+	if err != nil {
+		t.Fatalf("启动失败: %v", err)
+	}
+	exec.Wait()
+	done := waitTaskStatus(t, store, started.ID, TaskStatusDone, 2*time.Second)
+	if captured.ModelID != "test-model" {
+		t.Fatalf("步骤应使用默认模型 test-model，实际 %q", captured.ModelID)
+	}
+	if !captured.PlanOnly || !captured.RequireApproval || captured.Approve == nil {
+		t.Fatalf("任务权限配置未传入步骤输入: planOnly=%v requireApproval=%v approveNil=%v", captured.PlanOnly, captured.RequireApproval, captured.Approve == nil)
+	}
+	if ok, _ := captured.Approve(context.Background(), task.ApprovalRequest{Tool: "run_command"}); ok {
+		t.Fatalf("无交互审批时 RequireApproval 默认应拒绝")
+	}
+	state, _ := ParseTaskState(done)
+	var model string
+	if err := db.WithSQL(func(conn *sql.DB) error {
+		return conn.QueryRow(`SELECT model FROM sessions WHERE id=?`, state.Rounds[0].SessionID).Scan(&model)
+	}); err != nil {
+		t.Fatalf("读取会话模型失败: %v", err)
+	}
+	if model != "test-model" {
+		t.Fatalf("sessions.model 应写为 test-model，实际 %q", model)
+	}
+}
+
+func TestRunnerExecutorNoModelMarksStepFailed(t *testing.T) {
+	db, store := openTestEnv(t)
+	exec := NewRunnerExecutor(context.Background(), db, &noModelRunner{})
+	svc := NewService(store, exec)
+	exec.Bind(
+		func(rctx context.Context, taskID string, in ReportInput) (Task, error) {
+			return svc.ReportStep(rctx, taskID, in)
+		},
+		func(rctx context.Context, taskID, roundID, message string) error {
+			_, err := svc.FailStepRound(rctx, taskID, roundID, message)
+			return err
+		},
+	)
+	wf := approvedWorkflow(t, store, execLinearYAML)
+	started, err := svc.StartTask(context.Background(), wf.ID, StartOptions{Title: "无模型"})
+	if err != nil {
+		t.Fatalf("启动失败: %v", err)
+	}
+	done := waitTaskStatus(t, store, started.ID, TaskStatusFailed, 2*time.Second)
+	state, _ := ParseTaskState(done)
+	if !strings.Contains(state.Rounds[0].Error, "没有可用模型") {
+		t.Fatalf("无模型时应给出明确失败原因: %+v", state.Rounds[0])
+	}
+}
+
+type noModelRunner struct{}
+
+func (noModelRunner) Models() []task.Model           { return nil }
+func (noModelRunner) Validate(string, *string) error { return nil }
+func (noModelRunner) Run(context.Context, task.RunInput, func(task.Update)) error {
+	return errors.New("不应被调用")
 }

@@ -24,6 +24,8 @@ type ToolContext struct {
 	SessionID string
 	Grants    []BotGrant
 	Approve   func(ctx context.Context, req task.ApprovalRequest) (bool, error)
+	// PlanOnly 为 true 时禁止执行类工具（ssh_exec），只允许只读查询。
+	PlanOnly bool
 }
 
 func (tc ToolContext) grantFor(serverID string) string {
@@ -86,6 +88,9 @@ func (s *Store) ExecuteTool(ctx context.Context, tc ToolContext, toolName string
 	}
 	if args == nil {
 		args = map[string]any{}
+	}
+	if toolName == "ssh_exec" && tc.PlanOnly {
+		return "", errors.New("只读模式（PlanOnly）下禁止执行 ssh_exec")
 	}
 
 	if toolName == "ssh_list_servers" {

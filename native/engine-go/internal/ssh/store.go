@@ -221,6 +221,12 @@ func (s *Store) UpsertServer(sv Server) (Server, error) {
 	if sv.Host == "" {
 		return Server{}, ErrInvalidHost
 	}
+	if err := ValidateHost(sv.Host); err != nil {
+		return Server{}, err
+	}
+	if err := ValidateUser(sv.User); err != nil {
+		return Server{}, err
+	}
 	if sv.Name == "" {
 		sv.Name = sv.Host
 	}

@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -90,5 +92,50 @@ func TestCloseConcurrentWithWrites(t *testing.T) {
 	}
 	if _, err := db.Read("k", "after"); err == nil {
 		t.Fatal("关闭后 Read 应返回错误")
+	}
+}
+
+func TestMigrateVersion2To3CreatesPhase4Tables(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "profile")
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟升级前的库：user_version=2 且缺少第四阶段新增的 ssh_leases / ssh_server_checks 表
+	if err := db.WithSQL(func(conn *sql.DB) error {
+		if _, err := conn.Exec(`DROP TABLE ssh_leases`); err != nil {
+			return err
+		}
+		if _, err := conn.Exec(`DROP TABLE ssh_server_checks`); err != nil {
+			return err
+		}
+		_, err := conn.Exec(`PRAGMA user_version = 2`)
+		return err
+	}); err != nil {
+		t.Fatalf("构造旧库失败: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("资料目录缺失: %v", err)
+	}
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("重新打开旧库失败: %v", err)
+	}
+	defer reopened.Close()
+	var version, tables int
+	if err := reopened.WithSQL(func(conn *sql.DB) error {
+		if err := conn.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+			return err
+		}
+		return conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('ssh_leases','ssh_server_checks')`).Scan(&tables)
+	}); err != nil {
+		t.Fatalf("检查迁移结果失败: %v", err)
+	}
+	if version != 3 || tables != 2 {
+		t.Fatalf("期望迁移到 user_version=3 且补齐 2 张表，实际 version=%d tables=%d", version, tables)
 	}
 }

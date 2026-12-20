@@ -3,6 +3,7 @@ package workflows
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -35,6 +36,15 @@ type RunStepRequest struct {
 	// FallbackOutcome 在步骤只定义了一个 outcome 且不要求文档时非空：
 	// 若步骤会话正常结束却没有调用 report_step，执行器可用它自动回报，避免任务卡住。
 	FallbackOutcome string
+	// PlanOnly 与 RequireApproval 来自任务的 permissionJson 配置，传给步骤会话执行器。
+	PlanOnly        bool
+	RequireApproval bool
+}
+
+// taskPermission 描述任务级权限配置（workflow_tasks.permission_json）。
+type taskPermission struct {
+	PlanOnly        bool `json:"planOnly"`
+	RequireApproval bool `json:"requireApproval"`
 }
 
 // StepExecutor 由运行时实现：为步骤创建 task_step 会话并异步执行 Prompt。
@@ -179,6 +189,54 @@ func (s *Service) FailStepRound(ctx context.Context, taskID, roundID, message st
 	return s.save(rc)
 }
 
+// ResumeTask 为暂停中的任务调高轮次/时长限额后继续执行等待队列中的步骤。
+func (s *Service) ResumeTask(ctx context.Context, taskID string, extendRounds, extendMinutes int) (Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rc, err := s.load(taskID)
+	if err != nil {
+		return Task{}, err
+	}
+	if rc.state.Status != TaskStatusPaused {
+		return rc.task, nil
+	}
+	changed := false
+	if extendRounds > 0 {
+		next := rc.def.Limits.MaxRounds + extendRounds
+		if next > MaxMaxRounds {
+			next = MaxMaxRounds
+		}
+		if next != rc.def.Limits.MaxRounds {
+			rc.def.Limits.MaxRounds = next
+			changed = true
+		}
+	}
+	if extendMinutes > 0 {
+		next := rc.def.Limits.MaxDurationMinutes + extendMinutes
+		if next > MaxMaxMinutes {
+			next = MaxMaxMinutes
+		}
+		if next != rc.def.Limits.MaxDurationMinutes {
+			rc.def.Limits.MaxDurationMinutes = next
+			changed = true
+		}
+	}
+	if changed {
+		updated, uErr := s.store.UpdateTaskDefinition(taskID, rc.def)
+		if uErr != nil {
+			return Task{}, uErr
+		}
+		rc.task = updated
+	}
+	if err := ResumeTask(rc.state, rc.def, rc.now); err != nil {
+		return Task{}, err
+	}
+	if err := s.drive(ctx, rc); err != nil {
+		return Task{}, err
+	}
+	return s.save(rc)
+}
+
 // CancelTask 取消任务并中止所有仍在执行的步骤会话。
 func (s *Service) CancelTask(ctx context.Context, taskID string) (Task, error) {
 	s.mu.Lock()
@@ -238,6 +296,10 @@ func (s *Service) drive(ctx context.Context, rc *runContext) error {
 				if len(step.Outcomes) == 1 && step.HandIn != HandInDocument {
 					fallback = step.Outcomes[0].Name
 				}
+				var perm taskPermission
+				if strings.TrimSpace(rc.task.PermissionJSON) != "" {
+					_ = json.Unmarshal([]byte(rc.task.PermissionJSON), &perm)
+				}
 				req := RunStepRequest{
 					TaskID:          rc.task.ID,
 					TaskTitle:       rc.task.Title,
@@ -250,6 +312,8 @@ func (s *Service) drive(ctx context.Context, rc *runContext) error {
 					Attempt:         r.Attempt,
 					Prompt:          prompt,
 					FallbackOutcome: fallback,
+					PlanOnly:        perm.PlanOnly,
+					RequireApproval: perm.RequireApproval,
 				}
 				sessionID, err := s.executor.StartStep(ctx, req)
 				if err == nil && strings.TrimSpace(sessionID) == "" {

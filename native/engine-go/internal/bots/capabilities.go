@@ -344,6 +344,24 @@ func (s *ChatService) HandoffToBot(
 		return task.HandoffResult{}, err
 	}
 
+	// 占用目标对话运行锁：避免与用户正在进行的对话或并发交接交错写入同一线程。
+	s.mu.Lock()
+	if _, busy := s.active[targetChat.ID]; busy {
+		s.mu.Unlock()
+		return task.HandoffResult{}, fmt.Errorf("%w：目标 Bot「%s」的当前对话正在运行，请稍后再交接", ErrHandoffDenied, targetBot.Name)
+	}
+	runCtx, cancelRun := context.WithCancel(ctx)
+	s.active[targetChat.ID] = &activeChatRun{cancel: cancelRun}
+	s.mu.Unlock()
+	defer func() {
+		cancelRun()
+		s.mu.Lock()
+		delete(s.active, targetChat.ID)
+		s.mu.Unlock()
+		s.updateSessionStatus(targetChat.SessionID, "idle")
+	}()
+	s.updateSessionStatus(targetChat.SessionID, "running")
+
 	handoffText := fmt.Sprintf("[来自 @%s 的交接任务]\n%s", fromBot.Handle, req.Prompt)
 	if strings.TrimSpace(req.ProjectPath) != "" {
 		handoffText += "\n项目路径：" + strings.TrimSpace(req.ProjectPath)
@@ -369,10 +387,11 @@ func (s *ChatService) HandoffToBot(
 		ModelID:         s.pickModel(targetBot),
 		ReasoningEffort: targetBot.Effort,
 		PlanOnly:        planOnly,
+		RequireApproval: true,
 		WorkspacePath:   wsPath,
 		Turns:           []task.Turn{{Role: "user", Text: handoffText}},
 		Approve:         approver,
-		SSHTool:         s.BuildSSHTool(targetBot, targetChat.SessionID, approver),
+		SSHTool:         s.BuildSSHTool(targetBot, targetChat.SessionID, approver, planOnly),
 		OnStartWork: func(wCtx context.Context, wReq task.StartWorkRequest) (task.StartWorkResult, error) {
 			return s.StartWork(wCtx, targetBot.ID, targetChat.ID, wReq, nil)
 		},
@@ -382,7 +401,7 @@ func (s *ChatService) HandoffToBot(
 	}
 
 	var buf strings.Builder
-	runErr := s.runner.Run(ctx, input, func(u task.Update) {
+	runErr := s.runner.Run(runCtx, input, func(u task.Update) {
 		if u.Text != "" {
 			buf.WriteString(u.Text)
 		}
@@ -440,6 +459,7 @@ func (s *ChatService) BuildSSHTool(
 	bot Bot,
 	sessionID string,
 	approve func(context.Context, task.ApprovalRequest) (bool, error),
+	planOnly bool,
 ) func(context.Context, string, map[string]any) (string, error) {
 	if s == nil {
 		return nil
@@ -467,6 +487,7 @@ func (s *ChatService) BuildSSHTool(
 		SessionID: sessionID,
 		Grants:    grants,
 		Approve:   approve,
+		PlanOnly:  planOnly,
 	}
 	return func(ctx context.Context, toolName string, args map[string]any) (string, error) {
 		return st.ExecuteTool(ctx, tc, toolName, args)

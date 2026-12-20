@@ -239,8 +239,13 @@ func (s *Store) CreateCredential(in CreateCredentialInput) (CredentialMeta, erro
 		return err
 	})
 	if err != nil {
-		if strings.HasPrefix(storageRef, "keychain:") && s.keychain != nil {
-			_ = s.keychain.Delete(id)
+		if strings.HasPrefix(storageRef, "keychain:") {
+			// 统一使用实际写入的钥匙串后端回滚，避免默认后端写入后清理条件漏判产生孤儿项。
+			kc := s.keychain
+			if kc == nil {
+				kc = macOSKeychain{}
+			}
+			_ = kc.Delete(id)
 		}
 		return CredentialMeta{}, err
 	}

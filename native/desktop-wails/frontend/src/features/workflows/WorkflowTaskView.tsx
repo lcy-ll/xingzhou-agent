@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SessionDetail, ThreadEntry } from '../bots/types';
-import { cancelWorkflowTask, getSessionThread, getWorkflowTask, respondWorkflowTask } from './api';
+import { cancelWorkflowTask, getSessionThread, getWorkflowTask, respondWorkflowTask, resumeWorkflowTask } from './api';
 import { WorkflowDiagram } from './WorkflowDiagram';
 import type { WorkflowRound, WorkflowTaskDetail, WorkflowTaskRecord } from './types';
 import { ROUND_STATUS_LABEL, STEP_MODE_LABEL, TASK_STATUS_LABEL } from './types';
@@ -93,6 +93,7 @@ export function WorkflowTaskView({ taskId, onBack, onTaskUpdated }: Props) {
   const [gateNote, setGateNote] = useState('');
   const [gateComment, setGateComment] = useState('');
   const [acting, setActing] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [actionError, setActionError] = useState('');
   const [confirmCancel, setConfirmCancel] = useState(false);
   const firstLoadRef = useRef(true);
@@ -199,6 +200,19 @@ export function WorkflowTaskView({ taskId, onBack, onTaskUpdated }: Props) {
     }
   };
 
+  const handleResume = async () => {
+    setResuming(true);
+    setActionError('');
+    try {
+      await resumeWorkflowTask(taskId, 20, 60);
+      await refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : '恢复任务失败');
+    } finally {
+      setResuming(false);
+    }
+  };
+
   const handleCancel = async () => {
     if (!confirmCancel) {
       setConfirmCancel(true);
@@ -273,10 +287,18 @@ export function WorkflowTaskView({ taskId, onBack, onTaskUpdated }: Props) {
 
         {state.pauseReason && (
           <div className="wf-warn" style={{ marginBottom: 10 }}>
-            任务已暂停（{state.pauseReason === 'max_rounds' ? '达到最大轮次' : state.pauseReason === 'max_duration' ? '超过最长运行时长' : state.pauseReason}）。
-            {state.notes.length > 0 && <div style={{ marginTop: 4 }}>{state.notes[state.notes.length - 1].text}</div>}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                任务已暂停（{state.pauseReason === 'max_rounds' ? '达到最大轮次' : state.pauseReason === 'max_duration' ? '超过最长运行时长' : state.pauseReason}）。
+                {state.notes.length > 0 && <span style={{ marginLeft: 4 }}>{state.notes[state.notes.length - 1].text}</span>}
+              </span>
+              <button type="button" className="wb-btn-accent" disabled={resuming} onClick={() => void handleResume()}>
+                {resuming ? '正在恢复…' : '延长 20 轮 / 60 分钟并继续'}
+              </button>
+            </div>
           </div>
         )}
+        {actionError && <div className="wb-error" style={{ marginBottom: 10 }}>{actionError}</div>}
 
         <div className="wf-note" style={{ marginBottom: 12 }}>
           轮次 {state.totalRounds} · 开始于 {state.startedAt.slice(0, 16).replace('T', ' ')}

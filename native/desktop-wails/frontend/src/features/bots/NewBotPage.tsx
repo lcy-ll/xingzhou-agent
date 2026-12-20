@@ -94,6 +94,13 @@ export function NewBotPage({
   const [newSshId, setNewSshId] = useState(sshServers[0]?.id || '');
   const [newSshLevel, setNewSshLevel] = useState<SSHGrantLevel>('read');
 
+  // SSH 服务器列表异步到达后补选首项，避免直接点「添加」无反应。
+  useEffect(() => {
+    if (sshServers.length > 0 && !sshServers.some((s) => s.id === newSshId)) {
+      setNewSshId(sshServers[0].id);
+    }
+  }, [sshServers, newSshId]);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   // 创建成功后若仅头像上传失败，保留已建 Bot ID，重试只补传头像避免重复创建。
@@ -618,7 +625,7 @@ export function NewBotPage({
                 disabled={sshServers.length === 0}
               >
                 {sshServers.length === 0 ? (
-                  <option value="">暂未配置 SSH 服务器（下一阶段开放连接）</option>
+                  <option value="">暂未配置 SSH 服务器（可在「设置 › SSH 服务器」添加）</option>
                 ) : (
                   sshServers.map((s) => (
                     <option key={s.id} value={s.id}>

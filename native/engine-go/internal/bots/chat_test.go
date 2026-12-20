@@ -74,6 +74,10 @@ func TestBotChatOrderAndRestartRecovery(t *testing.T) {
 		runner.mu.Unlock()
 		t.Fatalf("Runner 入参未正确注入 RoleMD 或 OnStartWork: %+v", runner.inputs)
 	}
+	if !runner.inputs[0].RequireApproval || runner.inputs[0].Approve == nil {
+		runner.mu.Unlock()
+		t.Fatalf("Bot 对话必须开启 RequireApproval 并注入审批回调: %+v", runner.inputs[0])
+	}
 	runner.mu.Unlock()
 
 	hist, err := svc.History(created.ID, created.DefaultChatID, 0)
@@ -134,13 +138,16 @@ func TestCheckWorkGrantDenyAndAllow(t *testing.T) {
 		t.Fatalf("read 级别应拒绝启动工作，实际: %v", err)
 	}
 
-	// project 精确路径 write -> 允许 projA，拒绝 projB 与子目录
+	// project 授权 -> 允许项目根目录及其子目录，但拒绝项目外路径
 	botProjWrite := Bot{
 		ID:     "b3",
 		Grants: []Grant{{Kind: "project", Target: projA, Level: "write"}},
 	}
 	if _, lvl, err := CheckWorkGrant(botProjWrite, projA); err != nil || lvl != "write" {
 		t.Fatalf("project write 应放行 projA: lvl=%s err=%v", lvl, err)
+	}
+	if _, lvl, err := CheckWorkGrant(botProjWrite, subDir); err != nil || lvl != "write" {
+		t.Fatalf("project write 应放行项目子目录: lvl=%s err=%v", lvl, err)
 	}
 	if _, _, err := CheckWorkGrant(botProjWrite, projB); !errors.Is(err, ErrGrantDenied) {
 		t.Fatalf("未授权的 projB 应被拒绝，实际: %v", err)

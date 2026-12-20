@@ -536,3 +536,61 @@ func mustActive(t *testing.T, st *TaskState, stepID string) *Round {
 	}
 	return r
 }
+
+func TestFanoutPauseQueuesOnlyRemainingTargets(t *testing.T) {
+	def := mustParse(t, `name: 并行熔断
+limits:
+  maxRounds: 2
+steps:
+  - id: start
+    outcomes:
+      - name: go
+        to: [a, b]
+  - id: a
+    outcomes:
+      - name: ok
+        to: end
+  - id: b
+    outcomes:
+      - name: ok
+        to: end
+`)
+	st, err := StartTask(def, baseTime)
+	if err != nil {
+		t.Fatalf("启动失败: %v", err)
+	}
+	if err := Report(st, def, ReportInput{RoundID: "r1_start", Outcome: "go"}, baseTime.Add(time.Second)); err != nil {
+		t.Fatalf("回报 start 失败: %v", err)
+	}
+	if st.Status != TaskStatusPaused || st.PauseReason != PauseMaxRounds {
+		t.Fatalf("第 2 轮启动 a 后应触发 maxRounds 暂停: status=%s reason=%s", st.Status, st.PauseReason)
+	}
+	if st.ActiveRoundByStep("a") == nil {
+		t.Fatalf("a 应已启动")
+	}
+	if len(st.Waiting) != 1 || st.Waiting[0].StepID != "b" {
+		t.Fatalf("暂停后只应排队未启动的 b，不能重复排队已启动的 a: %+v", st.Waiting)
+	}
+	if activeRoundForStep(st, "b") != nil {
+		t.Fatalf("b 此时不应启动")
+	}
+	def.Limits.MaxRounds = 4
+	if err := ResumeTask(st, def, baseTime.Add(2*time.Second)); err != nil {
+		t.Fatalf("恢复失败: %v", err)
+	}
+	if st.Status != TaskStatusRunning || len(st.Waiting) != 0 || activeRoundForStep(st, "b") == nil {
+		t.Fatalf("恢复后应只启动 b 且不再重复启动 a: status=%s waiting=%+v total=%d", st.Status, st.Waiting, st.TotalRounds)
+	}
+	if st.TotalRounds != 3 {
+		t.Fatalf("恢复后总轮次应为 3（start/a/b），实际 %d", st.TotalRounds)
+	}
+	if err := Report(st, def, ReportInput{RoundID: mustActive(t, st, "a").ID, Outcome: "ok"}, baseTime.Add(3*time.Second)); err != nil {
+		t.Fatalf("回报 a 失败: %v", err)
+	}
+	if err := Report(st, def, ReportInput{RoundID: mustActive(t, st, "b").ID, Outcome: "ok"}, baseTime.Add(4*time.Second)); err != nil {
+		t.Fatalf("回报 b 失败: %v", err)
+	}
+	if st.Status != TaskStatusDone {
+		t.Fatalf("应完成: %s", st.Status)
+	}
+}

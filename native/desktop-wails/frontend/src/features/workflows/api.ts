@@ -53,6 +53,14 @@ export function reportWorkflowStep(params: {
   return engineCall<WorkflowTaskRecord>('workflows.tasks.report', { ...params });
 }
 
+export function resumeWorkflowTask(
+  taskId: string,
+  extendRounds = 20,
+  extendMinutes = 60,
+): Promise<WorkflowTaskRecord> {
+  return engineCall<WorkflowTaskRecord>('workflows.tasks.resume', { taskId, extendRounds, extendMinutes });
+}
+
 export function cancelWorkflowTask(taskId: string): Promise<WorkflowTaskRecord> {
   return engineCall<WorkflowTaskRecord>('workflows.tasks.cancel', { taskId });
 }

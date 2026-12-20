@@ -69,8 +69,8 @@ func RecordRunAt(r Routine, trigger string, dispatchErr error, now time.Time) Ro
 			keep = v
 		}
 	}
-	if keep > 50 {
-		keep = 50
+	if keep > MaxKeepRuns {
+		keep = MaxKeepRuns
 	}
 	if len(runs) > keep {
 		runs = runs[:keep]

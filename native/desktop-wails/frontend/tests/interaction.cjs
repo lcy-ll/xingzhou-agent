@@ -2641,23 +2641,32 @@ steps:
   );
   console.log('workflow settings panel OK');
 
-  // 定时任务页面：卡片展示下次触发与运行记录，新建/编辑调度频率、立即运行并更新状态。
+  // 定时任务页面：列表卡片、运行记录、立即运行与整页详情编辑器（任务/计划/权限/限制/运行记录）。
   w.document.getElementById('root').innerHTML = '';
   w.__routineCalls = [];
   const initialRoutines = [{
     id: 'rt1', name: '每日巡检', schedule: '0 9 * * 1-5', prompt: '检查昨日变更并给出摘要', enabled: true,
     target: {
       kind: 'bot', botId: 'b1', keepRuns: 10, lastTriggeredAt: '2026-12-21T01:00:00Z', lastStatus: 'triggered',
-      runs: [{ id: 'run1', trigger: 'schedule', status: 'triggered', startedAt: '2026-12-21T01:00:00Z', summary: '已派发到 Bot 默认对话' }],
+      runs: [{ id: 'run1', trigger: 'schedule', status: 'triggered', startedAt: '2026-12-21T01:00:00Z', endedAt: '2026-12-21T01:00:42Z', summary: '已派发到 Bot 默认对话' }],
     },
     createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-21T01:00:00Z',
   }];
+  const routineAgents = [{
+    id: 'native', kind: 'native', name: '行舟内置', available: true,
+    capabilities: { persistent: false, resume: false, planOnly: false, approvals: false, images: false, toolEvents: false, usage: false, steering: false },
+    models: [
+      { id: 'prov1:flash', name: 'Flash 4', supportsImage: false },
+      { id: 'prov1:pro', name: 'Pro 4', supportsImage: false, reasoningLevels: ['low', 'medium', 'high'], reasoningEffort: 'medium' },
+    ],
+  }];
+  const routineProjects = [{ id: 'p1', name: '行舟项目', path: '/tmp/xingzhou-project' }];
   let routineSeq = 1;
   w.go.main.App.EngineCall = async (name, raw) => {
     const params = raw ? JSON.parse(raw) : {};
     w.__routineCalls.push({ name, params });
     if (name === 'routines.next') {
-      if (String(params.schedule).includes('bad')) {
+      if (!String(params.schedule || '').trim() || String(params.schedule).includes('bad')) {
         return reply({ valid: false, nextRuns: [], error: '调度表达式不合法：标准 cron 需要 5 段' });
       }
       return reply({ valid: true, nextRuns: ['2026-12-22T01:00:00Z', '2026-12-23T01:00:00Z', '2026-12-24T01:00:00Z'] });
@@ -2692,6 +2701,8 @@ steps:
         import { engineCall } from './src/bridge';
         import { RoutinesPage } from './src/features/bots/RoutinesPage';
         const bots = [{ id: 'b1', handle: 'dev', name: '研发工程师', avatar: { kind: 'preset', presetId: 'captain' } }];
+        const agents = ${JSON.stringify(routineAgents)};
+        const projects = ${JSON.stringify(routineProjects)};
         function Host() {
           const [routines, setRoutines] = useState(${JSON.stringify(initialRoutines)});
           const upsert = async (r) => {
@@ -2709,7 +2720,7 @@ steps:
             return saved;
           };
           return React.createElement(RoutinesPage, {
-            routines, bots, onUpsert: upsert, onRun: run,
+            routines, bots, agents, projects, onUpsert: upsert, onRun: run,
             onDelete: async (id) => { await engineCall('routines.delete', { id }); setRoutines((prev) => prev.filter((x) => x.id !== id)); },
           });
         }
@@ -2727,6 +2738,26 @@ steps:
   });
   w.eval(routinesHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
   await wait(320);
+
+  const setSelect = async (element, value) => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, value);
+    element.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await wait();
+  };
+  const setInput = async (element, value) => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, value);
+    element.dispatchEvent(new w.Event('input', { bubbles: true }));
+    element.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await wait();
+  };
+  const switchByLabel = async (label) => {
+    const el = q(`button[role="switch"][aria-label="${label}"]`);
+    assert(el, `应存在开关：${label}`);
+    el.click();
+    await wait();
+  };
+  const presetTab = (label) => Array.from(w.document.querySelectorAll('.rt-preset-btn')).find((b) => b.textContent.trim() === label);
+
   assert(q('.rt-card'), '应显示定时任务卡片');
   assert(q('.rt-card').textContent.includes('每日巡检'), '卡片应显示任务名称');
   assert(q('.rt-card').textContent.includes('工作日 09:00'), '卡片应显示人类可读的调度频率');
@@ -2738,23 +2769,54 @@ steps:
   await wait();
   assert(q('.rt-history-row')?.textContent.includes('已派发'), '展开后应显示运行记录');
   assert(q('.rt-history-row')?.textContent.includes('定时'), '运行记录应标明定时触发');
+  assert(q('.rt-history-row')?.textContent.includes('42 秒'), '运行记录应显示耗时');
   await press('.rt-card-actions button', '立即运行');
   await wait(120);
   assert(w.__routineCalls.some((c) => c.name === 'routines.run' && c.params.id === 'rt1'), '立即运行应调用 routines.run');
   assert(q('.rt-history')?.textContent.includes('手动'), '运行后记录应出现手动触发');
-  // 新建定时任务：选择 Bot、填写指令、选择工作日与时间，校验保存载荷。
+
+  // 新建定时任务：整页详情编辑器。
   await press('.wb-page-head button', '＋ 新建定时任务');
-  assert(q('.rt-editor'), '应展开定时任务编辑器');
-  const botSelect = q('#rt-bot');
-  botSelect.value = 'b1';
-  botSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
-  await wait();
+  assert(q('.rt-editor'), '应展开定时任务详情编辑器');
+  assert(q('.rt-detail-head')?.textContent.includes('尚未保存'), '新建时应显示尚未保存');
+  assert(q('.rt-side-empty')?.textContent.includes('还没有运行'), '右侧应显示运行记录空状态');
+  assert(q('.rt-side-empty')?.textContent.includes('第一次运行'), '空状态应提示首次运行时间');
+  assert(q('input[aria-label="只读"]')?.checked, '新任务默认权限为只读');
+
+  // 任务：Bot、项目、智能体与模型、提示词。
+  await setSelect(q('#rt-bot'), 'b1');
+  await setSelect(q('#rt-project'), '/tmp/xingzhou-project');
+  const modelSelect = q('#rt-model');
+  const proHighOption = Array.from(modelSelect.options).find((o) => o.textContent.includes('Pro 4') && o.textContent.includes('high'));
+  assert(proHighOption, '智能体和模型下拉应列出模型与推理强度选项');
+  await setSelect(modelSelect, proHighOption.value);
   await setText(q('#rt-prompt'), '检查依赖更新并汇报\n第二行不应成为名称');
-  const timeInput = q('input[aria-label="工作日触发时间"]');
-  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(timeInput), 'value').set.call(timeInput, '08:30');
-  timeInput.dispatchEvent(new w.Event('input', { bubbles: true }));
+
+  // 计划：每周一至周五 08:30。
+  const timeInput = q('input[aria-label="每周触发时间"]');
+  await setInput(timeInput, '08:30');
   await wait(320);
   assert(q('.rt-schedule-preview')?.textContent.includes('30 8 * * 1-5'), '调度预览应显示工作日 08:30 的 cron');
+  assert.equal(w.document.querySelectorAll('.rt-next-run').length, 3, '「接下来三次」应列出三次触发时间');
+
+  // 权限：编辑项目、关闭网络、额外可读文件夹、禁止子会话。
+  q('input[aria-label="编辑项目"]').click();
+  await wait();
+  assert(q('input[aria-label="编辑项目"]').checked, '应可切换权限为编辑项目');
+  await switchByLabel('使用网络');
+  assert.equal(q('button[aria-label="使用网络"]').getAttribute('aria-checked'), 'false', '使用网络开关应关闭');
+  await press('.rt-editor button', '＋ 添加文件夹');
+  await setText(q('input[aria-label="额外可读文件夹路径"]'), '/tmp/extra-read');
+  await press('.rt-editor button', '添加');
+  assert(q('.rt-dir-chip')?.textContent.includes('/tmp/extra-read'), '应显示额外可读文件夹');
+  await switchByLabel('允许派生子会话');
+  assert.equal(q('button[aria-label="允许派生子会话"]').getAttribute('aria-checked'), 'false', '子会话开关应关闭');
+
+  // 限制：时间限制与保留记录条数。
+  await setSelect(q('select[aria-label="时间限制"]'), '60');
+  await setSelect(q('select[aria-label="保留的运行记录"]'), '100');
+  await switchByLabel('启用此定时任务');
+
   await press('.rt-editor-actions button', '创建定时任务');
   await wait(150);
   const upsertCall = w.__routineCalls.find((c) => c.name === 'routines.upsert');
@@ -2763,35 +2825,63 @@ steps:
   assert.equal(upsertCall.params.schedule, '30 8 * * 1-5');
   assert.equal(upsertCall.params.target.kind, 'bot');
   assert.equal(upsertCall.params.target.botId, 'b1');
-  assert.equal(upsertCall.params.enabled, true);
+  assert.equal(upsertCall.params.target.projectPath, '/tmp/xingzhou-project');
+  assert.equal(upsertCall.params.target.agentId, 'native');
+  assert.equal(upsertCall.params.target.modelId, 'prov1:pro');
+  assert.equal(upsertCall.params.target.effort, 'high');
+  assert.equal(upsertCall.params.target.permission, 'workspace');
+  assert.equal(upsertCall.params.target.network, false);
+  assert.deepEqual(upsertCall.params.target.extraReadDirs, ['/tmp/extra-read']);
+  assert.equal(upsertCall.params.target.allowSubSessions, false);
+  assert.equal(upsertCall.params.target.sessionMode, 'inherit');
+  assert.equal(upsertCall.params.target.timeLimitMinutes, 60);
+  assert.equal(upsertCall.params.target.keepRuns, 100);
+  assert.equal(upsertCall.params.enabled, false);
   assert.equal(q('.rt-editor'), null, '保存后应收起编辑器');
   assert(w.document.querySelectorAll('.rt-card').length === 2, '保存后列表应出现新任务');
-  // 编辑现有任务：切换为间隔调度并保存。
+
+  // 编辑现有任务：配置回填完整，切换为间隔调度并保存。
   const editButtons = Array.from(w.document.querySelectorAll('.rt-card button')).filter((b) => b.textContent.trim() === '编辑');
   editButtons[0].click();
   await wait();
-  const intervalTab = Array.from(w.document.querySelectorAll('.rt-preset-btn')).find((b) => b.textContent.trim() === '间隔');
-  intervalTab.click();
+  assert.equal(q('#rt-project').value, '/tmp/xingzhou-project', '编辑时应回填项目');
+  assert(q('input[aria-label="编辑项目"]').checked, '编辑时应回填权限');
+  assert(q('#rt-model').value.includes('prov1:pro'), '编辑时应回填智能体与模型');
+  presetTab('间隔').click();
   await wait();
   await setText(q('input[aria-label="间隔数值"]'), '15');
   await wait(320);
   assert(q('.rt-schedule-preview')?.textContent.includes('@every 15m'), '间隔调度预览应显示 @every 15m');
   await press('.rt-editor-actions button', '保存修改');
   await wait(120);
-  const lastUpsert = w.__routineCalls.filter((c) => c.name === 'routines.upsert').pop();
-  assert.equal(lastUpsert.params.schedule, '@every 15m');
-  // 非法自定义调度：预览报错并阻止保存。
+  const intervalUpsert = w.__routineCalls.filter((c) => c.name === 'routines.upsert').pop();
+  assert.equal(intervalUpsert.params.schedule, '@every 15m');
+  assert.equal(intervalUpsert.params.target.modelId, 'prov1:pro', '保存修改应保留模型配置');
+  assert.equal(intervalUpsert.params.target.permission, 'workspace', '保存修改应保留权限配置');
+
+  // 非法 Cron：预览报错并阻止保存；随后切换「一次」校验一次性表达式。
   const editButtons2 = Array.from(w.document.querySelectorAll('.rt-card button')).filter((b) => b.textContent.trim() === '编辑');
   editButtons2[0].click();
   await wait();
-  Array.from(w.document.querySelectorAll('.rt-preset-btn')).find((b) => b.textContent.trim() === '自定义').click();
+  presetTab('Cron').click();
   await wait();
-  await setText(q('input[aria-label="自定义调度表达式"]'), 'bad');
+  await setText(q('input[aria-label="Cron 表达式"]'), 'bad');
   await wait(320);
   assert(q('.rt-schedule-preview.err'), '非法调度应显示错误预览');
   await press('.rt-editor-actions button', '保存修改');
   await wait(80);
   assert(q('.rt-editor'), '非法调度不应保存关闭');
+  assert(q('.rt-editor .wb-error')?.textContent.includes('调度'), '非法调度应显示保存错误');
+  presetTab('一次').click();
+  await wait();
+  await setInput(q('input[aria-label="一次性日期"]'), '2026-12-31');
+  await setInput(q('input[aria-label="一次性时间"]'), '07:30');
+  await wait(320);
+  assert(q('.rt-schedule-preview')?.textContent.includes('once 2026-12-31 07:30'), '一次性调度预览应显示 once 表达式');
+  await press('.rt-editor-actions button', '保存修改');
+  await wait(120);
+  const onceUpsert = w.__routineCalls.filter((c) => c.name === 'routines.upsert').pop();
+  assert.equal(onceUpsert.params.schedule, 'once 2026-12-31 07:30');
   console.log('routines page schedule builder and run history OK');
 
   // Git 面板：非 Git 项目显示引导态而非底层报错，并提供一键初始化仓库。

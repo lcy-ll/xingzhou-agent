@@ -361,3 +361,33 @@ func TestPlanModeAndWorkspaceTrimToolsAndMemoryInjection(t *testing.T) {
 		t.Fatalf("相关偏好记忆应被注入，实际: %s", got)
 	}
 }
+
+func TestRoutineRestrictionsFilterTools(t *testing.T) {
+	runner := &Runner{}
+	startWork := func(context.Context, task.StartWorkRequest) (task.StartWorkResult, error) {
+		return task.StartWorkResult{}, nil
+	}
+	handoff := func(context.Context, task.HandoffRequest) (task.HandoffResult, error) {
+		return task.HandoffResult{}, nil
+	}
+	names := func(input task.RunInput) map[string]bool {
+		out := map[string]bool{}
+		for _, tool := range runner.toolsFor(input, true, true, computerAccess{}) {
+			out[tool.Function.Name] = true
+		}
+		return out
+	}
+	restricted := names(task.RunInput{
+		DisableSubSessions: true,
+		NetworkDisabled:    true,
+		OnStartWork:        startWork,
+		OnHandoffToBot:     handoff,
+	})
+	if restricted["start_work"] || restricted["handoff_to_bot"] || restricted["web_search"] {
+		t.Fatalf("关闭子会话与网络后不应暴露对应工具: %v", restricted)
+	}
+	open := names(task.RunInput{OnStartWork: startWork, OnHandoffToBot: handoff})
+	if !open["start_work"] || !open["handoff_to_bot"] || !open["web_search"] {
+		t.Fatalf("默认应暴露子会话与网络工具: %v", open)
+	}
+}

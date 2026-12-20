@@ -46,7 +46,7 @@ func computerAccessFrom(cfg interface {
 func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage bool, access computerAccess) []model.Tool {
 	if input.DisableTools {
 		var only []model.Tool
-		if input.OnStartWork != nil && !input.PlanOnly {
+		if input.OnStartWork != nil && !input.PlanOnly && !input.DisableSubSessions {
 			only = append(only, startWorkTool())
 		}
 		if input.OnReportStep != nil {
@@ -54,11 +54,11 @@ func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage bool, ac
 		}
 		return only
 	}
-	tools := r.tools(input, canSearch, supportsImage)
-	if input.OnStartWork != nil && !input.PlanOnly {
+	tools := r.tools(input, canSearch && !input.NetworkDisabled, supportsImage)
+	if input.OnStartWork != nil && !input.PlanOnly && !input.DisableSubSessions {
 		tools = append(tools, startWorkTool())
 	}
-	if input.OnHandoffToBot != nil && !input.PlanOnly {
+	if input.OnHandoffToBot != nil && !input.PlanOnly && !input.DisableSubSessions {
 		tools = append(tools, handoffToBotTool())
 	}
 	if input.SSHTool != nil {

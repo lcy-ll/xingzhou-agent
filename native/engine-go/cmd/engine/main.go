@@ -27,11 +27,11 @@ type botRoutineDispatcher struct {
 	chat *bots.ChatService
 }
 
-func (d botRoutineDispatcher) DispatchBotRoutine(botID, prompt string) error {
+func (d botRoutineDispatcher) DispatchBotRoutine(botID, prompt string, target map[string]any) error {
 	if d.chat == nil {
 		return fmt.Errorf("Bot 对话服务尚未就绪")
 	}
-	_, err := d.chat.SendRoutine(botID, prompt)
+	_, err := d.chat.SendRoutineWithOptions(botID, prompt, bots.RoutineRunOptionsFromTarget(target))
 	return err
 }
 

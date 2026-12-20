@@ -130,6 +130,11 @@ func (s *Store) Upsert(r Routine) (Routine, error) {
 	if r.Target == nil {
 		r.Target = map[string]any{}
 	}
+	opts, optErr := NormalizeOptions(ParseOptions(r.Target))
+	if optErr != nil {
+		return Routine{}, optErr
+	}
+	WriteOptions(r.Target, opts)
 	rawTarget, _ := json.Marshal(r.Target)
 	now := nowISO()
 	if r.ID == "" {

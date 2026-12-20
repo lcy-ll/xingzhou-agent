@@ -672,6 +672,9 @@ export function App() {
           <RoutinesPage
             routines={botStore.routines}
             bots={botStore.bots}
+            agents={botStore.agents}
+            models={engine.models}
+            projects={engine.projects}
             onUpsert={botStore.upsertRoutine}
             onDelete={botStore.deleteRoutine}
             onRun={botStore.runRoutine}

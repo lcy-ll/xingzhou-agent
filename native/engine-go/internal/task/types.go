@@ -322,6 +322,10 @@ type RunInput struct {
 	PlanOnly          bool
 	RequireApproval   bool
 	AutoReview        bool
+	// DisableSubSessions 为定时任务关闭「允许派生子会话」时使用：不暴露也不允许 start_work / handoff_to_bot。
+	DisableSubSessions bool
+	// NetworkDisabled 为定时任务关闭「使用网络」时使用：不暴露联网搜索等网络工具。
+	NetworkDisabled bool
 	Project           *Project
 	WorkspacePath     string
 	Turns             []Turn

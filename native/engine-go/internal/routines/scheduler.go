@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// BotDispatcher 抽象向指定 Bot 默认对话派发例行提示词的能力。
+// BotDispatcher 抽象向指定 Bot 默认对话派发例行提示词的能力；target 携带定时任务的项目、模型、权限与限制配置。
 type BotDispatcher interface {
-	DispatchBotRoutine(botID, prompt string) error
+	DispatchBotRoutine(botID, prompt string, target map[string]any) error
 }
 
 // Scheduler 周期扫描启用的例行任务，命中调度窗口且未在同周期重复触发时派发给目标 Bot。
@@ -69,8 +69,12 @@ func (s *Scheduler) Tick(now time.Time) int {
 			continue
 		}
 		// 先记录触发时间，避免同分钟或进程重启重复派发；失败也写入运行历史。
-		dispatchErr := s.dispatch.DispatchBotRoutine(botID, r.Prompt)
+		dispatchErr := s.dispatch.DispatchBotRoutine(botID, r.Prompt, r.Target)
 		r = RecordRunAt(r, "schedule", dispatchErr, now)
+		// 一次性任务触发后自动停用，不再参与后续调度。
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Schedule)), "once ") {
+			r.Enabled = false
+		}
 		if dispatchErr == nil {
 			fired++
 		}
@@ -96,6 +100,17 @@ func IsDue(schedule, lastTriggeredAt string, now time.Time) bool {
 	}
 
 	lower := strings.ToLower(sched)
+	if strings.HasPrefix(lower, "once ") {
+		at, err := parseOnceTime(sched)
+		if err != nil {
+			return false
+		}
+		if hasLast {
+			return false
+		}
+		// 一次性任务只在设定时间后的 10 分钟窗口内触发，避免长时间离线后补跑。
+		return !now.Before(at) && now.Before(at.Add(10*time.Minute))
+	}
 	if strings.HasPrefix(lower, "@every ") {
 		dur, err := time.ParseDuration(strings.TrimSpace(sched[len("@every "):]))
 		if err != nil || dur <= 0 {

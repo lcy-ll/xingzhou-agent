@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -444,5 +445,39 @@ func TestInteractiveApprovalWaitsForDecision(t *testing.T) {
 	}
 	if pending < 2 || resolvedAllowed != 1 || resolvedDenied != 1 {
 		t.Fatalf("审批会话记录不完整: pending=%d allowed=%d denied=%d", pending, resolvedAllowed, resolvedDenied)
+	}
+}
+
+func TestRoutineRunOptionsFromTargetAndPathInside(t *testing.T) {
+	opts := RoutineRunOptionsFromTarget(map[string]any{
+		"agentId":          "native",
+		"modelId":          "p:m",
+		"effort":           "high",
+		"projectPath":      "/tmp/proj",
+		"permission":       "workspace",
+		"network":          false,
+		"allowSubSessions": false,
+		"timeLimitMinutes": float64(30),
+		"extraReadDirs":    []any{"/tmp/extra"},
+	})
+	if opts.AgentID != "native" || opts.ModelID != "p:m" || opts.Effort != "high" || opts.ProjectPath != "/tmp/proj" {
+		t.Fatalf("智能体/模型/项目覆盖解析异常: %+v", opts)
+	}
+	if !opts.DenyCommands || opts.PlanOnly || !opts.NetworkDisabled || !opts.DisableSubSessions {
+		t.Fatalf("权限收窄与开关解析异常: %+v", opts)
+	}
+	if opts.TimeLimit != 30*time.Minute || len(opts.ExtraReadDirs) != 1 || opts.ExtraReadDirs[0] != "/tmp/extra" {
+		t.Fatalf("超时或额外可读目录解析异常: %+v", opts)
+	}
+	readOnly := RoutineRunOptionsFromTarget(map[string]any{"permission": "read"})
+	if !readOnly.PlanOnly || readOnly.DenyCommands {
+		t.Fatalf("只读权限应启用 PlanOnly: %+v", readOnly)
+	}
+	dir := t.TempDir()
+	if !routinePathInside(filepath.Join(dir, "a", "b.txt"), dir) || !routinePathInside(dir, dir) {
+		t.Fatalf("目录内路径应放行")
+	}
+	if routinePathInside(filepath.Join(dir, "..", "outside.txt"), dir) || routinePathInside("", dir) {
+		t.Fatalf("目录外或空路径不应放行")
 	}
 }

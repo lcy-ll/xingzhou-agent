@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"xingzhou-agent/native/engine-go/internal/routines"
 	"xingzhou-agent/native/engine-go/internal/ssh"
 	"xingzhou-agent/native/engine-go/internal/task"
 )
@@ -206,8 +207,47 @@ func (s *ChatService) CountConsecutiveRoutineRounds(sessionID string) int {
 	return count
 }
 
+// RoutineRunOptions 描述定时任务触发时对 Bot 默认运行的覆盖与权限收窄。
+type RoutineRunOptions struct {
+	AgentID            string
+	ModelID            string
+	Effort             string
+	ProjectPath        string
+	PlanOnly           bool
+	DenyCommands       bool
+	DisableSubSessions bool
+	NetworkDisabled    bool
+	ExtraReadDirs      []string
+	TimeLimit          time.Duration
+}
+
+// RoutineRunOptionsFromTarget 把定时任务 target_json 转换为 Bot 运行覆盖参数（项目、模型、权限收窄、超时等）。
+func RoutineRunOptionsFromTarget(target map[string]any) RoutineRunOptions {
+	opts := routines.ParseOptions(target)
+	out := RoutineRunOptions{
+		AgentID:            opts.AgentID,
+		ModelID:            opts.ModelID,
+		Effort:             opts.Effort,
+		ProjectPath:        opts.ProjectPath,
+		PlanOnly:           opts.Permission == "read",
+		DenyCommands:       opts.Permission == "workspace",
+		DisableSubSessions: !opts.AllowSubSessions,
+		NetworkDisabled:    !opts.Network,
+		ExtraReadDirs:      opts.ExtraReadDirs,
+	}
+	if opts.TimeLimitMinutes > 0 {
+		out.TimeLimit = time.Duration(opts.TimeLimitMinutes) * time.Minute
+	}
+	return out
+}
+
 // SendRoutine 由例行调度器触发，执行前检查 maxUnattendedRounds 限额并标记 origin="routine"。
 func (s *ChatService) SendRoutine(botID, prompt string) (ChatSendResult, error) {
+	return s.SendRoutineWithOptions(botID, prompt, RoutineRunOptions{})
+}
+
+// SendRoutineWithOptions 按定时任务配置覆盖本次运行的智能体/模型/项目与权限收窄，并可选限制运行时长。
+func (s *ChatService) SendRoutineWithOptions(botID, prompt string, opts RoutineRunOptions) (ChatSendResult, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return ChatSendResult{}, ErrEmptyPrompt
@@ -225,10 +265,10 @@ func (s *ChatService) SendRoutine(botID, prompt string) (ChatSendResult, error) 
 			return ChatSendResult{}, fmt.Errorf("%w：例行无人值守轮次已达上限（%d），请人工介入后再继续", ErrLimitExceeded, *bot.Limits.MaxUnattendedRounds)
 		}
 	}
-	return s.sendWithOrigin(bot, chat, prompt, "routine")
+	return s.sendWithOrigin(bot, chat, prompt, "routine", opts)
 }
 
-func (s *ChatService) sendWithOrigin(bot Bot, chat BotChat, text, origin string) (ChatSendResult, error) {
+func (s *ChatService) sendWithOrigin(bot Bot, chat BotChat, text, origin string, opts RoutineRunOptions) (ChatSendResult, error) {
 	if s.runner == nil {
 		return ChatSendResult{}, errors.New("当前引擎未启用模型执行")
 	}
@@ -237,8 +277,14 @@ func (s *ChatService) sendWithOrigin(bot Bot, chat BotChat, text, origin string)
 		s.mu.Unlock()
 		return ChatSendResult{}, ErrChatBusy
 	}
-	runCtx, cancel := context.WithCancel(s.ctx)
-	s.active[chat.ID] = &activeChatRun{cancel: cancel}
+	var runCtx context.Context
+	var cancel context.CancelFunc
+	if opts.TimeLimit > 0 {
+		runCtx, cancel = context.WithTimeout(s.ctx, opts.TimeLimit)
+	} else {
+		runCtx, cancel = context.WithCancel(s.ctx)
+	}
+	s.active[chat.ID] = &activeChatRun{cancel: cancel, opts: opts}
 	s.mu.Unlock()
 
 	payload := map[string]any{"text": text}

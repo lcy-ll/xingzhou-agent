@@ -426,7 +426,7 @@ func (s *Server) dispatchV2(req request) (any, bool, error) {
 		if kind != "bot" || strings.TrimSpace(botID) == "" {
 			return nil, true, &task.Error{Code: "invalid_params", Message: "该例行任务未指定执行 Bot，无法运行。"}
 		}
-		_, dispatchErr := s.stores.BotChat.SendRoutine(botID, r.Prompt)
+		_, dispatchErr := s.stores.BotChat.SendRoutineWithOptions(botID, r.Prompt, bots.RoutineRunOptionsFromTarget(r.Target))
 		r = routines.RecordRun(r, "manual", dispatchErr)
 		saved, saveErr := s.stores.Routines.Upsert(r)
 		return saved, true, mapBotErr(saveErr)

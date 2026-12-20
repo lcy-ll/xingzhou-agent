@@ -93,6 +93,7 @@ type ChatCancelResult struct {
 
 type activeChatRun struct {
 	cancel context.CancelFunc
+	opts   RoutineRunOptions
 }
 
 // ChatService 管理 Bot 主对话线程读写、流式执行、取消以及 start_work 派发。
@@ -410,6 +411,14 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 		s.updateSessionStatus(chat.SessionID, "idle")
 	}()
 
+	// 定时任务触发时可对本次运行收窄权限、覆盖智能体/模型、绑定项目并限制时长。
+	s.mu.Lock()
+	opts := RoutineRunOptions{}
+	if run := s.active[chat.ID]; run != nil {
+		opts = run.opts
+	}
+	s.mu.Unlock()
+
 	taskKey := "bot:" + bot.ID
 	entries, _ := s.ListEntries(chat.SessionID, 0)
 	turns := make([]task.Turn, 0, len(entries))
@@ -437,25 +446,84 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 	}
 
 	wsPath := filepath.Join(s.db.ProfileDir(), "bot-workspaces", bot.ID, chat.ID)
+	if project := strings.TrimSpace(opts.ProjectPath); project != "" {
+		wsPath = project
+	}
+	if agentID := strings.TrimSpace(opts.AgentID); agentID != "" {
+		bot.AgentID = agentID
+		if strings.TrimSpace(opts.ModelID) == "" {
+			// 覆盖 Agent 后清空原模型，由执行器按新 Agent 选择默认模型。
+			bot.Model = ""
+		}
+	}
 	modelID := s.pickModel(bot)
-	planOnly := chat.Level == "read" || bot.ChatLevel == "read"
-	approver := s.BuildApprover(bot, chat.SessionID, chat.ID, "", planOnly)
+	if override := strings.TrimSpace(opts.ModelID); override != "" {
+		modelID = override
+	}
+	effort := bot.Effort
+	if override := strings.TrimSpace(opts.Effort); override != "" {
+		effort = override
+	}
+	planOnly := chat.Level == "read" || bot.ChatLevel == "read" || opts.PlanOnly
+	approvalProject := ""
+	if project := strings.TrimSpace(opts.ProjectPath); project != "" {
+		approvalProject = project
+	}
+	approver := s.BuildApprover(bot, chat.SessionID, chat.ID, approvalProject, planOnly)
+	if opts.DenyCommands {
+		base := approver
+		approver = func(ctx context.Context, req task.ApprovalRequest) (bool, error) {
+			category := strings.ToLower(strings.TrimSpace(req.Category))
+			tool := strings.ToLower(strings.TrimSpace(req.Tool))
+			if category == "command" || tool == "run_command" || category == "ssh_exec" || strings.HasPrefix(tool, "ssh_") {
+				return false, fmt.Errorf("%w：定时任务权限为「编辑项目」，不允许执行命令", ErrApprovalNeeded)
+			}
+			return base(ctx, req)
+		}
+	}
+	// 定时任务的额外可读文件夹：读取工作区外但位于这些目录内的文件时直接放行，不再逐次询问。
+	if len(opts.ExtraReadDirs) > 0 {
+		base := approver
+		extraDirs := append([]string(nil), opts.ExtraReadDirs...)
+		approver = func(ctx context.Context, req task.ApprovalRequest) (bool, error) {
+			if strings.EqualFold(strings.TrimSpace(req.Category), "local_read") {
+				target := strings.TrimSpace(req.Target)
+				if target != "" {
+					for _, dir := range extraDirs {
+						if routinePathInside(target, dir) {
+							_, _ = s.AppendEntry(chat.SessionID, "system", map[string]any{
+								"autoApproved": true,
+								"tool":         req.Tool,
+								"action":       req.Action,
+								"target":       req.Target,
+								"text":         fmt.Sprintf("已按定时任务额外可读文件夹自动批准（%s）：%s", req.Tool, dir),
+							})
+							return true, nil
+						}
+					}
+				}
+			}
+			return base(ctx, req)
+		}
+	}
 	input := task.RunInput{
-		ID:              newID("brun"),
-		BotID:           bot.ID,
-		BotChatID:       chat.ID,
-		BotName:         bot.Name,
-		AgentID:         bot.AgentID,
-		SessionID:       chat.SessionID,
-		RoleMD:          s.BuildRoleWithMemory(bot, ""),
-		Scenario:        "reply",
-		ModelID:         modelID,
-		ReasoningEffort: bot.Effort,
-		PlanOnly:        planOnly,
-		RequireApproval: true,
-		WorkspacePath:   wsPath,
-		Turns:           turns,
-		Approve:         approver,
+		ID:                 newID("brun"),
+		BotID:              bot.ID,
+		BotChatID:          chat.ID,
+		BotName:            bot.Name,
+		AgentID:            bot.AgentID,
+		SessionID:          chat.SessionID,
+		RoleMD:             s.BuildRoleWithMemory(bot, ""),
+		Scenario:           "reply",
+		ModelID:            modelID,
+		ReasoningEffort:    effort,
+		PlanOnly:           planOnly,
+		RequireApproval:    true,
+		WorkspacePath:      wsPath,
+		DisableSubSessions: opts.DisableSubSessions,
+		NetworkDisabled:    opts.NetworkDisabled,
+		Turns:              turns,
+		Approve:            approver,
 		SSHTool:         s.BuildSSHTool(bot, chat.SessionID, approver, planOnly),
 		OnStartWork: func(wCtx context.Context, req task.StartWorkRequest) (task.StartWorkResult, error) {
 			return s.StartWork(wCtx, bot.ID, chat.ID, req, nil)
@@ -591,6 +659,29 @@ func resolveRealPath(p string) (string, error) {
 		return filepath.Clean(real), nil
 	}
 	return filepath.Clean(abs), nil
+}
+
+
+// routinePathInside 判断 target 是否位于 dir 之内（含自身），用于定时任务额外可读文件夹自动放行。
+func routinePathInside(target, dir string) bool {
+	target = strings.TrimSpace(target)
+	dir = strings.TrimSpace(dir)
+	if target == "" || dir == "" {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absDir, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 // CheckWorkGrant 校验 Bot 的 grants 是否允许在 projectPath 启动工作会话（必须为 write/commands/full）。

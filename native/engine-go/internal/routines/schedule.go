@@ -19,6 +19,13 @@ func NormalizeSchedule(schedule string) (string, error) {
 		return "", fmt.Errorf("%w：请填写调度频率", ErrInvalidSchedule)
 	}
 	lower := strings.ToLower(sched)
+	if strings.HasPrefix(lower, "once ") {
+		at, err := parseOnceTime(sched)
+		if err != nil {
+			return "", fmt.Errorf("%w：once 后需要 YYYY-MM-DD HH:MM", ErrInvalidSchedule)
+		}
+		return "once " + at.Format("2006-01-02 15:04"), nil
+	}
 	if strings.HasPrefix(lower, "@every ") {
 		raw := strings.TrimSpace(sched[len("@every "):])
 		dur, err := time.ParseDuration(raw)
@@ -102,6 +109,15 @@ func validateCronField(expr string, minV, maxV int) error {
 	return nil
 }
 
+// parseOnceTime 解析一次性任务的本地时间（YYYY-MM-DD HH:MM）。
+func parseOnceTime(schedule string) (time.Time, error) {
+	raw := strings.TrimSpace(schedule)
+	if len(raw) < 5 || !strings.EqualFold(raw[:5], "once ") {
+		return time.Time{}, ErrInvalidSchedule
+	}
+	return time.ParseInLocation("2006-01-02 15:04", strings.TrimSpace(raw[5:]), time.Local)
+}
+
 // NextRuns 从 from 之后开始计算接下来 count 次触发时间；无法匹配时返回错误。
 func NextRuns(schedule string, from time.Time, count int) ([]time.Time, error) {
 	sched, err := NormalizeSchedule(schedule)
@@ -118,6 +134,17 @@ func NextRuns(schedule string, from time.Time, count int) ([]time.Time, error) {
 		from = time.Now()
 	}
 	lower := strings.ToLower(sched)
+	if strings.HasPrefix(lower, "once ") {
+		at, err := parseOnceTime(sched)
+		if err != nil {
+			return nil, ErrInvalidSchedule
+		}
+		// 一次性时间已过时返回空列表：任务不会再触发，但不算表达式错误。
+		if at.After(from) {
+			return []time.Time{at}, nil
+		}
+		return []time.Time{}, nil
+	}
 	if strings.HasPrefix(lower, "@every ") {
 		dur, _ := time.ParseDuration(strings.TrimSpace(sched[len("@every "):]))
 		out := make([]time.Time, 0, count)

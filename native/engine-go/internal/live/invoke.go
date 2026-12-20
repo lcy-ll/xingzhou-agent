@@ -54,6 +54,12 @@ func (r *Runner) invoke(
 	if input.PlanOnly && (call.Name == "start_work" || call.Name == "handoff_to_bot") {
 		return nil, nil, nil, errors.New("只读模式不能派发工作会话或交接任务")
 	}
+	if input.DisableSubSessions && (call.Name == "start_work" || call.Name == "handoff_to_bot" || call.Name == "delegate_bot") {
+		return nil, nil, nil, errors.New("当前定时任务未允许派生子会话")
+	}
+	if input.NetworkDisabled && call.Name == "web_search" {
+		return nil, nil, nil, errors.New("当前定时任务未开启使用网络")
+	}
 	if call.Name == "run_command" {
 		res, err := r.runCommand(ctx, input, call.Arguments, emit)
 		return res, nil, nil, err

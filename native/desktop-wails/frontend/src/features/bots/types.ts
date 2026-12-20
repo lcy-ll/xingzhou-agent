@@ -225,6 +225,15 @@ export interface RoutineRecord {
     id?: string;
     botId?: string;
     projectPath?: string;
+    agentId?: string;
+    modelId?: string;
+    effort?: string;
+    permission?: 'read' | 'workspace' | 'commands' | string;
+    network?: boolean;
+    extraReadDirs?: string[];
+    sessionMode?: string;
+    allowSubSessions?: boolean;
+    timeLimitMinutes?: number;
     keepRuns?: number;
     lastTriggeredAt?: string;
     lastStatus?: string;

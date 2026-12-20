@@ -624,3 +624,114 @@ func TestRoutineProjectNoneAndUnattendedBrowser(t *testing.T) {
 		t.Fatalf("无项目任务工作区应为临时空间: %s", runner.lastIn.WorkspacePath)
 	}
 }
+
+func TestAskChatLevelEscalatesAutoApprovedOperations(t *testing.T) {
+	st, cs := openCapTestEnv(t, &stubCapRunner{reply: "ok"})
+	projDir := t.TempDir()
+	bot, err := st.Create(CreateInput{
+		Handle:    "askbot",
+		Name:      "逐次审批",
+		ChatLevel: "ask",
+		Grants:    []Grant{{Kind: "project", Target: projDir, Level: "commands"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan task.Event, 16)
+	cs.SetEventSink(func(ev task.Event) { events <- ev })
+	cs.EnableInteractiveApproval()
+	approver := cs.BuildApprover(bot, bot.MainSessionID, bot.DefaultChatID, projDir, false)
+
+	type outcome struct {
+		ok  bool
+		err error
+	}
+	waitApproval := func(label string) string {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case ev := <-events:
+				if ev.Type != "bot.approval_required" {
+					continue
+				}
+				data, _ := ev.Data.(map[string]any)
+				id, _ := data["approvalId"].(string)
+				if id == "" {
+					continue
+				}
+				reason, _ := data["reason"].(string)
+				if !strings.Contains(reason, "逐次审批") {
+					t.Fatalf("%s 的升级原因应说明逐次审批模式，实际 %q", label, reason)
+				}
+				return id
+			case <-deadline:
+				t.Fatalf("%s 在逐次审批模式下应发出审批事件", label)
+			}
+		}
+	}
+
+	// 授权内写文件也必须挂起等待确认，批准后放行。
+	resCh := make(chan outcome, 1)
+	go func() {
+		ok, err := approver(context.Background(), task.ApprovalRequest{
+			Tool: "write_file", Action: "写入文件", Target: projDir + "/main.go", Category: "file_write",
+		})
+		resCh <- outcome{ok: ok, err: err}
+	}()
+	approvalID := waitApproval("授权内写入")
+	select {
+	case res := <-resCh:
+		t.Fatalf("审批未决前不应返回: %+v", res)
+	case <-time.After(40 * time.Millisecond):
+	}
+	if err := cs.ResolveApproval(approvalID, true); err != nil {
+		t.Fatalf("批准失败: %v", err)
+	}
+	select {
+	case res := <-resCh:
+		if !res.ok || res.err != nil {
+			t.Fatalf("批准后应放行: ok=%v err=%v", res.ok, res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("批准后审批未返回")
+	}
+
+	// 授权范围内命令执行同样需要确认，拒绝后不执行。
+	go func() {
+		ok, err := approver(context.Background(), task.ApprovalRequest{
+			Tool: "run_command", Action: "执行命令", Target: "ls", Category: "command",
+		})
+		resCh <- outcome{ok: ok, err: err}
+	}()
+	cmdApprovalID := waitApproval("授权内命令")
+	if err := cs.ResolveApproval(cmdApprovalID, false); err != nil {
+		t.Fatalf("拒绝失败: %v", err)
+	}
+	select {
+	case res := <-resCh:
+		if res.ok || res.err != nil {
+			t.Fatalf("拒绝后应返回 false,nil: ok=%v err=%v", res.ok, res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("拒绝后审批未返回")
+	}
+
+	// 逐次审批模式下不应产生自动批准记录，且权限保持 ask。
+	entries, _ := cs.ListEntries(bot.MainSessionID, 0)
+	autoCount := 0
+	for _, e := range entries {
+		if e.Kind != "system" {
+			continue
+		}
+		if v, _ := e.Payload["autoApproved"].(bool); v {
+			autoCount++
+		}
+	}
+	if autoCount != 0 {
+		t.Fatalf("逐次审批模式不应产生自动批准记录，实际 %d 条", autoCount)
+	}
+	if got, _ := st.Get(bot.ID); got.ChatLevel != "ask" {
+		t.Fatalf("ChatLevel 应保持 ask，实际 %q", got.ChatLevel)
+	}
+}

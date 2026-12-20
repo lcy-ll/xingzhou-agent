@@ -24,6 +24,7 @@ import {
   type BotLimits,
   type BotRecord,
   type BotUpdateInput,
+  type BotChatLevel,
   type LocalGrantLevel,
   type SSHGrantLevel,
   type SSHServerRecord,
@@ -304,7 +305,7 @@ function BotFormPage({
   }, [sshServers, newSshId]);
 
   // 编辑模式额外字段：默认权限、限额、协作策略与运行状态。
-  const [chatLevel, setChatLevel] = useState<LocalGrantLevel>(bot?.chatLevel || 'read');
+  const [chatLevel, setChatLevel] = useState<BotChatLevel>(bot?.chatLevel || 'read');
   const [limitInputs, setLimitInputs] = useState<Record<keyof BotLimits, string>>({
     maxConcurrent: limitToInput(bot?.limits?.maxConcurrent),
     maxDaily: limitToInput(bot?.limits?.maxDaily),
@@ -872,13 +873,19 @@ function BotFormPage({
                 id="nb-chat-level"
                 className="wb-select"
                 value={chatLevel}
-                onChange={(e) => setChatLevel(e.target.value as LocalGrantLevel)}
+                onChange={(e) => setChatLevel(e.target.value as BotChatLevel)}
               >
                 <option value="read">只读（只读文件，不执行命令）</option>
                 <option value="write">读写文件</option>
                 <option value="commands">读写 + 命令</option>
                 <option value="full">完全访问</option>
+                <option value="ask">逐次审批（每次写文件或执行命令前先询问你）</option>
               </select>
+              {chatLevel === 'ask' && (
+                <small style={{ color: 'var(--dimmer)', lineHeight: 1.5 }}>
+                  逐次审批模式：即使操作在授权范围内，Bot 每次写入文件或执行命令前都会停下来等你点「允许本次」或「拒绝」。
+                </small>
+              )}
             </div>
           )}
 

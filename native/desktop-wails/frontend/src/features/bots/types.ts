@@ -23,6 +23,8 @@ export interface AgentDescriptor {
 }
 
 export type LocalGrantLevel = 'read' | 'write' | 'commands' | 'full';
+/** 对话权限：在授权级别之外增加 ask —— 每次写文件/执行命令前都先人工审批。 */
+export type BotChatLevel = LocalGrantLevel | 'ask';
 export type SSHGrantLevel = 'read' | 'exec';
 
 export type GrantKind = 'project' | 'folder' | 'computer' | 'ssh' | 'mcp_tool';
@@ -70,7 +72,7 @@ export interface BotRecord {
   roleMd: string;
   grants: BotGrant[];
   limits: BotLimits;
-  chatLevel: LocalGrantLevel;
+  chatLevel: BotChatLevel;
   collab: BotCollab;
   paused: boolean;
   mainSessionId: string;
@@ -89,7 +91,7 @@ export interface BotChatRecord {
   sessionId: string;
   title: string;
   archived: boolean;
-  level: LocalGrantLevel;
+  level: BotChatLevel;
   createdAt: string;
   updatedAt: string;
 }
@@ -132,7 +134,7 @@ export interface BotCreateInput {
   effort: string;
   roleMd: string;
   grants: BotGrant[];
-  chatLevel: LocalGrantLevel;
+  chatLevel: BotChatLevel;
   showWorkInProjects?: boolean;
 }
 
@@ -148,7 +150,7 @@ export interface BotUpdateInput {
   roleMd?: string;
   grants?: BotGrant[];
   limits?: BotLimits;
-  chatLevel?: LocalGrantLevel;
+  chatLevel?: BotChatLevel;
   collab?: BotCollab;
   paused?: boolean;
   showWorkInProjects?: boolean;
@@ -355,10 +357,11 @@ export const BOT_HANDLE_REGEX = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export const MAX_BOT_NAME_LEN = 60;
 export const MAX_ROLE_MD_LEN = 20000;
 
-export const GRANT_LEVEL_LABELS: Record<LocalGrantLevel | SSHGrantLevel, string> = {
+export const GRANT_LEVEL_LABELS: Record<LocalGrantLevel | SSHGrantLevel | BotChatLevel, string> = {
   read: '只读',
   write: '读写文件',
   commands: '读写 + 命令',
   full: '完全访问',
   exec: '可执行',
+  ask: '逐次审批',
 };

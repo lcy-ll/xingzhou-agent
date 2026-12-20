@@ -24,6 +24,7 @@ import {
   IconPlus,
   IconRefresh,
   IconSend,
+  IconShieldAlert,
   IconStop,
   IconTrash,
 } from '../../components/Icons';
@@ -37,6 +38,7 @@ import './botWorkbench.css';
 import {
   GRANT_LEVEL_LABELS,
   type BotChatImageMeta,
+  type BotChatLevel,
   type BotChatRecord,
   type BotFileEntry,
   type BotMemoryRecord,
@@ -313,6 +315,9 @@ export function BotWorkspaceView({
   const [liveTool, setLiveTool] = useState<{ name: string; status: string; detail?: string } | null>(null);
   const [chatError, setChatError] = useState('');
   const [approvalRequest, setApprovalRequest] = useState<PendingApprovalView | null>(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [savingChatLevel, setSavingChatLevel] = useState(false);
+  const [chatLevelNotice, setChatLevelNotice] = useState('');
   const [draft, setDraft] = useState('');
   const [draftImages, setDraftImages] = useState<DraftImage[]>([]);
   const [sending, setSending] = useState(false);
@@ -894,13 +899,32 @@ export function BotWorkspaceView({
 
   const handleApproval = async (decision: 'allow' | 'deny') => {
     const pending = approvalRequest;
-    if (!pending) return;
+    if (!pending || approvalBusy) return;
     setChatError('');
+    setApprovalBusy(true);
     try {
       await resolveApproval(bot.id, pending.approvalId, decision);
       setApprovalRequest((prev) => (prev && prev.approvalId === pending.approvalId ? null : prev));
     } catch (err) {
       setChatError(err instanceof Error ? err.message : '提交审批决策失败');
+    } finally {
+      setApprovalBusy(false);
+    }
+  };
+
+  // 切换 Bot 默认对话权限（含「逐次审批」模式），并把已有对话的权限快照同步到新级别。
+  const handleChatLevelChange = async (next: BotChatLevel) => {
+    if (savingChatLevel || next === bot.chatLevel) return;
+    setSavingChatLevel(true);
+    setChatLevelNotice('');
+    try {
+      await onUpdateBot({ id: bot.id, chatLevel: next });
+      setChats((prev) => prev.map((c) => ({ ...c, level: next })));
+      setChatLevelNotice(`默认对话权限已切换为「${GRANT_LEVEL_LABELS[next]}」。`);
+    } catch (err) {
+      setChatLevelNotice(err instanceof Error ? err.message : '切换对话权限失败');
+    } finally {
+      setSavingChatLevel(false);
     }
   };
 
@@ -1339,21 +1363,42 @@ export function BotWorkspaceView({
           </div>
 
           {approvalRequest && (
-            <div className="bot-approval-bar" role="alert">
+            <div className="bot-approval-bar" role="alert" aria-live="assertive">
+              <IconShieldAlert className="ico bot-approval-icon" />
               <div className="bot-approval-info">
-                <strong>需要你审批：{approvalRequest.tool}</strong>
-                <small>
-                  {[approvalRequest.action, approvalRequest.target, approvalRequest.reason]
-                    .filter(Boolean)
-                    .join(' · ')}
+                <div className="bot-approval-title">
+                  <strong>需要你审批：{approvalRequest.tool}</strong>
+                  <span className="bot-approval-badge">等待你确认</span>
+                </div>
+                {(approvalRequest.action || approvalRequest.target) && (
+                  <div className="bot-approval-meta">
+                    {approvalRequest.action && <span>动作：{approvalRequest.action}</span>}
+                    {approvalRequest.target && <span>目标：{approvalRequest.target}</span>}
+                  </div>
+                )}
+                {approvalRequest.reason && (
+                  <small className="bot-approval-reason">原因：{approvalRequest.reason}</small>
+                )}
+                <small className="bot-approval-hint">
+                  允许后本次操作继续执行；拒绝或 10 分钟内未处理会自动拒绝，Bot 不会执行该操作。
                 </small>
               </div>
               <div className="bot-approval-actions">
-                <button type="button" className="wb-btn-ghost" onClick={() => void handleApproval('deny')}>
+                <button
+                  type="button"
+                  className="wb-btn-ghost bot-approval-deny"
+                  disabled={approvalBusy}
+                  onClick={() => void handleApproval('deny')}
+                >
                   拒绝
                 </button>
-                <button type="button" className="wb-btn-ink" onClick={() => void handleApproval('allow')}>
-                  允许本次
+                <button
+                  type="button"
+                  className="wb-btn-ink bot-approval-allow"
+                  disabled={approvalBusy}
+                  onClick={() => void handleApproval('allow')}
+                >
+                  {approvalBusy ? '提交中…' : '允许本次'}
                 </button>
               </div>
             </div>
@@ -1882,6 +1927,29 @@ export function BotWorkspaceView({
                     {bot.description && (
                       <small style={{ color: 'var(--dim)', lineHeight: 1.5 }}>{bot.description}</small>
                     )}
+                  </div>
+
+                  <div className="wb-field">
+                    <label className="wb-label" htmlFor="bot-chat-level">默认对话权限</label>
+                    <select
+                      id="bot-chat-level"
+                      className="wb-select"
+                      value={bot.chatLevel || 'read'}
+                      disabled={savingChatLevel}
+                      onChange={(e) => void handleChatLevelChange(e.target.value as BotChatLevel)}
+                    >
+                      <option value="read">只读（只读文件，不执行命令）</option>
+                      <option value="write">读写文件</option>
+                      <option value="commands">读写 + 命令</option>
+                      <option value="full">完全访问</option>
+                      <option value="ask">逐次审批（每次写文件或执行命令前先问你）</option>
+                    </select>
+                    <small className="bot-chat-level-hint">
+                      {bot.chatLevel === 'ask'
+                        ? '逐次审批：即使操作在授权范围内，Bot 每次写文件或执行命令前都会停下来等你点「允许本次」或「拒绝」。'
+                        : '授权范围内的写文件与普通命令会自动放行；越权、敏感读取、危险命令与 SSH 仍会弹出审批条。切到「逐次审批」可让每一步操作都先经你确认。'}
+                    </small>
+                    {chatLevelNotice && <small className="bot-chat-level-notice">{chatLevelNotice}</small>}
                   </div>
 
                   <div className="wb-field">

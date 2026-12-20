@@ -808,6 +808,10 @@ func (s *ChatService) BuildApprover(
 		}
 
 		autoApprove := func(note string) (bool, error) {
+			// 「逐次审批」模式：即使操作在 Bot 授权范围内，也不自动放行，改为挂起等待人工确认。
+			if strings.EqualFold(strings.TrimSpace(bot.ChatLevel), "ask") {
+				return escalate("当前为逐次审批模式，操作前需你确认（"+note+"）", true)
+			}
 			_, _ = s.AppendEntry(sessionID, "system", map[string]any{
 				"autoApproved": true,
 				"tool":         req.Tool,

@@ -572,3 +572,87 @@
   background: var(--active);
   color: var(--text);
 }
+
+
+/* 审批条：等待你确认的强提示卡片 */
+.bot-approval-bar {
+  align-items: flex-start;
+  border-left: 3px solid var(--accent);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
+}
+
+.bot-approval-icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--accent);
+}
+
+.bot-approval-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bot-approval-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  animation: botApprovalPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes botApprovalPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
+.bot-approval-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 11.5px;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.bot-approval-meta span {
+  overflow-wrap: anywhere;
+}
+
+.bot-approval-reason {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.bot-approval-hint {
+  color: var(--dimmer);
+  font-size: 11px;
+}
+
+.bot-approval-actions {
+  align-self: center;
+}
+
+.bot-approval-actions button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 工作台设置：默认对话权限切换 */
+.bot-chat-level-hint {
+  color: var(--dimmer);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.bot-chat-level-notice {
+  color: var(--accent);
+  font-size: 11.5px;
+}

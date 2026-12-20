@@ -668,6 +668,18 @@ async function test() {
   assert(q('.bot-ws-side')?.textContent.includes('已暂停运行'), '保存后设置页应显示暂停状态');
   console.log('bot edit page OK');
 
+  // 默认对话权限切到「逐次审批」：保存到 Bot，设置页提示并保持选择。
+  const wsPermSelect = q('#bot-chat-level');
+  assert(wsPermSelect, '设置页应提供默认对话权限切换');
+  wsPermSelect.value = 'ask';
+  wsPermSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait(200);
+  const wsPermReq = botUpdateRequests.find((r) => r.chatLevel === 'ask');
+  assert(wsPermReq, '切换逐次审批应调用 bots.update');
+  assert(String(q('.bot-chat-level-notice')?.textContent || '').includes('逐次审批'), '切换后应提示已切换为逐次审批');
+  assert(q('#bot-chat-level')?.value === 'ask', '权限下拉应保持逐次审批');
+  console.log('bot ask mode OK');
+
   // Bot 审批卡片：bot.approval_required 事件出现审批条，点击「允许本次」回传决策并收起卡片。
   // Wails 外壳把引擎事件序列化为 JSON 字符串转发，测试按真实形态发送字符串。
   bus['engine:event'](JSON.stringify({
@@ -680,7 +692,11 @@ async function test() {
   await wait();
   assert(q('.bot-approval-bar'), '应显示挂起的审批卡片');
   assert(q('.bot-approval-bar').textContent.includes('write_file'), '审批卡片应显示工具名');
+  assert(q('.bot-approval-bar').textContent.includes('等待你确认'), '审批卡片应显示等待你确认标记');
+  assert(q('.bot-approval-bar').textContent.includes('动作：越界写入'), '审批卡片应显示动作');
+  assert(q('.bot-approval-bar').textContent.includes('目标：/tmp/outside/x.go'), '审批卡片应显示目标');
   assert(q('.bot-approval-bar').textContent.includes('目标路径超出 Bot 写权限范围'), '审批卡片应显示升级原因');
+  assert(q('.bot-approval-bar').textContent.includes('10 分钟内'), '审批卡片应提示超时自动拒绝');
   await press('.bot-approval-bar button', '允许本次');
   assert.equal(approvalResponses.length, 1);
   assert.deepEqual([approvalResponses[0].botId, approvalResponses[0].approvalId, approvalResponses[0].decision], ['nb1', 'aprv1', 'allow']);

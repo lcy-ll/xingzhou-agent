@@ -25,7 +25,7 @@ const noFileDiagnostics = "当前文件未发现错误"
 
 // languageTool 构造 code_intelligence 工具的 JSON Schema 声明。
 func languageTool() model.Tool {
-	t := definition("code_intelligence", "Go、TS、TSX 编译器诊断、查找引用或跳转定义。后两项需指定从 1 开始的行列。", "path", "action")
+	t := definition("code_intelligence", "Go/TS/TSX 诊断、查找引用或跳转定义。", "path", "action")
 	props := map[string]any{
 		"path":   map[string]string{"type": "string"},
 		"action": map[string]any{"type": "string", "enum": []string{"diagnostics", "references", "definition"}},

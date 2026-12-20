@@ -1,13 +1,13 @@
 package live
 
 import (
-	"unicode/utf8"
 	"context"
 	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/storage"
@@ -304,5 +304,60 @@ func TestTrimOversizedToolMessagesHonorsBudget(t *testing.T) {
 	trimOversizedToolMessages(msgs, 1, staleToolMaxRunes)
 	if got := utf8.RuneCountInString(msgs[2].Content.(string)); got >= utf8.RuneCountInString(edge) {
 		t.Fatalf("精简结果不应比原文更长: %d >= %d", got, len([]rune(edge)))
+	}
+}
+
+func TestPlanModeAndWorkspaceTrimToolsAndMemoryInjection(t *testing.T) {
+	runner := &Runner{}
+	input := task.RunInput{
+		PlanOnly: true, WorkspacePath: "/tmp/workspace-chat",
+		Turns: []task.Turn{{Role: "user", Text: "1"}},
+		OnStartWork: func(context.Context, task.StartWorkRequest) (task.StartWorkResult, error) {
+			return task.StartWorkResult{}, nil
+		},
+		OnHandoffToBot: func(context.Context, task.HandoffRequest) (task.HandoffResult, error) {
+			return task.HandoffResult{}, nil
+		},
+	}
+	names := map[string]bool{}
+	for _, tool := range runner.toolsFor(input, true, true, computerAccess{readOnly: true}) {
+		names[tool.Function.Name] = true
+	}
+	for _, unwanted := range []string{"start_work", "handoff_to_bot", "code_intelligence", "git_status", "git_diff", "explore_codebase", "preview_screenshot"} {
+		if names[unwanted] {
+			t.Fatalf("计划模式/工作区聊天不应暴露工具 %q: %v", unwanted, names)
+		}
+	}
+	for _, wanted := range []string{"read_file", "grep_search", "list_dir", "recall_memory", "read_image"} {
+		if !names[wanted] {
+			t.Fatalf("基础只读工具 %q 不应被移除: %v", wanted, names)
+		}
+	}
+	if _, _, _, err := runner.invoke(context.Background(), input, model.Function{
+		Name: "start_work", Arguments: `{"projectPath":"/tmp","title":"t","prompt":"p"}`,
+	}, &invokeRuntime{}, func(task.Update) {}); err == nil {
+		t.Fatal("计划模式调用 start_work 必须在服务端被拒绝")
+	}
+
+	db, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	memRunner := &Runner{db: db}
+	if _, err := memRunner.saveLongMemory("", "preference", "用户偏好简洁中文回答"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memRunner.saveLongMemory("", "fact", "路由代理监听 8799 端口"); err != nil {
+		t.Fatal(err)
+	}
+	if got := memRunner.memoryPromptTextFor("", "1"); got != "" {
+		t.Fatalf("无有效关键词时不应注入记忆，实际: %s", got)
+	}
+	if got := memRunner.memoryPromptTextFor("", "请检查路由代理端口"); !strings.Contains(got, "8799") || strings.Contains(got, "简洁中文") {
+		t.Fatalf("应按请求相关性过滤记忆，实际: %s", got)
+	}
+	if got := memRunner.memoryPromptTextFor("", "请用简洁中文说明"); !strings.Contains(got, "简洁中文") {
+		t.Fatalf("相关偏好记忆应被注入，实际: %s", got)
 	}
 }

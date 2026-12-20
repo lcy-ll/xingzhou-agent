@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"xingzhou-agent/native/engine-go/internal/model"
@@ -22,8 +23,8 @@ const (
 	longMemoryKind     = "long_memory"
 	maxLongMemories    = 300
 	maxMemoryTextRunes = 500
-	injectMemoryLimit  = 24
-	injectMemoryRunes  = 3000
+	injectMemoryLimit  = 12
+	injectMemoryRunes  = 1600
 )
 
 // longMemory 是一条长期记忆。Scope 为空表示全局，否则为项目绝对路径。
@@ -167,12 +168,92 @@ func (r *Runner) memoryPromptText(scope string) string {
 	if err != nil || len(all) == 0 {
 		return ""
 	}
+	return renderMemoryPrompt(all)
+}
+
+// memoryPromptTextFor 只注入与本次用户请求有词面关联的长期记忆；没有有效关键词时返回空，交给 recall_memory 按需查询。
+func (r *Runner) memoryPromptTextFor(scope, query string) string {
+	tokens := memoryQueryTokens(query)
+	if len(tokens) == 0 {
+		return ""
+	}
+	all, err := r.listLongMemories(scope)
+	if err != nil || len(all) == 0 {
+		return ""
+	}
+	var matched []longMemory
+	for _, mem := range all {
+		lower := strings.ToLower(mem.Text)
+		for _, tok := range tokens {
+			if strings.Contains(lower, tok) {
+				matched = append(matched, mem)
+				break
+			}
+		}
+	}
+	if len(matched) == 0 {
+		return ""
+	}
+	return renderMemoryPrompt(matched)
+}
+
+// memoryQueryTokens 提取查询里的英文/数字词与中文二元组作为轻量匹配词元；单字和纯标点不参与匹配。
+func memoryQueryTokens(query string) []string {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return nil
+	}
+	var tokens []string
+	seen := map[string]bool{}
+	add := func(tok string) {
+		if tok != "" && !seen[tok] {
+			seen[tok] = true
+			tokens = append(tokens, tok)
+		}
+	}
+	var word strings.Builder
+	var han []rune
+	flushWord := func() {
+		if word.Len() >= 2 {
+			add(word.String())
+		}
+		word.Reset()
+	}
+	flushHan := func() {
+		for i := 0; i+1 < len(han); i++ {
+			add(string(han[i : i+2]))
+		}
+		han = han[:0]
+	}
+	for _, r := range query {
+		switch {
+		case unicode.Is(unicode.Han, r):
+			flushWord()
+			han = append(han, r)
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			flushHan()
+			word.WriteRune(r)
+		default:
+			flushWord()
+			flushHan()
+		}
+	}
+	flushWord()
+	flushHan()
+	return tokens
+}
+
+func renderMemoryPrompt(all []longMemory) string {
+	if len(all) == 0 {
+		return ""
+	}
+	ordered := append([]longMemory(nil), all...)
 	order := map[string]int{"preference": 0, "correction": 1, "fact": 2}
-	sort.SliceStable(all, func(i, j int) bool { return order[all[i].Kind] < order[all[j].Kind] })
+	sort.SliceStable(ordered, func(i, j int) bool { return order[ordered[i].Kind] < order[ordered[j].Kind] })
 	var b strings.Builder
 	runes := 0
 	count := 0
-	for _, mem := range all {
+	for _, mem := range ordered {
 		if count >= injectMemoryLimit {
 			break
 		}
@@ -199,13 +280,13 @@ func memoryScope(input task.RunInput, scope string) string {
 func rememberTool() model.Tool {
 	return model.Tool{Type: "function", Function: model.ToolDefinition{
 		Name:        "remember",
-		Description: "把值得长期记住的用户偏好、用户纠正过你的事、或项目事实存入长期记忆，跨会话生效。用户说「记住…」、纠正你的做法、或透露长期偏好时主动调用。绝不存密钥、密码等凭据。",
+		Description: "把用户偏好、纠正或项目事实存入长期记忆；不要存密钥或密码。",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"text":  map[string]string{"type": "string", "description": "一句话记忆，写清事实本身，如「用户不接受绑卡的免费方案」"},
+				"text":  map[string]string{"type": "string", "description": "一句话记忆"},
 				"kind":  map[string]any{"type": "string", "enum": []string{"preference", "correction", "fact"}, "description": "preference=用户偏好，correction=用户纠正过你的错误做法，fact=项目/用户事实"},
-				"scope": map[string]any{"type": "string", "enum": []string{"global", "project"}, "description": "global=所有项目通用，project=仅当前项目，默认 global"},
+				"scope": map[string]any{"type": "string", "enum": []string{"global", "project"}, "description": "global 或 project，默认 global"},
 			},
 			"required":             []string{"text", "kind"},
 			"additionalProperties": false,
@@ -217,7 +298,7 @@ func rememberTool() model.Tool {
 func recallMemoryTool() model.Tool {
 	return model.Tool{Type: "function", Function: model.ToolDefinition{
 		Name:        "recall_memory",
-		Description: "检索长期记忆。注入的记忆不够用、或需要确认用户此前偏好/纠正时调用；query 留空返回最近记忆。",
+		Description: "检索长期记忆；query 留空返回最近条目。",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -233,7 +314,7 @@ func recallMemoryTool() model.Tool {
 func forgetMemoryTool() model.Tool {
 	return model.Tool{Type: "function", Function: model.ToolDefinition{
 		Name:        "forget_memory",
-		Description: "按 ID 删除一条过期或错误的长期记忆。ID 来自 recall_memory 的结果。",
+		Description: "按 ID 删除一条长期记忆。",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

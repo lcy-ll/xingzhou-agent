@@ -2,6 +2,8 @@
 package live
 
 import (
+	"strings"
+
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/task"
 	"xingzhou-agent/native/engine-go/internal/workspace"
@@ -44,7 +46,7 @@ func computerAccessFrom(cfg interface {
 func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage bool, access computerAccess) []model.Tool {
 	if input.DisableTools {
 		var only []model.Tool
-		if input.OnStartWork != nil {
+		if input.OnStartWork != nil && !input.PlanOnly {
 			only = append(only, startWorkTool())
 		}
 		if input.OnReportStep != nil {
@@ -53,10 +55,10 @@ func (r *Runner) toolsFor(input task.RunInput, canSearch, supportsImage bool, ac
 		return only
 	}
 	tools := r.tools(input, canSearch, supportsImage)
-	if input.OnStartWork != nil {
+	if input.OnStartWork != nil && !input.PlanOnly {
 		tools = append(tools, startWorkTool())
 	}
-	if input.OnHandoffToBot != nil {
+	if input.OnHandoffToBot != nil && !input.PlanOnly {
 		tools = append(tools, handoffToBotTool())
 	}
 	if input.SSHTool != nil {
@@ -103,15 +105,15 @@ func startWorkTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "start_work",
-			Description: "在已授权的本机项目目录派发一个独立的工作会话执行工程任务，完成后将结果摘要回写到当前对话。",
+			Description: "在已授权的本机项目目录派发独立工作会话执行工程任务，完成后回传结果摘要。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"projectPath": map[string]any{"type": "string", "description": "目标项目的绝对目录路径"},
-					"title":       map[string]any{"type": "string", "description": "简短的工作会话标题"},
-					"prompt":      map[string]any{"type": "string", "description": "需要在这个项目目录里执行的具体任务说明"},
-					"worktree":    map[string]any{"type": "boolean", "description": "是否在独立 Git worktree 中隔离执行（可选）"},
-					"visibility":  map[string]any{"type": "string", "enum": []string{"project", "private"}, "description": "工作会话在项目侧栏中的可见性，默认 project"},
+					"projectPath": map[string]any{"type": "string", "description": "项目绝对路径"},
+					"title":       map[string]any{"type": "string", "description": "简短标题"},
+					"prompt":      map[string]any{"type": "string", "description": "具体任务说明"},
+					"worktree":    map[string]any{"type": "boolean", "description": "可选：使用独立 Git worktree"},
+					"visibility":  map[string]any{"type": "string", "enum": []string{"project", "private"}, "description": "可选：project 或 private"},
 				},
 				"required":             []string{"projectPath", "title", "prompt"},
 				"additionalProperties": false,
@@ -125,14 +127,14 @@ func reportStepTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "report_step",
-			Description: "提交当前工作流步骤的结果并推进流程。只能在完成本步骤后调用一次；outcome 必须是步骤说明中列出的可选结果之一。",
+			Description: "提交当前工作流步骤结果并推进流程；outcome 必须来自步骤说明的可选结果。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"outcome":      map[string]any{"type": "string", "description": "本步骤的结果名称，必须是步骤说明中列出的 outcome"},
-					"note":         map[string]any{"type": "string", "description": "本次完成情况、结论或需要后续步骤知道的信息"},
-					"documentRef":  map[string]any{"type": "string", "description": "当步骤要求交付文档（handIn=document）时必填，填写文档标识或路径"},
-					"deliverables": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "本次改动或产出的文件路径列表（可选）"},
+					"outcome":      map[string]any{"type": "string", "description": "步骤结果名称"},
+					"note":         map[string]any{"type": "string", "description": "完成情况或结论"},
+					"documentRef":  map[string]any{"type": "string", "description": "要求交付文档时填写文档标识或路径"},
+					"deliverables": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：改动或产出文件路径列表"},
 				},
 				"required":             []string{"outcome"},
 				"additionalProperties": false,
@@ -144,17 +146,18 @@ func reportStepTool() model.Tool {
 func (r *Runner) tools(input task.RunInput, canSearch, supportsImage bool) []model.Tool {
 	var tools []model.Tool
 	if canSearch {
-		tools = append(tools, definition("web_search", "使用公开关键词联网查找网页，引用返回的来源。", "query"))
+		tools = append(tools, definition("web_search", "用公开关键词联网搜索，引用返回来源。", "query"))
+	}
+	// 工作区聊天（无绑定项目）不暴露编译器/Git/代码探索子 Agent 等重项目工具。
+	projectBound := strings.TrimSpace(input.WorkspacePath) == ""
+	if projectBound {
+		tools = append(tools, languageTool(), gitStatusTool(), gitDiffTool(), exploreCodebaseTool())
 	}
 	tools = append(tools,
-		languageTool(),
 		findFilesTool(),
 		grepSearchTool(),
-		definition("list_dir", "列出本机目录内容。支持当前工作目录的相对路径（根目录为 .）、~ 或绝对路径。", "path"),
+		definition("list_dir", "列出本机目录内容；path 支持相对工作目录、~ 或绝对路径。", "path"),
 		readFileTool(),
-		gitStatusTool(),
-		gitDiffTool(),
-		exploreCodebaseTool(),
 		recallMemoryTool(),
 	)
 	if input.Ask != nil {
@@ -164,19 +167,31 @@ func (r *Runner) tools(input task.RunInput, canSearch, supportsImage bool) []mod
 		tools = append(tools, delegateBotTool())
 	}
 	if supportsImage {
-		tools = append(tools, readImageTool(), previewScreenshotTool())
+		tools = append(tools, readImageTool())
+		if wantsPreviewScreenshot(input) {
+			tools = append(tools, previewScreenshotTool())
+		}
 	}
 	if !input.PlanOnly {
 		tools = append(tools,
 			editFileTool(),
 			applyPatchTool(),
-			definition("write_file", "新建文件或整文件覆写本机文本文件（自动创建父目录）。修改已有代码优先使用 edit_file 或 apply_patch。", "path", "text"),
+			definition("write_file", "新建或整文件覆写本机文本文件。修改已有代码优先用 edit_file 或 apply_patch。", "path", "text"),
 			commandTool(),
 			rememberTool(),
 			forgetMemoryTool(),
 		)
 	}
 	return tools
+}
+
+// wantsPreviewScreenshot 仅在当前请求涉及页面/样式/截图/预览等视觉任务时暴露无头截图工具。
+func wantsPreviewScreenshot(input task.RunInput) bool {
+	request := latestUserRequest(input.Turns)
+	if request == "" {
+		return true
+	}
+	return containsAnyKeyword(request, "html", "svg", "canvas", "css", "网页", "页面", "界面", "前端", "样式", "渲染", "截图", "预览", "preview", "screenshot", "layout", "animation", "动画")
 }
 
 // ListDir 通过安全工作区封装列出项目指定子目录内容，供前端文件树浏览使用。

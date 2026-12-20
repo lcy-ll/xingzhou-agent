@@ -63,7 +63,7 @@ func readFileTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "read_file",
-			Description: "读取本机文本文件并返回带行号的内容。支持相对路径、~ 或绝对路径；大文件可通过 startLine / endLine（从 1 开始）分段读取。工作区内的结果可附局部协作约定路径和项目检查命令。",
+			Description: "读取本机文本文件并返回带行号内容；大文件用 startLine/endLine 分段读取。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -95,7 +95,7 @@ func editFileTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "edit_file",
-			Description: "对已有文本文件执行精准局部替换（修改已有代码时优先使用，比整文件 write_file 更快更安全）。单处修改传 oldText + newText；同一文件修改多处请传 edits 数组一次性原子完成。oldText 必须与文件原文完全匹配（含缩进）。",
+			Description: "对已有文本文件做精准局部替换；单处用 oldText/newText，多处用 edits。oldText 需与原文完全匹配。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -131,15 +131,15 @@ func grepSearchTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "grep_search",
-			Description: "在目录或文件中按正则表达式或字面量快速搜索代码文本（自动遵循 .gitignore 并跳过 .git / node_modules / dist 等噪声目录），返回 文件:行号: 内容。传 contextLines（1-5）可直接附带命中前后上下文行，避免多余的二次 read_file。",
+			Description: "按正则或字面量搜索代码文本，返回 文件:行号: 内容；可用 contextLines 附带上下文。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"pattern":       map[string]string{"type": "string", "description": "搜索关键词或正则表达式"},
+					"pattern":       map[string]string{"type": "string", "description": "关键词或正则"},
 					"path":          map[string]string{"type": "string", "description": "搜索根目录或单文件，默认 ."},
 					"glob":          map[string]string{"type": "string", "description": "可选文件名过滤通配符，例如 *.go、*.tsx"},
-					"caseSensitive": map[string]any{"type": "boolean", "description": "是否区分大小写，默认 false"},
-					"contextLines":  map[string]any{"type": "integer", "description": "可选返回每个命中行前后的上下文行数（0-5，默认 0）"},
+					"caseSensitive": map[string]any{"type": "boolean", "description": "区分大小写，默认 false"},
+					"contextLines":  map[string]any{"type": "integer", "description": "附带上下文行数 0-5，默认 0"},
 				},
 				"required":             []string{"pattern"},
 				"additionalProperties": false,
@@ -154,7 +154,7 @@ func findFilesTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "find_files",
-			Description: "按文件名关键词或通配符快速查找项目或本机目录下的文件，自动跳过 .git / node_modules / dist。",
+			Description: "按文件名通配符或路径子串查找文件。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -174,7 +174,7 @@ func readImageTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "read_image",
-			Description: "读取本机图片文件（PNG/JPEG/WebP/GIF）并直接呈现给视觉模型查看，适合验收网页/SVG 截图或分析本机图片。",
+			Description: "读取本机图片并呈现给视觉模型查看。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -193,11 +193,11 @@ func gitStatusTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "git_status",
-			Description: "只读查看当前项目或指定目录的 Git 分支、未提交文件清单与简要 diff stat，无需审批，适合修改前确认基线和提交前核对改动范围。",
+			Description: "只读查看 Git 分支、改动清单与 diff 统计。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path": map[string]string{"type": "string", "description": "可选仓库目录路径，默认当前工作区 ."},
+					"path": map[string]string{"type": "string", "description": "可选仓库目录，默认 ."},
 				},
 				"required":             []string{},
 				"additionalProperties": false,
@@ -212,11 +212,11 @@ func gitDiffTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "git_diff",
-			Description: "只读查看 Git 精确代码差异（支持全仓库或单文件、工作区或暂存区），适合交付前复核是否有误改、调试残留或无关改动。",
+			Description: "只读查看 Git 代码差异，可指定文件或暂存区。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path":   map[string]string{"type": "string", "description": "可选文件或子目录路径，留空查看全仓库差异"},
+					"path":   map[string]string{"type": "string", "description": "可选文件或子目录，留空看全仓库"},
 					"staged": map[string]any{"type": "boolean", "description": "是否查看暂存区（--staged）差异，默认 false"},
 				},
 				"required":             []string{},
@@ -232,14 +232,14 @@ func previewScreenshotTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "preview_screenshot",
-			Description: "使用本机无头 Chrome/Chromium 渲染本地 HTML/SVG 文件或本机开发页面（http://127.0.0.1 / localhost）并自动截图，直接将渲染画面呈现给视觉模型做排版、遮挡与动画自检。",
+			Description: "用无头 Chrome 渲染本地 HTML/SVG 或本机开发页面并截图给视觉模型。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path":   map[string]string{"type": "string", "description": "本地 HTML/SVG 文件路径，或本机开发服务地址（如 http://127.0.0.1:5173）"},
-					"width":  map[string]any{"type": "integer", "description": "视口宽度像素，默认 1280（范围 320-2560）"},
-					"height": map[string]any{"type": "integer", "description": "视口高度像素，默认 800（范围 240-2000）"},
-					"waitMs": map[string]any{"type": "integer", "description": "页面渲染与动画等待毫秒数，默认 800（范围 100-5000）"},
+					"path":   map[string]string{"type": "string", "description": "本地 HTML/SVG 路径或本机地址"},
+					"width":  map[string]any{"type": "integer", "description": "视口宽度，默认 1280"},
+					"height": map[string]any{"type": "integer", "description": "视口高度，默认 800"},
+					"waitMs": map[string]any{"type": "integer", "description": "等待毫秒数，默认 800"},
 				},
 				"required":             []string{"path"},
 				"additionalProperties": false,

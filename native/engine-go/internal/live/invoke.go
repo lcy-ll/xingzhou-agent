@@ -51,6 +51,9 @@ func (r *Runner) invoke(
 		answer, err := ask(ctx, input, call.Arguments)
 		return answer, nil, nil, err
 	}
+	if input.PlanOnly && (call.Name == "start_work" || call.Name == "handoff_to_bot") {
+		return nil, nil, nil, errors.New("只读模式不能派发工作会话或交接任务")
+	}
 	if call.Name == "run_command" {
 		res, err := r.runCommand(ctx, input, call.Arguments, emit)
 		return res, nil, nil, err

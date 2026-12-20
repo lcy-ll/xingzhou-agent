@@ -19,13 +19,13 @@ func desktopInspectTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "desktop_inspect",
-			Description: "只读巡检 macOS 桌面：列出当前打开的可见应用窗口，并扫描前台或指定应用的无障碍控件树（返回带 [1][2][3] 编号与中心坐标的可交互按钮/输入框列表，供 desktop_action 按 elementId 精准操作）。视觉模型可传 annotateScreenshot=true 同时拿到带编号红框的 Set-of-Mark 截图。",
+			Description: "只读查看桌面窗口与控件树，返回带编号的可交互控件；可同时附带带编号截图。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"app":                map[string]string{"type": "string", "description": "可选目标应用名或 BundleID（如 Safari、WeChat、Finder）；留空则扫描当前前台应用"},
-					"maxElements":        map[string]any{"type": "integer", "description": "最多提取的可交互控件数量（默认 80，上限 200）"},
-					"annotateScreenshot": map[string]any{"type": "boolean", "description": "是否同时附带带编号边框的 Set-of-Mark 截图（仅视觉模型有效）"},
+					"app":                map[string]string{"type": "string", "description": "可选应用名或 BundleID，留空看前台应用"},
+					"maxElements":        map[string]any{"type": "integer", "description": "最多控件数，默认 80"},
+					"annotateScreenshot": map[string]any{"type": "boolean", "description": "同时附带带编号截图（仅视觉模型有效）"},
 				},
 				"additionalProperties": false,
 			},
@@ -38,13 +38,13 @@ func desktopScreenshotTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "desktop_screenshot",
-			Description: "截取当前 macOS 指定应用窗口或全屏画面，并以图片送入视觉模型查看；默认自动叠加 Set-of-Mark 控件编号框（[1][2]...），可直接配合 desktop_action 的 elementId 精准点击。",
+			Description: "截取指定应用窗口或全屏并送入视觉模型，默认叠加控件编号。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"app":        map[string]string{"type": "string", "description": "可选目标应用名；留空则截取前台窗口或全屏"},
-					"fullScreen": map[string]any{"type": "boolean", "description": "是否截取整个主屏幕（默认 false，优先只截目标窗口更清晰省 Token）"},
-					"annotate":   map[string]any{"type": "boolean", "description": "是否叠加无障碍控件编号框（默认 true）"},
+					"app":        map[string]string{"type": "string", "description": "可选应用名或 BundleID，留空截前台窗口"},
+					"fullScreen": map[string]any{"type": "boolean", "description": "截取整个主屏幕，默认 false"},
+					"annotate":   map[string]any{"type": "boolean", "description": "叠加控件编号框，默认 true"},
 				},
 				"additionalProperties": false,
 			},
@@ -57,7 +57,7 @@ func desktopActionTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "desktop_action",
-			Description: "操控 macOS 桌面应用：支持切换/启动应用、点击/双击/右键、移动、拖拽、滚轮滚动、稳定中文/多行输入与组合快捷键。优先传 desktop_inspect 返回的 elementId 以保证 100% 点准；自绘区域再兜底传逻辑坐标 (x, y)。",
+			Description: "操控 macOS 桌面应用；优先传 desktop_inspect 返回的 elementId。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -89,7 +89,7 @@ func browserControlTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "browser_control",
-			Description: "通过本机 Chrome DevTools Protocol（CDP）高速语义操控浏览器（网页任务优先于桌面截图点击）。支持自动连接已开远程调试的 Chrome（9222）或自动拉起受管 Chrome；snapshot 会给页面可见按钮/链接/输入框标号 [1][2]...，可直接用 ref 执行 click/fill。",
+			Description: "通过本机 Chrome CDP 操控浏览器；snapshot 返回元素编号 ref，用于 click/fill。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

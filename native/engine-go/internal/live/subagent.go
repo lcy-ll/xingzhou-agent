@@ -40,12 +40,12 @@ func exploreCodebaseTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "explore_codebase",
-			Description: "启动一个上下文隔离的只读代码探索子 Agent，在独立上下文中并发检索并通读多个文件，仅将高密度结构化结论（精确路径、行号、核心类型/函数定义与调用链）回传主 Agent，避免海量读文件撑爆主上下文。适合跨多模块架构摸底或追踪复杂调用链；已知目标文件时请直接调用 grep_search / read_file。",
+			Description: "只读子 Agent 调查跨模块代码并返回带路径/行号的结论摘要。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"question": map[string]string{"type": "string", "description": "要查清的明确代码问题与希望返回的要点"},
-					"path":     map[string]string{"type": "string", "description": "可选限定探索的子目录路径，默认 ."},
+					"question": map[string]string{"type": "string", "description": "要查清的问题"},
+					"path":     map[string]string{"type": "string", "description": "可选子目录，默认 ."},
 				},
 				"required":             []string{"question"},
 				"additionalProperties": false,

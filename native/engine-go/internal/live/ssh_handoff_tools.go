@@ -8,13 +8,13 @@ func handoffToBotTool() model.Tool {
 		Type: "function",
 		Function: model.ToolDefinition{
 			Name:        "handoff_to_bot",
-			Description: "将子任务交接给另一个已启用的 Bot 执行，并在完成后把对方结果摘要带回当前对话。",
+			Description: "把子任务交接给其他 Bot 并取回结果摘要。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"target":      map[string]any{"type": "string", "description": "目标 Bot 的 @handle 或 ID"},
 					"prompt":      map[string]any{"type": "string", "description": "交接给目标 Bot 的具体任务说明"},
-					"projectPath": map[string]any{"type": "string", "description": "可选的项目绝对路径（需当前 Bot 对该路径具备写或命令权限）"},
+					"projectPath": map[string]any{"type": "string", "description": "可选项目路径"},
 				},
 				"required": []string{"target", "prompt"},
 			},

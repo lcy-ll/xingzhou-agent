@@ -31,6 +31,7 @@ const botsStore = [];
 const botCreateRequests = [];
 const botUpdateRequests = [];
 const approvalResponses = [];
+const botChatAdminRequests = [];
 const renameRequests = [];
 const reactRequests = [];
 const teams = [];
@@ -149,6 +150,26 @@ w.go = {
         if (name === 'bot.chat.cancel') {
           botRequests.push({ method: 'bot.chat.cancel', ...params });
           return reply({ botId: params.botId, chatId: params.chatId, cancelled: w.__botCancelResult !== false });
+        }
+        if (name === 'bots.chat.rename') {
+          botChatAdminRequests.push({ method: 'bots.chat.rename', ...params });
+          return reply({ id: params.chatId, botId: params.botId, kind: params.chatId === 'dc1' ? 'main' : 'user', sessionId: 's', title: params.title, archived: false, level: 'read', createdAt: '2026-01-02', updatedAt: '2026-01-04' });
+        }
+        if (name === 'bots.chat.archive') {
+          botChatAdminRequests.push({ method: 'bots.chat.archive', ...params });
+          return reply({ id: params.chatId, botId: params.botId, kind: 'user', sessionId: 's', title: '第二个对话', archived: Boolean(params.archived), level: 'read', createdAt: '2026-01-02', updatedAt: '2026-01-04' });
+        }
+        if (name === 'bots.chat.delete') {
+          botChatAdminRequests.push({ method: 'bots.chat.delete', ...params });
+          return reply({ deleted: true, chatId: params.chatId });
+        }
+        if (name === 'bots.files.list') {
+          if (!params.dir) return reply([{ name: 'docs', kind: 'directory' }]);
+          if (params.dir === 'docs') return reply([{ name: 'notes.md', kind: 'file' }]);
+          return reply([]);
+        }
+        if (name === 'bots.files.read') {
+          return reply({ path: params.path, content: `# 笔记\n${params.path}` });
         }
         if (name === 'bots.chats.list' || name === 'bots.work.list' || name === 'bots.memory.list') return reply([]);
         if (name === 'cli.remove') {
@@ -736,6 +757,58 @@ async function test() {
   w.__botRunning = false;
   w.__botHistoryEntries = [];
   console.log('bot stop chat OK');
+
+  // Bot 工作台：暂停横幅、对话重命名/归档/删除（弹窗与菜单）、私有文件树浏览与预览。
+  assert(q('.bot-paused-banner')?.textContent.includes('该 Bot 已暂停'), '暂停的 Bot 应显示暂停横幅');
+  q('.bot-chat-pill-more').click();
+  await wait();
+  assert(q('.bot-chat-menu')?.textContent.includes('重命名'), '对话 ⋯ 菜单应包含重命名');
+  Array.from(w.document.querySelectorAll('.bot-chat-menu button')).find((b) => b.textContent.includes('重命名')).click();
+  await wait();
+  assert(q('.bot-chat-dialog input'), '重命名弹窗应带出输入框');
+  await setText(q('.bot-chat-dialog input'), '改过的对话');
+  await press('.bot-chat-dialog button', '保存');
+  await wait(160);
+  const wsRenameReq = botChatAdminRequests.find((r) => r.method === 'bots.chat.rename');
+  assert(wsRenameReq, '保存重命名应调用 bots.chat.rename');
+  assert.equal(wsRenameReq.title, '改过的对话');
+  assert.equal(wsRenameReq.chatId, 'dc1');
+  assert(Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).some((b) => b.textContent.includes('改过的对话')), '重命名后对话条应显示新标题');
+  // 切到第二个对话并归档：归档后该对话从对话条消失并切回主对话。
+  Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('第二个对话'))?.click();
+  await wait(160);
+  q('.bot-chat-pill-more').click();
+  await wait();
+  await press('.bot-chat-menu button', '归档对话');
+  await wait(160);
+  const wsArchiveReq = botChatAdminRequests.find((r) => r.method === 'bots.chat.archive');
+  assert(wsArchiveReq, '归档应调用 bots.chat.archive');
+  assert.deepEqual([wsArchiveReq.chatId, wsArchiveReq.archived], ['chat-nb1', true]);
+  assert(!Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).some((b) => b.textContent.includes('第二个对话')), '归档后的对话不应出现在对话条');
+  // 全部对话面板中仍能看到已归档对话并删除（需二次确认）。
+  Array.from(w.document.querySelectorAll('.bot-chat-strip-tools')).find((b) => b.textContent.includes('全部对话')).click();
+  await wait();
+  const allPanel = q('.bot-all-chats-panel');
+  assert(allPanel && allPanel.textContent.includes('已归档'), '全部对话面板应列出已归档对话');
+  await press('.bot-all-chats-row button', '删除');
+  await wait();
+  assert(q('.bot-chat-dialog'), '删除对话应弹出确认弹窗');
+  await press('.bot-chat-dialog button', '删除对话');
+  await wait(160);
+  const wsDeleteReq = botChatAdminRequests.find((r) => r.method === 'bots.chat.delete');
+  assert(wsDeleteReq && wsDeleteReq.chatId === 'chat-nb1', '确认后应调用 bots.chat.delete ' + JSON.stringify(botChatAdminRequests));
+  assert.equal(q('.bot-chat-dialog'), null, '删除完成后应关闭确认弹窗');
+  // 私有文件标签：加载根目录、展开目录、预览文件内容。
+  Array.from(w.document.querySelectorAll('.bot-ws-side-tabs button')).find((b) => b.textContent.trim() === '文件')?.click();
+  await wait(220);
+  assert(q('.bot-file-tree')?.textContent.includes('docs'), '文件标签应列出私有工作区根目录');
+  await press('.bot-file-row', 'docs');
+  await wait(200);
+  assert(q('.bot-file-tree')?.textContent.includes('notes.md'), '展开目录后应列出子文件');
+  await press('.bot-file-row', 'notes.md');
+  await wait(200);
+  assert(q('.bot-file-preview-body')?.textContent.includes('# 笔记'), '点击文件应读取并预览内容');
+  console.log('bot workspace chat admin + files OK');
   // 切回项目内会话，供后续项目协作界面断言使用
   q('.session-item').click();
   await wait(200);
@@ -2345,10 +2418,15 @@ steps:
     ['先设计，再并行开发前后端，最后自动审查', true, true, 'prov1:m1'],
   );
   assert.equal(q('#wf-edit-name')?.value, '自动规划流程', '生成后应进入编辑器并带出名称');
-  assert(q('#wf-edit-yaml')?.value.includes('id: design'), '生成后编辑器应带出规划 YAML');
+  await wait(120);
   assert(q('.wf-canvas .wf-cv-node'), '编辑器应预览规划出的步骤画布');
   assert(q('.wf-cv-edge'), '编辑器画布应绘制步骤连线');
-  await press('.wf-page button, .wb-page button', '保存到工作流库');
+  const yamlTabBtn = Array.from(w.document.querySelectorAll('.wf-mode-switch button')).find((b) => b.textContent.includes('YAML'));
+  assert(yamlTabBtn, '编辑器应提供 YAML 源码切换');
+  yamlTabBtn.click();
+  await wait(120);
+  assert(q('#wf-edit-yaml')?.value.includes('id: design'), '切到 YAML 源码后应带出规划 YAML');
+  await press('.wf-editor-footer button', '保存草稿');
   await wait(150);
   assert.equal(w.__wfCreateReqs.length, 1, '确认后应保存规划出的工作流');
   assert.equal(w.__wfCreateReqs[0].name, '自动规划流程');
@@ -2594,7 +2672,7 @@ steps:
   assert(q('.wf-blueprint-head').textContent.includes('2 步'), '蓝图头部应显示步数统计');
   assert.equal(w.document.querySelectorAll('.wf-cv-edge').length, 2, '画布应绘制两条流转连线');
   assert(q('.wf-cv-edge-label')?.textContent.includes('完成'), '连线应标注结果名称');
-  assert(q('.wf-cv-end')?.textContent.includes('结束'), '画布应显示结束节点');
+  assert(q('.wf-cv-end')?.getAttribute('title')?.includes('结束'), '画布应显示结束节点');
   assert(q('.wf-cv-node.selected')?.textContent.includes('步骤A'), '默认选中第一步');
   const stepBNode = Array.from(w.document.querySelectorAll('.wf-cv-node')).find(
     (el) => el.querySelector('.wf-cv-node-name')?.textContent === '步骤B',

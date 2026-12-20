@@ -10,6 +10,7 @@ import type { GroupInfo } from '../features/group-chat/types';
 import { CrewAvatar } from '../features/crew-avatars/CrewAvatar';
 import { CrewAvatarModal } from '../features/crew-avatars/CrewAvatarPicker';
 import { BotAvatarBadge } from '../features/bots/BotAvatarBadge';
+import '../features/bots/botWorkbench.css';
 import type { ActiveView, BotChatRecord, BotRecord, SessionRecord, WorkflowTaskRecord } from '../features/bots/types';
 import type { WorkflowDefinition, WorkflowTaskState } from '../features/workflows/types';
 import '../styles/new-chat-home.css';
@@ -33,6 +34,7 @@ import {
   IconSettings,
   IconSidebar,
   IconSliders,
+  IconStop,
   IconTarget,
   IconTrash,
 } from './Icons';
@@ -85,6 +87,11 @@ interface SidebarProps {
   onOpenProjectPage?: (projectId: string) => void;
   onSelectWorkSession?: (session: SessionRecord) => void;
   onSelectWorkflowTask?: (taskId: string) => void;
+  /** Bot 侧栏菜单操作：对话重命名/归档/删除与 Bot 暂停恢复。 */
+  onRenameBotChat?: (botId: string, chatId: string, title: string) => Promise<unknown>;
+  onArchiveBotChat?: (botId: string, chatId: string, archived: boolean) => Promise<unknown>;
+  onDeleteBotChat?: (botId: string, chatId: string) => Promise<void>;
+  onUpdateBot?: (input: { id: string; paused?: boolean }) => Promise<unknown>;
 }
 
 /** 侧栏右键菜单当前激活项状态。 */
@@ -92,6 +99,8 @@ type ContextMenuState =
   | { kind: 'chat'; x: number; y: number; chat: ChatRecord }
   | { kind: 'project'; x: number; y: number; project: ProjectRecord }
   | { kind: 'group'; x: number; y: number; group: GroupInfo }
+  | { kind: 'bot'; x: number; y: number; bot: BotRecord }
+  | { kind: 'botchat'; x: number; y: number; bot: BotRecord; chat: BotChatRecord }
   | null;
 
 /** 轻量重命名弹窗的目标对象。 */
@@ -99,6 +108,7 @@ type RenameTarget =
   | { kind: 'chat'; id: string; value: string }
   | { kind: 'project'; id: string; value: string }
   | { kind: 'group'; id: string; value: string }
+  | { kind: 'botchat'; botId: string; id: string; value: string }
   | null;
 
 /** Bot 运行状态到中文文案的映射（与 BotStatus 对应）。 */
@@ -203,6 +213,10 @@ function SidebarView({
   onOpenProjectPage,
   onSelectWorkSession,
   onSelectWorkflowTask,
+  onRenameBotChat,
+  onArchiveBotChat,
+  onDeleteBotChat,
+  onUpdateBot,
 }: SidebarProps) {
   const [query, setQuery] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -222,6 +236,9 @@ function SidebarView({
   const [groupDeleteTarget, setGroupDeleteTarget] = useState<GroupInfo | null>(null);
   const [groupDeleteError, setGroupDeleteError] = useState('');
   const [groupDeleteBusy, setGroupDeleteBusy] = useState(false);
+  const [botChatDeleteTarget, setBotChatDeleteTarget] = useState<{ bot: BotRecord; chat: BotChatRecord } | null>(null);
+  const [botChatDeleteError, setBotChatDeleteError] = useState('');
+  const [botChatDeleteBusy, setBotChatDeleteBusy] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const lastExpandedChatRef = useRef<string | null>(null);
 
@@ -346,6 +363,33 @@ function SidebarView({
       x: Math.min(e.clientX, window.innerWidth - 210),
       y: Math.min(e.clientY, window.innerHeight - 190),
       group,
+    });
+  };
+
+  // 打开 Bot 卡片右键菜单并防止溢出视口边界。
+  const openBotMenu = (e: React.MouseEvent, bot: BotRecord) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCopySubOpen(false); setProjectSubOpen(false);
+    setMenu({
+      kind: 'bot',
+      x: Math.min(e.clientX, window.innerWidth - 220),
+      y: Math.min(e.clientY, window.innerHeight - 260),
+      bot,
+    });
+  };
+
+  // 打开 Bot 对话行右键菜单。
+  const openBotChatMenu = (e: React.MouseEvent, bot: BotRecord, chat: BotChatRecord) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCopySubOpen(false); setProjectSubOpen(false);
+    setMenu({
+      kind: 'botchat',
+      x: Math.min(e.clientX, window.innerWidth - 220),
+      y: Math.min(e.clientY, window.innerHeight - 220),
+      bot,
+      chat,
     });
   };
 
@@ -556,7 +600,7 @@ function SidebarView({
               const rel = formatRelativeTime(bot.updatedAt || bot.createdAt, nowTick);
               return (
                 <div key={bot.id} className={`sb-bot-card${selected ? ' selected' : ''}${collapsed ? '' : ' expanded'}`}>
-                  <div className="sb-bot-card-head">
+                  <div className="sb-bot-card-head" onContextMenu={(e) => openBotMenu(e, bot)}>
                     <button
                       type="button"
                       className="sb-bot-card-main"
@@ -575,6 +619,24 @@ function SidebarView({
                           <span>{chats.length} 个对话</span>
                         </span>
                       </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="sb-bot-card-more"
+                      aria-label={`${bot.name} 操作`}
+                      title="Bot 操作"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                        setMenu({
+                          kind: 'bot',
+                          x: Math.min(rect.left, window.innerWidth - 220),
+                          y: rect.bottom + 4,
+                          bot,
+                        });
+                      }}
+                    >
+                      ⋯
                     </button>
                     <button
                       type="button"
@@ -602,8 +664,9 @@ function SidebarView({
                               key={chat.id}
                               type="button"
                               className={`sb-bot-chat-row${activeChat ? ' active' : ''}`}
-                              title={chatTitle}
+                              title={`${chatTitle}（右键重命名、归档或删除）`}
                               onClick={() => onNavigate?.({ kind: 'bot', botId: bot.id, chatId: chat.id })}
+                              onContextMenu={(e) => openBotChatMenu(e, bot, chat)}
                             >
                               <span className="sb-bot-chat-dot" />
                               <span className="sb-bot-chat-title">{chatTitle}</span>
@@ -1162,6 +1225,16 @@ function SidebarView({
           <button
             type="button"
             onClick={() => {
+              onOpenProjectPage?.(menu.project.id);
+              setMenu(null);
+            }}
+          >
+            <IconSliders />
+            <span>项目设置与概览</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               onRevealProject(menu.project.path);
               setMenu(null);
             }}
@@ -1194,6 +1267,154 @@ function SidebarView({
         </div>
       )}
 
+
+      {/* Bot 卡片右键 / ⋯ 菜单 */}
+      {menu?.kind === 'bot' && (
+        <div
+          ref={menuRef}
+          className="context-menu"
+          role="menu"
+          aria-label={`Bot ${menu.bot.name} 操作`}
+          style={{ left: `${menu.x}px`, top: `${menu.y}px` }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              onNavigate?.({ kind: 'bot', botId: menu.bot.id });
+              setMenu(null);
+            }}
+          >
+            <IconBot />
+            <span>打开工作台</span>
+          </button>
+          {onNewBotChat && (
+            <button
+              type="button"
+              onClick={() => {
+                const id = menu.bot.id;
+                setMenu(null);
+                void onNewBotChat(id);
+              }}
+            >
+              <IconPlus />
+              <span>新建对话</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              onNavigate?.({ kind: 'edit_bot', botId: menu.bot.id });
+              setMenu(null);
+            }}
+          >
+            <IconEdit />
+            <span>编辑与授权</span>
+          </button>
+          {onUpdateBot && (
+            <button
+              type="button"
+              onClick={() => {
+                const target = menu.bot;
+                setMenu(null);
+                void onUpdateBot({ id: target.id, paused: !target.paused });
+              }}
+            >
+              <IconStop />
+              <span>{menu.bot.paused ? '恢复运行' : '暂停 Bot'}</span>
+            </button>
+          )}
+          <div className="context-menu-sep" />
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(`@${menu.bot.handle}`).catch(() => {});
+              setMenu(null);
+            }}
+          >
+            <IconCopy />
+            <span>复制 @handle</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(menu.bot.id).catch(() => {});
+              setMenu(null);
+            }}
+          >
+            <IconCopy />
+            <span>复制 Bot ID</span>
+          </button>
+        </div>
+      )}
+
+      {/* Bot 对话行右键菜单 */}
+      {menu?.kind === 'botchat' && (
+        <div
+          ref={menuRef}
+          className="context-menu"
+          role="menu"
+          aria-label={`对话 ${menu.chat.title || ''} 操作`}
+          style={{ left: `${menu.x}px`, top: `${menu.y}px` }}
+        >
+          {onRenameBotChat && (
+            <button
+              type="button"
+              onClick={() => {
+                setRenameTarget({
+                  kind: 'botchat',
+                  botId: menu.bot.id,
+                  id: menu.chat.id,
+                  value: menu.chat.kind === 'main' ? menu.chat.title || '主对话' : menu.chat.title || '新对话',
+                });
+                setMenu(null);
+              }}
+            >
+              <IconEdit />
+              <span>重命名…</span>
+            </button>
+          )}
+          {onArchiveBotChat && menu.chat.kind !== 'main' && (
+            <button
+              type="button"
+              onClick={() => {
+                void onArchiveBotChat(menu.bot.id, menu.chat.id, !menu.chat.archived);
+                setMenu(null);
+              }}
+            >
+              <IconArchive />
+              <span>{menu.chat.archived ? '恢复对话' : '归档对话'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(menu.chat.id).catch(() => {});
+              setMenu(null);
+            }}
+          >
+            <IconCopy />
+            <span>复制对话 ID</span>
+          </button>
+          {onDeleteBotChat && menu.chat.kind !== 'main' && (
+            <>
+              <div className="context-menu-sep" />
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  setBotChatDeleteError('');
+                  setBotChatDeleteTarget({ bot: menu.bot, chat: menu.chat });
+                  setMenu(null);
+                }}
+              >
+                <IconTrash />
+                <span>删除对话</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
       {/* 轻量重命名弹窗 */}
       {renameTarget && (
         <div className="modal-backdrop" onMouseDown={() => setRenameTarget(null)}>
@@ -1206,12 +1427,21 @@ function SidebarView({
               if (next) {
                 if (renameTarget.kind === 'chat') onRenameChat(renameTarget.id, next);
                 else if (renameTarget.kind === 'project') onRenameProject(renameTarget.id, next);
+                else if (renameTarget.kind === 'botchat') void onRenameBotChat?.(renameTarget.botId, renameTarget.id, next);
                 else onRenameGroup?.(renameTarget.id, next);
               }
               setRenameTarget(null);
             }}
           >
-            <h3>{renameTarget.kind === 'chat' ? '重命名聊天' : renameTarget.kind === 'project' ? '重命名项目' : '重命名群聊'}</h3>
+            <h3>
+              {renameTarget.kind === 'chat'
+                ? '重命名聊天'
+                : renameTarget.kind === 'project'
+                  ? '重命名项目'
+                  : renameTarget.kind === 'botchat'
+                    ? '重命名对话'
+                    : '重命名群聊'}
+            </h3>
             <input
               type="text"
               autoFocus
@@ -1276,6 +1506,57 @@ function SidebarView({
               </button>
               <button type="submit" className="btn-danger" disabled={groupDeleteBusy}>
                 {groupDeleteBusy ? '删除中…' : '删除群聊'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 删除 Bot 对话确认弹窗 */}
+      {botChatDeleteTarget && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={() => {
+            if (!botChatDeleteBusy) setBotChatDeleteTarget(null);
+          }}
+        >
+          <form
+            className="mini-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="删除对话"
+            onMouseDown={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!onDeleteBotChat || botChatDeleteBusy) return;
+              setBotChatDeleteBusy(true);
+              setBotChatDeleteError('');
+              try {
+                await onDeleteBotChat(botChatDeleteTarget.bot.id, botChatDeleteTarget.chat.id);
+                setBotChatDeleteTarget(null);
+              } catch (err) {
+                setBotChatDeleteError(err instanceof Error ? err.message : String(err));
+              } finally {
+                setBotChatDeleteBusy(false);
+              }
+            }}
+          >
+            <h3>删除对话</h3>
+            <p className="mini-dialog-desc">
+              确定删除「{botChatDeleteTarget.chat.title || '新对话'}」吗？对话中的全部消息与图片会被永久删除，正在运行的任务会被取消。
+            </p>
+            {botChatDeleteError && <p className="bot-error" role="alert">{botChatDeleteError}</p>}
+            <div className="mini-dialog-actions">
+              <button
+                type="button"
+                className="btn-outline"
+                disabled={botChatDeleteBusy}
+                onClick={() => setBotChatDeleteTarget(null)}
+              >
+                取消
+              </button>
+              <button type="submit" className="btn-danger" disabled={botChatDeleteBusy}>
+                {botChatDeleteBusy ? '删除中…' : '删除对话'}
               </button>
             </div>
           </form>

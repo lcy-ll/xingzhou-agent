@@ -248,6 +248,12 @@ export interface RoutineRecord {
   updatedAt: string;
 }
 
+/** Bot 私有工作区内的文件或子目录条目（由 bots.files.list 返回）。 */
+export interface BotFileEntry {
+  name: string;
+  kind: 'file' | 'directory' | string;
+}
+
 /** Bot 对话用户消息附带的图片元数据（图片正文按需通过 bot.chat.image 读取）。 */
 export interface BotChatImageMeta {
   id: string;

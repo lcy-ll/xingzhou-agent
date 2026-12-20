@@ -1,6 +1,6 @@
 /** 工作流画布：按定义自动分层布局步骤节点与流转连线，支持拖拽平移、滚轮缩放、节点选中与任务状态高亮。 */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { WorkflowDefinition, WorkflowStep } from './types';
 import { KETTU_MODE_LABEL } from './types';
 
@@ -18,14 +18,16 @@ interface Props {
   onSelectStep?: (stepId: string) => void;
   stepInfo?: (step: WorkflowStep, index: number) => WorkflowCanvasStepInfo;
   height?: number;
+  /** 可选：画布左上角额外操作区（例如编辑器中的「+ 添加步骤」）。 */
+  toolbarExtra?: ReactNode;
 }
 
-const NODE_W = 232;
+const NODE_W = 246;
 const NODE_H = 108;
-const GAP_X = 44;
-const GAP_Y = 78;
-const END_W = 96;
-const END_H = 38;
+const GAP_X = 48;
+const GAP_Y = 74;
+const END_W = 36;
+const END_H = 36;
 const PAD = 36;
 const END_ID = '__end__';
 
@@ -171,7 +173,7 @@ export function layoutWorkflow(definition: WorkflowDefinition): CanvasLayout {
   const contentW = Math.max(NODE_W, ...layerWidths);
   // 回边弧线绕到节点右侧，画布右侧预留绕行与标签空间。
   const backTotal = rawEdges.filter((e) => e.back).length;
-  const backSpace = backTotal > 0 ? 88 + Math.min(backTotal, 4) * 28 : 0;
+  const backSpace = backTotal > 0 ? 96 + Math.min(backTotal, 4) * 28 : 0;
   const width = contentW + PAD * 2 + backSpace;
 
   const rowY: number[] = [];
@@ -237,10 +239,9 @@ export function layoutWorkflow(definition: WorkflowDefinition): CanvasLayout {
       } else {
         const x2 = toNode.x + toNode.w;
         const y2 = toNode.y + toNode.h / 2;
-        const offset = 64 + ordinal * 30;
+        const offset = 68 + ordinal * 30;
         const cx = Math.max(x1, x2) + offset;
         path = `M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`;
-        // 标签放在弧线最右顶点，避开节点与并行徽标。
         labelX = cx;
         labelY = (y1 + y2) / 2;
       }
@@ -284,7 +285,7 @@ export function layoutWorkflow(definition: WorkflowDefinition): CanvasLayout {
   return { nodes, edges, width, height };
 }
 
-export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepInfo, height = 460 }: Props) {
+export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepInfo, height = 460, toolbarExtra }: Props) {
   const markerBase = useId().replace(/:/g, '');
   const arrowId = `wf-arrow-${markerBase}`;
   const arrowBackId = `wf-arrow-back-${markerBase}`;
@@ -292,7 +293,6 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
 
   const layout = useMemo(() => layoutWorkflow(definition), [definition]);
   const steps = definition.steps || [];
-  const stepById = useMemo(() => new Map(steps.map((s) => [s.id, s])), [steps]);
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState({ x: 0, y: 0, scale: 1 });
@@ -309,11 +309,11 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
     const rect = el.getBoundingClientRect();
     const w = rect.width || 800;
     const h = rect.height || height;
-    const scale = Math.max(0.4, Math.min(1, Math.min((w - 24) / layout.width, (h - 24) / layout.height)));
+    const scale = Math.max(0.4, Math.min(1, Math.min((w - 28) / layout.width, (h - 28) / layout.height)));
     setView({
       scale,
       x: (w - layout.width * scale) / 2,
-      y: Math.max(8, (h - layout.height * scale) / 2),
+      y: Math.max(12, (h - layout.height * scale) / 2),
     });
   }, [layout.width, layout.height, height]);
 
@@ -379,7 +379,7 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest('.wf-cv-node, .wf-cv-end, .wf-canvas-tools')) return;
+    if (target?.closest('.wf-cv-node, .wf-cv-end, .wf-canvas-tools, .wf-canvas-top-tools')) return;
     dragRef.current = { px: event.clientX, py: event.clientY, vx: viewRef.current.x, vy: viewRef.current.y };
     setPanning(true);
     try {
@@ -417,7 +417,6 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
 
   const edgeActive = (edge: CanvasEdge) =>
     !!activeStepId && (edge.from === activeStepId || edge.to === activeStepId);
-  const stepNode = (id: string) => (id === 'end' ? null : stepById.get(id));
 
   return (
     <div
@@ -429,6 +428,8 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
     >
+      {toolbarExtra && <div className="wf-canvas-top-tools">{toolbarExtra}</div>}
+
       <div
         className="wf-canvas-stage"
         style={{ width: layout.width, height: layout.height, transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
@@ -462,8 +463,15 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
         {layout.nodes.map((node) => {
           if (node.kind === 'end') {
             return (
-              <div key={node.id} className="wf-cv-end" style={{ left: node.x, top: node.y, width: node.w, height: node.h }}>
-                结束
+              <div
+                key={node.id}
+                className="wf-cv-end"
+                title="流程结束"
+                style={{ left: node.x, top: node.y, width: node.w, height: node.h }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
               </div>
             );
           }
@@ -471,14 +479,22 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
           if (!step) return null;
           const info = stepInfo?.(step, node.index) || {};
           const selected = activeStepId === step.id;
+          const mode = step.mode || 'auto';
+          const isInput = mode === 'input';
           const parallel = (step.outcomes || []).some((oc) => (oc.to || []).length > 1);
-          const promptSummary = (step.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 64);
+          const promptSummary = (
+            (isInput ? step.input?.placeholder || step.prompt : step.prompt) || ''
+          )
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 72);
+
           return (
             <button
               key={step.id}
               type="button"
               data-step-id={step.id}
-              className={`wf-cv-node${selected ? ' selected' : ''}${info.status ? ` status-${info.status}` : ''}`}
+              className={`wf-cv-node${isInput ? ' kind-input' : ''}${selected ? ' selected' : ''}${info.status ? ` status-${info.status}` : ''}`}
               style={{ left: node.x, top: node.y, width: node.w, height: node.h }}
               onClick={(event) => {
                 event.stopPropagation();
@@ -486,9 +502,18 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
               }}
             >
               <span className="wf-cv-node-head">
-                <span className="wf-cv-node-index">{String(node.index + 1).padStart(2, '0')}</span>
+                <span className={`wf-cv-node-index${isInput ? ' is-input' : ''}`}>
+                  {isInput ? (
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="8" r="4" />
+                      <path d="M5 20a7 7 0 0 1 14 0" />
+                    </svg>
+                  ) : (
+                    String(node.index + 1).padStart(2, '0')
+                  )}
+                </span>
                 <span className="wf-cv-node-name">{step.name || step.id}</span>
-                <span className={`wf-cv-mode mode-${step.mode || 'auto'}`}>{KETTU_MODE_LABEL[step.mode || 'auto'] || step.mode}</span>
+                <span className={`wf-cv-mode mode-${mode}`}>{KETTU_MODE_LABEL[mode] || mode}</span>
               </span>
               <span className="wf-cv-node-desc">
                 {info.lines && info.lines.length > 0 ? (
@@ -503,7 +528,10 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
               </span>
               <span className="wf-cv-node-foot">
                 {info.statusLabel ? (
-                  <span className={`wf-cv-status ${info.status || ''}`}>{info.statusLabel}</span>
+                  <span className={`wf-cv-status ${info.status || ''}`}>
+                    {(info.status === 'running' || info.status === 'needs_you') && <span className="wf-cv-status-dot" />}
+                    {info.statusLabel}
+                  </span>
                 ) : (
                   <span className="wf-cv-node-id">{step.id}</span>
                 )}

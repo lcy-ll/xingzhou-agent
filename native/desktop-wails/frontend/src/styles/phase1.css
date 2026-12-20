@@ -21,7 +21,7 @@
   --status-done: #4fb87a;
   --status-idle: #686b72;
   --status-needs: #f2581b;
-  --status-running: #f2581b;
+  --status-running: #4c9aff;
   --focus-ring: rgba(242, 88, 27, 0.35);
   --radius-panel: 12px;
   --radius-card: 10px;
@@ -63,7 +63,7 @@
   --status-done: #1e9e5a;
   --status-idle: #b0b0b0;
   --status-needs: #f2581b;
-  --status-running: #f2581b;
+  --status-running: #2563eb;
   --focus-ring: rgba(242, 88, 27, 0.25);
   --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.03);
   --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.1);
@@ -416,18 +416,38 @@
   background: var(--status-idle);
 }
 
-.status-dot.needs_you,
-.status-dot.running {
-  background: var(--accent);
-}
-
+.status-dot.idle,
 .status-dot.done {
   background: var(--status-done);
 }
 
-.status-dot.paused,
-.status-dot.idle {
+.status-dot.running {
+  background: var(--status-running);
+  box-shadow: 0 0 0 0 rgba(76, 154, 255, 0.55);
+  animation: status-dot-breathe 1.8s ease-in-out infinite;
+}
+
+:root[data-theme="light"] .status-dot.running {
+  box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.45);
+}
+
+.status-dot.needs_you {
+  background: var(--status-needs);
+}
+
+.status-dot.paused {
   background: var(--status-idle);
+}
+
+@keyframes status-dot-breathe {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(76, 154, 255, 0.45);
+  }
+  50% {
+    opacity: 0.7;
+    box-shadow: 0 0 0 4px rgba(76, 154, 255, 0);
+  }
 }
 
 /* ---------- Bot 头像 ---------- */
@@ -1384,6 +1404,10 @@
 
 /* ---------- 尊重减弱动态效果偏好 ---------- */
 @media (prefers-reduced-motion: reduce) {
+  .status-dot.running {
+    animation: none;
+    box-shadow: none;
+  }
   .sb-nav-item,
   .sb-bot-row,
   .sb-bot-chevron,

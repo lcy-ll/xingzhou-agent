@@ -22,6 +22,7 @@ import type {
 } from '../types';
 import { ContextUsagePopover } from './ContextUsagePopover';
 import {
+  IconChat,
   IconChevronDown,
   IconClose,
   IconCompass,
@@ -151,6 +152,15 @@ function ComposerView({
   workflows = [],
   onStartWorkflow,
   onOpenWorkflowBlueprint,
+  homeMode,
+  onHomeModeChange,
+  selectedWorkflowId: controlledWorkflowId,
+  onSelectedWorkflowChange,
+  selectedWorkflowStepCount,
+  projects = [],
+  onSelectProject,
+  onPickProject,
+  onEditWorkflow,
   onSteer,
   onSend,
   onCancel,
@@ -165,7 +175,7 @@ function ComposerView({
   const isComposingRef = useRef(false);
   const compositionEndedAtRef = useRef(0);
 
-  const [openMenu, setOpenMenu] = useState<'tools' | 'permission' | 'model' | 'reasoning' | 'plan' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'tools' | 'permission' | 'model' | 'reasoning' | 'plan' | 'homeWorkflow' | 'homeProject' | null>(null);
   const [modelSearch, setModelSearch] = useState('');
   const [scenario, setScenario] = useState('reply');
   // 自动规划/工作流模式：把输入框内容交给规划接口或按已选工作流蓝图启动任务。
@@ -175,7 +185,18 @@ function ComposerView({
   const [planModelId, setPlanModelId] = useState('');
   const [planBusy, setPlanBusy] = useState(false);
   const [planError, setPlanError] = useState('');
-  const [selectedWorkflowId, setSelectedWorkflowId] = useState('');
+  const [internalWorkflowId, setInternalWorkflowId] = useState('');
+  const isHomeControlled = homeMode !== undefined;
+  const selectedWorkflowId = isHomeControlled
+    ? (homeMode === 'workflow' ? (controlledWorkflowId || '') : '')
+    : internalWorkflowId;
+  const setSelectedWorkflowId = useCallback(
+    (id: string) => {
+      if (isHomeControlled) onSelectedWorkflowChange?.(id);
+      else setInternalWorkflowId(id);
+    },
+    [isHomeControlled, onSelectedWorkflowChange],
+  );
 
   // 目标编辑与文件引用弹窗状态
   const [goalDialogOpen, setGoalDialogOpen] = useState(false);
@@ -283,6 +304,9 @@ function ComposerView({
     });
   }, [planMode, nativeModels, activeModelId]);
   const selectedWorkflow = selectedWorkflowId ? workflows.find((w) => w.id === selectedWorkflowId) || null : null;
+  const selectedWorkflowBlocked = Boolean(
+    selectedWorkflow && (!selectedWorkflow.enabled || !selectedWorkflow.approvedHash || selectedWorkflow.approvedHash !== selectedWorkflow.hash),
+  );
   const permissionMode: PermissionMode =
     composerContext.permission || (composerContext.planOnly ? 'read' : uiPrefs.fullAccess ? 'full' : 'workspace');
   const selectPermission = (mode: PermissionMode) => {
@@ -339,7 +363,7 @@ function ComposerView({
   };
 
   const triggerStartWorkflow = async () => {
-    if (!canSend || isRunning || planBusy || !selectedWorkflow || !draftText.trim() || !onStartWorkflow) return;
+    if (!canSend || isRunning || planBusy || !selectedWorkflow || selectedWorkflowBlocked || !draftText.trim() || !onStartWorkflow) return;
     setPlanBusy(true);
     setPlanError('');
     try {
@@ -348,7 +372,7 @@ function ComposerView({
         permission: permissionMode,
       });
       onDraftTextChange('');
-      setSelectedWorkflowId('');
+      if (!isHomeControlled) setSelectedWorkflowId('');
     } catch (err) {
       setPlanError(err instanceof Error ? err.message : '启动工作流失败');
     } finally {
@@ -380,6 +404,104 @@ function ComposerView({
     <div className="composer-dock" ref={menuWrapRef}>
       <PendingActions pendingApproval={pendingApproval} activeTaskId={activeTaskId} onWarn={onWarn} onResolveApproval={onResolveApproval} pendingInstructions={pendingInstructions} onUpdatePending={onUpdatePending}/>
       <div className="composer-card">
+        {/* 新对话首页 · 工作流模式顶部栏：工作流下拉 + 编排 + 关闭 */}
+        {isHomeControlled && homeMode === 'workflow' && !planMode && (
+          <div className="composer-wf-header">
+            <div className="composer-wf-header-left">
+              <div className="dropdown-anchor">
+                <button
+                  type="button"
+                  className="composer-wf-picker-btn"
+                  onClick={() => setOpenMenu((m) => (m === 'homeWorkflow' ? null : 'homeWorkflow'))}
+                >
+                  <IconTarget className="ico sm wf-icon-accent" />
+                  <span>{selectedWorkflow ? selectedWorkflow.name : '选择工作流'}</span>
+                  {selectedWorkflow && selectedWorkflowStepCount ? (
+                    <span className="wf-step-count">· {selectedWorkflowStepCount} 步</span>
+                  ) : null}
+                  <IconChevronDown className="ico chevron" />
+                </button>
+                {openMenu === 'homeWorkflow' && (
+                  <div className="popover-card menu-popover down-left composer-plan-menu">
+                    {workflows.length === 0 ? (
+                      <div className="popover-empty">还没有保存的工作流</div>
+                    ) : (
+                      workflows.map((wf) => {
+                        const needsApproval = !wf.approvedHash || wf.approvedHash !== wf.hash;
+                        return (
+                          <button
+                            key={wf.id}
+                            type="button"
+                            className={`menu-row ${selectedWorkflowId === wf.id ? 'chosen' : ''}`}
+                            onClick={() => {
+                              setSelectedWorkflowId(wf.id);
+                              setPlanMode(false);
+                              setPlanError('');
+                              setOpenMenu(null);
+                            }}
+                          >
+                            <div className="menu-row-main">
+                              <span>{wf.name}</span>
+                              <small>
+                                {!wf.enabled ? '已停用' : needsApproval ? '待批准（可在下方蓝图批准）' : '已批准可直接启动'}
+                              </small>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                    {onPlanWorkflow && (
+                      <>
+                        <div className="menu-divider" />
+                        <button
+                          type="button"
+                          className="menu-row"
+                          onClick={() => {
+                            setPlanMode(true);
+                            setPlanError('');
+                            setOpenMenu(null);
+                          }}
+                        >
+                          <div className="menu-row-main">
+                            <span>按需求自动规划流程</span>
+                            <small>先出流程图确认，再按步骤执行</small>
+                          </div>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="composer-wf-header-right">
+              {selectedWorkflow && onEditWorkflow && (
+                <button
+                  type="button"
+                  className="composer-wf-action-btn"
+                  onClick={() => onEditWorkflow(selectedWorkflow.id)}
+                >
+                  <IconEdit className="ico sm" />
+                  <span>编排</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="composer-wf-action-btn"
+                aria-label="退出工作流模式"
+                title="切换回普通对话"
+                onClick={() => {
+                  setPlanMode(false);
+                  setPlanError('');
+                  onHomeModeChange?.('chat');
+                }}
+              >
+                <IconClose className="ico sm" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className={isHomeControlled ? 'composer-body-pad' : undefined} style={isHomeControlled ? undefined : { display: 'contents' }}>
         {/* mock 模式下保留顶部场景选择 */}
         {mode === 'mock' && (
           <div className="composer-top">
@@ -398,8 +520,8 @@ function ComposerView({
           </div>
         )}
 
-        {/* 模式与工作流选择器：对话 / 按需求自动规划 / 我的工作流，附选项胶囊与规划模型 */}
-        {(onPlanWorkflow || workflows.length > 0 || onStartWorkflow) && (
+        {/* 模式与工作流选择器：首页受控态仅在自动规划时显示；常规聊天态保持完整显示 */}
+        {((!isHomeControlled && (onPlanWorkflow || workflows.length > 0 || onStartWorkflow)) || (isHomeControlled && planMode)) && (
           <div className={`composer-plan-row ${planMode || selectedWorkflow ? 'active' : ''}`}>
             <div className="dropdown-anchor">
               <button
@@ -678,13 +800,15 @@ function ComposerView({
           rows={1}
           value={draftText}
           placeholder={
-            selectedWorkflow
+            selectedWorkflow && !planMode
               ? `描述你的需求，将按下方「${selectedWorkflow.name}」执行蓝图分步推进…`
               : planMode
                 ? `描述你的目标与约束，行舟会生成工作流流程图供你确认…`
                 : isRunning
                   ? `任务执行中，输入补充指令将自动排队…（${sendHint}）`
-                  : `消息…输入 / 使用命令，输入 @ 查找文件（${sendHint}）`
+                  : isHomeControlled
+                    ? '描述一个任务…'
+                    : `消息…输入 / 使用命令，输入 @ 查找文件（${sendHint}）`
           }
           onChange={(e) => { onDraftTextChange(e.target.value); suggestions.update(e.currentTarget); }}
           onSelect={(e) => suggestions.update(e.currentTarget)}
@@ -987,11 +1111,12 @@ function ComposerView({
                 <IconStop />
                 <span>停止</span>
               </button>
-            ) : selectedWorkflow ? (
+            ) : selectedWorkflow && !planMode ? (
               <button
                 type="button"
                 className="send-btn"
-                disabled={!canSend || !draftText.trim() || planBusy}
+                disabled={!canSend || !draftText.trim() || planBusy || selectedWorkflowBlocked}
+                title={selectedWorkflowBlocked ? '请先在下方执行蓝图批准并启用该工作流' : '按下方蓝图开始执行'}
                 onClick={() => void triggerStartWorkflow()}
               >
                 <IconCompass />
@@ -1015,6 +1140,113 @@ function ComposerView({
             )}
           </div>
         </div>
+        </div>
+
+        {/* 新对话首页底栏：左侧 本机 + 项目切换，右侧 对话 | 工作流 分段开关 */}
+        {isHomeControlled && (
+          <div className="composer-bottom-bar">
+            <div className="composer-env-left">
+              <span className="composer-env-tag">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="2" y="3" width="20" height="14" rx="2" />
+                  <path d="M8 21h8M12 17v4" />
+                </svg>
+                <span>本机</span>
+              </span>
+              <div className="dropdown-anchor">
+                <button
+                  type="button"
+                  className="composer-env-proj-btn"
+                  onClick={() => setOpenMenu((m) => (m === 'homeProject' ? null : 'homeProject'))}
+                  title={activeProject ? activeProject.path : '为新对话绑定本地项目'}
+                >
+                  <IconFolder className="ico sm" />
+                  <span>{activeProject ? activeProject.name : '无项目'}</span>
+                </button>
+                {openMenu === 'homeProject' && (
+                  <div className="popover-card menu-popover up-left">
+                    <button
+                      type="button"
+                      className={`menu-row ${!activeProject ? 'chosen' : ''}`}
+                      onClick={() => {
+                        onSelectProject?.(null);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <div className="menu-row-main">
+                        <span>无项目（本地工作区）</span>
+                      </div>
+                    </button>
+                    {projects.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`menu-row ${activeProject?.id === p.id ? 'chosen' : ''}`}
+                        title={p.path}
+                        onClick={() => {
+                          onSelectProject?.(p.id);
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <div className="menu-row-main">
+                          <span>{p.name}</span>
+                          <small>{p.path}</small>
+                        </div>
+                      </button>
+                    ))}
+                    {onPickProject && (
+                      <>
+                        <div className="menu-divider" />
+                        <button
+                          type="button"
+                          className="menu-row accent"
+                          onClick={() => {
+                            setOpenMenu(null);
+                            onPickProject();
+                          }}
+                        >
+                          <IconFolder className="ico sm" />
+                          <span>选择本地文件夹…</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="composer-mode-seg" role="tablist" aria-label="输入模式">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={homeMode === 'chat'}
+                className={homeMode === 'chat' ? 'active' : ''}
+                onClick={() => {
+                  setPlanMode(false);
+                  setPlanError('');
+                  onHomeModeChange?.('chat');
+                }}
+              >
+                <IconChat className="ico sm" />
+                <span>对话</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={homeMode === 'workflow'}
+                className={homeMode === 'workflow' ? 'active' : ''}
+                onClick={() => {
+                  setPlanMode(false);
+                  setPlanError('');
+                  onHomeModeChange?.('workflow');
+                }}
+              >
+                <IconTarget className="ico sm" />
+                <span>工作流</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 任务目标弹窗 */}

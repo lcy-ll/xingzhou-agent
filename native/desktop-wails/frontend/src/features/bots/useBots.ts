@@ -7,6 +7,7 @@ import type {
   BotAvatar,
   BotChatRecord,
   BotCreateInput,
+  BotFileEntry,
   BotMemoryRecord,
   BotRecord,
   BotStatus,
@@ -241,6 +242,44 @@ export function useBots(connected: boolean) {
     return created;
   }, [call]);
 
+  // 同步单个 Bot 的对话列表中的一项（改名/归档/恢复后更新侧栏与工作台数据源）。
+  const replaceBotChat = useCallback((botId: string, updated: BotChatRecord) => {
+    setBotChats((prev) => ({
+      ...prev,
+      [botId]: (prev[botId] || []).map((c) => (c.id === updated.id ? updated : c)),
+    }));
+  }, []);
+
+  const renameBotChat = useCallback(async (botId: string, chatId: string, title: string): Promise<BotChatRecord> => {
+    const updated = await call<BotChatRecord>('bots.chat.rename', { botId, chatId, title });
+    replaceBotChat(botId, updated);
+    return updated;
+  }, [call, replaceBotChat]);
+
+  const setBotChatArchived = useCallback(async (botId: string, chatId: string, archived: boolean): Promise<BotChatRecord> => {
+    const updated = await call<BotChatRecord>('bots.chat.archive', { botId, chatId, archived });
+    replaceBotChat(botId, updated);
+    return updated;
+  }, [call, replaceBotChat]);
+
+  const deleteBotChat = useCallback(async (botId: string, chatId: string): Promise<void> => {
+    await call('bots.chat.delete', { botId, chatId });
+    setBotChats((prev) => ({
+      ...prev,
+      [botId]: (prev[botId] || []).filter((c) => c.id !== chatId),
+    }));
+  }, [call]);
+
+  const listBotFiles = useCallback(async (botId: string, dir = ''): Promise<BotFileEntry[]> => {
+    const entries = await call<BotFileEntry[]>('bots.files.list', { botId, dir });
+    return Array.isArray(entries) ? entries : [];
+  }, [call]);
+
+  const readBotFile = useCallback(async (botId: string, path: string): Promise<string> => {
+    const res = await call<{ content?: string }>('bots.files.read', { botId, path });
+    return typeof res?.content === 'string' ? res.content : '';
+  }, [call]);
+
   const listBotWork = useCallback(async (botId: string): Promise<BotWorkRecord[]> => {
     return (await call<BotWorkRecord[]>('bot.work.list', { botId }).catch(() => [])) || [];
   }, [call]);
@@ -433,6 +472,11 @@ export function useBots(connected: boolean) {
     deleteBot,
     listBotChats,
     createBotChat,
+    renameBotChat,
+    setBotChatArchived,
+    deleteBotChat,
+    listBotFiles,
+    readBotFile,
     listBotWork,
     getBotChatHistory,
     sendBotChat,

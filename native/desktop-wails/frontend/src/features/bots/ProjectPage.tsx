@@ -1,10 +1,11 @@
-/** 项目页与项目设置弹窗：展示「会话 / 工作流任务」并维护名称、分组、置顶、归档、脚本、默认工作树与排序。 */
+/** 项目页：汇总项目对话、工作流任务、工作会话与 Bot 成员，并维护名称、分组、图标、文件夹、脚本、排序、模型覆盖、工作树、置顶与归档。 */
 
 import { useEffect, useState } from 'react';
 import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
-import type { ProjectMeta, WorkflowTaskRecord } from './types';
+import type { BotRecord, ProjectMeta, ProjectScript, SessionRecord, WorkflowTaskRecord } from './types';
 import { WorkflowPlanner } from '../workflows/WorkflowPlanner';
 import type { WorkflowPlanResult } from '../workflows/types';
+import { BotAvatarBadge } from './BotAvatarBadge';
 
 interface Props {
   project: ProjectRecord;
@@ -12,13 +13,51 @@ interface Props {
   chats: ChatRecord[];
   tasks: WorkflowTaskRecord[];
   models: ModelInfo[];
+  bots?: BotRecord[];
+  workSessions?: SessionRecord[];
   onNewChat: (projectId: string) => void;
   onSelectChat: (chatId: string) => void;
   onRenameProject: (projectId: string, name: string) => void;
   onUpsertMeta: (meta: ProjectMeta) => Promise<ProjectMeta>;
   /** 项目内生成的工作流草稿打开到工作流编辑器确认。 */
   onOpenWorkflowDraft?: (draft: { name: string; yaml: string }) => void;
+  onSelectWorkflowTask?: (taskId: string) => void;
+  onOpenBot?: (botId: string) => void;
+  onOpenWorkSession?: (session: SessionRecord) => void;
 }
+
+const EMPTY_META = (project: ProjectRecord): ProjectMeta => ({
+  path: project.path,
+  name: project.name,
+  icon: {},
+  folders: [project.path],
+  groupId: '',
+  pinnedAt: null,
+  archivedAt: null,
+  scripts: [],
+  worktreeDefault: false,
+  sessionSort: 'updated_desc',
+  settings: {},
+});
+
+const TASK_STATUS_LABEL: Record<string, string> = {
+  running: '运行中',
+  done: '已完成',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  needs_you: '等待你',
+  pending: '待运行',
+};
+
+const SESSION_STATUS_LABEL: Record<string, string> = {
+  running: '运行中',
+  done: '已完成',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  idle: '空闲',
+};
 
 export function ProjectPage({
   project,
@@ -26,28 +65,22 @@ export function ProjectPage({
   chats,
   tasks,
   models,
+  bots = [],
+  workSessions = [],
   onNewChat,
   onSelectChat,
   onRenameProject,
   onUpsertMeta,
   onOpenWorkflowDraft,
+  onSelectWorkflowTask,
+  onOpenBot,
+  onOpenWorkSession,
 }: Props) {
-  const [tab, setTab] = useState<'sessions' | 'tasks'>('sessions');
+  const [tab, setTab] = useState<'sessions' | 'tasks' | 'work' | 'bots'>('sessions');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [notice, setNotice] = useState('');
 
-  const currentMeta: ProjectMeta = meta || {
-    path: project.path,
-    name: project.name,
-    icon: {},
-    folders: [project.path],
-    groupId: '',
-    pinnedAt: null,
-    archivedAt: null,
-    scripts: [],
-    worktreeDefault: false,
-    sessionSort: 'updated_desc',
-    settings: {},
-  };
+  const currentMeta: ProjectMeta = meta || EMPTY_META(project);
 
   const [draftName, setDraftName] = useState(currentMeta.name || project.name);
   const [draftGroup, setDraftGroup] = useState(currentMeta.groupId || '');
@@ -56,23 +89,19 @@ export function ProjectPage({
   const [draftPinned, setDraftPinned] = useState(Boolean(currentMeta.pinnedAt));
   const [draftArchived, setDraftArchived] = useState(Boolean(currentMeta.archivedAt));
   const [draftModelOverride, setDraftModelOverride] = useState(currentMeta.settings?.modelOverride || '');
+  const [draftIcon, setDraftIcon] = useState(currentMeta.icon?.value || '');
+  const [draftFolders, setDraftFolders] = useState<string[]>(currentMeta.folders || []);
+  const [draftScripts, setDraftScripts] = useState<ProjectScript[]>(currentMeta.scripts || []);
+  const [draftMcpNote, setDraftMcpNote] = useState(currentMeta.settings?.mcpNote || '');
+  const [folderInput, setFolderInput] = useState('');
+  const [scriptName, setScriptName] = useState('');
+  const [scriptCmd, setScriptCmd] = useState('');
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   // 切换项目或元数据异步更新时重置表单，避免把上一个项目的配置写入当前项目。
   useEffect(() => {
-    const m: ProjectMeta = meta || {
-      path: project.path,
-      name: project.name,
-      icon: {},
-      folders: [project.path],
-      groupId: '',
-      pinnedAt: null,
-      archivedAt: null,
-      scripts: [],
-      worktreeDefault: false,
-      sessionSort: 'updated_desc',
-      settings: {},
-    };
+    const m: ProjectMeta = meta || EMPTY_META(project);
     setDraftName(m.name || project.name);
     setDraftGroup(m.groupId || '');
     setDraftSort(m.sessionSort || 'updated_desc');
@@ -80,6 +109,12 @@ export function ProjectPage({
     setDraftPinned(Boolean(m.pinnedAt));
     setDraftArchived(Boolean(m.archivedAt));
     setDraftModelOverride(m.settings?.modelOverride || '');
+    setDraftIcon(m.icon?.value || '');
+    setDraftFolders(m.folders || []);
+    setDraftScripts(m.scripts || []);
+    setDraftMcpNote(m.settings?.mcpNote || '');
+    setSaveError('');
+    setNotice('');
   }, [project.id, project.name, meta]);
 
   const sortedChats = [...chats].sort((a, b) => {
@@ -88,38 +123,84 @@ export function ProjectPage({
     return (b.updatedAt || '').localeCompare(a.updatedAt || '');
   });
 
+  const normProjPath = project.path.replace(/\/+$/, '');
+  const projWork = workSessions.filter((s) => (s.projectPath || '').replace(/\/+$/, '') === normProjPath);
+  const memberBotIds = new Set<string>();
+  for (const c of chats) if (c.botModelId) memberBotIds.add(c.botModelId);
+  for (const s of projWork) if (s.botId) memberBotIds.add(s.botId);
+  const memberBots = bots.filter((b) => memberBotIds.has(b.id));
+
   const handleSaveMeta = async () => {
     setSaving(true);
+    setSaveError('');
     try {
       const cleanName = draftName.trim() || project.name;
       if (cleanName !== project.name) onRenameProject(project.id, cleanName);
+      const folders = draftFolders.map((f) => f.trim()).filter(Boolean);
       await onUpsertMeta({
         ...currentMeta,
         path: project.path,
         name: cleanName,
+        icon: { ...currentMeta.icon, kind: draftIcon ? 'emoji' : '', value: draftIcon.trim() },
+        folders: folders.length > 0 ? folders : [project.path],
         groupId: draftGroup.trim(),
         sessionSort: draftSort,
         worktreeDefault: draftWorktree,
         pinnedAt: draftPinned ? currentMeta.pinnedAt || new Date().toISOString() : null,
         archivedAt: draftArchived ? currentMeta.archivedAt || new Date().toISOString() : null,
+        scripts: draftScripts,
         settings: {
           ...currentMeta.settings,
           modelOverride: draftModelOverride || undefined,
+          mcpNote: draftMcpNote.trim() || undefined,
         },
       });
       setSettingsOpen(false);
+      setNotice('项目设置已保存。');
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : '保存项目设置失败');
     } finally {
       setSaving(false);
     }
   };
 
+  const addFolder = () => {
+    const value = folderInput.trim();
+    if (!value) return;
+    if (draftFolders.includes(value)) {
+      setFolderInput('');
+      return;
+    }
+    setDraftFolders((prev) => [...prev, value]);
+    setFolderInput('');
+  };
+
+  const addScript = () => {
+    const name = scriptName.trim();
+    const command = scriptCmd.trim();
+    if (!name || !command) return;
+    setDraftScripts((prev) => [...prev, { id: `script-${Date.now()}-${prev.length}`, name, command }]);
+    setScriptName('');
+    setScriptCmd('');
+  };
+
+  const iconValue = currentMeta.icon?.value || '';
+
   return (
     <div className="wb-page">
       <div className="wb-page-inner">
         <header className="wb-page-head">
-          <div>
-            <h1>{project.name}</h1>
-            <p>{project.path}</p>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+            {iconValue && <span className="project-page-icon" aria-hidden="true">{iconValue}</span>}
+            <div style={{ minWidth: 0 }}>
+              <h1 style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {project.name}
+                {currentMeta.pinnedAt && <span className="sb-proj-chip">置顶</span>}
+                {currentMeta.archivedAt && <span className="sb-proj-chip">已归档</span>}
+                {currentMeta.groupId && <span className="sb-proj-chip">{currentMeta.groupId}</span>}
+              </h1>
+              <p>{project.path}</p>
+            </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" className="wb-btn-ghost" onClick={() => setSettingsOpen((v) => !v)}>
@@ -130,6 +211,8 @@ export function ProjectPage({
             </button>
           </div>
         </header>
+
+        {notice && <div className="project-page-notice" role="status">{notice}</div>}
 
         {settingsOpen && (
           <section className="wb-section">
@@ -157,16 +240,15 @@ export function ProjectPage({
             </div>
             <div className="wb-row-2">
               <div className="wb-field">
-                <label>会话排序</label>
-                <select
-                  className="wb-select"
-                  value={draftSort}
-                  onChange={(e) => setDraftSort(e.target.value as ProjectMeta['sessionSort'])}
-                >
-                  <option value="updated_desc">最近活跃优先</option>
-                  <option value="created_desc">创建时间倒序</option>
-                  <option value="title_asc">标题字母序</option>
-                </select>
+                <label>项目图标（表情符号）</label>
+                <input
+                  type="text"
+                  className="wb-input"
+                  placeholder="例如：🚀"
+                  maxLength={4}
+                  value={draftIcon}
+                  onChange={(e) => setDraftIcon(e.target.value)}
+                />
               </div>
               <div className="wb-field">
                 <label>项目级模型覆盖</label>
@@ -184,6 +266,117 @@ export function ProjectPage({
                 </select>
               </div>
             </div>
+            <div className="wb-row-2">
+              <div className="wb-field">
+                <label>会话排序</label>
+                <select
+                  className="wb-select"
+                  value={draftSort}
+                  onChange={(e) => setDraftSort(e.target.value as ProjectMeta['sessionSort'])}
+                >
+                  <option value="updated_desc">最近活跃优先</option>
+                  <option value="created_desc">创建时间倒序</option>
+                  <option value="title_asc">标题字母序</option>
+                </select>
+              </div>
+              <div className="wb-field">
+                <label>MCP / 开发说明</label>
+                <input
+                  type="text"
+                  className="wb-input"
+                  placeholder="可选：项目内 MCP 或环境备注"
+                  value={draftMcpNote}
+                  onChange={(e) => setDraftMcpNote(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="wb-field">
+              <label>项目文件夹（{draftFolders.length}）</label>
+              <div className="project-page-chips">
+                {draftFolders.map((f) => (
+                  <span key={f} className="project-page-folder-chip" title={f}>
+                    <span>{f}</span>
+                    {draftFolders.length > 1 && f !== project.path && (
+                      <button
+                        type="button"
+                        aria-label={`移除文件夹 ${f}`}
+                        onClick={() => setDraftFolders((prev) => prev.filter((x) => x !== f))}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  type="text"
+                  className="wb-input"
+                  placeholder="添加文件夹绝对路径…"
+                  value={folderInput}
+                  onChange={(e) => setFolderInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addFolder();
+                    }
+                  }}
+                />
+                <button type="button" className="wb-btn-ghost" onClick={addFolder}>
+                  添加
+                </button>
+              </div>
+            </div>
+
+            <div className="wb-field">
+              <label>项目脚本（{draftScripts.length}）</label>
+              {draftScripts.length === 0 ? (
+                <small style={{ color: 'var(--dimmer)' }}>还没有项目脚本，可添加常用的启动、测试或构建命令。</small>
+              ) : (
+                draftScripts.map((s) => (
+                  <div key={s.id} className="wb-list-card">
+                    <div className="wb-list-card-main">
+                      <strong>{s.name}</strong>
+                      <small style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>{s.command}</small>
+                    </div>
+                    <button
+                      type="button"
+                      className="wb-btn-ghost"
+                      onClick={() => setDraftScripts((prev) => prev.filter((x) => x.id !== s.id))}
+                    >
+                      移除
+                    </button>
+                  </div>
+                ))
+              )}
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  type="text"
+                  className="wb-input"
+                  placeholder="名称，如 dev"
+                  value={scriptName}
+                  onChange={(e) => setScriptName(e.target.value)}
+                />
+                <input
+                  type="text"
+                  className="wb-input"
+                  placeholder="命令，如 npm run dev"
+                  value={scriptCmd}
+                  onChange={(e) => setScriptCmd(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addScript();
+                    }
+                  }}
+                />
+                <button type="button" className="wb-btn-ghost" onClick={addScript}>
+                  添加脚本
+                </button>
+              </div>
+            </div>
+
             <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12.5, color: 'var(--dim)' }}>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <input
@@ -210,6 +403,7 @@ export function ProjectPage({
                 归档项目
               </label>
             </div>
+            {saveError && <p className="wb-error">{saveError}</p>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button type="button" className="wb-btn-ghost" onClick={() => setSettingsOpen(false)}>
                 取消
@@ -236,9 +430,23 @@ export function ProjectPage({
           >
             工作流（{tasks.length}）
           </button>
+          <button
+            type="button"
+            className={tab === 'work' ? 'active' : ''}
+            onClick={() => setTab('work')}
+          >
+            工作会话（{projWork.length}）
+          </button>
+          <button
+            type="button"
+            className={tab === 'bots' ? 'active' : ''}
+            onClick={() => setTab('bots')}
+          >
+            Bot 成员（{memberBots.length}）
+          </button>
         </div>
 
-        {tab === 'sessions' ? (
+        {tab === 'sessions' && (
           sortedChats.length === 0 ? (
             <div className="wb-empty">该项目还没有会话，点击右上角「新建会话」开始。</div>
           ) : (
@@ -261,7 +469,9 @@ export function ProjectPage({
               ))}
             </div>
           )
-        ) : (
+        )}
+
+        {tab === 'tasks' && (
           <>
             {onOpenWorkflowDraft && (
               <WorkflowPlanner
@@ -277,16 +487,84 @@ export function ProjectPage({
             ) : (
               <div className="wb-grant-list">
                 {tasks.map((t) => (
-                  <div key={t.id} className="wb-list-card">
+                  <div
+                    key={t.id}
+                    className="wb-list-card"
+                    style={{ cursor: onSelectWorkflowTask ? 'pointer' : undefined }}
+                    onClick={() => onSelectWorkflowTask?.(t.id)}
+                  >
                     <div className="wb-list-card-main">
                       <strong>{t.title}</strong>
-                      <small>{t.status}</small>
+                      <small>
+                        {TASK_STATUS_LABEL[t.status] || t.status || '未知状态'}
+                        {t.updatedAt ? ` · ${t.updatedAt}` : ''}
+                      </small>
                     </div>
                   </div>
                 ))}
               </div>
             )}
           </>
+        )}
+
+        {tab === 'work' && (
+          projWork.length === 0 ? (
+            <div className="wb-empty">该项目还没有由 Bot 发起的工作会话。</div>
+          ) : (
+            <div className="wb-grant-list">
+              {projWork.map((s) => (
+                <div
+                  key={s.id}
+                  className="wb-list-card"
+                  style={{ cursor: onOpenWorkSession ? 'pointer' : undefined }}
+                  onClick={() => onOpenWorkSession?.(s)}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                    {s.botName && <BotAvatarBadge avatar={s.botAvatar} name={s.botName} size={24} />}
+                    <div className="wb-list-card-main">
+                      <strong>{s.title || '工作会话'}</strong>
+                      <small>
+                        {s.botName ? `由 ${s.botName} 发起 · ` : ''}
+                        {SESSION_STATUS_LABEL[s.workStatus || s.status || ''] || s.workStatus || s.status || '未知状态'}
+                      </small>
+                      {s.workSummary && <small>{s.workSummary}</small>}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+        )}
+
+        {tab === 'bots' && (
+          memberBots.length === 0 ? (
+            <div className="wb-empty">还没有 Bot 在这个项目里工作。在项目会话中 @ 一个 Bot 或让 Bot 启动工作会话后会出现在这里。</div>
+          ) : (
+            <div className="wb-grant-list">
+              {memberBots.map((b) => {
+                const st = b.paused ? 'paused' : b.runtimeStatus || 'idle';
+                return (
+                  <div
+                    key={b.id}
+                    className="wb-list-card"
+                    style={{ cursor: onOpenBot ? 'pointer' : undefined }}
+                    onClick={() => onOpenBot?.(b.id)}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      <BotAvatarBadge avatar={b.avatar} name={b.name} size={28} />
+                      <div className="wb-list-card-main">
+                        <strong>
+                          {b.name} <small style={{ fontWeight: 400 }}>@{b.handle}</small>
+                        </strong>
+                        <small>{b.description || '未填写简介'}</small>
+                      </div>
+                    </div>
+                    <span className={`status-dot ${st}`} title={st} />
+                  </div>
+                );
+              })}
+            </div>
+          )
         )}
       </div>
     </div>

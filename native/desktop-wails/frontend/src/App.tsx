@@ -563,6 +563,10 @@ export function App() {
             onOpenProjectPage={handleOpenProjectPage}
             onSelectWorkSession={handleSelectWorkSession}
             onSelectWorkflowTask={handleSelectWorkflowTask}
+            onRenameBotChat={botStore.renameBotChat}
+            onArchiveBotChat={botStore.setBotChatArchived}
+            onDeleteBotChat={botStore.deleteBotChat}
+            onUpdateBot={botStore.updateBot}
           />
           <div
             className={`pane-resizer ${resizingSide === 'left' ? 'active' : ''}`}
@@ -624,6 +628,14 @@ export function App() {
             initialChatId={activeView.chatId}
             listChats={botStore.listBotChats}
             createChat={botStore.createBotChat}
+            renameChat={botStore.renameBotChat}
+            setChatArchived={botStore.setBotChatArchived}
+            deleteChat={botStore.deleteBotChat}
+            onActiveChatChange={(chatId) => {
+              setActiveView((prev) => (prev.kind === 'bot' ? { ...prev, chatId } : prev));
+            }}
+            listFiles={botStore.listBotFiles}
+            readFile={botStore.readBotFile}
             listWork={botStore.listBotWork}
             getChatHistory={botStore.getBotChatHistory}
             sendChat={botStore.sendBotChat}
@@ -634,6 +646,16 @@ export function App() {
             listMemory={botStore.listBotMemory}
             addMemory={botStore.addBotMemory}
             deleteMemory={botStore.deleteBotMemory}
+            routines={botStore.routines}
+            onRunRoutine={botStore.runRoutine}
+            onToggleRoutine={async (routine) => botStore.upsertRoutine(routine)}
+            onOpenRoutinesPage={() => setActiveView({ kind: 'routines' })}
+            groups={groups.groups}
+            onOpenGroup={handleSelectGroup}
+            onOpenWorkSession={(sessionId) => {
+              const sess = botStore.workSessions.find((s) => s.id === sessionId);
+              if (sess) handleSelectWorkSession(sess);
+            }}
             onUpdateBot={botStore.updateBot}
             onDeleteBot={botStore.deleteBot}
             onEditBot={(botId) => setActiveView({ kind: 'edit_bot', botId })}
@@ -646,11 +668,14 @@ export function App() {
             groups={groups.groups}
             workflows={botStore.workflows}
             routines={botStore.routines}
+            botConversations={botStore.botChats}
             onNewBot={openNewBot}
             onNewGroup={botsEnabled ? openNewGroup : undefined}
             onOpenBot={(botId) => setActiveView({ kind: 'bot', botId })}
             onOpenProject={handleOpenProjectPage}
             onOpenWorkflows={() => setActiveView({ kind: 'workflows' })}
+            onOpenRoutines={() => setActiveView({ kind: 'routines' })}
+            onOpenGroup={handleSelectGroup}
           />
         ) : activeView.kind === 'workflows' ? (
           <WorkflowsPage
@@ -691,11 +716,16 @@ export function App() {
                 chats={engine.chats.filter((c) => c.projectId === proj.id && !c.archived)}
                 tasks={botStore.workflowTasks.filter((t) => t.projectPath === proj.path)}
                 models={engine.models}
+                bots={botStore.bots}
+                workSessions={botStore.workSessions}
                 onNewChat={startNewChat}
                 onSelectChat={selectChatFromSidebar}
                 onRenameProject={engine.renameProject}
                 onUpsertMeta={botStore.upsertProjectMeta}
                 onOpenWorkflowDraft={openWorkflowDraft}
+                onSelectWorkflowTask={handleSelectWorkflowTask}
+                onOpenBot={(botId) => setActiveView({ kind: 'bot', botId })}
+                onOpenWorkSession={handleSelectWorkSession}
               />
             );
           })()

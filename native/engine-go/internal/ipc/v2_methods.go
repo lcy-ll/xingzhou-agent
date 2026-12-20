@@ -28,7 +28,7 @@ func mapBotErr(err error) error {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return &task.Error{Code: "not_found", Message: "未找到指定记录"}
-	case errors.Is(err, bots.ErrNotFound), errors.Is(err, bots.ErrChatNotFound), errors.Is(err, bots.ErrApprovalNotFound), errors.Is(err, bots.ErrImageNotFound):
+	case errors.Is(err, bots.ErrNotFound), errors.Is(err, bots.ErrChatNotFound), errors.Is(err, bots.ErrApprovalNotFound), errors.Is(err, bots.ErrImageNotFound), errors.Is(err, bots.ErrBotFileNotFound):
 		return &task.Error{Code: "not_found", Message: err.Error()}
 	case errors.Is(err, bots.ErrChatBusy):
 		return &task.Error{Code: "busy", Message: err.Error()}
@@ -40,6 +40,7 @@ func mapBotErr(err error) error {
 		return &task.Error{Code: "handle_conflict", Message: err.Error()}
 	case errors.Is(err, bots.ErrInvalidHandle), errors.Is(err, bots.ErrInvalidName), errors.Is(err, bots.ErrRoleMDTooLong),
 		errors.Is(err, bots.ErrInvalidMemory), errors.Is(err, bots.ErrEmptyPrompt), errors.Is(err, bots.ErrInvalidImages), errors.Is(err, workflows.ErrInvalidName),
+		errors.Is(err, bots.ErrMainChatLocked), errors.Is(err, bots.ErrInvalidChatName), errors.Is(err, bots.ErrBotFileInvalid),
 		errors.Is(err, routines.ErrInvalidName), errors.Is(err, routines.ErrEmptyPrompt), errors.Is(err, routines.ErrInvalidSchedule),
 		errors.Is(err, ssh.ErrInvalidHost):
 		return &task.Error{Code: "invalid_params", Message: err.Error()}
@@ -144,6 +145,78 @@ func (s *Server) dispatchV2(req request) (any, bool, error) {
 		}
 		item, err := s.stores.Bots.CreateChat(p.BotID, p.Title)
 		return item, true, mapBotErr(err)
+	case "bots.chat.rename":
+		p, err := params[struct {
+			BotID  string `json:"botId"`
+			ChatID string `json:"chatId"`
+			Title  string `json:"title"`
+		}](req)
+		if err != nil {
+			return nil, true, err
+		}
+		if s.stores == nil || s.stores.BotChat == nil {
+			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持 Bot 主对话。"}
+		}
+		item, err := s.stores.BotChat.RenameChat(p.BotID, p.ChatID, p.Title)
+		return item, true, mapBotErr(err)
+	case "bots.chat.archive":
+		p, err := params[struct {
+			BotID    string `json:"botId"`
+			ChatID   string `json:"chatId"`
+			Archived bool   `json:"archived"`
+		}](req)
+		if err != nil {
+			return nil, true, err
+		}
+		if s.stores == nil || s.stores.BotChat == nil {
+			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持 Bot 主对话。"}
+		}
+		item, err := s.stores.BotChat.SetChatArchived(p.BotID, p.ChatID, p.Archived)
+		return item, true, mapBotErr(err)
+	case "bots.chat.delete":
+		p, err := params[struct {
+			BotID  string `json:"botId"`
+			ChatID string `json:"chatId"`
+		}](req)
+		if err != nil {
+			return nil, true, err
+		}
+		if s.stores == nil || s.stores.BotChat == nil {
+			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持 Bot 主对话。"}
+		}
+		if err := s.stores.BotChat.DeleteChat(p.BotID, p.ChatID); err != nil {
+			return nil, true, mapBotErr(err)
+		}
+		return map[string]any{"deleted": true, "chatId": p.ChatID}, true, nil
+	case "bots.files.list":
+		p, err := params[struct {
+			BotID string `json:"botId"`
+			Dir   string `json:"dir"`
+		}](req)
+		if err != nil {
+			return nil, true, err
+		}
+		if s.stores == nil || s.stores.BotChat == nil {
+			return []any{}, true, nil
+		}
+		entries, err := s.stores.BotChat.ListWorkspaceFiles(p.BotID, p.Dir)
+		return entries, true, mapBotErr(err)
+	case "bots.files.read":
+		p, err := params[struct {
+			BotID string `json:"botId"`
+			Path  string `json:"path"`
+		}](req)
+		if err != nil {
+			return nil, true, err
+		}
+		if s.stores == nil || s.stores.BotChat == nil {
+			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持 Bot 主对话。"}
+		}
+		content, err := s.stores.BotChat.ReadWorkspaceFile(p.BotID, p.Path)
+		if err != nil {
+			return nil, true, mapBotErr(err)
+		}
+		return map[string]any{"path": p.Path, "content": content}, true, nil
 	case "bots.work.list", "bot.work.list":
 		p, err := params[struct {
 			BotID string `json:"botId"`

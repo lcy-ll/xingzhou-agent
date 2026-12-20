@@ -1,17 +1,44 @@
 /** Bot 工作台：顶栏、多对话切换条、完整流式对话区（user/assistant/tool/work_result/system）与右侧 6 标签面板。 */
 
-import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactElement,
+} from 'react';
 import { MarkdownView } from '../../components/MarkdownView';
-import { IconClose, IconImage, IconSend, IconStop } from '../../components/Icons';
+import {
+  IconArchive,
+  IconChevronRight,
+  IconClose,
+  IconCopy,
+  IconEdit,
+  IconFile,
+  IconFolder,
+  IconFolderOpen,
+  IconImage,
+  IconPlus,
+  IconRefresh,
+  IconSend,
+  IconStop,
+  IconTrash,
+} from '../../components/Icons';
 import { filesToDraftImages } from '../../draftImages';
 import { formatBytes } from '../../format';
 import type { DraftImage } from '../../types';
+import type { GroupInfo } from '../group-chat/types';
 import { BotAvatarBadge } from './BotAvatarBadge';
 import './botImages.css';
+import './botWorkbench.css';
 import {
   GRANT_LEVEL_LABELS,
   type BotChatImageMeta,
   type BotChatRecord,
+  type BotFileEntry,
   type BotMemoryRecord,
   type BotRecord,
   type BotRightTab,
@@ -21,6 +48,7 @@ import {
   type ChatCancelResult,
   type ChatHistoryResult,
   type ChatSendResult,
+  type RoutineRecord,
   type ThreadEntry,
 } from './types';
 
@@ -30,6 +58,12 @@ interface Props {
   initialChatId?: string;
   listChats: (botId: string) => Promise<BotChatRecord[]>;
   createChat: (botId: string, title: string) => Promise<BotChatRecord>;
+  renameChat?: (botId: string, chatId: string, title: string) => Promise<BotChatRecord>;
+  setChatArchived?: (botId: string, chatId: string, archived: boolean) => Promise<BotChatRecord>;
+  deleteChat?: (botId: string, chatId: string) => Promise<void>;
+  onActiveChatChange?: (chatId: string) => void;
+  listFiles?: (botId: string, dir?: string) => Promise<BotFileEntry[]>;
+  readFile?: (botId: string, path: string) => Promise<string>;
   listWork: (botId: string) => Promise<BotWorkRecord[]>;
   getChatHistory: (botId: string, chatId?: string, afterSeq?: number) => Promise<ChatHistoryResult>;
   sendChat: (botId: string, chatId: string, text: string, images?: DraftImage[]) => Promise<ChatSendResult>;
@@ -40,6 +74,13 @@ interface Props {
   listMemory: (botId: string) => Promise<BotMemoryRecord[]>;
   addMemory: (botId: string, text: string, kind?: BotMemoryRecord['kind']) => Promise<BotMemoryRecord>;
   deleteMemory: (id: string) => Promise<void>;
+  routines?: RoutineRecord[];
+  onRunRoutine?: (id: string) => Promise<unknown>;
+  onToggleRoutine?: (routine: RoutineRecord) => Promise<unknown>;
+  onOpenRoutinesPage?: () => void;
+  groups?: GroupInfo[];
+  onOpenGroup?: (groupId: string) => void;
+  onOpenWorkSession?: (sessionId: string) => void;
   onUpdateBot: (input: BotUpdateInput) => Promise<BotRecord>;
   onDeleteBot: (id: string) => Promise<void>;
   onEditBot: (botId: string) => void;
@@ -50,10 +91,48 @@ const RIGHT_TABS: { id: BotRightTab; label: string }[] = [
   { id: 'work', label: '任务' },
   { id: 'memory', label: '记忆' },
   { id: 'files', label: '文件' },
-  { id: 'routines', label: '例行' },
+  { id: 'routines', label: '定时任务' },
   { id: 'channels', label: '渠道' },
   { id: 'settings', label: '设置' },
 ];
+
+const BOT_SIDE_WIDTH_KEY = 'xingzhou.ui.botSideWidth';
+const DEFAULT_BOT_SIDE_WIDTH = 360;
+const MIN_BOT_SIDE_WIDTH = 280;
+const MAX_BOT_SIDE_WIDTH = 680;
+
+/** 读取 Bot 右侧面板宽度并限制在允许范围。 */
+function readBotSideWidth(): number {
+  try {
+    const raw = Number(window.localStorage.getItem(BOT_SIDE_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_BOT_SIDE_WIDTH && raw <= MAX_BOT_SIDE_WIDTH) return raw;
+  } catch {
+    // 忽略受限存储错误
+  }
+  return DEFAULT_BOT_SIDE_WIDTH;
+}
+
+/** 将 Bot 右侧面板宽度取整持久化。 */
+function writeBotSideWidth(width: number) {
+  try {
+    window.localStorage.setItem(BOT_SIDE_WIDTH_KEY, String(Math.round(width)));
+  } catch {
+    // 忽略受限存储错误
+  }
+}
+
+const MEMORY_KIND_OPTIONS: { value: BotMemoryRecord['kind']; label: string }[] = [
+  { value: 'fact', label: '事实' },
+  { value: 'preference', label: '偏好' },
+  { value: 'correction', label: '纠正' },
+];
+
+const MEMORY_KIND_LABEL: Record<string, string> = {
+  fact: '事实',
+  preference: '偏好',
+  correction: '纠正',
+  work_summary: '工作摘要',
+};
 
 function workStatusLabel(status: string): string {
   switch (status) {
@@ -167,12 +246,32 @@ function formatEntryClock(iso?: string): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** 将 ISO 时间格式化为简短的相对时间（刚刚 / N 分钟前 / N 小时前 / N 天前）。 */
+function formatRelativeShort(iso?: string): string {
+  if (!iso) return '';
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return '';
+  const diff = Date.now() - t;
+  if (diff < 60_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  if (diff < 30 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`;
+  const d = new Date(t);
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+
 export function BotWorkspaceView({
   bot,
   initialTab = 'work',
   initialChatId,
   listChats,
   createChat,
+  renameChat,
+  setChatArchived,
+  deleteChat,
+  onActiveChatChange,
+  listFiles,
+  readFile,
   listWork,
   getChatHistory,
   sendChat,
@@ -183,15 +282,29 @@ export function BotWorkspaceView({
   listMemory,
   addMemory,
   deleteMemory,
+  routines = [],
+  onRunRoutine,
+  onToggleRoutine,
+  onOpenRoutinesPage,
+  groups = [],
+  onOpenGroup,
+  onOpenWorkSession,
   onUpdateBot,
   onDeleteBot,
   onEditBot,
   onDeleted,
 }: Props) {
   const [sideOpen, setSideOpen] = useState(true);
+  const [sideWidth, setSideWidth] = useState<number>(readBotSideWidth);
   const [tab, setTab] = useState<BotRightTab>(initialTab);
   const [chats, setChats] = useState<BotChatRecord[]>([]);
   const [activeChatId, setActiveChatId] = useState<string>(bot.defaultChatId || '');
+  const [allChatsOpen, setAllChatsOpen] = useState(false);
+  const [chatMenu, setChatMenu] = useState<{ chat: BotChatRecord; x: number; y: number } | null>(null);
+  const [chatMenuFor, setChatMenuFor] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ id: string; value: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<BotChatRecord | null>(null);
+  const [menuError, setMenuError] = useState('');
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyTick, setHistoryTick] = useState(0);
@@ -205,13 +318,105 @@ export function BotWorkspaceView({
   const [sending, setSending] = useState(false);
   const [works, setWorks] = useState<BotWorkRecord[]>([]);
   const [selectedWorkId, setSelectedWorkId] = useState<string | null>(null);
+  const [worksRefreshing, setWorksRefreshing] = useState(false);
   const [memories, setMemories] = useState<BotMemoryRecord[]>([]);
   const [memInput, setMemInput] = useState('');
+  const [memKind, setMemKind] = useState<BotMemoryRecord['kind']>('fact');
+  const [memoryNotice, setMemoryNotice] = useState('');
+  const [roleDraft, setRoleDraft] = useState(bot.roleMd || '');
+  const [roleDirty, setRoleDirty] = useState(false);
+  const [savingRole, setSavingRole] = useState(false);
+  const [fileCache, setFileCache] = useState<Record<string, BotFileEntry[] | undefined>>({});
+  const [fileLoading, setFileLoading] = useState<Record<string, boolean>>({});
+  const [fileExpanded, setFileExpanded] = useState<Set<string>>(new Set());
+  const [filePreview, setFilePreview] = useState<{ path: string; loading: boolean; content: string; error: string } | null>(null);
+  const [fileError, setFileError] = useState('');
+  const [routineNotice, setRoutineNotice] = useState('');
+  const [copiedNotice, setCopiedNotice] = useState('');
   const [settingsNotice, setSettingsNotice] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isComposingRef = useRef(false);
+  const allChatsRef = useRef<HTMLDivElement>(null);
+  const chatMenuRef = useRef<HTMLDivElement>(null);
+
+  const activeChats = useMemo(() => chats.filter((c) => !c.archived), [chats]);
+  const archivedChats = useMemo(() => chats.filter((c) => c.archived), [chats]);
+  const botRoutines = useMemo(
+    () => routines.filter((r) => r.target?.botId === bot.id),
+    [routines, bot.id],
+  );
+  const botGroups = useMemo(
+    () => groups.filter((g) => Array.isArray(g.members) && g.members.some((m) => m.botId === bot.id)),
+    [groups, bot.id],
+  );
+
+  // 打开「全部对话」或对话右键菜单后，点击外部或按 Esc 关闭浮层。
+  useEffect(() => {
+    if (!allChatsOpen && !chatMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (allChatsOpen && allChatsRef.current && !allChatsRef.current.contains(e.target as Node)) {
+        setAllChatsOpen(false);
+      }
+      if (chatMenu && chatMenuRef.current && !chatMenuRef.current.contains(e.target as Node)) {
+        setChatMenu(null);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAllChatsOpen(false);
+        setChatMenu(null);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [allChatsOpen, chatMenu]);
+
+  // 复制文本到剪贴板并显示短时提示。
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedNotice(`已复制${label}`);
+    } catch {
+      setCopiedNotice(`复制${label}失败`);
+    }
+    window.setTimeout(() => setCopiedNotice(''), 1800);
+  };
+
+  // 切换对话：同步父级当前视图，让侧栏高亮与工作台保持一致。
+  const selectChat = (chatId: string) => {
+    setActiveChatId(chatId);
+    setDraftImages([]);
+    setAllChatsOpen(false);
+    setChatMenu(null);
+    onActiveChatChange?.(chatId);
+  };
+
+  // 拖拽调整右侧面板宽度（范围 280–680），松手后持久化。
+  const startSideResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sideWidth;
+    let latest = startW;
+    const onMove = (ev: PointerEvent) => {
+      latest = Math.min(MAX_BOT_SIDE_WIDTH, Math.max(MIN_BOT_SIDE_WIDTH, startW - (ev.clientX - startX)));
+      setSideWidth(latest);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      writeBotSideWidth(latest);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   // 侧栏子入口切换（主对话 / 设置与授权）时同步右侧面板标签。
   useEffect(() => {
@@ -227,25 +432,79 @@ export function BotWorkspaceView({
   useEffect(() => {
     let alive = true;
     setActiveChatId(initialChatId || bot.defaultChatId || '');
+    setChats([]);
+    setEntries([]);
+    setRunning(false);
     setSelectedWorkId(null);
+    setWorks([]);
     setChatError('');
+    setMemoryNotice('');
     setDraftImages([]);
     setSettingsNotice('');
     setConfirmDelete(false);
     setApprovalRequest(null);
     setStreamingText('');
     setLiveTool(null);
+    setAllChatsOpen(false);
+    setChatMenu(null);
+    setRenameTarget(null);
+    setDeleteTarget(null);
+    setMenuError('');
+    setRoleDraft(bot.roleMd || '');
+    setRoleDirty(false);
+    setFileCache({});
+    setFileExpanded(new Set());
+    setFilePreview(null);
+    setFileError('');
+    setRoutineNotice('');
+    setMemKind('fact');
     void Promise.all([listChats(bot.id), listWork(bot.id), listMemory(bot.id)]).then(([c, w, m]) => {
       if (!alive) return;
       setChats(c);
       setWorks(w);
       setMemories(m);
-      setActiveChatId((prev) => prev || c[0]?.id || '');
+      setActiveChatId((prev) => {
+        if (prev && c.some((chat) => chat.id === prev)) return prev;
+        if (prev && prev === bot.defaultChatId) return prev;
+        return (
+          c.find((chat) => !chat.archived && chat.kind === 'main')?.id ||
+          c.find((chat) => !chat.archived)?.id ||
+          c[0]?.id ||
+          prev
+        );
+      });
     });
     return () => {
       alive = false;
     };
   }, [bot.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 外部更新 Bot 角色文件后同步草稿（正在编辑时保留用户输入）。
+  useEffect(() => {
+    if (!roleDirty) setRoleDraft(bot.roleMd || '');
+  }, [bot.roleMd, bot.id, roleDirty]);
+
+  // 打开「文件」标签时加载 Bot 私有工作区根目录。
+  useEffect(() => {
+    if (tab !== 'files' || !sideOpen || !listFiles) return;
+    let alive = true;
+    setFileLoading((prev) => ({ ...prev, '': true }));
+    setFileError('');
+    void listFiles(bot.id, '')
+      .then((entries) => {
+        if (!alive) return;
+        setFileCache((prev) => ({ ...prev, '': entries }));
+      })
+      .catch((err) => {
+        if (alive) setFileError(err instanceof Error ? err.message : '读取私有工作区失败');
+      })
+      .finally(() => {
+        if (alive) setFileLoading((prev) => ({ ...prev, '': false }));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [tab, sideOpen, bot.id, listFiles]);
 
   // 切换对话时拉取 thread_entries 历史。
   useEffect(() => {
@@ -389,10 +648,171 @@ export function BotWorkspaceView({
           : '空闲';
 
   const handleNewChat = async () => {
-    const created = await createChat(bot.id, `对话 ${chats.length + 1}`);
-    setChats((prev) => [...prev, created]);
-    setActiveChatId(created.id);
-    setDraftImages([]);
+    setChatError('');
+    try {
+      const created = await createChat(bot.id, `对话 ${chats.length + 1}`);
+      setChats((prev) => [...prev, created]);
+      selectChat(created.id);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : '新建对话失败');
+    }
+  };
+
+  // 重命名对话：优先调用后端持久化；成功后同步本地列表。
+  const applyRenameChat = async () => {
+    const target = renameTarget;
+    if (!target || !renameChat) return;
+    const title = target.value.trim();
+    if (!title) {
+      setMenuError('对话名称不能为空。');
+      return;
+    }
+    try {
+      const updated = await renameChat(bot.id, target.id, title);
+      setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setRenameTarget(null);
+      setMenuError('');
+    } catch (err) {
+      setMenuError(err instanceof Error ? err.message : '重命名失败');
+    }
+  };
+
+  // 归档/恢复对话；归档当前对话后自动切换到另一条未归档对话。
+  const applyArchiveChat = async (chat: BotChatRecord, archived: boolean) => {
+    if (!setChatArchived) return;
+    setMenuError('');
+    try {
+      const updated = await setChatArchived(bot.id, chat.id, archived);
+      setChats((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setChatMenu(null);
+      setAllChatsOpen(false);
+      if (archived && (activeChatId || bot.defaultChatId) === chat.id) {
+        const next = chats.find((c) => c.id !== chat.id && !c.archived);
+        if (next) selectChat(next.id);
+      }
+    } catch (err) {
+      setMenuError(err instanceof Error ? err.message : archived ? '归档失败' : '恢复失败');
+    }
+  };
+
+  // 删除当前对话（不包含主对话）；删除后切回主对话或剩余的第一个对话。
+  const applyDeleteChat = async () => {
+    const target = deleteTarget;
+    if (!target || !deleteChat) return;
+    setMenuError('');
+    try {
+      await deleteChat(bot.id, target.id);
+      setChats((prev) => prev.filter((c) => c.id !== target.id));
+      setDeleteTarget(null);
+      setChatMenu(null);
+      setAllChatsOpen(false);
+      if ((activeChatId || bot.defaultChatId) === target.id) {
+        const next =
+          chats.find((c) => c.id !== target.id && !c.archived && c.kind === 'main') ||
+          chats.find((c) => c.id !== target.id && !c.archived);
+        if (next) selectChat(next.id);
+      }
+    } catch (err) {
+      setMenuError(err instanceof Error ? err.message : '删除对话失败');
+    }
+  };
+
+  // 按对话标题显示私有工作区一级目录（目录名即 chatId）。
+  const chatDirLabel = (dirName: string) => {
+    const matched = chats.find((c) => c.id === dirName);
+    if (!matched) return dirName;
+    return matched.title || (matched.kind === 'main' ? '主对话' : '新对话');
+  };
+
+  const loadFilesDir = async (dir: string) => {
+    if (!listFiles) return;
+    setFileLoading((prev) => ({ ...prev, [dir]: true }));
+    setFileError('');
+    try {
+      const entries = await listFiles(bot.id, dir);
+      setFileCache((prev) => ({ ...prev, [dir]: entries }));
+    } catch (err) {
+      setFileError(err instanceof Error ? err.message : '读取目录失败');
+    } finally {
+      setFileLoading((prev) => ({ ...prev, [dir]: false }));
+    }
+  };
+
+  const toggleFileDir = (dir: string) => {
+    setFileExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(dir)) {
+        next.delete(dir);
+      } else {
+        next.add(dir);
+        if (fileCache[dir] === undefined) void loadFilesDir(dir);
+      }
+      return next;
+    });
+  };
+
+  const openFilePreview = async (relPath: string) => {
+    if (!readFile) return;
+    setFilePreview({ path: relPath, loading: true, content: '', error: '' });
+    try {
+      const content = await readFile(bot.id, relPath);
+      setFilePreview({ path: relPath, loading: false, content, error: '' });
+    } catch (err) {
+      setFilePreview({
+        path: relPath,
+        loading: false,
+        content: '',
+        error: err instanceof Error ? err.message : '读取文件失败',
+      });
+    }
+  };
+
+  const refreshWorks = async () => {
+    setWorksRefreshing(true);
+    try {
+      const w = await listWork(bot.id);
+      setWorks(Array.isArray(w) ? w : []);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : '刷新任务列表失败');
+    } finally {
+      setWorksRefreshing(false);
+    }
+  };
+
+  const handleSaveRole = async () => {
+    setSavingRole(true);
+    setMemoryNotice('');
+    try {
+      await onUpdateBot({ id: bot.id, roleMd: roleDraft });
+      setRoleDirty(false);
+      setMemoryNotice('ROLE.md 已保存。');
+    } catch (err) {
+      setMemoryNotice(err instanceof Error ? err.message : '保存 ROLE.md 失败');
+    } finally {
+      setSavingRole(false);
+    }
+  };
+
+  const handleRunBotRoutine = async (routine: RoutineRecord) => {
+    if (!onRunRoutine) return;
+    setRoutineNotice('');
+    try {
+      await onRunRoutine(routine.id);
+      setRoutineNotice(`已触发「${routine.name}」`);
+    } catch (err) {
+      setRoutineNotice(err instanceof Error ? err.message : '触发定时任务失败');
+    }
+  };
+
+  const handleToggleBotRoutine = async (routine: RoutineRecord) => {
+    if (!onToggleRoutine) return;
+    setRoutineNotice('');
+    try {
+      await onToggleRoutine({ ...routine, enabled: !routine.enabled });
+      setRoutineNotice(routine.enabled ? `已停用「${routine.name}」` : `已启用「${routine.name}」`);
+    } catch (err) {
+      setRoutineNotice(err instanceof Error ? err.message : '切换定时任务状态失败');
+    }
   };
 
   // 将选择或粘贴的图片转为待发草稿，最多 4 张
@@ -484,7 +904,7 @@ export function BotWorkspaceView({
     }
   };
 
-  const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleComposerKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (isComposingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -495,9 +915,14 @@ export function BotWorkspaceView({
   const handleAddMemory = async () => {
     const text = memInput.trim();
     if (!text) return;
-    const saved = await addMemory(bot.id, text, 'fact');
-    setMemories((prev) => [saved, ...prev]);
-    setMemInput('');
+    setMemoryNotice('');
+    try {
+      const saved = await addMemory(bot.id, text, memKind);
+      setMemories((prev) => [saved, ...prev]);
+      setMemInput('');
+    } catch (err) {
+      setMemoryNotice(err instanceof Error ? err.message : '添加记忆失败');
+    }
   };
 
   const handleTogglePause = async () => {
@@ -526,6 +951,7 @@ export function BotWorkspaceView({
   // 工具调用记录只在引擎内部留痕，不展示在对话线程中。
   const visibleEntries = entries.filter((entry) => entry.kind !== 'tool');
   const selectedWork = selectedWorkId ? works.find((w) => w.id === selectedWorkId) || null : null;
+  const currentPreviewPath = filePreview ? filePreview.path : '';
 
   return (
     <div className="bot-ws-shell">
@@ -554,30 +980,216 @@ export function BotWorkspaceView({
         </div>
       </header>
 
-      <div className="bot-ws-chats-strip" role="tablist" aria-label="Bot 对话列表">
-        {chats.length === 0 ? (
-          <button type="button" className="bot-ws-chat-pill active">
-            主对话
-          </button>
-        ) : (
-          chats.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              className={`bot-ws-chat-pill ${activeChatId === c.id ? 'active' : ''}`}
-              onClick={() => {
-                setActiveChatId(c.id);
-                setDraftImages([]);
-              }}
-            >
-              {c.kind === 'main' ? '主对话' : c.title}
+      <div className="bot-ws-chats-bar">
+        <div className="bot-ws-chats-strip" role="tablist" aria-label="Bot 对话列表">
+          {activeChats.length === 0 ? (
+            <button type="button" className="bot-ws-chat-pill active">
+              主对话
             </button>
-          ))
+          ) : (
+            activeChats.map((c) => {
+              const isActive = activeChatId === c.id;
+              const label = c.kind === 'main' ? c.title || '主对话' : c.title || '新对话';
+              return (
+                <span key={c.id} className={`bot-ws-chat-pill-wrap${isActive ? ' active' : ''}`}>
+                  <button
+                    type="button"
+                    className={`bot-ws-chat-pill ${isActive ? 'active' : ''}`}
+                    title={`${label}（双击重命名，右键更多操作）`}
+                    onClick={() => selectChat(c.id)}
+                    onDoubleClick={() => {
+                      if (!renameChat) return;
+                      setMenuError('');
+                      setRenameTarget({ id: c.id, value: c.title || label });
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setMenuError('');
+                      setChatMenu({
+                        chat: c,
+                        x: Math.min(e.clientX, window.innerWidth - 220),
+                        y: Math.min(e.clientY, window.innerHeight - 240),
+                      });
+                    }}
+                  >
+                    {label}
+                  </button>
+                  {isActive && (
+                    <button
+                      type="button"
+                      className="bot-chat-pill-more"
+                      title="对话操作"
+                      aria-label={`${label} 的操作菜单`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                        setMenuError('');
+                        setChatMenu({
+                          chat: c,
+                          x: Math.min(rect.left, window.innerWidth - 220),
+                          y: rect.bottom + 6,
+                        });
+                      }}
+                    >
+                      ⋯
+                    </button>
+                  )}
+                </span>
+              );
+            })
+          )}
+          <button type="button" className="bot-chat-strip-tools" onClick={() => void handleNewChat()} title="新建对话" aria-label="新建对话">
+            <IconPlus className="ico sm" />
+          </button>
+          <button
+            type="button"
+            className={`bot-chat-strip-tools bot-all-chats-btn${allChatsOpen ? ' active' : ''}`}
+            onClick={() => setAllChatsOpen((v) => !v)}
+            title="查看全部对话（含已归档）"
+            aria-expanded={allChatsOpen}
+          >
+            全部对话{archivedChats.length > 0 ? ` · 归档 ${archivedChats.length}` : ''}
+          </button>
+        </div>
+        {allChatsOpen && (
+          <div className="bot-all-chats-panel" ref={allChatsRef} role="region" aria-label="全部 Bot 对话">
+            <div className="bot-all-chats-head">
+              <strong>全部对话（{chats.length}）</strong>
+              <button
+                type="button"
+                className="wb-btn-ghost"
+                onClick={() => {
+                  setAllChatsOpen(false);
+                  void handleNewChat();
+                }}
+              >
+                ＋ 新对话
+              </button>
+            </div>
+            {chats.length === 0 && <div className="wb-empty">还没有对话。</div>}
+            {chats.map((c) => {
+              const label = c.kind === 'main' ? c.title || '主对话' : c.title || '新对话';
+              const isActive = activeChatId === c.id;
+              return (
+                <div key={c.id} className={`bot-all-chats-row${isActive ? ' active' : ''}`}>
+                  <button type="button" className="bot-all-chats-main" onClick={() => selectChat(c.id)}>
+                    <span className="bot-all-chats-title">{label}</span>
+                    <small>
+                      {formatRelativeShort(c.updatedAt || c.createdAt)}
+                      {c.archived ? ' · 已归档' : ''}
+                    </small>
+                  </button>
+                  {renameChat && (
+                    <button
+                      type="button"
+                      className="wb-btn-ghost"
+                      onClick={() => {
+                        setAllChatsOpen(false);
+                        setMenuError('');
+                        setRenameTarget({ id: c.id, value: c.title || label });
+                      }}
+                    >
+                      重命名
+                    </button>
+                  )}
+                  {setChatArchived && c.kind !== 'main' && (
+                    <button type="button" className="wb-btn-ghost" onClick={() => void applyArchiveChat(c, !c.archived)}>
+                      {c.archived ? '恢复' : '归档'}
+                    </button>
+                  )}
+                  {deleteChat && c.kind !== 'main' && (
+                    <button
+                      type="button"
+                      className="wb-btn-ghost bot-danger-btn"
+                      onClick={() => {
+                        setAllChatsOpen(false);
+                        setMenuError('');
+                        setDeleteTarget(c);
+                      }}
+                    >
+                      删除
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {menuError && <p className="wb-error">{menuError}</p>}
+          </div>
         )}
       </div>
 
+      {chatMenu && (
+        <div
+          ref={chatMenuRef}
+          className="context-menu bot-chat-menu"
+          role="menu"
+          aria-label={`对话 ${chatMenu.chat.title || ''} 操作`}
+          style={{ left: `${chatMenu.x}px`, top: `${chatMenu.y}px` }}
+        >
+          {renameChat && (
+            <button
+              type="button"
+              onClick={() => {
+                setRenameTarget({ id: chatMenu.chat.id, value: chatMenu.chat.title || '' });
+                setChatMenu(null);
+                setMenuError('');
+              }}
+            >
+              <IconEdit />
+              <span>重命名…</span>
+            </button>
+          )}
+          {setChatArchived && chatMenu.chat.kind !== 'main' && (
+            <button type="button" onClick={() => void applyArchiveChat(chatMenu.chat, !chatMenu.chat.archived)}>
+              <IconArchive />
+              <span>{chatMenu.chat.archived ? '恢复对话' : '归档对话'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              void copyText(chatMenu.chat.id, '对话 ID');
+              setChatMenu(null);
+            }}
+          >
+            <IconCopy />
+            <span>复制对话 ID</span>
+          </button>
+          {deleteChat && chatMenu.chat.kind !== 'main' && (
+            <>
+              <div className="context-menu-sep" />
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  setDeleteTarget(chatMenu.chat);
+                  setChatMenu(null);
+                  setMenuError('');
+                }}
+              >
+                <IconTrash />
+                <span>删除对话</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
       <div className={`bot-ws-body ${sideOpen ? '' : 'no-side'}`}>
         <div className="bot-ws-main bot-chat-pane">
+          {bot.paused && (
+            <div className="bot-paused-banner" role="status">
+              <span>该 Bot 已暂停，恢复后才能继续发送消息。</span>
+              <button type="button" className="wb-btn-ghost" onClick={() => void handleTogglePause()}>
+                恢复运行
+              </button>
+            </div>
+          )}
+          {copiedNotice && (
+            <div className="bot-copied-toast" role="status">
+              {copiedNotice}
+            </div>
+          )}
           <div className="bot-chat-scroll" ref={scrollRef}>
             {historyLoading ? (
               <div className="wb-empty">正在加载对话历史…</div>
@@ -626,6 +1238,17 @@ export function BotWorkspaceView({
                             <strong>{bot.name}</strong>
                             {Boolean(p.partial) && <span className="bot-entry-badge">已停止（部分输出）</span>}
                             <span className="bot-entry-time">{formatEntryClock(entry.createdAt)}</span>
+                            <span className="bot-entry-actions">
+                              <button
+                                type="button"
+                                className="bot-entry-action-btn"
+                                title="复制回复"
+                                aria-label="复制回复"
+                                onClick={() => void copyText(String(p.text || ''), '回复')}
+                              >
+                                <IconCopy className="ico sm" />
+                              </button>
+                            </span>
                           </div>
                           <div className="bot-entry-md">
                             <MarkdownView text={String(p.text || '')} />
@@ -655,17 +1278,28 @@ export function BotWorkspaceView({
                             <MarkdownView text={String(p.summary || '')} />
                           </div>
                           {workId && (
-                            <button
-                              type="button"
-                              className="wb-btn-ghost"
-                              onClick={() => {
-                                setSideOpen(true);
-                                setTab('work');
-                                setSelectedWorkId(workId);
-                              }}
-                            >
-                              在右侧任务面板查看
-                            </button>
+                            <div className="bot-work-card-actions">
+                              <button
+                                type="button"
+                                className="wb-btn-ghost"
+                                onClick={() => {
+                                  setSideOpen(true);
+                                  setTab('work');
+                                  setSelectedWorkId(workId);
+                                }}
+                              >
+                                在右侧任务面板查看
+                              </button>
+                              {onOpenWorkSession && Boolean(p.sessionId) && (
+                                <button
+                                  type="button"
+                                  className="wb-btn-ghost"
+                                  onClick={() => onOpenWorkSession(String(p.sessionId))}
+                                >
+                                  打开工作会话
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
                       </div>
@@ -823,7 +1457,15 @@ export function BotWorkspaceView({
         </div>
 
         {sideOpen && (
-          <aside className="bot-ws-side">
+          <>
+            <div
+              className="bot-side-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              title="拖拽调整右侧面板宽度"
+              onPointerDown={startSideResize}
+            />
+            <aside className="bot-ws-side" style={{ width: sideWidth }}>
             <div className="bot-ws-side-tabs" role="tablist" aria-label="Bot 右侧面板">
               {RIGHT_TABS.map((t) => (
                 <button
@@ -834,66 +1476,122 @@ export function BotWorkspaceView({
                 >
                   {t.label}
                   {t.id === 'work' && works.length > 0 ? ` (${works.length})` : ''}
+                  {t.id === 'routines' && botRoutines.length > 0 ? ` (${botRoutines.length})` : ''}
                 </button>
               ))}
             </div>
 
             <div className="bot-ws-side-body">
-              {tab === 'work' &&
-                (works.length === 0 ? (
-                  <div className="wb-empty">
-                    <strong>暂无派发任务</strong>
-                    当这个 Bot 在项目里启动工作会话后，会汇总在这里。
+              {tab === 'work' && (
+                <>
+                  <div className="bot-side-toolbar">
+                    <small>派发给这个 Bot 的工作会话</small>
+                    <button
+                      type="button"
+                      className="wb-btn-ghost"
+                      disabled={worksRefreshing}
+                      onClick={() => void refreshWorks()}
+                      title="刷新任务列表"
+                    >
+                      <IconRefresh className="ico sm" />
+                      <span>{worksRefreshing ? '刷新中…' : '刷新'}</span>
+                    </button>
                   </div>
-                ) : (
-                  <>
-                    {selectedWork && (
-                      <div className="bot-work-detail-card">
-                        <div className="bot-work-card-head">
-                          <strong>{selectedWork.title}</strong>
-                          <button
-                            type="button"
-                            className="wb-btn-ghost"
-                            onClick={() => setSelectedWorkId(null)}
-                          >
-                            关闭
-                          </button>
-                        </div>
-                        <small className="bot-work-path">
-                          {selectedWork.projectPath || '未指定路径'} · {workStatusLabel(selectedWork.status)}
-                        </small>
-                        <div className="bot-work-summary">
-                          {selectedWork.summary ? (
-                            <MarkdownView text={selectedWork.summary} />
-                          ) : (
-                            <span>任务正在执行中，尚未产生摘要。</span>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                    {works.map((w) => (
-                      <button
-                        key={w.id}
-                        type="button"
-                        className={`wb-list-card bot-work-list-btn ${selectedWorkId === w.id ? 'selected' : ''}`}
-                        onClick={() => setSelectedWorkId((prev) => (prev === w.id ? null : w.id))}
-                      >
-                        <div className="wb-list-card-main">
-                          <strong>{w.title}</strong>
-                          <small>
-                            {workStatusLabel(w.status)}
-                            {w.projectPath ? ` · ${w.projectPath.split('/').pop()}` : ''}
+                  {works.length === 0 ? (
+                    <div className="wb-empty">
+                      <strong>暂无派发任务</strong>
+                      当这个 Bot 在项目里启动工作会话后，会汇总在这里。
+                    </div>
+                  ) : (
+                    <>
+                      {selectedWork && (
+                        <div className="bot-work-detail-card">
+                          <div className="bot-work-card-head">
+                            <strong>{selectedWork.title}</strong>
+                            <button
+                              type="button"
+                              className="wb-btn-ghost"
+                              onClick={() => setSelectedWorkId(null)}
+                            >
+                              关闭
+                            </button>
+                          </div>
+                          <small className="bot-work-path">
+                            {selectedWork.projectPath || '未指定路径'} · {workStatusLabel(selectedWork.status)}
                           </small>
+                          <div className="bot-work-summary">
+                            {selectedWork.summary ? (
+                              <MarkdownView text={selectedWork.summary} />
+                            ) : (
+                              <span>任务正在执行中，尚未产生摘要。</span>
+                            )}
+                          </div>
                         </div>
-                        <span className={`status-dot ${w.status === 'running' ? 'running' : w.status === 'done' ? 'done' : 'idle'}`} />
-                      </button>
-                    ))}
-                  </>
-                ))}
+                      )}
+                      {works.map((w) => (
+                        <button
+                          key={w.id}
+                          type="button"
+                          className={`wb-list-card bot-work-list-btn ${selectedWorkId === w.id ? 'selected' : ''}`}
+                          onClick={() => setSelectedWorkId((prev) => (prev === w.id ? null : w.id))}
+                        >
+                          <div className="wb-list-card-main">
+                            <strong>{w.title}</strong>
+                            <small>
+                              {workStatusLabel(w.status)}
+                              {w.projectPath ? ` · ${w.projectPath.split('/').pop()}` : ''}
+                            </small>
+                          </div>
+                          <span className={`status-dot ${w.status === 'running' ? 'running' : w.status === 'done' ? 'done' : 'idle'}`} />
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </>
+              )}
 
               {tab === 'memory' && (
                 <>
+                  <div className="bot-memory-doc">
+                    <div className="bot-side-toolbar">
+                      <small>ROLE.md（角色与长期指令）</small>
+                      <button
+                        type="button"
+                        className="wb-btn-ghost"
+                        disabled={!roleDirty || savingRole}
+                        onClick={() => void handleSaveRole()}
+                      >
+                        {savingRole ? '保存中…' : '保存'}
+                      </button>
+                    </div>
+                    <textarea
+                      className="bot-memory-textarea"
+                      rows={7}
+                      value={roleDraft}
+                      placeholder="描述这个 Bot 的身份、职责、语气与长期约定…"
+                      onChange={(e) => {
+                        setRoleDraft(e.target.value);
+                        setRoleDirty(true);
+                      }}
+                    />
+                  </div>
+                  {memoryNotice && (
+                    <small className="bot-side-notice" role="status">{memoryNotice}</small>
+                  )}
+                  <div className="bot-side-toolbar">
+                    <small>记忆条目（{memories.length}）</small>
+                  </div>
                   <div style={{ display: 'flex', gap: 6 }}>
+                    <select
+                      className="wb-input bot-memory-kind"
+                      value={memKind}
+                      aria-label="记忆类型"
+                      onChange={(e) => setMemKind(e.target.value as BotMemoryRecord['kind'])}
+                    >
+                      {MEMORY_KIND_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>{o.label}</option>
+                      ))}
+                    </select>
                     <input
                       type="text"
                       className="wb-input"
@@ -915,14 +1613,20 @@ export function BotWorkspaceView({
                       <div key={m.id} className="wb-list-card">
                         <div className="wb-list-card-main">
                           <strong>{m.text}</strong>
-                          <small>{m.scope === 'global' ? '全局' : '项目'} · {m.kind}</small>
+                          <small>
+                            {m.scope === 'global' ? '全局' : '项目'} · {MEMORY_KIND_LABEL[m.kind] || m.kind}
+                          </small>
                         </div>
                         <button
                           type="button"
                           className="wb-btn-ghost"
                           onClick={async () => {
-                            await deleteMemory(m.id);
-                            setMemories((prev) => prev.filter((item) => item.id !== m.id));
+                            try {
+                              await deleteMemory(m.id);
+                              setMemories((prev) => prev.filter((item) => item.id !== m.id));
+                            } catch (err) {
+                              setMemoryNotice(err instanceof Error ? err.message : '删除记忆失败');
+                            }
                           }}
                         >
                           删除
@@ -934,24 +1638,229 @@ export function BotWorkspaceView({
               )}
 
               {tab === 'files' && (
-                <div className="wb-empty">
-                  <strong>私有工作区</strong>
-                  该 Bot 拥有独立私有工作文件夹，后续阶段接入文件浏览与预览。
-                </div>
+                <>
+                  <div className="bot-side-toolbar">
+                    <small>私有工作区（仅此 Bot 可见）</small>
+                    <button
+                      type="button"
+                      className="wb-btn-ghost"
+                      onClick={() => {
+                        setFileCache({});
+                        void loadFilesDir('');
+                      }}
+                      title="刷新根目录"
+                    >
+                      <IconRefresh className="ico sm" />
+                      <span>刷新</span>
+                    </button>
+                  </div>
+                  {fileError && <p className="wb-error">{fileError}</p>}
+                  {filePreview ? (
+                    <div className="bot-file-preview">
+                      <div className="bot-file-preview-head">
+                        <strong title={filePreview.path}>{filePreview.path}</strong>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          {!filePreview.loading && !filePreview.error && (
+                            <button
+                              type="button"
+                              className="wb-btn-ghost"
+                              onClick={() => void copyText(filePreview.content, '文件内容')}
+                            >
+                              复制
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="wb-btn-ghost"
+                            onClick={() => setFilePreview(null)}
+                          >
+                            关闭
+                          </button>
+                        </div>
+                      </div>
+                      {filePreview.loading ? (
+                        <div className="wb-empty">正在读取文件…</div>
+                      ) : filePreview.error ? (
+                        <p className="wb-error">{filePreview.error}</p>
+                      ) : (
+                        <pre className="bot-file-preview-body">{filePreview.content}</pre>
+                      )}
+                    </div>
+                  ) : !listFiles ? (
+                    <div className="wb-empty">当前环境不支持浏览私有工作区文件。</div>
+                  ) : (
+                    <div className="bot-file-tree">
+                      {(fileCache[''] || []).map((entry) => {
+                        const renderDir = (dirPath: string, depth: number): ReactElement[] => {
+                          const list = fileCache[dirPath] || [];
+                          if (fileLoading[dirPath]) {
+                            return [
+                              <div key={`${dirPath}:loading`} className="bot-file-empty" style={{ paddingLeft: 10 + depth * 14 }}>
+                                读取中…
+                              </div>,
+                            ];
+                          }
+                          if (list.length === 0) {
+                            return [
+                              <div key={`${dirPath}:empty`} className="bot-file-empty" style={{ paddingLeft: 10 + depth * 14 }}>
+                                空目录
+                              </div>,
+                            ];
+                          }
+                          return list.flatMap((child) => {
+                            const childPath = `${dirPath}/${child.name}`;
+                            return renderEntry(child.name, childPath, child.kind, depth);
+                          });
+                        };
+                        const renderEntry = (name: string, path: string, kind: string, depth: number): ReactElement[] => {
+                          if (kind === 'directory') {
+                            const open = fileExpanded.has(path);
+                            return [
+                              <button
+                                key={path}
+                                type="button"
+                                className="bot-file-row"
+                                style={{ paddingLeft: 10 + depth * 14 }}
+                                onClick={() => toggleFileDir(path)}
+                                title={path}
+                              >
+                                <IconChevronRight className={`ico sm bot-file-chevron${open ? ' open' : ''}`} />
+                                {open ? <IconFolderOpen className="ico sm" /> : <IconFolder className="ico sm" />}
+                                <span>{depth === 0 ? (name.startsWith('chat') ? chatDirLabel(name) : name) : name}</span>
+                              </button>,
+                              ...(open ? renderDir(path, depth + 1) : []),
+                            ];
+                          }
+                          return [
+                            <button
+                              key={path}
+                              type="button"
+                              className={`bot-file-row${currentPreviewPath === path ? ' active' : ''}`}
+                              style={{ paddingLeft: 10 + depth * 14 + 16 }}
+                              onClick={() => void openFilePreview(path)}
+                              title={path}
+                            >
+                              <IconFile className="ico sm" />
+                              <span>{name}</span>
+                            </button>,
+                          ];
+                        };
+                        return renderEntry(entry.name, entry.name, entry.kind, 0);
+                      })}
+                      {fileLoading[''] && <div className="bot-file-empty">读取中…</div>}
+                      {!fileLoading[''] && (fileCache[''] || []).length === 0 && (
+                        <div className="wb-empty">
+                          <strong>私有工作区为空</strong>
+                          这个 Bot 在私有工作区里创建的文件会显示在这里。
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
 
               {tab === 'routines' && (
-                <div className="wb-empty">
-                  <strong>例行任务</strong>
-                  绑定到此 Bot 的定时任务将在「例行」页统一管理。
-                </div>
+                <>
+                  <div className="bot-side-toolbar">
+                    <small>绑定到此 Bot 的定时任务（{botRoutines.length}）</small>
+                    {onOpenRoutinesPage && (
+                      <button type="button" className="wb-btn-ghost" onClick={onOpenRoutinesPage}>
+                        管理全部定时任务
+                      </button>
+                    )}
+                  </div>
+                  {routineNotice && <small className="bot-side-notice" role="status">{routineNotice}</small>}
+                  {botRoutines.length === 0 ? (
+                    <div className="wb-empty">
+                      <strong>暂无定时任务</strong>
+                      在「定时任务」页新建任务并在目标里选择这个 Bot 后会显示在这里。
+                    </div>
+                  ) : (
+                    botRoutines.map((r) => (
+                      <div key={r.id} className="wb-list-card bot-routine-card">
+                        <div className="wb-list-card-main">
+                          <strong>{r.name || '未命名任务'}</strong>
+                          <small>
+                            {r.schedule || '按计划运行'} · {r.enabled ? '已启用' : '已停用'}
+                            {r.target?.projectNone ? ' · 无项目' : ''}
+                          </small>
+                        </div>
+                        <div className="bot-routine-actions">
+                          {onRunRoutine && (
+                            <button
+                              type="button"
+                              className="wb-btn-ghost"
+                              onClick={() => void handleRunBotRoutine(r)}
+                              title="立即运行一次"
+                            >
+                              运行
+                            </button>
+                          )}
+                          {onToggleRoutine && (
+                            <button
+                              type="button"
+                              className="wb-btn-ghost"
+                              onClick={() => void handleToggleBotRoutine(r)}
+                            >
+                              {r.enabled ? '停用' : '启用'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </>
               )}
 
               {tab === 'channels' && (
-                <div className="wb-empty">
-                  <strong>入口与触发</strong>
-                  渠道与 Webhook 接入建好后会在这里管理。
-                </div>
+                <>
+                  <div className="wb-field">
+                    <span className="wb-label">Bot 入口</span>
+                    <div className="wb-list-card">
+                      <div className="wb-list-card-main">
+                        <strong>@{bot.handle}</strong>
+                        <small>{bot.paused ? '已暂停，不会响应任何触发' : '运行中，可在对话、项目与群聊里触发'}</small>
+                        <small>模型：{bot.model || '默认'} · 默认对话权限：{GRANT_LEVEL_LABELS[bot.chatLevel || 'read']}</small>
+                      </div>
+                      <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={34} />
+                    </div>
+                  </div>
+                  <div className="wb-field">
+                    <span className="wb-label">所在群聊（{botGroups.length}）</span>
+                    {botGroups.length === 0 ? (
+                      <small style={{ color: 'var(--dimmer)' }}>这个 Bot 还没有加入任何群聊。</small>
+                    ) : (
+                      botGroups.map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          className="wb-list-card bot-channel-group"
+                          onClick={() => onOpenGroup?.(g.id)}
+                          disabled={!onOpenGroup}
+                        >
+                          <div className="wb-list-card-main">
+                            <strong>{g.name}</strong>
+                            <small>{g.members?.length ?? 0} 位成员 · 在群聊中 @{bot.handle} 可让它参与讨论</small>
+                          </div>
+                          <IconChevronRight className="ico sm" />
+                        </button>
+                      ))
+                    )}
+                  </div>
+                  <div className="wb-field">
+                    <span className="wb-label">触发方式</span>
+                    <div className="wb-list-card">
+                      <div className="wb-list-card-main">
+                        <small>· 在 Bot 工作台直接对话</small>
+                        <small>· 被项目工作会话或群聊 @ 唤醒</small>
+                        <small>· 由绑定到此 Bot 的定时任务按计划触发</small>
+                      </div>
+                    </div>
+                    <small style={{ color: 'var(--dimmer)' }}>
+                      外部渠道（Webhook、IM 接入）暂未开放，后续接入后会在这里管理。
+                    </small>
+                  </div>
+                </>
               )}
 
               {tab === 'settings' && (
@@ -1038,9 +1947,70 @@ export function BotWorkspaceView({
                 </>
               )}
             </div>
-          </aside>
+            </aside>
+          </>
         )}
       </div>
+
+      {renameTarget && (
+        <div className="modal-backdrop" onClick={() => setRenameTarget(null)}>
+          <div
+            className="mini-dialog bot-chat-dialog"
+            role="dialog"
+            aria-label="重命名对话"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3>重命名对话</h3>
+            <input
+              type="text"
+              className="wb-input"
+              autoFocus
+              maxLength={80}
+              value={renameTarget.value}
+              placeholder="输入对话名称（1–80 字）"
+              onChange={(e) => setRenameTarget({ ...renameTarget, value: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void applyRenameChat();
+                if (e.key === 'Escape') setRenameTarget(null);
+              }}
+            />
+            {menuError && <p className="wb-error">{menuError}</p>}
+            <div className="bot-chat-dialog-actions">
+              <button type="button" className="wb-btn-ghost" onClick={() => setRenameTarget(null)}>
+                取消
+              </button>
+              <button type="button" className="wb-btn-ink" onClick={() => void applyRenameChat()}>
+                保存
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="modal-backdrop" onClick={() => setDeleteTarget(null)}>
+          <div
+            className="mini-dialog bot-chat-dialog"
+            role="dialog"
+            aria-label="删除对话"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3>删除对话「{deleteTarget.title || '新对话'}」？</h3>
+            <p className="bot-delete-warning">
+              对话中的全部消息与图片会被永久删除，无法恢复；正在运行的任务会被取消。
+            </p>
+            {menuError && <p className="wb-error">{menuError}</p>}
+            <div className="bot-chat-dialog-actions">
+              <button type="button" className="wb-btn-ghost" onClick={() => setDeleteTarget(null)}>
+                取消
+              </button>
+              <button type="button" className="wb-btn-ghost bot-danger-btn" onClick={() => void applyDeleteChat()}>
+                删除对话
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

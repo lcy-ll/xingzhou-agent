@@ -82,6 +82,11 @@ export interface ComposerProps {
   onSelectReasoning: (tier: ReasoningTier) => void;
   onOpenSettings: () => void;
   onOpenInsights: () => void;
+  /** 按需求自动规划工作流：成功后由父级切到工作流编辑器确认。 */
+  onPlanWorkflow?: (
+    description: string,
+    opts: { allowParallel: boolean; autoReview: boolean; modelId?: string },
+  ) => Promise<unknown>;
   onSteer: () => Promise<void>;
   onSend: (scenario?: string) => void;
   onCancel: () => void;
@@ -120,6 +125,7 @@ function ComposerView({
   onSelectReasoning,
   onOpenSettings,
   onOpenInsights,
+  onPlanWorkflow,
   onSteer,
   onSend,
   onCancel,
@@ -137,6 +143,13 @@ function ComposerView({
   const [openMenu, setOpenMenu] = useState<'tools' | 'permission' | 'model' | 'reasoning' | null>(null);
   const [modelSearch, setModelSearch] = useState('');
   const [scenario, setScenario] = useState('reply');
+  // 自动规划模式：把输入框内容交给规划接口生成工作流草稿，而非作为聊天消息发送。
+  const [planMode, setPlanMode] = useState(false);
+  const [planAutoReview, setPlanAutoReview] = useState(true);
+  const [planAllowParallel, setPlanAllowParallel] = useState(false);
+  const [planModelId, setPlanModelId] = useState('');
+  const [planBusy, setPlanBusy] = useState(false);
+  const [planError, setPlanError] = useState('');
 
   // 目标编辑与文件引用弹窗状态
   const [goalDialogOpen, setGoalDialogOpen] = useState(false);
@@ -234,6 +247,15 @@ function ComposerView({
   };
 
   const activeModel = models.find((m) => m.id === activeModelId) || null;
+  const nativeModels = useMemo(() => models.filter((m) => !m.cliEngineId && !m.geminiDock), [models]);
+  useEffect(() => {
+    if (!planMode) return;
+    setPlanModelId((cur) => {
+      if (cur && nativeModels.some((m) => m.id === cur)) return cur;
+      if (activeModelId && nativeModels.some((m) => m.id === activeModelId)) return activeModelId;
+      return nativeModels[0]?.id || '';
+    });
+  }, [planMode, nativeModels, activeModelId]);
   const availableReasoningTiers = REASONING_TIERS.filter((tier) => supportsReasoningTier(activeModel, tier.value));
   const effectiveReasoning = reasoningOverride || (activeModel?.reasoningEffort as ReasoningTier) || '';
   const reasoningLabel = REASONING_TIERS.find((t) => t.value === effectiveReasoning)?.label || '默认';
@@ -263,8 +285,31 @@ function ComposerView({
     if (valid.length > 0) onAddImages(valid);
   };
 
-  // 校验可发送条件后触发消息发送或模拟场景提交
+  const triggerPlan = async () => {
+    if (!canSend || isRunning || planBusy || !draftText.trim() || !onPlanWorkflow) return;
+    setPlanBusy(true);
+    setPlanError('');
+    try {
+      await onPlanWorkflow(draftText.trim(), {
+        allowParallel: planAllowParallel,
+        autoReview: planAutoReview,
+        modelId: planModelId || undefined,
+      });
+      onDraftTextChange('');
+      setPlanMode(false);
+    } catch (err) {
+      setPlanError(err instanceof Error ? err.message : '生成流程图失败');
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  // 校验可发送条件后触发消息发送或模拟场景提交；自动规划模式下改走工作流规划接口。
   const triggerSend = () => {
+    if (planMode) {
+      void triggerPlan();
+      return;
+    }
     if (!canSend || !hasContent) return;
     onSend(mode === 'mock' ? scenario : undefined);
   };
@@ -294,6 +339,76 @@ function ComposerView({
                 </option>
               ))}
             </select>
+          </div>
+        )}
+
+        {/* 自动规划流程条：切换输入目标为工作流规划，附自动审查、允许并行与规划模型 */}
+        {onPlanWorkflow && (
+          <div className={`composer-plan-row ${planMode ? 'active' : ''}`}>
+            <button
+              type="button"
+              className="composer-plan-mode"
+              onClick={() => {
+                setPlanMode((v) => !v);
+                setPlanError('');
+              }}
+              title="按需求自动规划工作流：输入目标与约束，生成流程图供确认"
+            >
+              <IconCompass className="ico sm" />
+              <span>按需求自动规划流程</span>
+              <span className="composer-plan-tag">{planMode ? '自动规划' : '普通对话'}</span>
+            </button>
+            {planMode && (
+              <>
+                <button
+                  type="button"
+                  className={`composer-plan-chip ${planAutoReview ? 'on' : ''}`}
+                  aria-pressed={planAutoReview}
+                  onClick={() => setPlanAutoReview((v) => !v)}
+                  title="在流程末尾加入自动审查步骤"
+                >
+                  <IconShield className="ico xs" />
+                  <span>自动审查</span>
+                </button>
+                <button
+                  type="button"
+                  className={`composer-plan-chip ${planAllowParallel ? 'on' : ''}`}
+                  aria-pressed={planAllowParallel}
+                  onClick={() => setPlanAllowParallel((v) => !v)}
+                  title="允许把步骤拆成并行分支"
+                >
+                  <span>允许并行</span>
+                </button>
+                <select
+                  className="composer-plan-model"
+                  aria-label="规划模型"
+                  value={planModelId}
+                  onChange={(e) => setPlanModelId(e.target.value)}
+                  disabled={nativeModels.length === 0}
+                >
+                  {nativeModels.length === 0 ? (
+                    <option value="">暂无内置模型</option>
+                  ) : (
+                    nativeModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name || m.id}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <button
+                  type="button"
+                  className="composer-plan-close"
+                  aria-label="退出自动规划"
+                  onClick={() => {
+                    setPlanMode(false);
+                    setPlanError('');
+                  }}
+                >
+                  <IconClose className="ico xs" />
+                </button>
+              </>
+            )}
           </div>
         )}
 
@@ -410,9 +525,11 @@ function ComposerView({
           rows={1}
           value={draftText}
           placeholder={
-            isRunning
-              ? `任务执行中，输入补充指令将自动排队…（${sendHint}）`
-              : `消息…输入 / 使用命令，输入 @ 查找文件（${sendHint}）`
+            planMode
+              ? `描述你的目标与约束，行舟会生成工作流流程图供你确认…`
+              : isRunning
+                ? `任务执行中，输入补充指令将自动排队…（${sendHint}）`
+                : `消息…输入 / 使用命令，输入 @ 查找文件（${sendHint}）`
           }
           onChange={(e) => { onDraftTextChange(e.target.value); suggestions.update(e.currentTarget); }}
           onSelect={(e) => suggestions.update(e.currentTarget)}
@@ -440,6 +557,12 @@ function ComposerView({
             }
           }}
         />
+
+        {planMode && planError && (
+          <div className="composer-plan-error" role="alert">
+            {planError}
+          </div>
+        )}
 
         {/* 底部操作栏：＋工具菜单、选图 | 模型切换、推理等级（含极致）、上下文环、发送/停止 */}
         <div className="composer-foot">
@@ -480,6 +603,23 @@ function ComposerView({
                       <small>{composerContext.goal ? '编辑当前目标' : '为本轮补充明确验收目标'}</small>
                     </div>
                   </button>
+                  {onPlanWorkflow && (
+                    <button
+                      type="button"
+                      className={`menu-row ${planMode ? 'chosen' : ''}`}
+                      onClick={() => {
+                        setPlanMode((v) => !v);
+                        setPlanError('');
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <IconCompass />
+                      <div className="menu-row-main">
+                        <span>按需求自动规划流程</span>
+                        <small>{planMode ? '已开启：发送后将生成工作流流程图' : '把目标与约束生成工作流流程图供确认'}</small>
+                      </div>
+                    </button>
+                  )}
                   <div className="menu-divider" />
                   <button
                     type="button"
@@ -696,6 +836,16 @@ function ComposerView({
               <button type="button" className="stop-btn" onClick={onCancel}>
                 <IconStop />
                 <span>停止</span>
+              </button>
+            ) : planMode ? (
+              <button
+                type="button"
+                className="send-btn"
+                disabled={!canSend || !draftText.trim() || planBusy || nativeModels.length === 0}
+                onClick={() => void triggerPlan()}
+              >
+                <IconCompass />
+                <span>{planBusy ? '生成中…' : '生成流程图'}</span>
               </button>
             ) : (
               <button type="button" className="send-btn" disabled={!canSend || !hasContent} onClick={triggerSend}>

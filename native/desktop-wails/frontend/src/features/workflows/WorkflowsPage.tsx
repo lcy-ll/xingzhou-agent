@@ -6,8 +6,9 @@ import type { ProjectRecord } from '../../types';
 import type { WorkflowRecord, WorkflowTaskRecord } from '../bots/types';
 import { startWorkflowTask } from './api';
 import { WorkflowEditor } from './WorkflowEditor';
+import { WorkflowPlanner } from './WorkflowPlanner';
 import { WorkflowTaskView } from './WorkflowTaskView';
-import { TASK_STATUS_LABEL } from './types';
+import { TASK_STATUS_LABEL, type WorkflowPlanResult } from './types';
 import './workflows.css';
 
 interface Props {
@@ -15,6 +16,9 @@ interface Props {
   tasks: WorkflowTaskRecord[];
   onCreate: (name: string, yaml: string) => Promise<WorkflowRecord>;
   onDelete: (id: string) => Promise<void>;
+  /** 从对话输入框或项目页带入的规划草稿；非空时直接打开编辑器供用户确认。 */
+  incomingDraft?: { name: string; yaml: string; nonce?: number } | null;
+  onDraftConsumed?: () => void;
   /** 写操作成功后通知父级刷新 Bot/工作流/任务缓存，避免切换视图后状态回退。 */
   onChanged?: () => void;
 }
@@ -39,11 +43,13 @@ function taskStatusClass(status: string): string {
   }
 }
 
-export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, onChanged }: Props) {
+export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, incomingDraft, onDraftConsumed, onChanged }: Props) {
   const [localWorkflows, setLocalWorkflows] = useState<WorkflowRecord[]>(workflows);
   const [localTasks, setLocalTasks] = useState<WorkflowTaskRecord[]>(tasks);
   const [mode, setMode] = useState<Mode>('library');
   const [editing, setEditing] = useState<WorkflowRecord | null>(null);
+  const [editorDraft, setEditorDraft] = useState<{ name: string; yaml: string } | null>(null);
+  const [draftNonce, setDraftNonce] = useState(0);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
@@ -61,6 +67,16 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, onChanged 
   useEffect(() => {
     setLocalTasks(tasks);
   }, [tasks]);
+
+  // 外部带入的规划草稿直接进入编辑器；消费后通知父级清空，避免再次切回时重复打开。
+  useEffect(() => {
+    if (!incomingDraft) return;
+    setEditorDraft({ name: incomingDraft.name, yaml: incomingDraft.yaml });
+    setDraftNonce((n) => n + 1);
+    setEditing(null);
+    setMode('editor');
+    onDraftConsumed?.();
+  }, [incomingDraft, onDraftConsumed]);
 
   useEffect(() => {
     let alive = true;
@@ -182,12 +198,14 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, onChanged 
       <div className="wb-page">
         <div className="wb-page-inner">
           <WorkflowEditor
-            key={editing?.id || 'new'}
+            key={editing?.id || `draft-${draftNonce}`}
             workflow={editing}
+            draft={editorDraft || undefined}
             onCreate={onCreate}
             onSaved={(wf) => {
               upsertWorkflow(wf);
               setEditing(wf);
+              setEditorDraft(null);
               onChanged?.();
             }}
             onApproved={(wf) => {
@@ -197,6 +215,7 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, onChanged 
             }}
             onCancel={() => {
               setEditing(null);
+              setEditorDraft(null);
               setMode('library');
             }}
           />
@@ -211,7 +230,7 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, onChanged 
         <header className="wb-page-head">
           <div>
             <h1>工作流</h1>
-            <p>用 YAML 定义多步骤项目流程：每一步是独立会话，完成后通过 report_step 回报并根据 outcome 推进、打回或等待你处理。</p>
+            <p>描述目标即可自动规划流程图，也可以直接写 YAML：每一步是独立会话，完成后通过 report_step 回报并根据 outcome 推进、打回或等待你处理。</p>
           </div>
           <button
             type="button"
@@ -226,6 +245,15 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, onChanged 
         </header>
 
         {pageError && <div className="wb-error">{pageError}</div>}
+
+        <WorkflowPlanner
+          onGenerated={(result: WorkflowPlanResult) => {
+            setEditorDraft({ name: result.name, yaml: result.yaml });
+            setDraftNonce((n) => n + 1);
+            setEditing(null);
+            setMode('editor');
+          }}
+        />
 
         {startFor && (
           <section className="wb-section">

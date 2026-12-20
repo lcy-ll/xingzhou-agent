@@ -4,7 +4,10 @@ package ipc
 import (
 	"context"
 	"errors"
+	"strings"
+	"time"
 
+	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/task"
 	"xingzhou-agent/native/engine-go/internal/workflows"
 )
@@ -38,6 +41,47 @@ type workflowTaskDetail struct {
 // dispatchWorkflowV2 处理工作流相关方法；未匹配时返回 handled=false 交给后续分发。
 func (s *Server) dispatchWorkflowV2(req request) (any, bool, error) {
 	switch req.Method {
+	case "workflows.plan":
+		p, err := params[struct {
+			Description   string `json:"description"`
+			ModelID       string `json:"modelId"`
+			AllowParallel bool   `json:"allowParallel"`
+			AutoReview    bool   `json:"autoReview"`
+		}](req)
+		if err != nil {
+			return nil, true, err
+		}
+		if s.config == nil {
+			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持工作流自动规划。"}
+		}
+		modelID := strings.TrimSpace(p.ModelID)
+		if modelID == "" {
+			if list := s.config.NativeModels(); len(list) > 0 {
+				modelID = list[0].ID
+			}
+		}
+		client, selected, clientErr := s.config.ModelClient(modelID)
+		if clientErr != nil {
+			return nil, true, clientErr
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		result, planErr := workflows.Plan(ctx, func(ctx context.Context, messages []model.Message) (string, error) {
+			text, _, streamErr := client.Stream(ctx, selected.ID, "", messages, nil, nil, nil)
+			return text, streamErr
+		}, workflows.PlanOptions{
+			Description:   p.Description,
+			AllowParallel: p.AllowParallel,
+			AutoReview:    p.AutoReview,
+		})
+		if planErr != nil {
+			if errors.Is(planErr, workflows.ErrPlanEmpty) || errors.Is(planErr, workflows.ErrInvalidDefinition) {
+				return nil, true, &task.Error{Code: "invalid_params", Message: planErr.Error()}
+			}
+			return nil, true, &task.Error{Code: "internal_error", Message: planErr.Error()}
+		}
+		return result, true, nil
+
 	case "workflows.validate":
 		p, err := params[struct {
 			YAML string `json:"yaml"`

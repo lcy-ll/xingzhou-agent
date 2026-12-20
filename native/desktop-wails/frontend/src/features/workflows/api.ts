@@ -5,6 +5,8 @@ import type { SessionDetail } from '../bots/types';
 import type {
   RespondTaskInput,
   StartTaskInput,
+  WorkflowPlanInput,
+  WorkflowPlanResult,
   WorkflowRecord,
   WorkflowTaskDetail,
   WorkflowTaskRecord,
@@ -13,6 +15,11 @@ import type {
 
 export function validateWorkflow(yaml: string): Promise<WorkflowValidateResult> {
   return engineCall<WorkflowValidateResult>('workflows.validate', { yaml });
+}
+
+/** 让模型根据自然语言描述生成工作流 YAML，返回已校验的定义供编辑器确认。 */
+export function planWorkflow(input: WorkflowPlanInput): Promise<WorkflowPlanResult> {
+  return engineCall<WorkflowPlanResult>('workflows.plan', { ...input });
 }
 
 export function approveWorkflow(id: string): Promise<WorkflowRecord> {

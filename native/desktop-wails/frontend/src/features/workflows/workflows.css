@@ -327,3 +327,82 @@
   font-size: 11.5px;
   word-break: break-all;
 }
+
+/* 工作流自动规划卡片：描述输入 + 选项胶囊 + 模型与生成按钮 */
+.wf-planner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wf-planner-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wf-planner-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wf-planner-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wf-opt-chip {
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--dim);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.wf-opt-chip:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.wf-opt-chip.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.wf-planner-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 64px;
+}
+
+.wf-planner-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wf-planner-model {
+  flex: 1 1 220px;
+  max-width: 280px;
+}
+
+.wf-planner-model select {
+  width: 100%;
+}
+
+.wf-planner.compact {
+  margin: 0 0 4px;
+}

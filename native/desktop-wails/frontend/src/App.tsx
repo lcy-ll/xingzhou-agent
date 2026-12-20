@@ -27,6 +27,7 @@ import { NewBotPage, EditBotPage } from './features/bots/NewBotPage';
 import { BotWorkspaceView } from './features/bots/BotWorkspaceView';
 import { OverviewPage } from './features/bots/OverviewPage';
 import { WorkflowsPage } from './features/bots/WorkflowsPage';
+import { planWorkflow } from './features/workflows/api';
 import { RoutinesPage } from './features/bots/RoutinesPage';
 import { ProjectPage } from './features/bots/ProjectPage';
 import { BotAvatarBadge } from './features/bots/BotAvatarBadge';
@@ -125,6 +126,7 @@ export function App() {
   const [botsProjectId, setBotsProjectId] = useState<string | null>(null);
   const [groupDialog, setGroupDialog] = useState<{ mode: 'create' } | { mode: 'edit'; group: GroupInfo } | null>(null);
   const [workSessionModal, setWorkSessionModal] = useState<{ loading: boolean; detail: SessionDetail | null; error: string } | null>(null);
+  const [workflowDraft, setWorkflowDraft] = useState<{ name: string; yaml: string; nonce: number } | null>(null);
   const botsProject = engine.projects.find((project) => project.id === botsProjectId);
   const botsEnabled = Boolean(engine.connected && engine.hello?.capabilities.projectBots);
   const groups = useGroups(botsEnabled);
@@ -144,6 +146,27 @@ export function App() {
   const activeTeamRunning = activeProjectTeams.some(isActiveTeam);
   const activeTeamWaiting = activeProjectTeams.some(hasWaitingStep);
   const closeBots = useCallback(() => setBotsProjectId(null), []);
+  const openWorkflowDraft = useCallback((draft: { name: string; yaml: string }) => {
+    setWorkflowDraft({ ...draft, nonce: Date.now() });
+    setActiveView({ kind: 'workflows' });
+  }, []);
+  const clearWorkflowDraft = useCallback(() => setWorkflowDraft(null), []);
+  const handlePlanWorkflow = useCallback(
+    async (
+      description: string,
+      opts: { allowParallel: boolean; autoReview: boolean; modelId?: string },
+    ) => {
+      const result = await planWorkflow({
+        description,
+        modelId: opts.modelId || engine.activeModelId || undefined,
+        allowParallel: opts.allowParallel,
+        autoReview: opts.autoReview,
+      });
+      openWorkflowDraft({ name: result.name, yaml: result.yaml });
+      return result;
+    },
+    [engine.activeModelId, openWorkflowDraft],
+  );
   const openActiveProjectBots = useCallback(() => {
     if (activeProjectId) setBotsProjectId(activeProjectId);
   }, [activeProjectId]);
@@ -560,6 +583,8 @@ export function App() {
             tasks={botStore.workflowTasks}
             onCreate={botStore.createWorkflow}
             onDelete={botStore.deleteWorkflow}
+            incomingDraft={workflowDraft}
+            onDraftConsumed={clearWorkflowDraft}
             onChanged={() => void botStore.reload()}
           />
         ) : activeView.kind === 'routines' ? (
@@ -584,6 +609,7 @@ export function App() {
                 onSelectChat={selectChatFromSidebar}
                 onRenameProject={engine.renameProject}
                 onUpsertMeta={botStore.upsertProjectMeta}
+                onOpenWorkflowDraft={openWorkflowDraft}
               />
             );
           })()
@@ -728,6 +754,7 @@ export function App() {
           onSelectReasoning={engine.setReasoningOverride}
           onOpenSettings={actions.openSettings}
           onOpenInsights={actions.insights}
+          onPlanWorkflow={handlePlanWorkflow}
           onSteer={engine.steer}
           onSend={engine.sendMessage}
           onCancel={engine.cancelActiveTask}

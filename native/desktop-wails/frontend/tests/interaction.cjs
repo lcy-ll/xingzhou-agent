@@ -2170,6 +2170,178 @@ async function test() {
   assert(isHomeDirectory('/home/lcy') && !isHomeDirectory('/home/lcy/code'));
   console.log('terminal project cwd OK');
 
+  // 工作流自动规划：描述目标 → 选择并行/自动审查与模型 → 生成流程图草稿 → 编辑器确认保存。
+  w.document.getElementById('root').innerHTML = '';
+  w.__wfPlanReqs = [];
+  w.__wfCreateReqs = [];
+  const plannedDef = {
+    name: '自动规划流程',
+    description: '规划生成',
+    limits: { sendBack: 2, maxRounds: 50, maxDurationMinutes: 120, maxParallel: 1 },
+    steps: [{
+      id: 'design', name: '方案设计', mode: 'auto', handIn: 'note', prompt: '输出方案',
+      outcomes: [{ name: '完成', to: ['end'], limit: 2 }],
+    }],
+  };
+  const plannedYaml = `name: 自动规划流程
+description: 规划生成
+limits:
+  sendBack: 2
+  maxRounds: 50
+  maxDurationMinutes: 120
+  maxParallel: 1
+steps:
+  - id: design
+    name: 方案设计
+    mode: auto
+    prompt: 输出方案
+    outcomes:
+      - name: 完成
+        to: end
+`;
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'model.list') {
+      return reply([
+        { id: 'prov1:m1', name: '规划模型', supportsImage: false },
+        { id: 'cli:c1:m', name: 'CLI 模型', supportsImage: false, cliEngineId: 'c1' },
+      ]);
+    }
+    if (name === 'workflows.plan') {
+      w.__wfPlanReqs.push(params);
+      return reply({ name: plannedDef.name, yaml: plannedYaml, definition: plannedDef });
+    }
+    if (name === 'workflows.validate') return reply({ valid: true, definition: plannedDef });
+    if (name === 'workflows.tasks.list') return reply([]);
+    return reply(undefined);
+  };
+  const plannerHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { WorkflowsPage } from './src/features/workflows/WorkflowsPage';
+        const noop = async () => {};
+        createRoot(document.getElementById('root')).render(
+          React.createElement(WorkflowsPage, {
+            workflows: [], tasks: [], onDelete: noop,
+            onCreate: async (name, yaml) => {
+              window.__wfCreateReqs.push({ name, yaml });
+              return { id: 'wf1', name, yaml, hash: 'h1', approvedHash: '', enabled: true, source: 'local', createdAt: '', updatedAt: '' };
+            },
+          }),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(plannerHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(250);
+  assert(q('.wf-planner'), '工作流页应显示自动规划卡片');
+  const plannerModels = Array.from(q('.wf-planner-model select').options).map((o) => o.value);
+  assert.deepEqual(plannerModels, ['prov1:m1'], `规划模型只列内置模型，实际 ${plannerModels.join(',')}`);
+  const parallelChip = Array.from(w.document.querySelectorAll('.wf-opt-chip')).find((b) => b.textContent.includes('允许并行'));
+  parallelChip.click();
+  await wait();
+  assert(parallelChip.classList.contains('active'), '点击后允许并行应处于选中态');
+  await setText(q('.wf-planner-input'), '先设计，再并行开发前后端，最后自动审查');
+  await press('.wf-planner button', '生成流程图');
+  await wait(150);
+  assert.equal(w.__wfPlanReqs.length, 1);
+  assert.deepEqual(
+    [w.__wfPlanReqs[0].description, w.__wfPlanReqs[0].allowParallel, w.__wfPlanReqs[0].autoReview, w.__wfPlanReqs[0].modelId],
+    ['先设计，再并行开发前后端，最后自动审查', true, true, 'prov1:m1'],
+  );
+  assert.equal(q('#wf-edit-name')?.value, '自动规划流程', '生成后应进入编辑器并带出名称');
+  assert(q('#wf-edit-yaml')?.value.includes('id: design'), '生成后编辑器应带出规划 YAML');
+  assert(q('.wf-step'), '编辑器应预览规划出的步骤流程图');
+  await press('.wf-page button, .wb-page button', '保存到工作流库');
+  await wait(150);
+  assert.equal(w.__wfCreateReqs.length, 1, '确认后应保存规划出的工作流');
+  assert.equal(w.__wfCreateReqs[0].name, '自动规划流程');
+  assert(w.__wfCreateReqs[0].yaml.includes('id: design'));
+  console.log('workflow planner generate and save OK');
+
+  // 主输入框自动规划模式：切换后输入描述并生成流程图，调用规划回调并携带并行/审查/模型开关。
+  w.document.getElementById('root').innerHTML = '';
+  w.go.main.App.EngineCall = async () => reply(undefined);
+  const composerHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React, { useState } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { Composer } from './src/components/Composer';
+        window.__composerPlanCalls = [];
+        function Host() {
+          const [text, setText] = useState('');
+          const [ctx, setCtx] = useState({ references: [], goal: '', planOnly: false, quote: '' });
+          const onPlanWorkflow = async (description, opts) => {
+            window.__composerPlanCalls.push({ description, ...opts });
+            return { name: 'x' };
+          };
+          return React.createElement(Composer, {
+            mode: 'core', canSend: true, isRunning: false, activeProject: null,
+            models: [
+              { id: 'prov1:m1', name: '规划模型', supportsImage: false },
+              { id: 'cli:c1:m', name: 'CLI 模型', supportsImage: false, cliEngineId: 'c1' },
+            ],
+            activeModelId: 'prov1:m1', reasoningOverride: '',
+            uiPrefs: { theme: 'dark', fontSize: 14, codeFontSize: 13, readingWidth: 720, sendKey: 'mod-enter', expandToolSteps: false, fullAccess: false, notifications: false },
+            draftText: text, draftImages: [], composerContext: ctx, pendingInstructions: [], pendingApproval: null,
+            activeTaskId: null, focusSeq: 0, onDraftTextChange: setText, onAddImages: () => {}, onRemoveImage: () => {},
+            onComposerContextChange: setCtx, onUpdatePending: () => {}, onResolveApproval: () => {}, onSetFullAccess: () => {},
+            onListProjectFiles: async () => [], onSelectModel: () => {}, onSelectReasoning: () => {},
+            onOpenSettings: () => {}, onOpenInsights: () => {}, onPlanWorkflow,
+            onSteer: async () => {}, onSend: () => {}, onCancel: () => {}, onWarn: () => {},
+          });
+        }
+        createRoot(document.getElementById('root')).render(React.createElement(Host));
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(composerHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(250);
+  assert(q('.composer-plan-row'), '输入框应显示按需求自动规划流程入口');
+  q('.composer-plan-mode').click();
+  await wait();
+  const planChips = Array.from(w.document.querySelectorAll('.composer-plan-chip'));
+  assert.equal(planChips.length, 2, '自动规划模式应显示自动审查与允许并行两个选项');
+  const planModelOpts = Array.from(q('.composer-plan-model').options).map((o) => o.value);
+  assert.deepEqual(planModelOpts, ['prov1:m1'], '规划模型下拉只列内置模型');
+  const autoReviewChip = planChips.find((b) => b.textContent.includes('自动审查'));
+  const parallelPlanChip = planChips.find((b) => b.textContent.includes('允许并行'));
+  assert.equal(autoReviewChip.getAttribute('aria-pressed'), 'true', '自动审查默认开启');
+  parallelPlanChip.click();
+  await wait();
+  await setText(q('.composer-textarea'), '把需求拆成前后端并行实现并自动审查');
+  const planSendBtn = q('.send-btn');
+  assert(planSendBtn && planSendBtn.textContent.includes('生成流程图'), '自动规划模式下主按钮应变为生成流程图');
+  planSendBtn.click();
+  await wait(150);
+  assert.equal(w.__composerPlanCalls.length, 1);
+  assert.deepEqual(
+    [w.__composerPlanCalls[0].description, w.__composerPlanCalls[0].allowParallel, w.__composerPlanCalls[0].autoReview, w.__composerPlanCalls[0].modelId],
+    ['把需求拆成前后端并行实现并自动审查', true, true, 'prov1:m1'],
+  );
+  assert.equal(q('.composer-textarea').value, '', '生成后应清空输入框');
+  assert.equal(q('.composer-plan-chip'), null, '生成后应退出自动规划模式');
+  console.log('composer workflow plan mode OK');
+
   // Git 面板：非 Git 项目显示引导态而非底层报错，并提供一键初始化仓库。
   w.document.getElementById('root').innerHTML = '';
   w.__gitCalls = [];

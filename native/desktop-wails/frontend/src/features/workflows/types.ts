@@ -92,6 +92,21 @@ export interface WorkflowValidateResult {
   definition: WorkflowDefinition;
 }
 
+/** 工作流自动规划输入：描述目标与约束，可选是否允许并行、是否追加自动审查。 */
+export interface WorkflowPlanInput {
+  description: string;
+  modelId?: string;
+  allowParallel?: boolean;
+  autoReview?: boolean;
+}
+
+/** 工作流自动规划结果：YAML 已通过静态校验，可直接交给编辑器确认保存。 */
+export interface WorkflowPlanResult {
+  name: string;
+  yaml: string;
+  definition: WorkflowDefinition;
+}
+
 export interface StartTaskInput {
   workflowId: string;
   projectPath: string;

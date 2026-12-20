@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react';
 import type { ChatRecord, ModelInfo, ProjectRecord } from '../../types';
 import type { ProjectMeta, WorkflowTaskRecord } from './types';
+import { WorkflowPlanner } from '../workflows/WorkflowPlanner';
+import type { WorkflowPlanResult } from '../workflows/types';
 
 interface Props {
   project: ProjectRecord;
@@ -14,6 +16,8 @@ interface Props {
   onSelectChat: (chatId: string) => void;
   onRenameProject: (projectId: string, name: string) => void;
   onUpsertMeta: (meta: ProjectMeta) => Promise<ProjectMeta>;
+  /** 项目内生成的工作流草稿打开到工作流编辑器确认。 */
+  onOpenWorkflowDraft?: (draft: { name: string; yaml: string }) => void;
 }
 
 export function ProjectPage({
@@ -26,6 +30,7 @@ export function ProjectPage({
   onSelectChat,
   onRenameProject,
   onUpsertMeta,
+  onOpenWorkflowDraft,
 }: Props) {
   const [tab, setTab] = useState<'sessions' | 'tasks'>('sessions');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -222,14 +227,14 @@ export function ProjectPage({
             className={tab === 'sessions' ? 'active' : ''}
             onClick={() => setTab('sessions')}
           >
-            会话（{sortedChats.length}）
+            对话（{sortedChats.length}）
           </button>
           <button
             type="button"
             className={tab === 'tasks' ? 'active' : ''}
             onClick={() => setTab('tasks')}
           >
-            工作流任务（{tasks.length}）
+            工作流（{tasks.length}）
           </button>
         </div>
 
@@ -256,19 +261,32 @@ export function ProjectPage({
               ))}
             </div>
           )
-        ) : tasks.length === 0 ? (
-          <div className="wb-empty">暂无工作流任务。</div>
         ) : (
-          <div className="wb-grant-list">
-            {tasks.map((t) => (
-              <div key={t.id} className="wb-list-card">
-                <div className="wb-list-card-main">
-                  <strong>{t.title}</strong>
-                  <small>{t.status}</small>
-                </div>
+          <>
+            {onOpenWorkflowDraft && (
+              <WorkflowPlanner
+                compact
+                defaultModelId={currentMeta.settings?.modelOverride || models[0]?.id}
+                onGenerated={(result: WorkflowPlanResult) =>
+                  onOpenWorkflowDraft({ name: result.name, yaml: result.yaml })
+                }
+              />
+            )}
+            {tasks.length === 0 ? (
+              <div className="wb-empty">暂无工作流任务。先在上方描述流程生成一条工作流，再启动任务。</div>
+            ) : (
+              <div className="wb-grant-list">
+                {tasks.map((t) => (
+                  <div key={t.id} className="wb-list-card">
+                    <div className="wb-list-card-main">
+                      <strong>{t.title}</strong>
+                      <small>{t.status}</small>
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            )}
+          </>
         )}
       </div>
     </div>

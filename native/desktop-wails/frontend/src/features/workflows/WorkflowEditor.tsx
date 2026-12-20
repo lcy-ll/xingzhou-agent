@@ -36,16 +36,18 @@ steps:
 
 interface Props {
   workflow?: WorkflowRecord | null;
+  /** 自动规划生成的未保存草稿：名称与 YAML 预填到编辑器，保存后仍走新建流程。 */
+  draft?: { name: string; yaml: string };
   onCreate: (name: string, yaml: string) => Promise<WorkflowRecord>;
   onSaved: (workflow: WorkflowRecord, isNew: boolean) => void;
   onApproved: (workflow: WorkflowRecord) => void;
   onCancel: () => void;
 }
 
-export function WorkflowEditor({ workflow, onCreate, onSaved, onApproved, onCancel }: Props) {
+export function WorkflowEditor({ workflow, draft, onCreate, onSaved, onApproved, onCancel }: Props) {
   const isNew = !workflow;
-  const [name, setName] = useState(workflow?.name || '实现与审查');
-  const [yaml, setYaml] = useState(workflow?.yaml || SAMPLE_WORKFLOW_YAML);
+  const [name, setName] = useState(workflow?.name || draft?.name || '实现与审查');
+  const [yaml, setYaml] = useState(workflow?.yaml || draft?.yaml || SAMPLE_WORKFLOW_YAML);
   const [definition, setDefinition] = useState<WorkflowDefinition | null>(null);
   const [validateError, setValidateError] = useState('');
   const [message, setMessage] = useState('');
@@ -131,7 +133,9 @@ export function WorkflowEditor({ workflow, onCreate, onSaved, onApproved, onCanc
     <div className="wf-stack">
       <section className="wb-section" style={{ margin: 0 }}>
         <div className="wf-toolbar" style={{ marginBottom: 10 }}>
-          <strong style={{ flex: 1 }}>{isNew ? '新建工作流' : `编辑工作流 · ${current?.name || ''}`}</strong>
+          <strong style={{ flex: 1 }}>
+            {isNew ? (draft ? '确认工作流草稿（保存后进入工作流库）' : '新建工作流') : `编辑工作流 · ${current?.name || ''}`}
+          </strong>
           {current && (
             <span className={`wf-badge ${needsApproval ? 'pending' : 'approved'}`}>
               {needsApproval ? '待批准' : '已批准'}

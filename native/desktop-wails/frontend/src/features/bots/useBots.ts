@@ -280,6 +280,12 @@ export function useBots(connected: boolean) {
     setRoutines((prev) => prev.filter((item) => item.id !== id));
   }, [call]);
 
+  const runRoutine = useCallback(async (id: string): Promise<RoutineRecord> => {
+    const saved = await call<RoutineRecord>('routines.run', { id });
+    setRoutines((prev) => prev.map((item) => (item.id === saved.id ? saved : item)));
+    return saved;
+  }, [call]);
+
   const upsertSshServer = useCallback(async (server: Partial<SSHServerRecord> & { host: string }): Promise<SSHServerRecord> => {
     const saved = await call<SSHServerRecord>('ssh.servers.upsert', server as unknown as Record<string, unknown>);
     setSshServers((prev) => {
@@ -329,6 +335,7 @@ export function useBots(connected: boolean) {
     deleteWorkflow,
     upsertRoutine,
     deleteRoutine,
+    runRoutine,
     upsertSshServer,
   };
 }

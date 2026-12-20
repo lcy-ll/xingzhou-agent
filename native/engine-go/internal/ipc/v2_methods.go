@@ -4,6 +4,8 @@ package ipc
 import (
 	"database/sql"
 	"errors"
+	"strings"
+	"time"
 
 	"xingzhou-agent/native/engine-go/internal/bots"
 	"xingzhou-agent/native/engine-go/internal/host"
@@ -36,7 +38,8 @@ func mapBotErr(err error) error {
 		return &task.Error{Code: "handle_conflict", Message: err.Error()}
 	case errors.Is(err, bots.ErrInvalidHandle), errors.Is(err, bots.ErrInvalidName), errors.Is(err, bots.ErrRoleMDTooLong),
 		errors.Is(err, bots.ErrInvalidMemory), errors.Is(err, bots.ErrEmptyPrompt), errors.Is(err, workflows.ErrInvalidName),
-		errors.Is(err, routines.ErrInvalidName), errors.Is(err, ssh.ErrInvalidHost):
+		errors.Is(err, routines.ErrInvalidName), errors.Is(err, routines.ErrEmptyPrompt), errors.Is(err, routines.ErrInvalidSchedule),
+		errors.Is(err, ssh.ErrInvalidHost):
 		return &task.Error{Code: "invalid_params", Message: err.Error()}
 	default:
 		return &task.Error{Code: "internal_error", Message: err.Error()}
@@ -381,6 +384,52 @@ func (s *Server) dispatchV2(req request) (any, bool, error) {
 			return map[string]bool{"deleted": false}, true, nil
 		}
 		return map[string]bool{"deleted": true}, true, mapBotErr(s.stores.Routines.Delete(p.ID))
+	case "routines.next":
+		p, err := params[struct {
+			Schedule string `json:"schedule"`
+			From     string `json:"from"`
+		}](req)
+		if err != nil {
+			return nil, true, err
+		}
+		var from time.Time
+		if strings.TrimSpace(p.From) != "" {
+			if parsed, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(p.From)); parseErr == nil {
+				from = parsed
+			}
+		}
+		runs, nextErr := routines.NextRuns(p.Schedule, from, 3)
+		if nextErr != nil {
+			return map[string]any{"valid": false, "error": nextErr.Error(), "nextRuns": []string{}}, true, nil
+		}
+		list := make([]string, 0, len(runs))
+		for _, t := range runs {
+			list = append(list, t.Format(time.RFC3339))
+		}
+		return map[string]any{"valid": true, "nextRuns": list}, true, nil
+	case "routines.run":
+		p, err := params[struct {
+			ID string `json:"id"`
+		}](req)
+		if err != nil {
+			return nil, true, err
+		}
+		if s.stores == nil || s.stores.Routines == nil || s.stores.BotChat == nil {
+			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持手动运行例行任务。"}
+		}
+		r, getErr := s.stores.Routines.Get(p.ID)
+		if getErr != nil {
+			return nil, true, mapBotErr(getErr)
+		}
+		kind, _ := r.Target["kind"].(string)
+		botID, _ := r.Target["botId"].(string)
+		if kind != "bot" || strings.TrimSpace(botID) == "" {
+			return nil, true, &task.Error{Code: "invalid_params", Message: "该例行任务未指定执行 Bot，无法运行。"}
+		}
+		_, dispatchErr := s.stores.BotChat.SendRoutine(botID, r.Prompt)
+		r = routines.RecordRun(r, "manual", dispatchErr)
+		saved, saveErr := s.stores.Routines.Upsert(r)
+		return saved, true, mapBotErr(saveErr)
 	case "ssh.servers.list":
 		if s.stores == nil {
 			return []ssh.Server{}, true, nil

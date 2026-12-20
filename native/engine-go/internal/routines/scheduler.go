@@ -68,17 +68,10 @@ func (s *Scheduler) Tick(now time.Time) int {
 		if !IsDue(r.Schedule, lastStr, now) {
 			continue
 		}
-		// 先落盘触发时间，避免同分钟或进程重启重复派发。
-		if r.Target == nil {
-			r.Target = map[string]any{}
-		}
-		r.Target["lastTriggeredAt"] = now.UTC().Format(time.RFC3339)
-		if err := s.dispatch.DispatchBotRoutine(botID, r.Prompt); err != nil {
-			r.Target["lastStatus"] = "failed"
-			r.Target["lastError"] = err.Error()
-		} else {
-			r.Target["lastStatus"] = "triggered"
-			delete(r.Target, "lastError")
+		// 先记录触发时间，避免同分钟或进程重启重复派发；失败也写入运行历史。
+		dispatchErr := s.dispatch.DispatchBotRoutine(botID, r.Prompt)
+		r = RecordRunAt(r, "schedule", dispatchErr, now)
+		if dispatchErr == nil {
 			fired++
 		}
 		_, _ = s.store.Upsert(r)

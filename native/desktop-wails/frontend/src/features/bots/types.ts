@@ -201,6 +201,16 @@ export interface WorkflowTaskRecord {
   updatedAt: string;
 }
 
+export interface RoutineRunRecord {
+  id: string;
+  trigger: 'schedule' | 'manual' | string;
+  status: 'triggered' | 'failed' | string;
+  startedAt: string;
+  endedAt?: string;
+  summary?: string;
+  error?: string;
+}
+
 export interface RoutineRecord {
   id: string;
   name: string;
@@ -210,9 +220,11 @@ export interface RoutineRecord {
     id?: string;
     botId?: string;
     projectPath?: string;
+    keepRuns?: number;
     lastTriggeredAt?: string;
     lastStatus?: string;
     lastError?: string;
+    runs?: RoutineRunRecord[];
   };
   prompt: string;
   enabled: boolean;

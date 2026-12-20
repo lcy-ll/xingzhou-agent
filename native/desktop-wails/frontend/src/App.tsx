@@ -634,6 +634,7 @@ export function App() {
             bots={botStore.bots}
             onUpsert={botStore.upsertRoutine}
             onDelete={botStore.deleteRoutine}
+            onRun={botStore.runRoutine}
           />
         ) : activeView.kind === 'project' && engine.projects.find((p) => p.id === activeView.projectId) ? (
           (() => {

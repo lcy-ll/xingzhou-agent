@@ -410,7 +410,7 @@ function SidebarView({
               onClick={() => onNavigate({ kind: 'routines' })}
             >
               <IconSliders />
-              <span>例行</span>
+              <span>定时任务</span>
             </button>
           </nav>
         ) : (

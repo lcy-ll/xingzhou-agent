@@ -17,6 +17,9 @@ import (
 // ErrInvalidName 表示例行任务名称为空。
 var ErrInvalidName = errors.New("例行任务名称不能为空")
 
+// ErrEmptyPrompt 表示例行任务没有填写执行指令。
+var ErrEmptyPrompt = errors.New("执行指令不能为空")
+
 // Routine 描述一条定时/例行执行配置。
 type Routine struct {
 	ID        string         `json:"id"`
@@ -78,6 +81,34 @@ func (s *Store) List() ([]Routine, error) {
 	return out, err
 }
 
+// Get 读取单条例行任务。
+func (s *Store) Get(id string) (Routine, error) {
+	if s == nil || s.db == nil {
+		return Routine{}, errors.New("存储尚未就绪")
+	}
+	var r Routine
+	err := s.db.WithSQL(func(conn *sql.DB) error {
+		var targetJ string
+		var en int
+		err := conn.QueryRow(`SELECT id, name, schedule, target_json, prompt, enabled, created_at, updated_at
+			FROM routines WHERE id=?`, id).
+			Scan(&r.ID, &r.Name, &r.Schedule, &targetJ, &r.Prompt, &en, &r.CreatedAt, &r.UpdatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return sql.ErrNoRows
+		}
+		if err != nil {
+			return err
+		}
+		_ = json.Unmarshal([]byte(targetJ), &r.Target)
+		if r.Target == nil {
+			r.Target = map[string]any{}
+		}
+		r.Enabled = en != 0
+		return nil
+	})
+	return r, err
+}
+
 // Upsert 新增或更新一条例行任务。
 func (s *Store) Upsert(r Routine) (Routine, error) {
 	if s == nil || s.db == nil {
@@ -87,6 +118,15 @@ func (s *Store) Upsert(r Routine) (Routine, error) {
 	if r.Name == "" {
 		return Routine{}, ErrInvalidName
 	}
+	r.Prompt = strings.TrimSpace(r.Prompt)
+	if r.Prompt == "" {
+		return Routine{}, ErrEmptyPrompt
+	}
+	sched, err := NormalizeSchedule(r.Schedule)
+	if err != nil {
+		return Routine{}, err
+	}
+	r.Schedule = sched
 	if r.Target == nil {
 		r.Target = map[string]any{}
 	}
@@ -103,7 +143,7 @@ func (s *Store) Upsert(r Routine) (Routine, error) {
 	if r.Enabled {
 		en = 1
 	}
-	err := s.db.WithSQL(func(conn *sql.DB) error {
+	err = s.db.WithSQL(func(conn *sql.DB) error {
 		if _, err := conn.Exec(`INSERT INTO routines (id, name, schedule, target_json, prompt, enabled, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET

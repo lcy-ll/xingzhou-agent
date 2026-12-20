@@ -2,6 +2,7 @@ package bots
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -319,5 +320,129 @@ func TestApproverAutoApproveAndEscalation(t *testing.T) {
 	}
 	if approvalEvents < 3 {
 		t.Fatalf("expected at least 3 bot.approval_required events, got %d", approvalEvents)
+	}
+}
+
+func TestInteractiveApprovalWaitsForDecision(t *testing.T) {
+	st, cs := openCapTestEnv(t, &stubCapRunner{reply: "ok"})
+	projDir := t.TempDir()
+	otherDir := t.TempDir()
+	bot, err := st.Create(CreateInput{
+		Handle: "aprwait",
+		Name:   "等待审批",
+		Grants: []Grant{{Kind: "project", Target: projDir, Level: "commands"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan task.Event, 16)
+	cs.SetEventSink(func(ev task.Event) { events <- ev })
+	cs.EnableInteractiveApproval()
+	approver := cs.BuildApprover(bot, bot.MainSessionID, bot.DefaultChatID, projDir, false)
+
+	type outcome struct {
+		ok  bool
+		err error
+	}
+	waitApprovalID := func() string {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case ev := <-events:
+				if ev.Type != "bot.approval_required" {
+					continue
+				}
+				data, _ := ev.Data.(map[string]any)
+				if id, _ := data["approvalId"].(string); id != "" {
+					if data["botId"] != bot.ID || data["chatId"] != bot.DefaultChatID {
+						t.Fatalf("审批事件缺少定位信息: %+v", data)
+					}
+					return id
+				}
+			case <-deadline:
+				t.Fatal("未在超时前收到 bot.approval_required 事件")
+			}
+		}
+	}
+
+	// 越权写入进入交互审批：等待决策期间不返回，允许后放行。
+	resCh := make(chan outcome, 1)
+	go func() {
+		ok, err := approver(context.Background(), task.ApprovalRequest{
+			Tool: "write_file", Action: "越界写入", Target: otherDir + "/x.go", Category: "file_write", Detail: "越界",
+		})
+		resCh <- outcome{ok: ok, err: err}
+	}()
+	approvalID := waitApprovalID()
+	select {
+	case res := <-resCh:
+		t.Fatalf("审批未决前不应返回: %+v", res)
+	case <-time.After(40 * time.Millisecond):
+	}
+	if err := cs.ResolveApproval(approvalID, true); err != nil {
+		t.Fatalf("批准失败: %v", err)
+	}
+	select {
+	case res := <-resCh:
+		if !res.ok || res.err != nil {
+			t.Fatalf("批准后应放行: ok=%v err=%v", res.ok, res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("批准后审批未返回")
+	}
+	// 已处理的审批不得重复响应
+	if err := cs.ResolveApproval(approvalID, true); !errors.Is(err, ErrApprovalNotFound) {
+		t.Fatalf("重复审批应返回 ErrApprovalNotFound，实际 %v", err)
+	}
+
+	// 拒绝：返回 false 且无错误，让工具按被拒不执行并允许模型/外部 Agent 继续本轮。
+	go func() {
+		ok, err := approver(context.Background(), task.ApprovalRequest{
+			Tool: "write_file", Action: "越界写入", Target: otherDir + "/y.go", Category: "file_write",
+		})
+		resCh <- outcome{ok: ok, err: err}
+	}()
+	denyID := waitApprovalID()
+	if err := cs.ResolveApproval(denyID, false); err != nil {
+		t.Fatalf("拒绝失败: %v", err)
+	}
+	select {
+	case res := <-resCh:
+		if res.ok || res.err != nil {
+			t.Fatalf("拒绝后应返回 false,nil: ok=%v err=%v", res.ok, res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("拒绝后审批未返回")
+	}
+
+	// 只读模式是不可人工放行的硬拒绝：即使开启交互审批也立即拒绝。
+	roApprover := cs.BuildApprover(bot, bot.MainSessionID, bot.DefaultChatID, projDir, true)
+	ok, err := roApprover(context.Background(), task.ApprovalRequest{
+		Tool: "write_file", Action: "只读写入", Target: projDir + "/main.go", Category: "file_write",
+	})
+	if ok || err == nil {
+		t.Fatalf("只读模式写操作必须立即硬拒绝: ok=%v err=%v", ok, err)
+	}
+
+	entries, _ := cs.ListEntries(bot.MainSessionID, 0)
+	pending, resolvedAllowed, resolvedDenied := 0, 0, 0
+	for _, e := range entries {
+		if e.Kind != "system" {
+			continue
+		}
+		if status, _ := e.Payload["status"].(string); status == "pending" {
+			pending++
+		}
+		if v, _ := e.Payload["approvalResolved"].(bool); v {
+			if allowed, _ := e.Payload["allowed"].(bool); allowed {
+				resolvedAllowed++
+			} else {
+				resolvedDenied++
+			}
+		}
+	}
+	if pending < 2 || resolvedAllowed != 1 || resolvedDenied != 1 {
+		t.Fatalf("审批会话记录不完整: pending=%d allowed=%d denied=%d", pending, resolvedAllowed, resolvedDenied)
 	}
 }

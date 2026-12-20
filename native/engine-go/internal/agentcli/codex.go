@@ -91,7 +91,7 @@ func runCodex(ctx context.Context, cfg Config, selected Model, input task.RunInp
 	if result.Thread.ID == "" {
 		return errors.New("Codex 未返回会话 ID")
 	}
-	handler := codexEvents{wire: w, input: input, emit: emit}
+	handler := codexEvents{wire: w, input: input, emit: emit, ctx: ctx}
 	for prompt := instruction(input); prompt != ""; prompt = nextPrompt(input) {
 		params := fields{"threadId": result.Thread.ID, "input": []fields{{"type": "text", "text": prompt}}}
 		if input.ReasoningEffort != "" {
@@ -118,6 +118,7 @@ type codexEvents struct {
 	wire  *wire
 	input task.RunInput
 	emit  func(task.Update)
+	ctx   context.Context
 	done  bool
 }
 
@@ -192,7 +193,11 @@ func (h *codexEvents) approve(f frame) error {
 		if target == "" {
 			target = h.input.Project.Path
 		}
-		accepted, err := h.input.Approve(h.wire.ctx, task.ApprovalRequest{
+		ctx := h.ctx
+		if ctx == nil {
+			ctx = h.wire.ctx
+		}
+		accepted, err := h.input.Approve(ctx, task.ApprovalRequest{
 			Tool: tool, Action: action, Target: target, Detail: details.Reason, Category: "command",
 		})
 		if err != nil {

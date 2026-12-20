@@ -418,6 +418,11 @@ func (s *Server) dispatch(req request) (any, error) {
 			return nil, err
 		}
 		return s.service.Image(p.ChatID, p.ImageID)
+	case "agents.list":
+		if _, err := params[struct{}](req); err != nil {
+			return nil, err
+		}
+		return s.service.Agents(), nil
 	case "model.list", "model.settings.get":
 		if _, err := params[struct{}](req); err != nil {
 			return nil, err

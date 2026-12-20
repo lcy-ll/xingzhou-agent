@@ -112,7 +112,17 @@ func (w *wire) close() {
 
 // next 读取下一帧消息，并在上下文取消或子进程提前退出时返回明确错误。
 func (w *wire) next() (frame, json.RawMessage, error) {
+	return w.nextCtx(w.ctx)
+}
+
+// nextCtx 在单轮上下文或进程生命周期上下文任一取消时返回，用于常驻会话在不杀进程的前提下中止当前轮。
+func (w *wire) nextCtx(ctx context.Context) (frame, json.RawMessage, error) {
+	if ctx == nil {
+		ctx = w.ctx
+	}
 	select {
+	case <-ctx.Done():
+		return frame{}, nil, ctx.Err()
 	case <-w.ctx.Done():
 		return frame{}, nil, w.ctx.Err()
 	case raw, ok := <-w.frames:
@@ -141,13 +151,18 @@ func (w *wire) send(body fields) error {
 
 // call 发送 JSON-RPC 请求并等待同 ID 响应，期间将服务端通知或反向请求交由 event 处理。
 func (w *wire) call(method string, params fields, out any, event func(frame) error) error {
+	return w.callCtx(w.ctx, method, params, out, event)
+}
+
+// callCtx 与 call 相同，但等待响应与事件时响应单轮上下文取消。
+func (w *wire) callCtx(ctx context.Context, method string, params fields, out any, event func(frame) error) error {
 	w.id++
 	if err := w.send(fields{"id": w.id, "method": method, "params": params}); err != nil {
 		return err
 	}
 	wantID := strconv.Itoa(w.id)
 	for {
-		f, _, err := w.next()
+		f, _, err := w.nextCtx(ctx)
 		if err != nil {
 			return err
 		}

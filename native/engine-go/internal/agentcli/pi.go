@@ -67,6 +67,11 @@ func runPi(ctx context.Context, cfg Config, selected Model, input task.RunInput,
 
 // piCall 发送带自增 ID 的 Pi RPC 命令并等待匹配响应，期间将服务端事件交给 event 处理。
 func piCall(w *wire, command fields, out any, event func(json.RawMessage) error) error {
+	return piCallCtx(w.ctx, w, command, out, event)
+}
+
+// piCallCtx 与 piCall 相同，但等待响应与事件时响应单轮上下文取消。
+func piCallCtx(ctx context.Context, w *wire, command fields, out any, event func(json.RawMessage) error) error {
 	w.id++
 	wantID := strconv.Quote(strconv.Itoa(w.id))
 	command["id"] = strconv.Itoa(w.id)
@@ -74,7 +79,7 @@ func piCall(w *wire, command fields, out any, event func(json.RawMessage) error)
 		return err
 	}
 	for {
-		f, raw, err := w.next()
+		f, raw, err := w.nextCtx(ctx)
 		if err != nil {
 			return err
 		}
@@ -133,6 +138,8 @@ func (h *piEvents) accept(raw json.RawMessage) error {
 				h.err = "Pi 模型调用失败"
 			}
 		}
+	case "tool_execution_start":
+		h.emit(task.Update{ToolName: evt.ToolName, ToolStatus: "running"})
 	case "tool_execution_end":
 		status := "completed"
 		if evt.IsError {

@@ -135,7 +135,124 @@ func TestMigrateVersion2To3CreatesPhase4Tables(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("检查迁移结果失败: %v", err)
 	}
-	if version != 3 || tables != 2 {
-		t.Fatalf("期望迁移到 user_version=3 且补齐 2 张表，实际 version=%d tables=%d", version, tables)
+	if version != 4 || tables != 2 {
+		t.Fatalf("期望迁移到 user_version=4 且补齐 2 张表，实际 version=%d tables=%d", version, tables)
+	}
+}
+
+func TestMigrateVersion3To4AddsExternalSessionColumnsAndBotAgentIDs(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "profile")
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WithSQL(func(conn *sql.DB) error {
+		if _, err := conn.Exec(`DROP TABLE sessions`); err != nil {
+			return err
+		}
+		if _, err := conn.Exec(`CREATE TABLE sessions (
+			id TEXT PRIMARY KEY,
+			kind TEXT NOT NULL DEFAULT 'direct',
+			origin TEXT NOT NULL DEFAULT 'user',
+			project_path TEXT,
+			worktree_json TEXT,
+			agent_id TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			effort TEXT NOT NULL DEFAULT '',
+			mode TEXT NOT NULL DEFAULT 'chat',
+			title TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'idle',
+			bot_id TEXT,
+			bot_chat_id TEXT,
+			request_id TEXT,
+			group_id TEXT,
+			task_id TEXT,
+			step_id TEXT,
+			parent_id TEXT,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			archived_at TEXT
+		)`); err != nil {
+			return err
+		}
+		if _, err := conn.Exec(`INSERT INTO sessions (id, kind, origin, agent_id, model, effort, mode, title, status, created_at, updated_at)
+			VALUES ('sess_old', 'bot_main', 'bot_main', 'model:local:x', 'local:x', '', 'chat', '旧会话', 'idle', '2026-01-01', '2026-01-01')`); err != nil {
+			return err
+		}
+		if _, err := conn.Exec(`INSERT INTO bots (id, handle, name, agent_id, model, created_at, updated_at) VALUES
+			('b_native', 'b-native', '旧内置', 'model:local:x', 'local:x', '2026-01-01', '2026-01-01'),
+			('b_gemini', 'b-gemini', '旧双子', 'model:gemini-app', 'gemini-app', '2026-01-01', '2026-01-01'),
+			('b_cli', 'b-cli', '旧CLI', 'cli:codex1', 'cli:codex1:real-a', '2026-01-01', '2026-01-01')`); err != nil {
+			return err
+		}
+		_, err := conn.Exec(`PRAGMA user_version = 3`)
+		return err
+	}); err != nil {
+		t.Fatalf("构造 v3 旧库失败: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("重新打开 v3 库失败: %v", err)
+	}
+	defer reopened.Close()
+	if err := reopened.WithSQL(func(conn *sql.DB) error {
+		var version int
+		if err := conn.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+			return err
+		}
+		if version != 4 {
+			t.Fatalf("user_version = %d, 期望 4", version)
+		}
+		rows, err := conn.Query(`PRAGMA table_info(sessions)`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		cols := map[string]bool{}
+		for rows.Next() {
+			var cid, notNull, pk int
+			var name, typ string
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+				return err
+			}
+			cols[name] = true
+		}
+		if !cols["external_session_id"] || !cols["external_agent_id"] {
+			t.Fatalf("迁移后缺少外部会话列: %+v", cols)
+		}
+		var extID, extAgent, oldTitle string
+		if err := conn.QueryRow(`SELECT external_session_id, external_agent_id, title FROM sessions WHERE id='sess_old'`).
+			Scan(&extID, &extAgent, &oldTitle); err != nil {
+			return err
+		}
+		if extID != "" || extAgent != "" || oldTitle != "旧会话" {
+			t.Fatalf("旧会话记录不应丢失或被改写: %q %q %q", extID, extAgent, oldTitle)
+		}
+		agentsByID := map[string]string{}
+		botRows, err := conn.Query(`SELECT id, agent_id FROM bots`)
+		if err != nil {
+			return err
+		}
+		defer botRows.Close()
+		for botRows.Next() {
+			var id, agentID string
+			if err := botRows.Scan(&id, &agentID); err != nil {
+				return err
+			}
+			agentsByID[id] = agentID
+		}
+		if agentsByID["b_native"] != "native" || agentsByID["b_gemini"] != "gemini-app" || agentsByID["b_cli"] != "cli:codex1" {
+			t.Fatalf("旧 Bot Agent 标识迁移不符: %+v", agentsByID)
+		}
+		_, err = conn.Exec(`INSERT INTO sessions (id, kind, origin, agent_id, model, effort, mode, title, status, external_session_id, external_agent_id, created_at, updated_at)
+			VALUES ('sess_new', 'bot_main', 'bot_main', 'cli:codex1', 'cli:codex1:real-a', '', 'chat', '新会话', 'idle', 'thr_1', 'cli:codex1', '2026-01-02', '2026-01-02')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

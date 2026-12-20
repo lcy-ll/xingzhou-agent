@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { engineCall } from '../../bridge';
 import type {
+  AgentDescriptor,
   BotAvatar,
   BotChatRecord,
   BotCreateInput,
@@ -25,6 +26,7 @@ import type {
 
 export function useBots(connected: boolean) {
   const [bots, setBots] = useState<BotRecord[]>([]);
+  const [agents, setAgents] = useState<AgentDescriptor[]>([]);
   const [workSessions, setWorkSessions] = useState<SessionRecord[]>([]);
   const [projectMetas, setProjectMetas] = useState<ProjectMeta[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowRecord[]>([]);
@@ -62,12 +64,14 @@ export function useBots(connected: boolean) {
         engineCall<RoutineRecord[]>('routines.list'),
         engineCall<SSHServerRecord[]>('ssh.servers.list'),
         engineCall<SessionRecord[]>('sessions.list', { kind: 'bot_work' }),
+        engineCall<AgentDescriptor[]>('agents.list'),
       ]);
       const value = <T,>(idx: number, fallback: T): T =>
         results[idx].status === 'fulfilled' && results[idx].value !== undefined ? (results[idx].value as T) : fallback;
       const failed = results.find((r) => r.status === 'rejected');
       if (failed && failed.status === 'rejected') fail(failed.reason);
       setBots(Array.isArray(value(0, [])) ? value<BotRecord[]>(0, []) : []);
+      setAgents(Array.isArray(value(7, [])) ? value<AgentDescriptor[]>(7, []) : []);
       setProjectMetas(Array.isArray(value(1, [])) ? value<ProjectMeta[]>(1, []) : []);
       setWorkflows(Array.isArray(value(2, [])) ? value<WorkflowRecord[]>(2, []) : []);
       setWorkflowTasks(Array.isArray(value(3, [])) ? value<WorkflowTaskRecord[]>(3, []) : []);
@@ -92,7 +96,7 @@ export function useBots(connected: boolean) {
       if (!raw || typeof raw !== 'object') return;
       const ev = raw as BotStreamEvent;
       if (typeof ev.type !== 'string') return;
-      if (!ev.type.startsWith('bot.chat.') && ev.type !== 'bot.work.updated') return;
+      if (!ev.type.startsWith('bot.')) return;
 
       // 更新 Bot 运行态圆点
       if (ev.type === 'bot.chat.delta' || ev.type === 'bot.chat.tool') {
@@ -197,6 +201,13 @@ export function useBots(connected: boolean) {
     [call],
   );
 
+  const resolveBotApproval = useCallback(
+    async (botId: string, approvalId: string, decision: 'allow' | 'deny'): Promise<{ resolved: boolean }> => {
+      return call<{ resolved: boolean }>('bot.approval.respond', { botId, approvalId, decision });
+    },
+    [call],
+  );
+
   const getSessionDetail = useCallback(
     async (id: string): Promise<SessionDetail> => {
       return call<SessionDetail>('sessions.get', { id });
@@ -285,6 +296,7 @@ export function useBots(connected: boolean) {
 
   return {
     bots,
+    agents,
     workSessions,
     projectMetas,
     workflows,
@@ -307,6 +319,7 @@ export function useBots(connected: boolean) {
     getBotChatHistory,
     sendBotChat,
     cancelBotChat,
+    resolveBotApproval,
     getSessionDetail,
     listBotMemory,
     addBotMemory,

@@ -1,5 +1,27 @@
 /** 第一阶段最终版前端领域类型定义：Bot、BotChat、BotWork、BotMemory、项目元数据、工作流、例行与 SSH 服务器。 */
 
+import type { ModelInfo } from '../../types';
+
+export interface AgentCapabilities {
+  persistent: boolean;
+  resume: boolean;
+  planOnly: boolean;
+  approvals: boolean;
+  images: boolean;
+  toolEvents: boolean;
+  usage: boolean;
+  steering: boolean;
+}
+
+export interface AgentDescriptor {
+  id: string;
+  kind: string;
+  name: string;
+  available: boolean;
+  models: ModelInfo[];
+  capabilities: AgentCapabilities;
+}
+
 export type LocalGrantLevel = 'read' | 'write' | 'commands' | 'full';
 export type SSHGrantLevel = 'read' | 'exec';
 

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"xingzhou-agent/native/engine-go/internal/agentcli"
+	"xingzhou-agent/native/engine-go/internal/agents"
 	"xingzhou-agent/native/engine-go/internal/geminidock"
 	"xingzhou-agent/native/engine-go/internal/model"
 	"xingzhou-agent/native/engine-go/internal/search"
@@ -323,10 +324,14 @@ func (s *Store) saveSearch(value *Search) error {
 	return nil
 }
 
-// Models 合并已配置提供商、环境变量模型与本地 CLI 模型，返回统一可选模型列表。
-func (s *Store) Models() []task.Model {
+// NativeModels 仅返回自研模型循环可用的提供商与环境变量模型（不含本地 CLI 与 Gemini.app）。
+func (s *Store) NativeModels() []task.Model {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.nativeModelsLocked()
+}
+
+func (s *Store) nativeModelsLocked() []task.Model {
 	models := []task.Model{}
 	for _, provider := range s.providers {
 		for _, m := range provider.Models {
@@ -346,10 +351,74 @@ func (s *Store) Models() []task.Model {
 	if s.env.ID != "" {
 		models = append(models, task.Model{ID: s.env.ID, Name: s.env.Name, SupportsImage: s.env.SupportsImage})
 	}
+	return models
+}
+
+// Models 合并已配置提供商、环境变量模型与本地 CLI 模型，返回统一可选模型列表。
+func (s *Store) Models() []task.Model {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	models := s.nativeModelsLocked()
 	if geminidock.Available() {
 		models = append(models, task.Model{ID: geminidock.ModelID, Name: geminidock.ModelName, GeminiDock: true})
 	}
 	return append(models, cliModels(s.clis)...)
+}
+
+func toAgentModels(items []task.Model) []agents.Model {
+	out := make([]agents.Model, 0, len(items))
+	for _, m := range items {
+		out = append(out, agents.Model{
+			ID: m.ID, Name: m.Name, SupportsImage: m.SupportsImage,
+			SupportsReasoning: m.SupportsReasoning, ReasoningEffort: m.ReasoningEffort,
+			ReasoningLevels: append([]string(nil), m.ReasoningLevels...),
+			ContextWindow:   m.ContextWindow, MaxOutputTokens: m.MaxOutputTokens,
+			UseResponsesAPI: m.UseResponsesAPI, CLIEngineID: m.CLIEngineID,
+			CLICanReview: m.CLICanReview, GeminiDock: m.GeminiDock,
+		})
+	}
+	return out
+}
+
+// Agents 返回统一的 Agent 目录：native 自研循环、Gemini.app 独立 Agent 与每个已保存的本地 CLI 引擎各自一项。
+func (s *Store) Agents() []agents.Descriptor {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	native := s.nativeModelsLocked()
+	out := []agents.Descriptor{{
+		ID: agents.NativeID, Kind: agents.NativeID, Name: "行舟内置",
+		Available: len(native) > 0, Models: toAgentModels(native),
+		Capabilities: agents.Capabilities{
+			Persistent: true, Resume: true, PlanOnly: true, Approvals: true,
+			Images: true, ToolEvents: true, Usage: true, Steering: true,
+		},
+	}}
+	if geminidock.Available() {
+		out = append(out, agents.Descriptor{
+			ID: agents.GeminiID, Kind: agents.GeminiID, Name: geminidock.ModelName, Available: true,
+			Models: []agents.Model{{ID: geminidock.ModelID, Name: geminidock.ModelName, GeminiDock: true}},
+			// Gemini.app 通过界面自动化界面任务执行，不提供可恢复线程、逐项审批与结构化工具事件。
+			Capabilities: agents.Capabilities{},
+		})
+	}
+	for _, cfg := range s.clis {
+		kind := cfg.Kind
+		out = append(out, agents.Descriptor{
+			ID: agents.CLIPrefix + cfg.ID, Kind: kind, Name: cfg.Name,
+			Available: strings.TrimSpace(cfg.Executable) != "",
+			Models:    toAgentModels(cliModels([]agentcli.Config{cfg})),
+			Capabilities: agents.Capabilities{
+				Persistent: true,
+				// 仅 Codex 明确可按线程 ID 恢复；ACP 会尝试 session/load 但取决于服务端，前端不承诺可恢复。
+				Resume:     kind == "codex",
+				PlanOnly:   cfg.SupportsReview(),
+				Approvals:  kind == "codex" || kind == "acp",
+				ToolEvents: true,
+				Steering:   true,
+			},
+		})
+	}
+	return out
 }
 
 // ModelClient 按统一模型 ID 查找对应提供商或环境变量配置，构造可直接请求的模型客户端。

@@ -3,12 +3,14 @@ package live
 
 import (
 	"context"
-
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 	"xingzhou-agent/native/engine-go/internal/agentcli"
+	"xingzhou-agent/native/engine-go/internal/agents"
 	"xingzhou-agent/native/engine-go/internal/computer"
 	"xingzhou-agent/native/engine-go/internal/geminidock"
 	"xingzhou-agent/native/engine-go/internal/mcp"
@@ -29,10 +31,11 @@ const (
 
 // Runner 封装真实任务执行所需的设置存储、工作区撤销日志与持久化数据库句柄。
 type Runner struct {
-	settings *settings.Store
-	files    *workspace.Manager
-	profile  string
-	db       *storage.DB
+	settings  *settings.Store
+	files     *workspace.Manager
+	profile   string
+	db        *storage.DB
+	agentHost *agentcli.Host
 }
 
 // New 初始化真实任务运行器，加载全局配置并绑定工作区文件管理器。
@@ -41,8 +44,18 @@ func New(db *storage.DB) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Runner{settings: config, files: workspace.New(db), profile: db.ProfileDir(), db: db}, nil
+	return &Runner{settings: config, files: workspace.New(db), profile: db.ProfileDir(), db: db, agentHost: agentcli.NewHost()}, nil
 }
+
+// Close 关闭全部常驻外部 Agent 进程；引擎退出时调用。
+func (r *Runner) Close() {
+	if r != nil && r.agentHost != nil {
+		r.agentHost.Close()
+	}
+}
+
+// Agents 返回统一 Agent 目录（native、Gemini.app 与各已保存本地 CLI）。
+func (r *Runner) Agents() []agents.Descriptor { return r.settings.Agents() }
 
 // Settings 返回运行器持有的全局配置存储。
 func (r *Runner) Settings() *settings.Store { return r.settings }
@@ -55,6 +68,35 @@ func (r *Runner) WorkspaceFiles() *workspace.Manager { return r.files }
 
 // Models 返回当前全部可用模型列表（含提供商、环境变量及本地 CLI 模型）。
 func (r *Runner) Models() []task.Model { return r.settings.Models() }
+
+// prepareAgentSession 从会话表读取已保存的外部 Agent 标识，并注入写回回调。
+func (r *Runner) prepareAgentSession(input *task.RunInput, agentID string) {
+	if input == nil || strings.TrimSpace(input.SessionID) == "" || r.db == nil {
+		return
+	}
+	sessionID := input.SessionID
+	var extID, extAgent string
+	_ = r.db.WithSQL(func(conn *sql.DB) error {
+		err := conn.QueryRow(`SELECT external_session_id, external_agent_id FROM sessions WHERE id=?`, sessionID).Scan(&extID, &extAgent)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	if extAgent == agentID && extID != "" {
+		input.ExternalSessionID = extID
+	}
+	input.OnExternalSession = func(aid, sid string) error {
+		if strings.TrimSpace(aid) == "" {
+			aid = agentID
+		}
+		return r.db.WithSQL(func(conn *sql.DB) error {
+			_, err := conn.Exec(`UPDATE sessions SET external_session_id=?, external_agent_id=?, updated_at=? WHERE id=?`,
+				sid, aid, time.Now().UTC().Format(time.RFC3339), sessionID)
+			return err
+		})
+	}
+}
 
 // SearchEnabled 报告联网搜索功能当前是否已启用且配置可用。
 func (r *Runner) SearchEnabled() bool {
@@ -108,17 +150,38 @@ func (r *Runner) Undo(id string, project task.Project) error {
 
 // Run 执行一次完整的模型或本地 CLI 任务，循环驱动流式生成、工具调用、备用回退与追加指令处理。
 func (r *Runner) Run(ctx context.Context, input task.RunInput, emit func(task.Update)) error {
-	if input.ModelID == geminidock.ModelID {
+	agentID := agents.NormalizeID(input.AgentID, input.ModelID)
+	input.AgentID = agentID
+	// Gemini.app 是独立 Agent，固定走 GeminiDock 的界面任务模式，不归入 native 或通用 CLI。
+	if agentID == agents.GeminiID || input.ModelID == geminidock.ModelID {
 		return geminidock.Run(ctx, input, emit)
 	}
-	if cfg, selected, ok := r.settings.CLIModel(input.ModelID); ok {
+	if engineID, ok := agents.CLIEngineID(agentID); ok {
+		cfg, selected, found := r.settings.CLIAgentModel(agentID, input.ModelID)
+		if !found {
+			return &task.Error{Code: "model_not_configured", Message: "Agent「" + engineID + "」未配置可用模型。"}
+		}
+		if strings.TrimSpace(input.ModelID) == "" {
+			input.ModelID = cfg.ModelID(selected.ID)
+		}
+		if input.Project == nil && strings.TrimSpace(input.WorkspacePath) != "" {
+			if proj, wsErr := r.openLocalWorkspace(input.WorkspacePath); wsErr == nil {
+				input.Project = proj
+			}
+		}
 		if input.Project == nil {
 			return &task.Error{Code: "invalid_params", Message: "本地 CLI 需绑定项目后运行。"}
 		}
 		if len(input.Recovery) > 0 {
 			return &task.Error{Code: "unsupported", Message: "本地 CLI 的操作无法逐项恢复，请发送一条新指令，让 Bot 按项目当前状态继续。"}
 		}
-		return agentcli.Run(ctx, cfg, selected, input, emit)
+		r.prepareAgentSession(&input, agentID)
+		return r.agentHost.Run(ctx, cfg, selected, input, emit)
+	}
+	if strings.TrimSpace(input.ModelID) == "" {
+		if nativeModels := r.settings.NativeModels(); len(nativeModels) > 0 {
+			input.ModelID = nativeModels[0].ID
+		}
 	}
 
 	client, selected, err := r.settings.ModelClient(input.ModelID)

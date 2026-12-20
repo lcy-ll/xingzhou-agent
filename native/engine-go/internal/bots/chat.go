@@ -97,15 +97,21 @@ type activeChatRun struct {
 
 // ChatService 管理 Bot 主对话线程读写、流式执行、取消以及 start_work 派发。
 type ChatService struct {
-	ctx      context.Context
-	db       *storage.DB
-	store    *Store
-	runner   task.Runner
-	sshStore *ssh.Store
-	mu       sync.Mutex
-	active   map[string]*activeChatRun // chatID -> active run
-	onEvent  func(task.Event)
-	wg       sync.WaitGroup
+	ctx         context.Context
+	db          *storage.DB
+	store       *Store
+	runner      task.Runner
+	sshStore    *ssh.Store
+	mu          sync.Mutex
+	active      map[string]*activeChatRun // chatID -> active run
+	pending     map[string]*pendingApproval
+	interactive bool
+	onEvent     func(task.Event)
+	wg          sync.WaitGroup
+}
+
+type pendingApproval struct {
+	decision chan bool
 }
 
 // NewChatService 创建绑定 SQLite 与 Runner 的 Bot 对话服务。
@@ -114,12 +120,38 @@ func NewChatService(ctx context.Context, db *storage.DB, store *Store, runner ta
 		ctx = context.Background()
 	}
 	return &ChatService{
-		ctx:    ctx,
-		db:     db,
-		store:  store,
-		runner: runner,
-		active: make(map[string]*activeChatRun),
+		ctx:     ctx,
+		db:      db,
+		store:   store,
+		runner:  runner,
+		active:  make(map[string]*activeChatRun),
+		pending: make(map[string]*pendingApproval),
 	}
+}
+
+// EnableInteractiveApproval 开启交互式审批等待：升级的审批会挂起当前工具调用，等待前端回复允许或拒绝。
+func (s *ChatService) EnableInteractiveApproval() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.interactive = true
+}
+
+// ResolveApproval 返回指定挂起审批的决策；重复或未知 ID 返回 ErrApprovalNotFound。
+func (s *ChatService) ResolveApproval(approvalID string, allow bool) error {
+	s.mu.Lock()
+	pending := s.pending[approvalID]
+	if pending != nil {
+		delete(s.pending, approvalID)
+	}
+	s.mu.Unlock()
+	if pending == nil {
+		return ErrApprovalNotFound
+	}
+	select {
+	case pending.decision <- allow:
+	default:
+	}
+	return nil
 }
 
 // SetEventSink 注册实时事件回调（通常由 IPC Server 接入，以流式推送至前端）。
@@ -275,17 +307,9 @@ func (s *ChatService) History(botID, chatID string, afterSeq int) (ChatHistoryRe
 	}, nil
 }
 
+// pickModel 返回 Bot 指定的模型；为空时交给执行器按 Agent 目录选择默认模型（native 取首个内置模型、CLI 取该引擎首项）。
 func (s *ChatService) pickModel(bot Bot) string {
-	if strings.TrimSpace(bot.Model) != "" {
-		return strings.TrimSpace(bot.Model)
-	}
-	if s.runner != nil {
-		models := s.runner.Models()
-		if len(models) > 0 {
-			return models[0].ID
-		}
-	}
-	return ""
+	return strings.TrimSpace(bot.Model)
 }
 
 func (s *ChatService) updateSessionStatus(sessionID, status string) {
@@ -421,6 +445,8 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 		BotID:           bot.ID,
 		BotChatID:       chat.ID,
 		BotName:         bot.Name,
+		AgentID:         bot.AgentID,
+		SessionID:       chat.SessionID,
 		RoleMD:          s.BuildRoleWithMemory(bot, ""),
 		Scenario:        "reply",
 		ModelID:         modelID,
@@ -745,6 +771,8 @@ func (s *ChatService) executeWork(bot Bot, work BotWork, modelID string, onCompl
 		BotID:           bot.ID,
 		BotChatID:       work.ChatID,
 		BotName:         bot.Name,
+		AgentID:         bot.AgentID,
+		SessionID:       work.SessionID,
 		RoleMD:          s.BuildRoleWithMemory(bot, projPath),
 		Scenario:        "reply",
 		ModelID:         modelID,

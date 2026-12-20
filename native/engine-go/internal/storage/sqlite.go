@@ -109,7 +109,7 @@ func (db *DB) initialize() error {
 	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 0 || version > 3 {
+	if version < 0 || version > 4 {
 		return fmt.Errorf("不支持的资料版本 %d", version)
 	}
 	// WAL 模式下 synchronous=NORMAL 兼顾崩溃一致性与高吞吐，避免流式输出时每批都触发同步 fsync 阻塞。
@@ -123,7 +123,7 @@ func (db *DB) initialize() error {
 			return err
 		}
 	}
-	if version == 3 {
+	if version == 4 {
 		return nil
 	}
 	tx, err := db.db.Begin()
@@ -147,10 +147,55 @@ func (db *DB) initialize() error {
 			return fmt.Errorf("初始化关系表失败: %w", err)
 		}
 	}
-	if _, err := tx.Exec("PRAGMA user_version = 3"); err != nil {
+	// 第五阶段：sessions 保存外部 Agent 会话标识，旧库通过增量加列补齐。
+	if err := ensureColumn(tx, "sessions", "external_session_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("迁移会话外部标识列失败: %w", err)
+	}
+	if err := ensureColumn(tx, "sessions", "external_agent_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("迁移会话外部 Agent 列失败: %w", err)
+	}
+	// 把旧版以 model:<模型ID> 记录 agent_id 的 Bot 迁移到规范 Agent 标识（Gemini.app 单独成为独立 Agent）。
+	if _, err := tx.Exec(`UPDATE bots SET agent_id='gemini-app' WHERE model='gemini-app' AND (agent_id='' OR agent_id='gemini' OR agent_id LIKE 'model:%')`); err != nil {
+		return fmt.Errorf("迁移 Gemini.app Bot 标识失败: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE bots SET agent_id='native' WHERE agent_id LIKE 'model:%'`); err != nil {
+		return fmt.Errorf("迁移 native Bot 标识失败: %w", err)
+	}
+	if _, err := tx.Exec("PRAGMA user_version = 4"); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// ensureColumn 在目标表缺少指定列时执行 ALTER TABLE ADD COLUMN，用于幂等的增量结构迁移。
+func ensureColumn(tx *sql.Tx, table, column, ddl string) error {
+	rows, err := tx.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return err
+	}
+	var cid, notNull, pk int
+	var name, columnType string
+	var defaultValue sql.NullString
+	found := false
+	for rows.Next() {
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == column {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if found {
+		return nil
+	}
+	_, err = tx.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + ddl)
+	return err
 }
 
 // WithSQL 先刷新异步写队列，再在 sqlMu 串行保护下执行关系表读写回调（避免与后台写事务争抢单连接）。

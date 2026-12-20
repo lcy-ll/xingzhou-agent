@@ -60,6 +60,7 @@ func run() error {
 	var config *settings.Store
 	var stores *host.Stores
 	var wfExec *workflows.RunnerExecutor
+	var liveRunner *live.Runner
 	if *mode == "mock" {
 		service = task.New(ctx, task.MockRunner{})
 		service.SeedMock()
@@ -81,6 +82,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		liveRunner = runner
 		stores.BotChat = bots.NewChatService(ctx, db, stores.Bots, runner)
 		stores.BotChat.SetSSHStore(stores.SSH)
 		wfExec = workflows.NewRunnerExecutor(ctx, db, runner)
@@ -107,6 +109,7 @@ func run() error {
 	server.SetHostStores(stores)
 	if stores != nil && stores.BotChat != nil {
 		stores.BotChat.SetEventSink(server.PushEvent)
+		stores.BotChat.EnableInteractiveApproval()
 	}
 	err := server.Serve(ctx, os.Stdin, os.Stdout)
 	stop()
@@ -116,6 +119,9 @@ func run() error {
 	}
 	if wfExec != nil {
 		wfExec.Wait()
+	}
+	if liveRunner != nil {
+		liveRunner.Close()
 	}
 	return err
 }

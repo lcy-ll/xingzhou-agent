@@ -147,3 +147,74 @@ func TestBotDeleteCleansRelationsAndKeepsWorkSession(t *testing.T) {
 		t.Fatal("主对话会话应被归档")
 	}
 }
+
+func TestBotUpdateAgentClearsExternalSessionID(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := NewStore(db)
+	created, err := store.Create(CreateInput{Handle: "agent-switch", Name: "Agent Switch", AgentID: "native", Model: "local:demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.AgentID != "native" {
+		t.Fatalf("Create 应保留规范 Agent 标识，实际 %q", created.AgentID)
+	}
+	setExt := func(ext, agent string) {
+		t.Helper()
+		if err := db.WithSQL(func(conn *sql.DB) error {
+			_, err := conn.Exec(`UPDATE sessions SET external_session_id=?, external_agent_id=? WHERE id=?`, ext, agent, created.MainSessionID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readExt := func() (string, string, string) {
+		t.Helper()
+		var ext, extAgent, agentID string
+		if err := db.WithSQL(func(conn *sql.DB) error {
+			return conn.QueryRow(`SELECT external_session_id, external_agent_id, agent_id FROM sessions WHERE id=?`, created.MainSessionID).
+				Scan(&ext, &extAgent, &agentID)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return ext, extAgent, agentID
+	}
+	setExt("thr_old", "native")
+	name := "Agent Switch 2"
+	if _, err := store.Update(UpdateInput{ID: created.ID, Name: &name}); err != nil {
+		t.Fatal(err)
+	}
+	if ext, extAgent, _ := readExt(); ext != "thr_old" || extAgent != "native" {
+		t.Fatalf("只改名称不应清空外部会话标识: %q %q", ext, extAgent)
+	}
+
+	agent := "cli:codex1"
+	model := "cli:codex1:real-a"
+	updated, err := store.Update(UpdateInput{ID: created.ID, AgentID: &agent, Model: &model})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.AgentID != "cli:codex1" {
+		t.Fatalf("更新后 AgentID = %q", updated.AgentID)
+	}
+	ext, extAgent, sessionAgent := readExt()
+	if ext != "" || extAgent != "" {
+		t.Fatalf("切换 Agent 应清空旧外部会话标识: %q %q", ext, extAgent)
+	}
+	if sessionAgent != "cli:codex1" {
+		t.Fatalf("切换 Agent 后会话应同步新 Agent，实际 %q", sessionAgent)
+	}
+
+	// 旧版 model:<id> 标识写入时自动归一为 native；Gemini.app 归一为独立 Agent。
+	legacy, err := store.Create(CreateInput{Handle: "legacy-agent", Name: "Legacy", AgentID: "model:local:demo", Model: "local:demo"})
+	if err != nil || legacy.AgentID != "native" {
+		t.Fatalf("旧 model: 标识应归一为 native: %q %v", legacy.AgentID, err)
+	}
+	gemini, err := store.Create(CreateInput{Handle: "gemini-agent", Name: "Gemini", AgentID: "model:gemini-app", Model: "gemini-app"})
+	if err != nil || gemini.AgentID != "gemini-app" {
+		t.Fatalf("Gemini.app 应归一为独立 Agent: %q %v", gemini.AgentID, err)
+	}
+}

@@ -307,24 +307,32 @@ type RunInput struct {
 	TeamRole  string
 	Scenario  string
 	// DisableTools 为纯聊天群聊开启：不加载工具定义也不连接外部 MCP，避免每次请求重复携带工具开销与工具循环。
-	DisableTools    bool
-	ModelID         string
-	ReasoningEffort string
-	PlanOnly        bool
-	RequireApproval bool
-	Project         *Project
-	WorkspacePath   string
-	Turns           []Turn
-	Recovery        []RecoveryRun
-	ProjectBots     []BotBrief
-	DelegateBot     func(ctx context.Context, botRef, goal string, readOnly bool) (DelegateResult, error)
-	OnStartWork     func(ctx context.Context, req StartWorkRequest) (StartWorkResult, error)
-	OnHandoffToBot  func(ctx context.Context, req HandoffRequest) (HandoffResult, error)
-	SSHTool         func(ctx context.Context, toolName string, args map[string]any) (string, error)
-	OnReportStep    func(ctx context.Context, req ReportStepRequest) (ReportStepResult, error)
-	Steering        func(final bool) []string
-	Ask             func(context.Context, ApprovalRequest) (string, error)
-	Approve         func(ctx context.Context, req ApprovalRequest) (bool, error)
+	DisableTools bool
+	// AgentID 是规范化 Agent 标识（native / cli:<引擎ID> / gemini-app）；为空时由 ModelID 推导。
+	AgentID string
+	// SessionID 是行舟会话标识；外部 Agent 按其维持常驻连接并持久化外部会话 ID。
+	SessionID string
+	// ExternalSessionID 是该会话已保存的外部 Agent 线程/会话标识，用于恢复常驻连接或重启后续接。
+	ExternalSessionID string
+	// OnExternalSession 在建连或恢复后回调，把新的外部会话标识写回会话记录。
+	OnExternalSession func(agentID, externalSessionID string) error
+	ModelID           string
+	ReasoningEffort   string
+	PlanOnly          bool
+	RequireApproval   bool
+	Project           *Project
+	WorkspacePath     string
+	Turns             []Turn
+	Recovery          []RecoveryRun
+	ProjectBots       []BotBrief
+	DelegateBot       func(ctx context.Context, botRef, goal string, readOnly bool) (DelegateResult, error)
+	OnStartWork       func(ctx context.Context, req StartWorkRequest) (StartWorkResult, error)
+	OnHandoffToBot    func(ctx context.Context, req HandoffRequest) (HandoffResult, error)
+	SSHTool           func(ctx context.Context, toolName string, args map[string]any) (string, error)
+	OnReportStep      func(ctx context.Context, req ReportStepRequest) (ReportStepResult, error)
+	Steering          func(final bool) []string
+	Ask               func(context.Context, ApprovalRequest) (string, error)
+	Approve           func(ctx context.Context, req ApprovalRequest) (bool, error)
 }
 
 // HandoffRequest 描述 Bot 通过 handoff_to_bot 工具向其他 Bot 发起交接的参数。

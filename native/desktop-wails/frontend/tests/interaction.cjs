@@ -30,6 +30,7 @@ const botRequests = [];
 const botsStore = [];
 const botCreateRequests = [];
 const botUpdateRequests = [];
+const approvalResponses = [];
 const renameRequests = [];
 const reactRequests = [];
 const teams = [];
@@ -77,6 +78,21 @@ w.go = {
           botChats.push(bot);
           return reply(bot);
         }
+        if (name === 'agents.list') {
+          const nativeCaps = { persistent: true, resume: true, planOnly: true, approvals: true, images: true, toolEvents: true, usage: true, steering: true };
+          const oneShotCaps = { persistent: false, resume: false, planOnly: false, approvals: false, images: false, toolEvents: false, usage: false, steering: false };
+          const cliCaps = { persistent: true, resume: true, planOnly: true, approvals: true, images: false, toolEvents: true, usage: false, steering: true };
+          return reply([
+            { id: 'native', kind: 'native', name: '行舟内置', available: true, models: [customModel], capabilities: nativeCaps },
+            { id: 'gemini-app', kind: 'gemini-app', name: 'Gemini.app', available: true,
+              models: [{ id: 'gemini-app', name: 'Gemini.app', supportsImage: false, geminiDock: true }], capabilities: oneShotCaps },
+            ...localCLIs.map((engine) => ({
+              id: `cli:${engine.id}`, kind: engine.kind || 'codex', name: engine.name, available: true,
+              models: engine.models.map((m) => ({ ...m, id: `cli:${engine.id}:${m.id}`, cliEngineId: engine.id })),
+              capabilities: cliCaps,
+            })),
+          ]);
+        }
         if (name === 'bots.list') return reply(botsStore);
         if (name === 'bots.create') {
           botCreateRequests.push(params);
@@ -110,6 +126,10 @@ w.go = {
           const updated = { ...(idx >= 0 ? botsStore[idx] : {}), ...params, id: params.id };
           if (idx >= 0) botsStore[idx] = updated;
           return reply(updated);
+        }
+        if (name === 'bot.approval.respond') {
+          approvalResponses.push(params);
+          return reply({ resolved: true, approvalId: params.approvalId, decision: params.decision });
         }
         if (name === 'bot.chat.history') {
           return reply({ botId: params.botId, chatId: params.chatId, sessionId: 's', running: false, entries: [] });
@@ -552,12 +572,15 @@ async function test() {
   await press('.sb-top-nav button', '新建');
   await press('.sb-create-menu button', '新建 Bot');
   assert(q('.wb-page'), '应进入三段式新建 Bot 页');
+  assert(Array.from(q('#nb-agent').options).some((o) => o.textContent.includes('行舟内置')), 'Agent 下拉应包含 native');
+  assert(Array.from(q('#nb-agent').options).some((o) => o.textContent.trim() === 'Gemini.app'), 'Gemini.app 应是独立 Agent 选项');
   await setText(q('.wb-page .wb-input'), '新 Bot');
   await press('.wb-page button', '创建 Bot');
   await wait(150);
   assert.equal(q('.wb-page'), null, '创建成功后应离开新建 Bot 页');
   assert.equal(botCreateRequests.length, 1);
   assert.equal(botCreateRequests[0].name, '新 Bot');
+  assert.equal(botCreateRequests[0].agentId, 'native');
   assert.equal(botCreateRequests[0].model, 'local:custom');
   assert(q('.sb-bot-row')?.textContent.includes('新 Bot'), '新建的 Bot 应出现在侧栏 Bots 区');
   console.log('sidebar new bot page OK');
@@ -567,6 +590,14 @@ async function test() {
   assert(q('.wb-page h1')?.textContent === '编辑 Bot', '应进入 Bot 编辑页');
   assert.equal(q('#nb-name').value, '新 Bot');
   assert.equal(q('#nb-handle').value, 'bot');
+  assert.equal(q('#nb-agent').value, 'native');
+  assert.equal(q('#nb-model').value, 'local:custom');
+  // 切到独立的 Gemini.app Agent 时只能选它自己的模型，切回内置 Agent 后恢复原模型。
+  await select(q('#nb-agent'), 'gemini-app');
+  assert.equal(q('#nb-model').value, 'gemini-app');
+  assert(q('.wb-page')?.textContent.includes('一次性执行（外部线程不可恢复）'), 'Gemini.app 能力提示应标明一次性执行');
+  await select(q('#nb-agent'), 'native');
+  assert.equal(q('#nb-model').value, 'local:custom');
   await setText(q('#nb-name'), '新 Bot 改');
   await setText(q('.wb-page textarea'), '负责编辑后的角色。');
   await setText(q('#nb-limit-maxConcurrent'), '3');
@@ -583,6 +614,7 @@ async function test() {
   assert.equal(editReq.id, 'nb1');
   assert.equal(editReq.name, '新 Bot 改');
   assert.equal(editReq.handle, 'bot');
+  assert.equal(editReq.agentId, 'native');
   assert.equal(editReq.model, 'local:custom');
   assert.equal(editReq.roleMd, '负责编辑后的角色。');
   assert.equal(editReq.limits.maxConcurrent, 3);
@@ -593,6 +625,32 @@ async function test() {
   assert(q('.bot-ws-identity strong')?.textContent === '新 Bot 改', '保存后工作台应显示新名称');
   assert(q('.bot-ws-side')?.textContent.includes('已暂停运行'), '保存后设置页应显示暂停状态');
   console.log('bot edit page OK');
+
+  // Bot 审批卡片：bot.approval_required 事件出现审批条，点击「允许本次」回传决策并收起卡片。
+  bus['engine:event']({
+    type: 'bot.approval_required',
+    data: {
+      botId: 'nb1', chatId: 'dc1', sessionId: 'ms1', approvalId: 'aprv1',
+      tool: 'write_file', action: '越界写入', target: '/tmp/outside/x.go', reason: '目标路径超出 Bot 写权限范围',
+    },
+  });
+  await wait();
+  assert(q('.bot-approval-bar'), '应显示挂起的审批卡片');
+  assert(q('.bot-approval-bar').textContent.includes('write_file'), '审批卡片应显示工具名');
+  assert(q('.bot-approval-bar').textContent.includes('目标路径超出 Bot 写权限范围'), '审批卡片应显示升级原因');
+  await press('.bot-approval-bar button', '允许本次');
+  assert.equal(approvalResponses.length, 1);
+  assert.deepEqual([approvalResponses[0].botId, approvalResponses[0].approvalId, approvalResponses[0].decision], ['nb1', 'aprv1', 'allow']);
+  assert.equal(q('.bot-approval-bar'), null, '提交审批决策后应收起卡片');
+  bus['engine:event']({
+    type: 'bot.approval_required',
+    data: { botId: 'nb1', chatId: 'dc1', sessionId: 'ms1', approvalId: 'aprv2', tool: 'ssh_exec', reason: '远程 SSH 需要人工确认' },
+  });
+  await wait();
+  bus['engine:event']({ type: 'bot.approval_resolved', data: { botId: 'nb1', chatId: 'dc1', approvalId: 'aprv2', allowed: false, status: 'denied' } });
+  await wait();
+  assert.equal(q('.bot-approval-bar'), null, '审批解决事件应自动收起卡片');
+  console.log('bot approval bar OK');
   // 切回项目内会话，供后续项目协作界面断言使用
   q('.session-item').click();
   await wait(200);

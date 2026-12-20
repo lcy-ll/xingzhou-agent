@@ -28,6 +28,7 @@ interface Props {
   getChatHistory: (botId: string, chatId?: string, afterSeq?: number) => Promise<ChatHistoryResult>;
   sendChat: (botId: string, chatId: string, text: string) => Promise<ChatSendResult>;
   cancelChat: (botId: string, chatId: string) => Promise<ChatCancelResult>;
+  resolveApproval: (botId: string, approvalId: string, decision: 'allow' | 'deny') => Promise<unknown>;
   subscribeBotEvents: (listener: (ev: BotStreamEvent) => void) => () => void;
   listMemory: (botId: string) => Promise<BotMemoryRecord[]>;
   addMemory: (botId: string, text: string, kind?: BotMemoryRecord['kind']) => Promise<BotMemoryRecord>;
@@ -79,6 +80,7 @@ export function BotWorkspaceView({
   getChatHistory,
   sendChat,
   cancelChat,
+  resolveApproval,
   subscribeBotEvents,
   listMemory,
   addMemory,
@@ -98,6 +100,13 @@ export function BotWorkspaceView({
   const [streamingText, setStreamingText] = useState('');
   const [liveTool, setLiveTool] = useState<{ name: string; status: string; detail?: string } | null>(null);
   const [chatError, setChatError] = useState('');
+  const [approvalRequest, setApprovalRequest] = useState<{
+    approvalId: string;
+    tool: string;
+    action: string;
+    target: string;
+    reason: string;
+  } | null>(null);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [works, setWorks] = useState<BotWorkRecord[]>([]);
@@ -122,6 +131,7 @@ export function BotWorkspaceView({
     setChatError('');
     setSettingsNotice('');
     setConfirmDelete(false);
+    setApprovalRequest(null);
     setStreamingText('');
     setLiveTool(null);
     void Promise.all([listChats(bot.id), listWork(bot.id), listMemory(bot.id)]).then(([c, w, m]) => {
@@ -143,6 +153,7 @@ export function BotWorkspaceView({
     let alive = true;
     setHistoryLoading(true);
     setChatError('');
+    setApprovalRequest(null);
     setStreamingText('');
     setLiveTool(null);
     void getChatHistory(bot.id, targetChatId, 0)
@@ -184,6 +195,23 @@ export function BotWorkspaceView({
         return;
       }
       if (String(data.botId || '') !== bot.id) return;
+      if (ev.type === 'bot.approval_required') {
+        if (targetChatId && String(data.chatId || '') && String(data.chatId || '') !== targetChatId) return;
+        const request = (data.request || {}) as Record<string, unknown>;
+        setApprovalRequest({
+          approvalId: String(data.approvalId || ''),
+          tool: String(data.tool || request.tool || '工具'),
+          action: String(data.action || request.action || ''),
+          target: String(data.target || request.target || ''),
+          reason: String(data.reason || ''),
+        });
+        return;
+      }
+      if (ev.type === 'bot.approval_resolved') {
+        const resolvedId = String(data.approvalId || '');
+        setApprovalRequest((prev) => (!prev ? prev : !resolvedId || prev.approvalId === resolvedId ? null : prev));
+        return;
+      }
       if (String(data.chatId || '') !== targetChatId) return;
 
       if (ev.type === 'bot.chat.delta') {
@@ -281,6 +309,18 @@ export function BotWorkspaceView({
       await cancelChat(bot.id, targetChatId);
     } catch (err) {
       setChatError(err instanceof Error ? err.message : '停止失败');
+    }
+  };
+
+  const handleApproval = async (decision: 'allow' | 'deny') => {
+    const pending = approvalRequest;
+    if (!pending) return;
+    setChatError('');
+    try {
+      await resolveApproval(bot.id, pending.approvalId, decision);
+      setApprovalRequest((prev) => (prev && prev.approvalId === pending.approvalId ? null : prev));
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : '提交审批决策失败');
     }
   };
 
@@ -492,6 +532,27 @@ export function BotWorkspaceView({
               </div>
             )}
           </div>
+
+          {approvalRequest && (
+            <div className="bot-approval-bar" role="alert">
+              <div className="bot-approval-info">
+                <strong>需要你审批：{approvalRequest.tool}</strong>
+                <small>
+                  {[approvalRequest.action, approvalRequest.target, approvalRequest.reason]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </small>
+              </div>
+              <div className="bot-approval-actions">
+                <button type="button" className="wb-btn-ghost" onClick={() => void handleApproval('deny')}>
+                  拒绝
+                </button>
+                <button type="button" className="wb-btn-ink" onClick={() => void handleApproval('allow')}>
+                  允许本次
+                </button>
+              </div>
+            </div>
+          )}
 
           {chatError && (
             <p className="wb-error bot-chat-error" role="alert">

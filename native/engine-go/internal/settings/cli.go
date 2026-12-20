@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"xingzhou-agent/native/engine-go/internal/agentcli"
+	"xingzhou-agent/native/engine-go/internal/agents"
 	"xingzhou-agent/native/engine-go/internal/storage"
 	"xingzhou-agent/native/engine-go/internal/task"
 )
@@ -91,6 +92,30 @@ func (s *Store) CLIModel(id string) (agentcli.Config, agentcli.Model, bool) {
 				return cfg, m, true
 			}
 		}
+	}
+	return agentcli.Config{}, agentcli.Model{}, false
+}
+
+// CLIAgentModel 按规范 Agent 标识（cli:<引擎ID>）与统一模型 ID 解析已保存的 CLI 引擎与所选模型；
+// modelID 为空时取该引擎的首个可用模型。
+func (s *Store) CLIAgentModel(agentID, modelID string) (agentcli.Config, agentcli.Model, bool) {
+	engineID, ok := agents.CLIEngineID(agentID)
+	if !ok {
+		return agentcli.Config{}, agentcli.Model{}, false
+	}
+	modelID = strings.TrimSpace(modelID)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, cfg := range s.clis {
+		if cfg.ID != engineID {
+			continue
+		}
+		for _, m := range cfg.Models {
+			if modelID == "" || cfg.ModelID(m.ID) == modelID || m.ID == modelID {
+				return cfg, m, true
+			}
+		}
+		return agentcli.Config{}, agentcli.Model{}, false
 	}
 	return agentcli.Config{}, agentcli.Model{}, false
 }

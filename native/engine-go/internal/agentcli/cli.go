@@ -34,7 +34,7 @@ type Model struct {
 func (cfg Config) ModelID(id string) string { return "cli:" + cfg.ID + ":" + id }
 
 // SupportsReview 报告该 CLI 协议是否支持可验证的只读审查模式。
-func (cfg Config) SupportsReview() bool     { return cfg.Kind == "codex" }
+func (cfg Config) SupportsReview() bool { return cfg.Kind == "codex" }
 
 // Detect 扫描 PATH 与常见安装路径，自动发现本机已安装的 Agent CLI。
 func Detect(ctx context.Context) []Config {

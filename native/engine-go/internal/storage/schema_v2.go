@@ -24,6 +24,8 @@ var schemaV2Statements = []string{
 		agent_id TEXT NOT NULL DEFAULT '',
 		model TEXT NOT NULL DEFAULT '',
 		effort TEXT NOT NULL DEFAULT '',
+		external_session_id TEXT NOT NULL DEFAULT '',
+		external_agent_id TEXT NOT NULL DEFAULT '',
 		mode TEXT NOT NULL DEFAULT 'chat',
 		title TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'idle',

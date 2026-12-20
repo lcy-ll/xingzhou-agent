@@ -26,7 +26,7 @@ func mapBotErr(err error) error {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return &task.Error{Code: "not_found", Message: "未找到指定记录"}
-	case errors.Is(err, bots.ErrNotFound), errors.Is(err, bots.ErrChatNotFound):
+	case errors.Is(err, bots.ErrNotFound), errors.Is(err, bots.ErrChatNotFound), errors.Is(err, bots.ErrApprovalNotFound):
 		return &task.Error{Code: "not_found", Message: err.Error()}
 	case errors.Is(err, bots.ErrChatBusy):
 		return &task.Error{Code: "busy", Message: err.Error()}
@@ -179,6 +179,26 @@ func (s *Server) dispatchV2(req request) (any, bool, error) {
 		}
 		res, err := s.stores.BotChat.Send(p.BotID, p.ChatID, p.Text)
 		return res, true, mapBotErr(err)
+	case "bot.approval.respond":
+		p, err := params[struct {
+			BotID      string `json:"botId"`
+			ApprovalID string `json:"approvalId"`
+			Decision   string `json:"decision"`
+		}](req)
+		if err != nil {
+			return nil, true, err
+		}
+		if s.stores == nil || s.stores.BotChat == nil {
+			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持 Bot 主对话。"}
+		}
+		allow := p.Decision == "allow" || p.Decision == "allow_once"
+		if !allow && p.Decision != "deny" {
+			return nil, true, &task.Error{Code: "invalid_params", Message: "审批决策只能是 allow 或 deny。"}
+		}
+		if err := s.stores.BotChat.ResolveApproval(p.ApprovalID, allow); err != nil {
+			return nil, true, mapBotErr(err)
+		}
+		return map[string]any{"resolved": true, "approvalId": p.ApprovalID, "decision": p.Decision}, true, nil
 	case "bot.chat.cancel":
 		p, err := params[struct {
 			BotID  string `json:"botId"`

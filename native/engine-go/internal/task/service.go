@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"xingzhou-agent/native/engine-go/internal/agents"
 	"xingzhou-agent/native/engine-go/internal/storage"
 	"xingzhou-agent/native/engine-go/internal/workspace"
 )
@@ -97,6 +98,17 @@ func (s *Service) Models() []Model {
 		return []Model{}
 	}
 	return s.runner.Models()
+}
+
+// Agents 返回执行器提供的统一 Agent 目录；不支持 Agent 目录的测试执行器返回空列表。
+func (s *Service) Agents() []agents.Descriptor {
+	if s.runner == nil {
+		return []agents.Descriptor{}
+	}
+	if provider, ok := s.runner.(interface{ Agents() []agents.Descriptor }); ok {
+		return provider.Agents()
+	}
+	return []agents.Descriptor{}
 }
 
 // SearchEnabled 查询底层执行器是否已启用联网搜索能力。

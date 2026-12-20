@@ -26,6 +26,8 @@ var (
 	ErrLimitExceeded  = errors.New("已达到 Bot 运行限额")
 	ErrHandoffDenied  = errors.New("无法执行 Bot 交接")
 	ErrApprovalNeeded = errors.New("需要人工审批")
+	// ErrApprovalNotFound 表示审批请求不存在或已处理。
+	ErrApprovalNotFound = errors.New("未找到待处理的审批请求")
 )
 
 // SetSSHStore 注入 SSH 存储，使拥有 SSH 授权的 Bot 可在对话与工作会话中调用 SSH 工具。
@@ -382,6 +384,8 @@ func (s *ChatService) HandoffToBot(
 		BotID:           targetBot.ID,
 		BotChatID:       targetChat.ID,
 		BotName:         targetBot.Name,
+		AgentID:         targetBot.AgentID,
+		SessionID:       targetChat.SessionID,
 		RoleMD:          s.BuildRoleWithMemory(targetBot, req.ProjectPath),
 		Scenario:        "reply",
 		ModelID:         s.pickModel(targetBot),
@@ -529,23 +533,121 @@ func (s *ChatService) BuildApprover(
 	sessionID, chatID, projectPath string,
 	planOnly bool,
 ) func(ctx context.Context, req task.ApprovalRequest) (bool, error) {
-	return func(_ context.Context, req task.ApprovalRequest) (bool, error) {
-		escalate := func(reason string) (bool, error) {
+	return func(ctx context.Context, req task.ApprovalRequest) (bool, error) {
+		escalate := func(reason string, allowInteractive bool) (bool, error) {
+			s.mu.Lock()
+			interactive := s.interactive && allowInteractive
+			if interactive {
+				if s.pending == nil {
+					s.pending = make(map[string]*pendingApproval)
+				}
+			}
+			s.mu.Unlock()
+			if !interactive {
+				_, _ = s.AppendEntry(sessionID, "system", map[string]any{
+					"approvalRequired": true,
+					"tool":             req.Tool,
+					"target":           req.Target,
+					"reason":           reason,
+					"text":             fmt.Sprintf("已拦截并升级审批（%s）：%s", req.Tool, reason),
+				})
+				s.emit("bot:"+bot.ID, "bot.approval_required", map[string]any{
+					"botId":     bot.ID,
+					"chatId":    chatID,
+					"sessionId": sessionID,
+					"request":   req,
+					"reason":    reason,
+				})
+				return false, fmt.Errorf("%w：%s", ErrApprovalNeeded, reason)
+			}
+
+			approvalID := newID("aprv")
+			pending := &pendingApproval{decision: make(chan bool, 1)}
+			s.mu.Lock()
+			s.pending[approvalID] = pending
+			s.mu.Unlock()
 			_, _ = s.AppendEntry(sessionID, "system", map[string]any{
 				"approvalRequired": true,
+				"approvalId":       approvalID,
+				"status":           "pending",
 				"tool":             req.Tool,
+				"action":           req.Action,
 				"target":           req.Target,
 				"reason":           reason,
-				"text":             fmt.Sprintf("已拦截并升级审批（%s）：%s", req.Tool, reason),
+				"text":             fmt.Sprintf("等待人工审批（%s）：%s", req.Tool, reason),
 			})
 			s.emit("bot:"+bot.ID, "bot.approval_required", map[string]any{
-				"botId":     bot.ID,
-				"chatId":    chatID,
-				"sessionId": sessionID,
-				"request":   req,
-				"reason":    reason,
+				"botId":      bot.ID,
+				"chatId":     chatID,
+				"sessionId":  sessionID,
+				"approvalId": approvalID,
+				"request":    req,
+				"tool":       req.Tool,
+				"action":     req.Action,
+				"target":     req.Target,
+				"reason":     reason,
 			})
-			return false, fmt.Errorf("%w：%s", ErrApprovalNeeded, reason)
+
+			allowed := false
+			cancelled := false
+			timedOut := false
+			timer := time.NewTimer(10 * time.Minute)
+			select {
+			case allowed = <-pending.decision:
+			case <-ctx.Done():
+				cancelled = true
+			case <-timer.C:
+				timedOut = true
+			}
+			timer.Stop()
+			s.mu.Lock()
+			delete(s.pending, approvalID)
+			s.mu.Unlock()
+
+			status := "denied"
+			text := fmt.Sprintf("人工已拒绝（%s）：%s", req.Tool, reason)
+			if allowed {
+				status = "allowed"
+				text = fmt.Sprintf("人工已允许本次（%s）：%s", req.Tool, reason)
+			} else if cancelled {
+				status = "cancelled"
+				text = fmt.Sprintf("审批已取消（%s）：%s", req.Tool, reason)
+			} else if timedOut {
+				status = "timeout"
+				text = fmt.Sprintf("审批超时未处理，已拒绝（%s）：%s", req.Tool, reason)
+			}
+			_, _ = s.AppendEntry(sessionID, "system", map[string]any{
+				"approvalResolved": true,
+				"approvalId":       approvalID,
+				"status":           status,
+				"allowed":          allowed,
+				"tool":             req.Tool,
+				"action":           req.Action,
+				"target":           req.Target,
+				"text":             text,
+			})
+			s.emit("bot:"+bot.ID, "bot.approval_resolved", map[string]any{
+				"botId":      bot.ID,
+				"chatId":     chatID,
+				"sessionId":  sessionID,
+				"approvalId": approvalID,
+				"status":     status,
+				"allowed":    allowed,
+				"tool":       req.Tool,
+				"action":     req.Action,
+				"target":     req.Target,
+			})
+			if allowed {
+				return true, nil
+			}
+			if cancelled {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				return false, fmt.Errorf("%w：%s", ErrApprovalNeeded, reason)
+			}
+			// 用户拒绝或超时：按普通工具拒绝返回，让模型与外部 Agent 继续本轮而不必中断会话。
+			return false, nil
 		}
 
 		autoApprove := func(note string) (bool, error) {
@@ -560,7 +662,7 @@ func (s *ChatService) BuildApprover(
 		}
 
 		if dangerous, reason := isDangerousApproval(req); dangerous {
-			return escalate(reason)
+			return escalate(reason, true)
 		}
 
 		toolLower := strings.ToLower(strings.TrimSpace(req.Tool))
@@ -573,12 +675,12 @@ func (s *ChatService) BuildApprover(
 
 		// PlanOnly / 只读对话禁止自动批准任何写入或命令执行
 		if planOnly {
-			return escalate("当前处于只读模式（PlanOnly），禁止自动批准写入或命令执行")
+			return escalate("当前处于只读模式（PlanOnly），禁止自动批准写入或命令执行", false)
 		}
 
 		// SSH 非生产普通 exec 命令若在授权内且未命中高危，仍需升级给人工审批以颁发首条租约（不绕过 SSH 策略）
 		if catLower == "ssh_exec" || strings.HasPrefix(toolLower, "ssh_") {
-			return escalate("远程 SSH 执行操作需要人工确认")
+			return escalate("远程 SSH 执行操作需要人工确认", true)
 		}
 
 		// 文件写入/编辑：校验目标路径在写授权范围内
@@ -594,7 +696,7 @@ func (s *ChatService) BuildApprover(
 				checkDir = filepath.Dir(targetPath)
 			}
 			if _, _, err := CheckWorkGrant(bot, checkDir); err != nil {
-				return escalate("目标路径超出 Bot 写权限范围：" + targetPath)
+				return escalate("目标路径超出 Bot 写权限范围："+targetPath, true)
 			}
 			return autoApprove("授权项目内文件写入")
 		}
@@ -607,11 +709,11 @@ func (s *ChatService) BuildApprover(
 			}
 			_, level, err := CheckWorkGrant(bot, checkPath)
 			if err != nil || (level != "commands" && level != "full") {
-				return escalate("Bot 缺少 commands/full 命令执行授权")
+				return escalate("Bot 缺少 commands/full 命令执行授权", true)
 			}
 			return autoApprove("授权范围内普通命令执行")
 		}
 
-		return escalate("未在自动批准白名单内，需人工确认")
+		return escalate("未在自动批准白名单内，需人工确认", true)
 	}
 }

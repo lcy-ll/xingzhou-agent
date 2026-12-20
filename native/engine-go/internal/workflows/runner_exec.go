@@ -163,6 +163,7 @@ func (e *RunnerExecutor) runStep(ctx context.Context, req RunStepRequest, sessio
 	input := task.RunInput{
 		ID:              newID("wfrun"),
 		Scenario:        "reply",
+		SessionID:       sessionID,
 		ModelID:         modelID,
 		PlanOnly:        req.PlanOnly,
 		RequireApproval: req.RequireApproval,

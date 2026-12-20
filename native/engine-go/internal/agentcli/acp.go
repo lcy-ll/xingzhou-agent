@@ -93,7 +93,7 @@ func runACP(ctx context.Context, cfg Config, selected Model, input task.RunInput
 		return err
 	}
 	defer w.close()
-	handler := acpEvents{wire: w, input: input, emit: emit, sessionID: session.SessionID}
+	handler := acpEvents{wire: w, input: input, emit: emit, sessionID: session.SessionID, ctx: ctx}
 	optionID, _ := session.modelOptions()
 	method := "session/set_model"
 	params := fields{"sessionId": session.SessionID, "modelId": selected.ID}
@@ -126,6 +126,7 @@ type acpEvents struct {
 	wire      *wire
 	input     task.RunInput
 	emit      func(task.Update)
+	ctx       context.Context
 	sessionID string
 }
 
@@ -175,8 +176,12 @@ func (h acpEvents) accept(f frame) error {
 			}
 			allowed := !h.input.RequireApproval
 			if !allowed {
+				ctx := h.ctx
+				if ctx == nil {
+					ctx = h.wire.ctx
+				}
 				var err error
-				allowed, err = h.input.Approve(h.wire.ctx, task.ApprovalRequest{
+				allowed, err = h.input.Approve(ctx, task.ApprovalRequest{
 					Tool: "local_cli", Action: data.ToolCall.Title, Category: "command",
 					Target: filepath.Clean(h.input.Project.Path),
 				})

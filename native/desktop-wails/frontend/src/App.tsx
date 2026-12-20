@@ -496,6 +496,7 @@ export function App() {
           <NewBotPage
             existingBots={botStore.bots}
             models={engine.models}
+            agents={botStore.agents}
             projects={engine.projects}
             sshServers={botStore.sshServers}
             defaultModelId={engine.activeModelId}
@@ -511,6 +512,7 @@ export function App() {
             bot={botStore.bots.find((b) => b.id === activeView.botId)!}
             existingBots={botStore.bots}
             models={engine.models}
+            agents={botStore.agents}
             projects={engine.projects}
             sshServers={botStore.sshServers}
             defaultModelId={engine.activeModelId}
@@ -529,6 +531,7 @@ export function App() {
             getChatHistory={botStore.getBotChatHistory}
             sendChat={botStore.sendBotChat}
             cancelChat={botStore.cancelBotChat}
+            resolveApproval={botStore.resolveBotApproval}
             subscribeBotEvents={botStore.subscribeBotEvents}
             listMemory={botStore.listBotMemory}
             addMemory={botStore.addBotMemory}

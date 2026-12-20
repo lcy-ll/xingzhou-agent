@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"xingzhou-agent/native/engine-go/internal/agents"
 	"xingzhou-agent/native/engine-go/internal/storage"
 )
 
@@ -340,7 +341,7 @@ func (s *Store) Create(in CreateInput) (Bot, error) {
 		Name:               in.Name,
 		Description:        FirstLineDescription(in.RoleMD),
 		Avatar:             in.Avatar,
-		AgentID:            strings.TrimSpace(in.AgentID),
+		AgentID:            agents.NormalizeID(in.AgentID, in.Model),
 		Model:              strings.TrimSpace(in.Model),
 		Effort:             strings.TrimSpace(in.Effort),
 		RoleMD:             in.RoleMD,
@@ -406,6 +407,7 @@ func (s *Store) Update(in UpdateInput) (Bot, error) {
 	if err != nil {
 		return Bot{}, err
 	}
+	oldAgent, oldModel := b.AgentID, b.Model
 	if in.Name != nil {
 		b.Name = strings.TrimSpace(*in.Name)
 	}
@@ -457,6 +459,7 @@ func (s *Store) Update(in UpdateInput) (Bot, error) {
 	if in.ShowWorkInProjects != nil {
 		b.ShowWorkInProjects = *in.ShowWorkInProjects
 	}
+	b.AgentID = agents.NormalizeID(b.AgentID, b.Model)
 	b.UpdatedAt = nowISO()
 	pausedInt, showWorkInt := 0, 0
 	if b.Paused {
@@ -465,6 +468,7 @@ func (s *Store) Update(in UpdateInput) (Bot, error) {
 	if b.ShowWorkInProjects {
 		showWorkInt = 1
 	}
+	agentChanged := b.AgentID != oldAgent || b.Model != oldModel
 	err = s.db.WithSQL(func(conn *sql.DB) error {
 		_, err := conn.Exec(`UPDATE bots SET handle=?, name=?, description=?, avatar_json=?, agent_id=?, model=?, effort=?,
 			role_md=?, grants_json=?, limits_json=?, chat_level=?, collab_json=?, paused=?,
@@ -475,7 +479,17 @@ func (s *Store) Update(in UpdateInput) (Bot, error) {
 		if isUniqueConstraint(err) {
 			return ErrHandleConflict
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		if agentChanged {
+			// 切换 Agent/模型后旧的外部线程标识不再有效，清空并同步 Bot 会话元数据，下一次发送会重新建连。
+			if _, err := conn.Exec(`UPDATE sessions SET agent_id=?, model=?, external_session_id='', external_agent_id='', updated_at=?
+				WHERE bot_id=? AND kind IN ('bot_main','bot_work')`, b.AgentID, b.Model, b.UpdatedAt, b.ID); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return b, err
 }

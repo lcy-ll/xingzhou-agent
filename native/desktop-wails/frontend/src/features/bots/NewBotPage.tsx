@@ -16,6 +16,8 @@ import {
   GRANT_LEVEL_LABELS,
   MAX_BOT_NAME_LEN,
   MAX_ROLE_MD_LEN,
+  type AgentCapabilities,
+  type AgentDescriptor,
   type BotAvatar,
   type BotCreateInput,
   type BotGrant,
@@ -30,6 +32,7 @@ import {
 interface SharedFormProps {
   existingBots: BotRecord[];
   models: ModelInfo[];
+  agents: AgentDescriptor[];
   projects: ProjectRecord[];
   sshServers: SSHServerRecord[];
   defaultModelId?: string | null;
@@ -51,6 +54,77 @@ export interface EditBotPageProps extends SharedFormProps {
 }
 
 const CURRENT_AGENT_VALUE = '__current_agent__';
+
+function defaultCapabilities(partial: Partial<AgentCapabilities> = {}): AgentCapabilities {
+  return {
+    persistent: false, resume: false, planOnly: false, approvals: false,
+    images: false, toolEvents: false, usage: false, steering: false, ...partial,
+  };
+}
+
+function normalizeAgentId(agentId: string, modelId: string): string {
+  const id = (agentId || '').trim();
+  const model = (modelId || '').trim();
+  if (id) {
+    if (id.startsWith('model:')) return model === 'gemini-app' ? 'gemini-app' : 'native';
+    if (id === 'gemini' || id === 'gemini-app') return 'gemini-app';
+    return id;
+  }
+  if (model === 'gemini-app') return 'gemini-app';
+  if (model.startsWith('cli:')) {
+    const rest = model.slice(4);
+    const idx = rest.indexOf(':');
+    if (idx > 0) return `cli:${rest.slice(0, idx)}`;
+  }
+  return model ? 'native' : '';
+}
+
+/** 后端 agents.list 暂不可用时按模型列表推导 Agent 分组，保证旧引擎也能选择 Agent。 */
+function deriveAgents(models: ModelInfo[]): AgentDescriptor[] {
+  const out: AgentDescriptor[] = [];
+  const nativeModels = models.filter((m) => !m.cliEngineId && !m.geminiDock);
+  if (nativeModels.length > 0) {
+    out.push({
+      id: 'native', kind: 'native', name: '行舟内置', available: true, models: nativeModels,
+      capabilities: defaultCapabilities({
+        persistent: true, resume: true, planOnly: true, approvals: true,
+        images: true, toolEvents: true, usage: true, steering: true,
+      }),
+    });
+  }
+  const geminiModels = models.filter((m) => m.geminiDock);
+  if (geminiModels.length > 0) {
+    out.push({
+      id: 'gemini-app', kind: 'gemini-app', name: 'Gemini.app', available: true,
+      models: geminiModels, capabilities: defaultCapabilities(),
+    });
+  }
+  const cliGroups = new Map<string, ModelInfo[]>();
+  models.filter((m) => m.cliEngineId).forEach((m) => {
+    const id = `cli:${m.cliEngineId}`;
+    const list = cliGroups.get(id) || [];
+    list.push(m);
+    cliGroups.set(id, list);
+  });
+  cliGroups.forEach((groupModels, id) => {
+    out.push({
+      id, kind: 'cli', name: `本地 CLI（${id.slice(4)}）`, available: true, models: groupModels,
+      capabilities: defaultCapabilities({ persistent: true, resume: true, planOnly: true, approvals: true, toolEvents: true, steering: true }),
+    });
+  });
+  return out;
+}
+
+function capabilitySummary(agent: AgentDescriptor | null): string {
+  if (!agent) return '';
+  const c = agent.capabilities;
+  const parts: string[] = [];
+  if (c.persistent) parts.push(c.resume ? '常驻会话可恢复' : '常驻会话');
+  else parts.push('一次性执行（外部线程不可恢复）');
+  parts.push(c.planOnly ? '支持只读模式' : '不支持只读模式');
+  if (c.approvals) parts.push('支持审批');
+  return parts.join(' · ');
+}
 
 const LIMIT_FIELDS: { key: keyof BotLimits; label: string; placeholder: string }[] = [
   { key: 'maxConcurrent', label: '最大并发会话', placeholder: '不限' },
@@ -85,6 +159,7 @@ function BotFormPage({
   bot,
   existingBots,
   models,
+  agents,
   projects,
   sshServers,
   defaultModelId,
@@ -119,54 +194,90 @@ function BotFormPage({
   );
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // 统一 Agent 选项：行舟已有 API 模型和已检测到的本地 CLI Agent 统一列出，不做分叉。
-  const agentOptions = useMemo(
-    () =>
-      models.map((m) => ({
-        value: m.id,
-        label: m.name || m.id,
-        agentId: m.cliEngineId ? `cli:${m.cliEngineId}` : `model:${m.id}`,
-        model: m.id,
-        effort: m.reasoningEffort || '',
-      })),
-    [models],
-  );
-  const matchedAgent = bot
-    ? agentOptions.find((opt) => opt.agentId === bot.agentId && opt.model === bot.model) ||
-      agentOptions.find((opt) => opt.model === bot.model)
-    : undefined;
-  const defaultAgentValue = bot
-    ? matchedAgent?.value || CURRENT_AGENT_VALUE
-    : agentOptions.find((opt) => opt.value === defaultModelId)?.value || agentOptions[0]?.value || '';
-  const [selectedAgent, setSelectedAgent] = useState(defaultAgentValue);
+  const availableAgents = useMemo(() => (agents.length > 0 ? agents : deriveAgents(models)), [agents, models]);
+  const resolvedBotAgent = useMemo(() => {
+    if (!bot) return undefined;
+    const normalized = normalizeAgentId(bot.agentId, bot.model);
+    return availableAgents.find((agent) => agent.id === normalized)
+      || availableAgents.find((agent) => agent.models.some((m) => m.id === bot.model));
+  }, [availableAgents, bot]);
+  const initialAgentId = useMemo(() => {
+    if (availableAgents.length === 0) return bot ? CURRENT_AGENT_VALUE : '';
+    if (bot) {
+      return resolvedBotAgent?.id
+        || availableAgents.find((agent) => agent.available)?.id
+        || availableAgents[0]?.id
+        || CURRENT_AGENT_VALUE;
+    }
+    return availableAgents.find((agent) => agent.models.some((m) => m.id === defaultModelId))?.id
+      || availableAgents.find((agent) => agent.available)?.id
+      || availableAgents[0]?.id
+      || '';
+  }, [availableAgents, bot, defaultModelId, resolvedBotAgent]);
+  const initialModelId = useMemo(() => {
+    if (bot) return bot.model || '';
+    const agent = availableAgents.find((item) => item.id === initialAgentId);
+    return agent?.models.find((m) => m.id === defaultModelId)?.id || agent?.models[0]?.id || '';
+  }, [availableAgents, bot, defaultModelId, initialAgentId]);
+  const [selectedAgentId, setSelectedAgentId] = useState(initialAgentId);
+  const [selectedModelId, setSelectedModelId] = useState(initialModelId);
 
-  // 模型列表异步到达后自动补选（新建补首个可用 Agent，编辑把当前项映射到真实选项）。
+  // Agent 目录或模型列表异步到达后补齐选择，避免下拉为空导致无法创建或保存。
   useEffect(() => {
-    if (!bot) {
-      const first = agentOptions.find((opt) => opt.value === defaultModelId)?.value || agentOptions[0]?.value || '';
-      if (!selectedAgent && first) setSelectedAgent(first);
+    if (availableAgents.length === 0) return;
+    if (!selectedAgentId || selectedAgentId === CURRENT_AGENT_VALUE) {
+      const target = bot
+        ? resolvedBotAgent || availableAgents.find((agent) => agent.available) || availableAgents[0]
+        : availableAgents.find((agent) => agent.models.some((m) => m.id === defaultModelId))
+          || availableAgents.find((agent) => agent.available) || availableAgents[0];
+      if (!target) return;
+      setSelectedAgentId(target.id);
+      setSelectedModelId(
+        bot && target.models.some((m) => m.id === bot.model)
+          ? bot.model
+          : target.models.find((m) => m.id === defaultModelId)?.id || target.models[0]?.id || '',
+      );
       return;
     }
-    if (selectedAgent === CURRENT_AGENT_VALUE && matchedAgent) {
-      setSelectedAgent(matchedAgent.value);
+    const agent = availableAgents.find((item) => item.id === selectedAgentId);
+    if (!agent) {
+      const fallback = availableAgents.find((item) => item.available) || availableAgents[0];
+      if (fallback) {
+        setSelectedAgentId(fallback.id);
+        setSelectedModelId(fallback.models[0]?.id || '');
+      }
+      return;
     }
-  }, [agentOptions, bot, defaultModelId, matchedAgent, selectedAgent]);
+    const keepsExistingModel = Boolean(bot)
+      && selectedAgentId === initialAgentId
+      && selectedModelId === bot?.model;
+    if (!selectedModelId || (!keepsExistingModel && !agent.models.some((m) => m.id === selectedModelId))) {
+      setSelectedModelId(agent.models.find((m) => m.id === defaultModelId)?.id || agent.models[0]?.id || '');
+    }
+  }, [availableAgents, bot, defaultModelId, initialAgentId, resolvedBotAgent, selectedAgentId, selectedModelId]);
 
+  const selectedAgent = availableAgents.find((agent) => agent.id === selectedAgentId) || null;
   const agentSelectOptions = useMemo(() => {
-    if (bot && selectedAgent === CURRENT_AGENT_VALUE) {
+    const list = availableAgents.map((agent) => ({ value: agent.id, label: agent.name }));
+    if (bot && selectedAgentId === CURRENT_AGENT_VALUE) {
       return [
-        {
-          value: CURRENT_AGENT_VALUE,
-          label: `当前：${bot.model || bot.agentId || '未设置'}`,
-          agentId: bot.agentId,
-          model: bot.model,
-          effort: bot.effort,
-        },
-        ...agentOptions,
+        { value: CURRENT_AGENT_VALUE, label: `当前：${bot.agentId || '未设置'} / ${bot.model || '未设置'}` },
+        ...list,
       ];
     }
-    return agentOptions;
-  }, [agentOptions, bot, selectedAgent]);
+    return list;
+  }, [availableAgents, bot, selectedAgentId]);
+  const modelSelectOptions = useMemo(() => {
+    const list = selectedAgent?.models || [];
+    if (
+      bot?.model
+      && selectedAgentId === initialAgentId
+      && !list.some((m) => m.id === bot.model)
+    ) {
+      return [...list, { id: bot.model, name: `${bot.model}（当前）`, supportsImage: false } as ModelInfo];
+    }
+    return list;
+  }, [bot, initialAgentId, selectedAgent, selectedAgentId]);
 
   const [templateId, setTemplateId] = useState<RoleTemplate['id']>('blank');
   const [roleMd, setRoleMd] = useState(bot?.roleMd || '');
@@ -359,10 +470,23 @@ function BotFormPage({
     const identity = validateIdentity();
     if (!identity) return;
 
-    const chosenAgent =
-      selectedAgent === CURRENT_AGENT_VALUE && bot
-        ? { agentId: bot.agentId, model: bot.model, effort: bot.effort }
-        : agentOptions.find((opt) => opt.value === selectedAgent);
+    let chosenAgent: { agentId: string; model: string; effort: string } | null = null;
+    if (selectedAgentId === CURRENT_AGENT_VALUE && bot) {
+      chosenAgent = { agentId: bot.agentId, model: selectedModelId || bot.model, effort: bot.effort };
+    } else {
+      const agent = availableAgents.find((item) => item.id === selectedAgentId);
+      const pickedModel = agent?.models.find((m) => m.id === selectedModelId) || agent?.models[0];
+      const keepsExisting = Boolean(bot)
+        && agent
+        && selectedAgentId === initialAgentId
+        && selectedModelId === bot?.model
+        && !agent.models.some((m) => m.id === bot?.model);
+      if (agent && keepsExisting && bot) {
+        chosenAgent = { agentId: agent.id, model: bot.model, effort: bot.effort };
+      } else if (agent && pickedModel) {
+        chosenAgent = { agentId: agent.id, model: pickedModel.id, effort: pickedModel.reasoningEffort || '' };
+      }
+    }
     if (!chosenAgent) {
       setError('当前没有可用 Agent，请先在设置中配置模型或本地 CLI。');
       return;
@@ -621,33 +745,67 @@ function BotFormPage({
             </div>
           </div>
 
-          <div className="wb-field">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <label htmlFor="nb-agent">Agent 与模型</label>
-              {agentSelectOptions.length === 0 && (
-                <button type="button" className="wb-btn-ghost" onClick={onOpenSettings}>
-                  去设置添加模型
-                </button>
-              )}
+          <div className="wb-row-2">
+            <div className="wb-field">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <label htmlFor="nb-agent">Agent</label>
+                {availableAgents.length === 0 && (
+                  <button type="button" className="wb-btn-ghost" onClick={onOpenSettings}>
+                    去设置添加模型
+                  </button>
+                )}
+              </div>
+              <select
+                id="nb-agent"
+                className="wb-select"
+                value={selectedAgentId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedAgentId(nextId);
+                  const nextAgent = availableAgents.find((item) => item.id === nextId);
+                  setSelectedModelId(
+                    nextAgent?.models.find((m) => m.id === defaultModelId)?.id || nextAgent?.models[0]?.id || '',
+                  );
+                }}
+                disabled={agentSelectOptions.length === 0}
+              >
+                {agentSelectOptions.length === 0 ? (
+                  <option value="">暂无可用 Agent</option>
+                ) : (
+                  agentSelectOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))
+                )}
+              </select>
             </div>
-            <select
-              id="nb-agent"
-              className="wb-select"
-              value={selectedAgent}
-              onChange={(e) => setSelectedAgent(e.target.value)}
-              disabled={agentSelectOptions.length === 0}
-            >
-              {agentSelectOptions.length === 0 ? (
-                <option value="">暂无可用 Agent</option>
-              ) : (
-                agentSelectOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))
-              )}
-            </select>
+            <div className="wb-field">
+              <label htmlFor="nb-model">模型</label>
+              <select
+                id="nb-model"
+                className="wb-select"
+                value={selectedModelId}
+                onChange={(e) => setSelectedModelId(e.target.value)}
+                disabled={modelSelectOptions.length === 0}
+              >
+                {modelSelectOptions.length === 0 ? (
+                  <option value="">暂无可用模型</option>
+                ) : (
+                  modelSelectOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.name || opt.id}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
           </div>
+          {selectedAgent && (
+            <small style={{ color: 'var(--dimmer)' }}>
+              {selectedAgent.name}：{capabilitySummary(selectedAgent)}
+            </small>
+          )}
         </section>
 
         {/* 2. ROLE.md 区 */}

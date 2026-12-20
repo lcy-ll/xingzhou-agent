@@ -137,6 +137,7 @@ export function BotWorkspaceView({
   const [activeChatId, setActiveChatId] = useState<string>(bot.defaultChatId || '');
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyTick, setHistoryTick] = useState(0);
   const [running, setRunning] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [liveTool, setLiveTool] = useState<{ name: string; status: string; detail?: string } | null>(null);
@@ -215,7 +216,7 @@ export function BotWorkspaceView({
     return () => {
       alive = false;
     };
-  }, [bot.id, activeChatId, bot.defaultChatId, getChatHistory]);
+  }, [bot.id, activeChatId, bot.defaultChatId, getChatHistory, historyTick]);
 
   // 订阅实时事件：bot.chat.delta / tool / done / error / work_result 与 bot.work.updated。
   useEffect(() => {
@@ -358,8 +359,21 @@ export function BotWorkspaceView({
   const handleCancel = async () => {
     const targetChatId = activeChatId || bot.defaultChatId;
     if (!targetChatId) return;
+    setChatError('');
     try {
-      await cancelChat(bot.id, targetChatId);
+      const res = await cancelChat(bot.id, targetChatId);
+      // 取消成功后立即退出运行态，不必等待 done 事件；随后按后端真实状态回读历史。
+      setRunning(false);
+      setStreamingText('');
+      setLiveTool(null);
+      setApprovalRequest(null);
+      if (res && res.cancelled === false) {
+        setChatError('当前对话没有正在运行的任务，已刷新状态。');
+        setHistoryTick((n) => n + 1);
+      } else {
+        // 稍等后端写入取消记录（部分输出/审批取消条目）后再刷新，避免拿到旧的 running=true。
+        window.setTimeout(() => setHistoryTick((n) => n + 1), 350);
+      }
     } catch (err) {
       setChatError(err instanceof Error ? err.message : '停止失败');
     }

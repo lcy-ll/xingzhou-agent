@@ -144,7 +144,11 @@ w.go = {
         }
         if (name === 'bot.chat.history') {
           const entries = Array.isArray(w.__botHistoryEntries) ? w.__botHistoryEntries : [];
-          return reply({ botId: params.botId, chatId: params.chatId, sessionId: 's', running: false, entries });
+          return reply({ botId: params.botId, chatId: params.chatId, sessionId: 's', running: Boolean(w.__botRunning), entries });
+        }
+        if (name === 'bot.chat.cancel') {
+          botRequests.push({ method: 'bot.chat.cancel', ...params });
+          return reply({ botId: params.botId, chatId: params.chatId, cancelled: w.__botCancelResult !== false });
         }
         if (name === 'bots.chats.list' || name === 'bots.work.list' || name === 'bots.memory.list') return reply([]);
         if (name === 'cli.remove') {
@@ -644,13 +648,14 @@ async function test() {
   console.log('bot edit page OK');
 
   // Bot 审批卡片：bot.approval_required 事件出现审批条，点击「允许本次」回传决策并收起卡片。
-  bus['engine:event']({
+  // Wails 外壳把引擎事件序列化为 JSON 字符串转发，测试按真实形态发送字符串。
+  bus['engine:event'](JSON.stringify({
     type: 'bot.approval_required',
     data: {
       botId: 'nb1', chatId: 'dc1', sessionId: 'ms1', approvalId: 'aprv1',
       tool: 'write_file', action: '越界写入', target: '/tmp/outside/x.go', reason: '目标路径超出 Bot 写权限范围',
     },
-  });
+  }));
   await wait();
   assert(q('.bot-approval-bar'), '应显示挂起的审批卡片');
   assert(q('.bot-approval-bar').textContent.includes('write_file'), '审批卡片应显示工具名');
@@ -659,20 +664,20 @@ async function test() {
   assert.equal(approvalResponses.length, 1);
   assert.deepEqual([approvalResponses[0].botId, approvalResponses[0].approvalId, approvalResponses[0].decision], ['nb1', 'aprv1', 'allow']);
   assert.equal(q('.bot-approval-bar'), null, '提交审批决策后应收起卡片');
-  bus['engine:event']({
+  bus['engine:event'](JSON.stringify({
     type: 'bot.approval_required',
     data: { botId: 'nb1', chatId: 'dc1', sessionId: 'ms1', approvalId: 'aprv2', tool: 'ssh_exec', reason: '远程 SSH 需要人工确认' },
-  });
+  }));
   await wait();
-  bus['engine:event']({ type: 'bot.approval_resolved', data: { botId: 'nb1', chatId: 'dc1', approvalId: 'aprv2', allowed: false, status: 'denied' } });
+  bus['engine:event'](JSON.stringify({ type: 'bot.approval_resolved', data: { botId: 'nb1', chatId: 'dc1', approvalId: 'aprv2', allowed: false, status: 'denied' } }));
   await wait();
   assert.equal(q('.bot-approval-bar'), null, '审批解决事件应自动收起卡片');
   console.log('bot approval bar OK');
   // 无审批 ID 的升级事件仅作系统记录，不显示审批条；历史中仍 pending 的审批切回对话时应恢复审批条。
-  bus['engine:event']({
+  bus['engine:event'](JSON.stringify({
     type: 'bot.approval_required',
     data: { botId: 'nb1', chatId: 'dc1', sessionId: 'ms1', request: { tool: 'write_file' }, reason: '无审批 ID 的升级' },
-  });
+  }));
   await wait();
   assert.equal(q('.bot-approval-bar'), null, '无审批 ID 的升级不应显示审批卡片');
   w.__botHistoryEntries = [
@@ -708,6 +713,29 @@ async function test() {
   assert.equal(q('.bot-approval-bar'), null, '已解决的审批不应恢复审批条');
   w.__botHistoryEntries = [];
   console.log('bot approval history restore OK');
+  // 运行中的对话：字符串事件应驱动流式输出，点击停止后应立即退出运行态并恢复发送按钮。
+  w.__botRunning = true;
+  const stopMainPill = Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('主对话'));
+  stopMainPill.click();
+  await wait(180);
+  assert(q('.bot-stop-btn'), '运行中的对话应显示停止按钮');
+  bus['engine:event'](JSON.stringify({
+    type: 'bot.chat.delta',
+    data: { botId: 'nb1', chatId: 'dc1', sessionId: 's', text: '正在定位浏览器窗口…' },
+  }));
+  await wait();
+  assert(q('.bot-chat-pane')?.textContent.includes('正在定位浏览器窗口'), '字符串引擎事件应驱动实时流式回复');
+  const cancelsBeforeStop = botRequests.filter((r) => r.method === 'bot.chat.cancel').length;
+  q('.bot-stop-btn').click();
+  await wait(150);
+  const stopCalls = botRequests.filter((r) => r.method === 'bot.chat.cancel');
+  assert.equal(stopCalls.length, cancelsBeforeStop + 1, '点击停止应调用 bot.chat.cancel');
+  assert.equal(stopCalls[stopCalls.length - 1].chatId, 'dc1', '停止应针对当前对话');
+  assert.equal(q('.bot-stop-btn'), null, '取消成功后应立即退出运行态并恢复发送按钮');
+  assert(!q('.bot-chat-pane')?.textContent.includes('正在定位浏览器窗口'), '取消后应清空未保存的流式输出');
+  w.__botRunning = false;
+  w.__botHistoryEntries = [];
+  console.log('bot stop chat OK');
   // 切回项目内会话，供后续项目协作界面断言使用
   q('.session-item').click();
   await wait(200);

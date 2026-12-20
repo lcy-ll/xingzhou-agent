@@ -140,8 +140,19 @@ export function useBots(connected: boolean) {
     const rt = window.runtime;
     if (!rt?.EventsOn) return;
     const off = rt.EventsOn('engine:event', (raw: unknown) => {
-      if (!raw || typeof raw !== 'object') return;
-      const ev = raw as BotStreamEvent;
+      // 外壳经 Wails 转发的是 JSON 字符串（与 bridge.ts 的订阅一致），需先解析；
+      // 同时兼容直接传入对象（测试桩或其它通道），避免 Bot 实时事件被静默丢弃。
+      let payload: unknown = raw;
+      if (typeof raw === 'string') {
+        if (!raw.trim()) return;
+        try {
+          payload = JSON.parse(raw);
+        } catch {
+          return;
+        }
+      }
+      if (!payload || typeof payload !== 'object') return;
+      const ev = payload as BotStreamEvent;
       if (typeof ev.type !== 'string') return;
       if (!ev.type.startsWith('bot.')) return;
 

@@ -288,7 +288,7 @@ func TestApproverAutoApproveAndEscalation(t *testing.T) {
 		t.Fatalf("expected production ssh to be escalated")
 	}
 
-	// 4. PlanOnly 模式 -> 拒绝写操作
+	// 4. PlanOnly 模式 -> 硬拦截写操作（没有可审批项，不推送审批事件）
 	roApprover := cs.BuildApprover(bot, bot.MainSessionID, bot.DefaultChatID, projDir, true)
 	ok, err = roApprover(context.Background(), task.ApprovalRequest{
 		Tool:     "write_file",
@@ -296,22 +296,49 @@ func TestApproverAutoApproveAndEscalation(t *testing.T) {
 		Target:   projDir + "/main.go",
 		Category: "file_write",
 	})
+	if ok || err == nil || !errors.Is(err, ErrApprovalBlocked) {
+		t.Fatalf("expected PlanOnly write to be blocked, got ok=%v err=%v", ok, err)
+	}
+
+	// 5. 只读访问：授权覆盖的项目目录自动放行（如 list_dir 项目目录），授权外路径升级人工审批。
+	ok, err = approver(context.Background(), task.ApprovalRequest{
+		Tool: "list_dir", Action: "浏览工作区外目录", Target: projDir + "/sub", Category: "local_read",
+	})
+	if err != nil || !ok {
+		t.Fatalf("授权项目内的只读访问应自动放行: ok=%v err=%v", ok, err)
+	}
+	ok, err = approver(context.Background(), task.ApprovalRequest{
+		Tool: "list_dir", Action: "浏览工作区外目录", Target: otherDir, Category: "local_read",
+	})
 	if ok || err == nil {
-		t.Fatalf("expected PlanOnly write to be escalated")
+		t.Fatalf("授权外的只读访问应升级人工审批: ok=%v err=%v", ok, err)
+	}
+	// 6. 敏感文件即使位于授权项目内也必须人工确认。
+	ok, err = approver(context.Background(), task.ApprovalRequest{
+		Tool: "read_file", Action: "访问敏感文件或目录", Target: projDir + "/.env", Category: "sensitive_read", NoCache: true,
+	})
+	if ok || err == nil {
+		t.Fatalf("敏感文件读取应升级人工审批: ok=%v err=%v", ok, err)
 	}
 
 	// 校验 system(autoApproved=true) 记录与 bot.approval_required 事件
 	entries, _ := cs.ListEntries(bot.MainSessionID, 0)
-	autoCount := 0
+	autoCount, blockedCount := 0, 0
 	for _, e := range entries {
 		if e.Kind == "system" {
 			if v, _ := e.Payload["autoApproved"].(bool); v {
 				autoCount++
 			}
+			if v, _ := e.Payload["approvalBlocked"].(bool); v {
+				blockedCount++
+			}
 		}
 	}
 	if autoCount == 0 {
 		t.Fatalf("expected system entry with autoApproved=true")
+	}
+	if blockedCount == 0 {
+		t.Fatalf("expected system entry with approvalBlocked=true for PlanOnly hard block")
 	}
 	approvalEvents := 0
 	for _, ev := range events {
@@ -319,8 +346,9 @@ func TestApproverAutoApproveAndEscalation(t *testing.T) {
 			approvalEvents++
 		}
 	}
-	if approvalEvents < 3 {
-		t.Fatalf("expected at least 3 bot.approval_required events, got %d", approvalEvents)
+	// 越界写、生产 SSH、授权外读取、敏感读取：共 4 次可人工处理的升级；只读硬拦截不推送审批事件。
+	if approvalEvents != 4 {
+		t.Fatalf("expected 4 bot.approval_required events, got %d", approvalEvents)
 	}
 }
 
@@ -483,6 +511,56 @@ func TestRoutineRunOptionsFromTargetAndPathInside(t *testing.T) {
 	none := RoutineRunOptionsFromTarget(map[string]any{"projectNone": true, "unattendedBrowser": true, "permission": "workspace"})
 	if !none.ProjectNone || !none.UnattendedBrowser || none.ProjectPath != "" || !none.DenyCommands || none.PlanOnly {
 		t.Fatalf("无项目与无人值守浏览器开关解析异常: %+v", none)
+	}
+}
+
+func TestChatLevelChangeSyncsChatsAndRuntime(t *testing.T) {
+	projDir := t.TempDir()
+	var sawPlanOnly bool
+	runner := &stubCapRunner{}
+	runner.onRun = func(ctx context.Context, in task.RunInput) (string, error) {
+		sawPlanOnly = in.PlanOnly
+		ok, err := in.Approve(ctx, task.ApprovalRequest{
+			Tool: "list_dir", Action: "浏览工作区外目录", Target: projDir + "/sub", Category: "local_read",
+		})
+		if !ok || err != nil {
+			t.Errorf("授权项目内 list_dir 应自动放行: ok=%v err=%v", ok, err)
+		}
+		return "ok", nil
+	}
+	st, cs := openCapTestEnv(t, runner)
+	bot, err := st.Create(CreateInput{
+		Handle: "levelbot",
+		Name:   "权限同步",
+		Grants: []Grant{{Kind: "project", Target: projDir, Level: "commands"}},
+	})
+	if err != nil {
+		t.Fatalf("create bot: %v", err)
+	}
+	userChat, err := st.CreateChat(bot.ID, "对话 3")
+	if err != nil {
+		t.Fatalf("create chat: %v", err)
+	}
+	// 创建对话时默认对话权限为只读；随后放开为「编辑并运行命令」。
+	commands := "commands"
+	if _, err := st.Update(UpdateInput{ID: bot.ID, ChatLevel: &commands}); err != nil {
+		t.Fatalf("update chat level: %v", err)
+	}
+	chats, err := st.ListChats(bot.ID)
+	if err != nil || len(chats) < 2 {
+		t.Fatalf("list chats: %v, count=%d", err, len(chats))
+	}
+	for _, c := range chats {
+		if c.Level != "commands" {
+			t.Fatalf("默认对话权限变更后旧对话应同步为 commands，实际 %s（%s）", c.Level, c.Title)
+		}
+	}
+	if _, err := cs.Send(bot.ID, userChat.ID, "看看项目文件"); err != nil {
+		t.Fatalf("send failed: %v", err)
+	}
+	cs.Wait()
+	if sawPlanOnly {
+		t.Fatalf("已放开默认对话权限，运行时不应再按 PlanOnly 执行")
 	}
 }
 

@@ -469,7 +469,8 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 	if override := strings.TrimSpace(opts.Effort); override != "" {
 		effort = override
 	}
-	planOnly := chat.Level == "read" || bot.ChatLevel == "read" || opts.PlanOnly
+	// 对话权限以 Bot 的默认对话权限为准：旧对话创建时快照的 level 不覆盖已放开的权限。
+	planOnly := bot.ChatLevel == "read" || opts.PlanOnly
 	approver := s.BuildApprover(bot, chat.SessionID, chat.ID, approvalProject, planOnly)
 	if opts.DenyCommands {
 		base := approver

@@ -143,7 +143,8 @@ w.go = {
           return reply({ resolved: true, approvalId: params.approvalId, decision: params.decision });
         }
         if (name === 'bot.chat.history') {
-          return reply({ botId: params.botId, chatId: params.chatId, sessionId: 's', running: false, entries: [] });
+          const entries = Array.isArray(w.__botHistoryEntries) ? w.__botHistoryEntries : [];
+          return reply({ botId: params.botId, chatId: params.chatId, sessionId: 's', running: false, entries });
         }
         if (name === 'bots.chats.list' || name === 'bots.work.list' || name === 'bots.memory.list') return reply([]);
         if (name === 'cli.remove') {
@@ -667,6 +668,46 @@ async function test() {
   await wait();
   assert.equal(q('.bot-approval-bar'), null, '审批解决事件应自动收起卡片');
   console.log('bot approval bar OK');
+  // 无审批 ID 的升级事件仅作系统记录，不显示审批条；历史中仍 pending 的审批切回对话时应恢复审批条。
+  bus['engine:event']({
+    type: 'bot.approval_required',
+    data: { botId: 'nb1', chatId: 'dc1', sessionId: 'ms1', request: { tool: 'write_file' }, reason: '无审批 ID 的升级' },
+  });
+  await wait();
+  assert.equal(q('.bot-approval-bar'), null, '无审批 ID 的升级不应显示审批卡片');
+  w.__botHistoryEntries = [
+    {
+      seq: 11,
+      kind: 'system',
+      createdAt: '2026-12-21T02:00:00Z',
+      payload: {
+        approvalRequired: true, approvalId: 'aprv3', status: 'pending', tool: 'list_dir',
+        action: '浏览工作区外目录', target: '/tmp/xingzhou-project', reason: '读取授权范围外的路径需要人工确认',
+      },
+    },
+  ];
+  const secondPill = Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('第二个对话'));
+  assert(secondPill, '应存在第二个对话入口');
+  secondPill.click();
+  await wait(160);
+  assert(q('.bot-approval-bar')?.textContent.includes('list_dir'), '切回含待审批条目的对话应恢复审批条');
+  assert(q('.bot-approval-bar')?.textContent.includes('读取授权范围外的路径需要人工确认'), '恢复的审批条应显示原因');
+  w.__botHistoryEntries = [
+    ...w.__botHistoryEntries,
+    {
+      seq: 12,
+      kind: 'system',
+      createdAt: '2026-12-21T02:00:10Z',
+      payload: { approvalResolved: true, approvalId: 'aprv3', status: 'denied', allowed: false, tool: 'list_dir', text: '人工已拒绝' },
+    },
+  ];
+  Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('主对话'))?.click();
+  await wait(140);
+  Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('第二个对话'))?.click();
+  await wait(160);
+  assert.equal(q('.bot-approval-bar'), null, '已解决的审批不应恢复审批条');
+  w.__botHistoryEntries = [];
+  console.log('bot approval history restore OK');
   // 切回项目内会话，供后续项目协作界面断言使用
   q('.session-item').click();
   await wait(200);

@@ -408,6 +408,7 @@ func (s *Store) Update(in UpdateInput) (Bot, error) {
 		return Bot{}, err
 	}
 	oldAgent, oldModel := b.AgentID, b.Model
+	oldChatLevel := b.ChatLevel
 	if in.Name != nil {
 		b.Name = strings.TrimSpace(*in.Name)
 	}
@@ -486,6 +487,12 @@ func (s *Store) Update(in UpdateInput) (Bot, error) {
 			// 切换 Agent/模型后旧的外部线程标识不再有效，清空并同步 Bot 会话元数据，下一次发送会重新建连。
 			if _, err := conn.Exec(`UPDATE sessions SET agent_id=?, model=?, external_session_id='', external_agent_id='', updated_at=?
 				WHERE bot_id=? AND kind IN ('bot_main','bot_work')`, b.AgentID, b.Model, b.UpdatedAt, b.ID); err != nil {
+				return err
+			}
+		}
+		if oldChatLevel != b.ChatLevel {
+			// 默认对话权限变更后同步该 Bot 已有对话，避免旧对话仍按创建时的只读级别运行。
+			if _, err := conn.Exec(`UPDATE bot_chats SET level=?, updated_at=? WHERE bot_id=?`, b.ChatLevel, b.UpdatedAt, b.ID); err != nil {
 				return err
 			}
 		}

@@ -27,6 +27,8 @@ var (
 	ErrLimitExceeded  = errors.New("已达到 Bot 运行限额")
 	ErrHandoffDenied  = errors.New("无法执行 Bot 交接")
 	ErrApprovalNeeded = errors.New("需要人工审批")
+	// ErrApprovalBlocked 表示当前权限级别直接拦截了该操作（如只读模式下写入/执行命令），没有可审批的余地。
+	ErrApprovalBlocked = errors.New("已被当前权限拦截")
 	// ErrApprovalNotFound 表示审批请求不存在或已处理。
 	ErrApprovalNotFound = errors.New("未找到待处理的审批请求")
 )
@@ -441,7 +443,8 @@ func (s *ChatService) HandoffToBot(
 	})
 
 	wsPath := filepath.Join(s.db.ProfileDir(), "bot-workspaces", targetBot.ID, targetChat.ID)
-	planOnly := targetChat.Level == "read" || targetBot.ChatLevel == "read"
+	// 交接目标同样以 Bot 当前默认对话权限为准，避免旧对话快照导致误判为只读。
+	planOnly := targetBot.ChatLevel == "read"
 	approver := s.BuildApprover(targetBot, targetChat.SessionID, targetChat.ID, req.ProjectPath, planOnly)
 	input := task.RunInput{
 		ID:              newID("bho"),
@@ -589,6 +592,85 @@ func isDangerousApproval(req task.ApprovalRequest) (bool, string) {
 	return false, ""
 }
 
+// isReadApprovalCategory 判断审批请求是否属于只读访问（工作区外路径、敏感路径或只读工具），
+// 这类请求不触犯只读权限，授权范围内直接放行，否则交给人工确认。
+func isReadApprovalCategory(catLower, toolLower string) bool {
+	switch catLower {
+	case "read", "local_read", "sensitive_read":
+		return true
+	}
+	switch toolLower {
+	case "read_file", "list_files", "list_dir", "grep", "grep_search", "find_files", "read_image",
+		"code_intelligence", "git_status", "git_diff", "search", "explore_codebase":
+		return true
+	}
+	return false
+}
+
+// ReadGrantAllows 判断 Bot 的授权是否覆盖对 target 的只读访问：
+// 本机授权（computer）覆盖整机，项目/文件夹授权覆盖其目录；敏感路径不经此函数放行。
+func ReadGrantAllows(bot Bot, target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return false
+	}
+	canon, err := resolveRealPath(target)
+	if err != nil {
+		canon = target
+	}
+	// 目标可能是尚未创建的子路径；向上解析已存在的父目录，避免 /var 与 /private/var 这类符号链接导致误判。
+	if real, realErr := resolveExistingAncestor(canon); realErr == nil {
+		canon = real
+	}
+	for _, g := range bot.Grants {
+		level := strings.ToLower(strings.TrimSpace(g.Level))
+		if level != "read" && grantRank(level) == 0 {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(g.Kind)) {
+		case "computer":
+			t := strings.ToLower(strings.TrimSpace(g.Target))
+			if t == "" || t == "local" || t == "*" {
+				return true
+			}
+		case "project", "folder":
+			gCanon, gErr := resolveRealPath(g.Target)
+			if gErr != nil {
+				continue
+			}
+			if real, realErr := resolveExistingAncestor(gCanon); realErr == nil {
+				gCanon = real
+			}
+			if canon == gCanon || strings.HasPrefix(canon, gCanon+string(filepath.Separator)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// resolveExistingAncestor 解析路径的真实位置：存在的部分经符号链接解析，尚未创建的尾部原样拼回。
+func resolveExistingAncestor(p string) (string, error) {
+	clean := filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(clean); err == nil {
+		return real, nil
+	}
+	rest := ""
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(real, rest), nil
+		}
+	}
+	return clean, nil
+}
+
 // BuildApprover 为 Bot 主对话与 bot_work 构造审批代答回调：
 // 授权范围内且非破坏性操作自动放行并记入 system(autoApproved=true)；
 // 越权、破坏性、越界路径、只读模式写操作、生产 SSH 或高危命令拒绝并推送 bot.approval_required 事件。
@@ -608,6 +690,17 @@ func (s *ChatService) BuildApprover(
 			}
 			s.mu.Unlock()
 			if !interactive {
+				if !allowInteractive {
+					// 权限级别硬性拦截（如只读模式下的写入/命令）：没有可审批项，不推送审批事件，避免界面出现"等待审批"假象。
+					_, _ = s.AppendEntry(sessionID, "system", map[string]any{
+						"approvalBlocked": true,
+						"tool":            req.Tool,
+						"target":          req.Target,
+						"reason":          reason,
+						"text":            fmt.Sprintf("已按当前权限拦截（%s）：%s", req.Tool, reason),
+					})
+					return false, fmt.Errorf("%w：%s", ErrApprovalBlocked, reason)
+				}
 				_, _ = s.AppendEntry(sessionID, "system", map[string]any{
 					"approvalRequired": true,
 					"tool":             req.Tool,
@@ -732,14 +825,21 @@ func (s *ChatService) BuildApprover(
 		toolLower := strings.ToLower(strings.TrimSpace(req.Tool))
 		catLower := strings.ToLower(strings.TrimSpace(req.Category))
 
-		// 只读类工具直接放行
-		if catLower == "read" || toolLower == "read_file" || toolLower == "list_files" || toolLower == "grep" || toolLower == "search" {
-			return autoApprove("只读检查")
+		// 读取类审批（工作区外路径或敏感文件）：Bot 授权覆盖则自动放行，否则交给人工确认；
+		// 读取不违反只读模式，因此即使当前为只读，也允许进入人工审批而不是直接拒绝。
+		if isReadApprovalCategory(catLower, toolLower) {
+			if catLower == "sensitive_read" {
+				return escalate("读取敏感文件或目录需要人工确认："+req.Target, true)
+			}
+			if ReadGrantAllows(bot, req.Target) {
+				return autoApprove("授权范围内只读访问")
+			}
+			return escalate("读取授权范围外的路径需要人工确认："+req.Target, true)
 		}
 
 		// PlanOnly / 只读对话禁止自动批准任何写入或命令执行
 		if planOnly {
-			return escalate("当前处于只读模式（PlanOnly），禁止自动批准写入或命令执行", false)
+			return escalate("当前处于只读模式（PlanOnly），禁止写入或执行命令", false)
 		}
 
 		// SSH 非生产普通 exec 命令若在授权内且未命中高危，仍需升级给人工审批以颁发首条租约（不绕过 SSH 策略）

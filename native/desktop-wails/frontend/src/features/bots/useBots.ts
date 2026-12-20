@@ -9,6 +9,7 @@ import type {
   BotCreateInput,
   BotMemoryRecord,
   BotRecord,
+  BotStatus,
   BotStreamEvent,
   BotUpdateInput,
   BotWorkRecord,
@@ -41,6 +42,13 @@ export function useBots(connected: boolean) {
   const clearError = useCallback(() => setError(''), []);
   const fail = useCallback((err: unknown) => {
     setError(err instanceof Error ? err.message : String(err || '操作失败'));
+  }, []);
+
+  const setBotRuntimeStatus = useCallback((botId: string, status: BotStatus) => {
+    if (!botId) return;
+    setBots((prev) =>
+      prev.map((b) => (b.id === botId && b.runtimeStatus !== status ? { ...b, runtimeStatus: status } : b)),
+    );
   }, []);
 
   const reloadWorkSessions = useCallback(async () => {
@@ -102,7 +110,14 @@ export function useBots(connected: boolean) {
         results[idx].status === 'fulfilled' && results[idx].value !== undefined ? (results[idx].value as T) : fallback;
       const failed = results.find((r) => r.status === 'rejected');
       if (failed && failed.status === 'rejected') fail(failed.reason);
-      setBots(Array.isArray(value(0, [])) ? value<BotRecord[]>(0, []) : []);
+      const nextBots = Array.isArray(value(0, [])) ? value<BotRecord[]>(0, []) : [];
+      setBots((prev) => {
+        const prevStatus = new Map(prev.map((b) => [b.id, b.runtimeStatus]));
+        return nextBots.map((b) => ({
+          ...b,
+          runtimeStatus: b.runtimeStatus || prevStatus.get(b.id),
+        }));
+      });
       setAgents(Array.isArray(value(7, [])) ? value<AgentDescriptor[]>(7, []) : []);
       setProjectMetas(Array.isArray(value(1, [])) ? value<ProjectMeta[]>(1, []) : []);
       setWorkflows(Array.isArray(value(2, [])) ? value<WorkflowRecord[]>(2, []) : []);
@@ -130,16 +145,18 @@ export function useBots(connected: boolean) {
       if (typeof ev.type !== 'string') return;
       if (!ev.type.startsWith('bot.')) return;
 
-      // 更新 Bot 运行态圆点
-      if (ev.type === 'bot.chat.delta' || ev.type === 'bot.chat.tool') {
-        const botId = String(ev.data?.botId || '');
-        if (botId) {
-          setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, runtimeStatus: 'running' } : b)));
-        }
+      // 更新 Bot 运行态圆点（与工作台顶栏状态保持一致）
+      const botId = String(ev.data?.botId || '');
+      if (ev.type === 'bot.approval_required') {
+        // 只有带审批 ID 的请求才能交互响应；无 ID 的升级仅是系统记录，不把 Bot 标为「等待你」。
+        if (String(ev.data?.approvalId || '')) setBotRuntimeStatus(botId, 'needs_you');
+      } else if (ev.type === 'bot.approval_resolved') {
+        setBotRuntimeStatus(botId, 'running');
+      } else if (ev.type === 'bot.chat.delta' || ev.type === 'bot.chat.tool' || ev.type === 'bot.chat.work_result') {
+        setBotRuntimeStatus(botId, 'running');
       } else if (ev.type === 'bot.chat.done' || ev.type === 'bot.chat.error') {
-        const botId = String(ev.data?.botId || '');
         if (botId) {
-          setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, runtimeStatus: 'idle' } : b)));
+          setBotRuntimeStatus(botId, 'idle');
           // 对话结束后刷新该 Bot 的对话列表，更新侧栏的最近时间与顺序。
           void refreshBotChats(botId);
         }
@@ -158,7 +175,7 @@ export function useBots(connected: boolean) {
     return () => {
       if (typeof off === 'function') off();
     };
-  }, [connected, reloadWorkSessions, refreshBotChats]);
+  }, [connected, reloadWorkSessions, refreshBotChats, setBotRuntimeStatus]);
 
   const subscribeBotEvents = useCallback((listener: (ev: BotStreamEvent) => void) => {
     eventListenersRef.current.add(listener);
@@ -187,7 +204,7 @@ export function useBots(connected: boolean) {
 
   const updateBot = useCallback(async (input: BotUpdateInput): Promise<BotRecord> => {
     const updated = await call<BotRecord>('bots.update', input as unknown as Record<string, unknown>);
-    setBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    setBots((prev) => prev.map((b) => (b.id === updated.id ? { ...updated, runtimeStatus: b.runtimeStatus } : b)));
     return updated;
   }, [call]);
 
@@ -218,23 +235,37 @@ export function useBots(connected: boolean) {
 
   const getBotChatHistory = useCallback(
     async (botId: string, chatId?: string, afterSeq = 0): Promise<ChatHistoryResult> => {
-      return call<ChatHistoryResult>('bot.chat.history', { botId, chatId: chatId || '', afterSeq });
+      const res = await call<ChatHistoryResult>('bot.chat.history', { botId, chatId: chatId || '', afterSeq });
+      if (res.running) {
+        setBots((prev) =>
+          prev.map((b) => (b.id === botId && b.runtimeStatus !== 'needs_you' ? { ...b, runtimeStatus: 'running' } : b)),
+        );
+      }
+      return res;
     },
     [call],
   );
 
   const sendBotChat = useCallback(
     async (botId: string, chatId: string, text: string): Promise<ChatSendResult> => {
-      return call<ChatSendResult>('bot.chat.send', { botId, chatId, text });
+      setBotRuntimeStatus(botId, 'running');
+      try {
+        return await call<ChatSendResult>('bot.chat.send', { botId, chatId, text });
+      } catch (err) {
+        setBotRuntimeStatus(botId, 'idle');
+        throw err;
+      }
     },
-    [call],
+    [call, setBotRuntimeStatus],
   );
 
   const cancelBotChat = useCallback(
     async (botId: string, chatId: string): Promise<ChatCancelResult> => {
-      return call<ChatCancelResult>('bot.chat.cancel', { botId, chatId });
+      const res = await call<ChatCancelResult>('bot.chat.cancel', { botId, chatId });
+      setBotRuntimeStatus(botId, 'idle');
+      return res;
     },
-    [call],
+    [call, setBotRuntimeStatus],
   );
 
   const resolveBotApproval = useCallback(

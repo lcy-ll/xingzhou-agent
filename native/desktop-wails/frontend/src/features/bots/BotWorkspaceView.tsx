@@ -65,6 +65,45 @@ function workStatusLabel(status: string): string {
   }
 }
 
+interface PendingApprovalView {
+  approvalId: string;
+  tool: string;
+  action: string;
+  target: string;
+  reason: string;
+}
+
+// 从历史条目中恢复仍处于 pending 的审批：切换对话或重新加载后审批条依然可操作。
+function pendingApprovalFromEntries(entries: ThreadEntry[]): PendingApprovalView | null {
+  const list = Array.isArray(entries) ? entries : [];
+  const resolved = new Set<string>();
+  for (const e of list) {
+    if (e.kind !== 'system') continue;
+    const p = e.payload || {};
+    if (p.approvalResolved === true) {
+      const id = String(p.approvalId || '');
+      if (id) resolved.add(id);
+    }
+  }
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const e = list[i];
+    if (e.kind !== 'system') continue;
+    const p = e.payload || {};
+    const id = String(p.approvalId || '');
+    if (!id || resolved.has(id)) continue;
+    if (p.approvalRequired === true && p.status === 'pending') {
+      return {
+        approvalId: id,
+        tool: String(p.tool || '工具'),
+        action: String(p.action || ''),
+        target: String(p.target || ''),
+        reason: String(p.reason || ''),
+      };
+    }
+  }
+  return null;
+}
+
 function formatEntryClock(iso?: string): string {
   if (!iso) return '';
   const d = new Date(iso);
@@ -102,13 +141,7 @@ export function BotWorkspaceView({
   const [streamingText, setStreamingText] = useState('');
   const [liveTool, setLiveTool] = useState<{ name: string; status: string; detail?: string } | null>(null);
   const [chatError, setChatError] = useState('');
-  const [approvalRequest, setApprovalRequest] = useState<{
-    approvalId: string;
-    tool: string;
-    action: string;
-    target: string;
-    reason: string;
-  } | null>(null);
+  const [approvalRequest, setApprovalRequest] = useState<PendingApprovalView | null>(null);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [works, setWorks] = useState<BotWorkRecord[]>([]);
@@ -166,7 +199,9 @@ export function BotWorkspaceView({
     void getChatHistory(bot.id, targetChatId, 0)
       .then((res) => {
         if (!alive) return;
-        setEntries(Array.isArray(res.entries) ? res.entries : []);
+        const nextEntries = Array.isArray(res.entries) ? res.entries : [];
+        setEntries(nextEntries);
+        setApprovalRequest(pendingApprovalFromEntries(nextEntries));
         setRunning(Boolean(res.running));
       })
       .catch((err) => {
@@ -203,14 +238,17 @@ export function BotWorkspaceView({
       }
       if (String(data.botId || '') !== bot.id) return;
       if (ev.type === 'bot.approval_required') {
+        const approvalId = String(data.approvalId || '');
+        // 无审批 ID 的升级只是系统记录（当前无法交互响应），不渲染审批条。
+        if (!approvalId) return;
         if (targetChatId && String(data.chatId || '') && String(data.chatId || '') !== targetChatId) return;
         const request = (data.request || {}) as Record<string, unknown>;
         setApprovalRequest({
-          approvalId: String(data.approvalId || ''),
+          approvalId,
           tool: String(data.tool || request.tool || '工具'),
           action: String(data.action || request.action || ''),
           target: String(data.target || request.target || ''),
-          reason: String(data.reason || ''),
+          reason: String(data.reason || request.reason || ''),
         });
         return;
       }
@@ -271,7 +309,15 @@ export function BotWorkspaceView({
     if (el) el.scrollTop = el.scrollHeight;
   }, [entries.length, streamingText, liveTool]);
 
-  const statusKey = bot.paused ? 'paused' : running ? 'running' : bot.runtimeStatus || 'idle';
+  const activeChat = chats.find((c) => c.id === (activeChatId || bot.defaultChatId));
+  const activeChatLevel = activeChat?.level || bot.chatLevel || 'read';
+  const statusKey = bot.paused
+    ? 'paused'
+    : approvalRequest
+      ? 'needs_you'
+      : running
+        ? 'running'
+        : bot.runtimeStatus || 'idle';
   const statusLabel =
     statusKey === 'needs_you'
       ? '等待你'
@@ -580,7 +626,7 @@ export function BotWorkspaceView({
             />
             <div className="bot-composer-actions">
               <small className="bot-composer-hint">
-                {bot.model || '默认模型'} · 权限：{GRANT_LEVEL_LABELS[bot.chatLevel || 'read']}
+                {bot.model || '默认模型'} · 权限：{GRANT_LEVEL_LABELS[activeChatLevel]}
               </small>
               <div style={{ display: 'flex', gap: 8 }}>
                 {running ? (

@@ -94,6 +94,17 @@ w.go = {
           ]);
         }
         if (name === 'bots.list') return reply(botsStore);
+        if (name === 'bots.chats.list') {
+          const bot = botsStore.find((b) => b.id === params.botId);
+          if (!bot) return reply([]);
+          return reply([
+            { id: bot.defaultChatId || 'dc', botId: bot.id, kind: 'main', sessionId: 's', title: '主对话', archived: false, level: 'read', createdAt: '2026-01-01', updatedAt: '2026-01-01' },
+            { id: `chat-${bot.id}`, botId: bot.id, kind: 'user', sessionId: 's', title: '第二个对话', archived: false, level: 'read', createdAt: '2026-01-02', updatedAt: '2026-01-02' },
+          ]);
+        }
+        if (name === 'bots.chats.create') {
+          return reply({ id: 'new-chat', botId: params.botId, kind: 'user', sessionId: 's', title: params.title, archived: false, level: 'read', createdAt: '2026-01-03', updatedAt: '2026-01-03' });
+        }
         if (name === 'bots.create') {
           botCreateRequests.push(params);
           const created = {
@@ -582,7 +593,12 @@ async function test() {
   assert.equal(botCreateRequests[0].name, '新 Bot');
   assert.equal(botCreateRequests[0].agentId, 'native');
   assert.equal(botCreateRequests[0].model, 'local:custom');
-  assert(q('.sb-bot-row')?.textContent.includes('新 Bot'), '新建的 Bot 应出现在侧栏 Bots 区');
+  assert(q('.sb-bot-card')?.textContent.includes('新 Bot'), '新建的 Bot 应出现在侧栏 Bot 卡片区');
+  assert(q('.sb-bot-card')?.textContent.includes('个对话'), 'Bot 卡片应显示对话数量');
+  assert(q('.sb-bot-card .sb-bot-chat-row')?.textContent.includes('主对话'), 'Bot 卡片应展开显示其对话列表');
+  const sectionLabels = Array.from(w.document.querySelectorAll('.sidebar-section-label')).map((el) => el.textContent.trim());
+  assert(sectionLabels.includes('项目') && !sectionLabels.includes('Projects'), '侧栏项目区标题应为中文「项目」');
+  assert(!w.document.body.textContent.includes('Projects'), '侧栏不应再出现英文 Projects');
   console.log('sidebar new bot page OK');
 
   // Bot 编辑：从工作台顶栏进入完整编辑页，修改名称、ROLE.md、限额与协作后保存。

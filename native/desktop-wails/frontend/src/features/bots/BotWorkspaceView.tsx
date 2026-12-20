@@ -22,6 +22,7 @@ import {
 interface Props {
   bot: BotRecord;
   initialTab?: BotRightTab;
+  initialChatId?: string;
   listChats: (botId: string) => Promise<BotChatRecord[]>;
   createChat: (botId: string, title: string) => Promise<BotChatRecord>;
   listWork: (botId: string) => Promise<BotWorkRecord[]>;
@@ -74,6 +75,7 @@ function formatEntryClock(iso?: string): string {
 export function BotWorkspaceView({
   bot,
   initialTab = 'work',
+  initialChatId,
   listChats,
   createChat,
   listWork,
@@ -123,10 +125,15 @@ export function BotWorkspaceView({
     if (initialTab) setTab(initialTab);
   }, [initialTab]);
 
+  // 侧栏切换对话时同步当前对话；同一 Bot 内由外部 chatId 驱动。
+  useEffect(() => {
+    if (initialChatId) setActiveChatId(initialChatId);
+  }, [initialChatId, bot.id]);
+
   // 切换 Bot 时拉取聊天 / 工作 / 记忆列表并重置默认对话。
   useEffect(() => {
     let alive = true;
-    setActiveChatId(bot.defaultChatId || '');
+    setActiveChatId(initialChatId || bot.defaultChatId || '');
     setSelectedWorkId(null);
     setChatError('');
     setSettingsNotice('');

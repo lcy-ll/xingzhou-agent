@@ -9,6 +9,7 @@ import { Composer } from './components/Composer';
 import { Header } from './components/Header';
 import { IconClose, IconRefresh, IconSidebar } from './components/Icons';
 import { MessageList } from './components/MessageList';
+import { NewChatHome } from './components/NewChatHome';
 import { ReviewDrawer } from './components/ReviewDrawer';
 import { SideAskDrawer } from './components/SideAskDrawer';
 import { Sidebar } from './components/Sidebar';
@@ -128,6 +129,7 @@ export function App() {
   const [workSessionModal, setWorkSessionModal] = useState<{ loading: boolean; detail: SessionDetail | null; error: string } | null>(null);
   const [workflowDraft, setWorkflowDraft] = useState<{ name: string; yaml: string; nonce: number } | null>(null);
   const [blueprintWorkflowId, setBlueprintWorkflowId] = useState<string | null>(null);
+  const [editingWorkflowId, setEditingWorkflowId] = useState<string | null>(null);
   const [workflowTaskId, setWorkflowTaskId] = useState<string | null>(null);
   const botsProject = engine.projects.find((project) => project.id === botsProjectId);
   const botsEnabled = Boolean(engine.connected && engine.hello?.capabilities.projectBots);
@@ -175,33 +177,49 @@ export function App() {
     [engine.activeModelId, openWorkflowDraft],
   );
   const clearBlueprintId = useCallback(() => setBlueprintWorkflowId(null), []);
+  const clearEditId = useCallback(() => setEditingWorkflowId(null), []);
   const clearIncomingTask = useCallback(() => setWorkflowTaskId(null), []);
   const handleOpenWorkflowBlueprint = useCallback((workflowId: string) => {
     setBlueprintWorkflowId(workflowId);
+    setActiveView({ kind: 'workflows' });
+  }, []);
+  const handleEditWorkflow = useCallback((workflowId: string) => {
+    setEditingWorkflowId(workflowId);
     setActiveView({ kind: 'workflows' });
   }, []);
   const handleStartWorkflow = useCallback(
     async (
       workflowId: string,
       description: string,
-      opts: { modelId?: string; permission: string },
+      opts: {
+        modelId?: string;
+        permission: string;
+        pinsJson?: string;
+        autoModel?: boolean;
+        maxRounds?: number;
+        maxDurationMinutes?: number;
+      },
     ) => {
       const task = await startWorkflowTaskWithConfig({
         workflowId,
         projectPath: engine.activeProject?.path || '',
         title: (description || '工作流任务').slice(0, 40),
         text: description,
+        pinsJson: opts.pinsJson,
         permissionJson: JSON.stringify({
           mode: opts.permission,
           sessionModel: opts.modelId || engine.activeModelId || undefined,
-          auto: false,
+          auto: Boolean(opts.autoModel),
+          maxRounds: opts.maxRounds || undefined,
+          maxDurationMinutes: opts.maxDurationMinutes || undefined,
         }),
       });
+      void botStore.reload();
       setWorkflowTaskId(task.id);
       setActiveView({ kind: 'workflows' });
       return task;
     },
-    [engine.activeModelId, engine.activeProject?.path],
+    [botStore.reload, engine.activeModelId, engine.activeProject?.path],
   );
   const openActiveProjectBots = useCallback(() => {
     if (activeProjectId) setBotsProjectId(activeProjectId);
@@ -342,12 +360,27 @@ export function App() {
     clearActiveGroup();
     setActiveView({ kind: 'project', projectId });
   }, [clearActiveGroup]);
+  const handleSelectWorkflowTask = useCallback((taskId: string) => {
+    clearActiveGroup();
+    setWorkflowTaskId(taskId);
+    setActiveView({ kind: 'workflows' });
+  }, [clearActiveGroup]);
   const handleSelectWorkSession = useCallback((sess: SessionRecord) => {
     setWorkSessionModal({ loading: true, detail: null, error: '' });
     void botStore.getSessionDetail(sess.id)
       .then((detail) => setWorkSessionModal({ loading: false, detail, error: '' }))
       .catch((err) => setWorkSessionModal({ loading: false, detail: null, error: err instanceof Error ? err.message : '加载会话失败' }));
   }, [botStore.getSessionDetail]);
+  // 侧栏 Bot 卡片里新建对话：创建后直接切到该对话。
+  const handleNewBotChat = useCallback(async (botId: string) => {
+    clearActiveGroup();
+    try {
+      const created = await botStore.createBotChat(botId, '新对话');
+      setActiveView({ kind: 'bot', botId, chatId: created.id });
+    } catch {
+      setActiveView({ kind: 'bot', botId });
+    }
+  }, [clearActiveGroup, botStore.createBotChat]);
   const selectChatFromSidebar = useCallback((chatId: string) => {
     clearActiveGroup();
     setActiveView({ kind: 'chat' });
@@ -522,10 +555,14 @@ export function App() {
             onOpenSettings={actions.openSettings}
             activeView={activeView}
             bots={botStore.bots}
+            botConversations={botStore.botChats}
             workSessions={botStore.workSessions}
+            workflowTasks={botStore.workflowTasks}
             onNavigate={handleNavigate}
+            onNewBotChat={handleNewBotChat}
             onOpenProjectPage={handleOpenProjectPage}
             onSelectWorkSession={handleSelectWorkSession}
+            onSelectWorkflowTask={handleSelectWorkflowTask}
           />
           <div
             className={`pane-resizer ${resizingSide === 'left' ? 'active' : ''}`}
@@ -584,6 +621,7 @@ export function App() {
           <BotWorkspaceView
             bot={botStore.bots.find((b) => b.id === activeView.botId)!}
             initialTab={activeView.tab}
+            initialChatId={activeView.chatId}
             listChats={botStore.listBotChats}
             createChat={botStore.createBotChat}
             listWork={botStore.listBotWork}
@@ -623,6 +661,8 @@ export function App() {
             onDraftConsumed={clearWorkflowDraft}
             incomingBlueprintId={blueprintWorkflowId}
             onBlueprintConsumed={clearBlueprintId}
+            incomingEditId={editingWorkflowId}
+            onEditConsumed={clearEditId}
             incomingTaskId={workflowTaskId}
             onTaskConsumed={clearIncomingTask}
             models={engine.models}
@@ -731,81 +771,147 @@ export function App() {
           />
         )}
 
-        <MessageList
-          chatId={engine.activeChatId}
-          project={engine.activeProject}
-          messages={engine.activeMessages}
-          tasksById={engine.tasksById}
-          resultsByTask={engine.resultsByTask}
-          toolStepsByTask={engine.toolStepsByTask}
-          loadTaskResult={engine.fetchTaskResult}
-          toolStatus={engine.toolStatus}
-          activity={engine.activeActivity}
-          expandToolSteps={engine.uiPrefs.expandToolSteps}
-          isRunning={engine.isRunning}
-          loadRemoteImage={engine.loadRemoteImage}
-          onOpenReviewFile={(taskId, path) => {
-            setReviewSelection({ chatId: engine.activeChatId, taskId, path });
-            openWorkbenchTab('changes');
-          }}
-          onOpenProjectFile={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
-          onRevealProjectFile={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
-          onUndoTask={(taskId) => void engine.undoTask(taskId)}
-          onForkAt={(id,rollback) => void engine.forkChat(engine.activeChatId!, id,rollback)}
-          onRetryMessage={(taskId) => void engine.retryMessage(taskId)}
-          onQuoteSelection={(text) => engine.quoteToComposer(text)}
-          onSideAskSelection={(text, sourceText) => {
-            engine.startSideAsk({ text, sourceText }, false);
-            openWorkbenchTab('ask');
-            setSideFocusSeq((n) => n + 1);
-          }}
-          onCopiedSelection={() => engine.raiseNotice('info', '已复制选中文本。')}
-          onReactMessage={(messageId, reaction) => {
-            if (engine.activeChatId) void engine.reactMessage(engine.activeChatId, messageId, reaction);
-          }}
-        />
-
         <MessageContext.Provider value={engine.activeMessages}>
-        <Composer
-          mode={engine.hello?.mode || 'core'}
-          canSend={Boolean(engine.connected && engine.hello?.capabilities.chatSend)}
-          isRunning={engine.isRunning}
-          activeProject={engine.activeProject}
-          models={engine.composerModels}
-          activeModelId={engine.activeModelId}
-          reasoningOverride={engine.reasoningOverride}
-          usage={engine.latestResult?.usage}
-          uiPrefs={engine.uiPrefs}
-          draftText={engine.draftText}
-          draftImages={engine.draftImages}
-          composerContext={engine.composerContext}
-          retryReady={engine.retryReady}
-          pendingInstructions={engine.pendingInstructions}
-          pendingApproval={engine.pendingApproval}
-          activeTaskId={engine.activeChat?.activeTaskId || null}
-          focusSeq={engine.composerFocusSeq}
-          onDraftTextChange={engine.setDraftText}
-          onAddImages={engine.addDraftImages}
-          onRemoveImage={engine.removeDraftImage}
-          onComposerContextChange={engine.setComposerContext}
-          onUpdatePending={engine.updatePendingInstruction}
-          onResolveApproval={engine.resolveApproval}
-          onSetFullAccess={engine.setFullAccess}
-          onListProjectFiles={engine.listProjectFiles}
-          onSelectModel={engine.selectModel}
-          onSelectReasoning={engine.setReasoningOverride}
-          onOpenSettings={actions.openSettings}
-          onOpenInsights={actions.insights}
-          onPlanWorkflow={handlePlanWorkflow}
-          workflows={botStore.workflows}
-          onStartWorkflow={handleStartWorkflow}
-          onOpenWorkflowBlueprint={handleOpenWorkflowBlueprint}
-          onSteer={engine.steer}
-          onSend={engine.sendMessage}
-          onCancel={engine.cancelActiveTask}
-          onWarn={actions.warn}
-          onCancelRetry={engine.cancelRetry}
-        />
+        {engine.activeMessages.length === 0 && !engine.isRunning ? (
+          <NewChatHome
+            composerProps={{
+              mode: engine.hello?.mode || 'core',
+              canSend: Boolean(engine.connected && engine.hello?.capabilities.chatSend),
+              isRunning: engine.isRunning,
+              activeProject: engine.activeProject,
+              models: engine.composerModels,
+              activeModelId: engine.activeModelId,
+              reasoningOverride: engine.reasoningOverride,
+              usage: engine.latestResult?.usage,
+              uiPrefs: engine.uiPrefs,
+              draftText: engine.draftText,
+              draftImages: engine.draftImages,
+              composerContext: engine.composerContext,
+              retryReady: engine.retryReady,
+              pendingInstructions: engine.pendingInstructions,
+              pendingApproval: engine.pendingApproval,
+              activeTaskId: engine.activeChat?.activeTaskId || null,
+              focusSeq: engine.composerFocusSeq,
+              onDraftTextChange: engine.setDraftText,
+              onAddImages: engine.addDraftImages,
+              onRemoveImage: engine.removeDraftImage,
+              onComposerContextChange: engine.setComposerContext,
+              onUpdatePending: engine.updatePendingInstruction,
+              onResolveApproval: engine.resolveApproval,
+              onSetFullAccess: engine.setFullAccess,
+              onListProjectFiles: engine.listProjectFiles,
+              onSelectModel: engine.selectModel,
+              onSelectReasoning: engine.setReasoningOverride,
+              onOpenSettings: actions.openSettings,
+              onOpenInsights: actions.insights,
+              onPlanWorkflow: handlePlanWorkflow,
+              workflows: botStore.workflows,
+              onStartWorkflow: handleStartWorkflow,
+              onOpenWorkflowBlueprint: handleOpenWorkflowBlueprint,
+              onSteer: engine.steer,
+              onSend: engine.sendMessage,
+              onCancel: engine.cancelActiveTask,
+              onWarn: actions.warn,
+              onCancelRetry: engine.cancelRetry,
+            }}
+            chats={engine.chats}
+            activeChatId={engine.activeChatId}
+            projects={engine.projects}
+            activeProject={engine.activeProject}
+            workflows={botStore.workflows}
+            models={engine.composerModels}
+            onSelectChat={selectChatFromSidebar}
+            onSelectProject={(projectId) => {
+              if (engine.activeChatId) void engine.setChatProject(engine.activeChatId, projectId);
+            }}
+            onPickProject={() => {
+              if (engine.activeChatId) void engine.pickAndAddProjectForChat(engine.activeChatId);
+              else void actions.addProject();
+            }}
+            onEditWorkflow={handleEditWorkflow}
+            onOpenWorkflowBlueprint={handleOpenWorkflowBlueprint}
+            onOpenWorkflowsPage={() => setActiveView({ kind: 'workflows' })}
+            onWorkflowApproved={() => void botStore.reload()}
+            onStartWorkflowWithConfig={handleStartWorkflow}
+          />
+        ) : (
+          <>
+            <MessageList
+              chatId={engine.activeChatId}
+              project={engine.activeProject}
+              messages={engine.activeMessages}
+              tasksById={engine.tasksById}
+              resultsByTask={engine.resultsByTask}
+              toolStepsByTask={engine.toolStepsByTask}
+              loadTaskResult={engine.fetchTaskResult}
+              toolStatus={engine.toolStatus}
+              activity={engine.activeActivity}
+              expandToolSteps={engine.uiPrefs.expandToolSteps}
+              isRunning={engine.isRunning}
+              loadRemoteImage={engine.loadRemoteImage}
+              onOpenReviewFile={(taskId, path) => {
+                setReviewSelection({ chatId: engine.activeChatId, taskId, path });
+                openWorkbenchTab('changes');
+              }}
+              onOpenProjectFile={(taskId, path) => void engine.handleOpenProjectFile(taskId, path)}
+              onRevealProjectFile={(taskId, path) => void engine.handleRevealProjectFile(taskId, path)}
+              onUndoTask={(taskId) => void engine.undoTask(taskId)}
+              onForkAt={(id,rollback) => void engine.forkChat(engine.activeChatId!, id,rollback)}
+              onRetryMessage={(taskId) => void engine.retryMessage(taskId)}
+              onQuoteSelection={(text) => engine.quoteToComposer(text)}
+              onSideAskSelection={(text, sourceText) => {
+                engine.startSideAsk({ text, sourceText }, false);
+                openWorkbenchTab('ask');
+                setSideFocusSeq((n) => n + 1);
+              }}
+              onCopiedSelection={() => engine.raiseNotice('info', '已复制选中文本。')}
+              onReactMessage={(messageId, reaction) => {
+                if (engine.activeChatId) void engine.reactMessage(engine.activeChatId, messageId, reaction);
+              }}
+            />
+
+            <Composer
+              mode={engine.hello?.mode || 'core'}
+              canSend={Boolean(engine.connected && engine.hello?.capabilities.chatSend)}
+              isRunning={engine.isRunning}
+              activeProject={engine.activeProject}
+              models={engine.composerModels}
+              activeModelId={engine.activeModelId}
+              reasoningOverride={engine.reasoningOverride}
+              usage={engine.latestResult?.usage}
+              uiPrefs={engine.uiPrefs}
+              draftText={engine.draftText}
+              draftImages={engine.draftImages}
+              composerContext={engine.composerContext}
+              retryReady={engine.retryReady}
+              pendingInstructions={engine.pendingInstructions}
+              pendingApproval={engine.pendingApproval}
+              activeTaskId={engine.activeChat?.activeTaskId || null}
+              focusSeq={engine.composerFocusSeq}
+              onDraftTextChange={engine.setDraftText}
+              onAddImages={engine.addDraftImages}
+              onRemoveImage={engine.removeDraftImage}
+              onComposerContextChange={engine.setComposerContext}
+              onUpdatePending={engine.updatePendingInstruction}
+              onResolveApproval={engine.resolveApproval}
+              onSetFullAccess={engine.setFullAccess}
+              onListProjectFiles={engine.listProjectFiles}
+              onSelectModel={engine.selectModel}
+              onSelectReasoning={engine.setReasoningOverride}
+              onOpenSettings={actions.openSettings}
+              onOpenInsights={actions.insights}
+              onPlanWorkflow={handlePlanWorkflow}
+              workflows={botStore.workflows}
+              onStartWorkflow={handleStartWorkflow}
+              onOpenWorkflowBlueprint={handleOpenWorkflowBlueprint}
+              onSteer={engine.steer}
+              onSend={engine.sendMessage}
+              onCancel={engine.cancelActiveTask}
+              onWarn={actions.warn}
+              onCancelRetry={engine.cancelRetry}
+            />
+          </>
+        )}
         </MessageContext.Provider>
         </>
         )}

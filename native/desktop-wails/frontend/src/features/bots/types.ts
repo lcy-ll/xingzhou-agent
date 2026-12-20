@@ -197,6 +197,11 @@ export interface WorkflowTaskRecord {
   title: string;
   text: string;
   status: string;
+  workflowSnapshotJson?: string;
+  stateJson?: string;
+  pinsJson?: string;
+  permissionJson?: string;
+  worktreeJson?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -317,7 +322,7 @@ export type ActiveView =
   | { kind: 'routines' }
   | { kind: 'new_bot' }
   | { kind: 'edit_bot'; botId: string }
-  | { kind: 'bot'; botId: string; tab?: BotRightTab }
+  | { kind: 'bot'; botId: string; tab?: BotRightTab; chatId?: string }
   | { kind: 'project'; projectId: string; tab?: 'sessions' | 'tasks' };
 
 export type BotRightTab = 'work' | 'memory' | 'files' | 'routines' | 'channels' | 'settings';

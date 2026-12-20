@@ -99,6 +99,16 @@ export interface ComposerProps {
   ) => Promise<unknown>;
   /** 打开当前选择工作流的执行蓝图，调整节点模型/权限后再启动。 */
   onOpenWorkflowBlueprint?: (workflowId: string) => void;
+  /** 新对话首页内联模式（对话 / 工作流）与项目选择等可选扩展，由首页容器注入。 */
+  homeMode?: 'chat' | 'workflow';
+  onHomeModeChange?: (mode: 'chat' | 'workflow') => void;
+  selectedWorkflowId?: string;
+  onSelectedWorkflowChange?: (workflowId: string) => void;
+  selectedWorkflowStepCount?: number;
+  projects?: ProjectRecord[];
+  onSelectProject?: (projectId: string | null) => void;
+  onPickProject?: () => void;
+  onEditWorkflow?: (workflowId: string) => void;
   onSteer: () => Promise<void>;
   onSend: (scenario?: string) => void;
   onCancel: () => void;

@@ -10,7 +10,9 @@ import type { GroupInfo } from '../features/group-chat/types';
 import { CrewAvatar } from '../features/crew-avatars/CrewAvatar';
 import { CrewAvatarModal } from '../features/crew-avatars/CrewAvatarPicker';
 import { BotAvatarBadge } from '../features/bots/BotAvatarBadge';
-import type { ActiveView, BotRecord, SessionRecord } from '../features/bots/types';
+import type { ActiveView, BotChatRecord, BotRecord, SessionRecord, WorkflowTaskRecord } from '../features/bots/types';
+import type { WorkflowDefinition, WorkflowTaskState } from '../features/workflows/types';
+import '../styles/new-chat-home.css';
 import {
   IconArchive,
   IconBoat,
@@ -74,10 +76,15 @@ interface SidebarProps {
   /** 最终版三段式导航与 Bot 工作会话扩展 props。 */
   activeView?: ActiveView;
   bots?: BotRecord[];
+  /** 每个 Bot 的对话列表（按 botId 分组），用于侧栏 Bot 卡片展开显示。 */
+  botConversations?: Record<string, BotChatRecord[]>;
   workSessions?: SessionRecord[];
+  workflowTasks?: WorkflowTaskRecord[];
   onNavigate?: (view: ActiveView) => void;
+  onNewBotChat?: (botId: string) => void | Promise<unknown>;
   onOpenProjectPage?: (projectId: string) => void;
   onSelectWorkSession?: (session: SessionRecord) => void;
+  onSelectWorkflowTask?: (taskId: string) => void;
 }
 
 /** 侧栏右键菜单当前激活项状态。 */
@@ -93,6 +100,62 @@ type RenameTarget =
   | { kind: 'project'; id: string; value: string }
   | { kind: 'group'; id: string; value: string }
   | null;
+
+/** Bot 运行状态到中文文案的映射（与 BotStatus 对应）。 */
+const BOT_STATUS_TEXT: Record<string, string> = {
+  idle: '空闲',
+  running: '运行中',
+  needs_you: '需要你',
+  paused: '已暂停',
+};
+
+interface SidebarWorkflowRound {
+  id: string;
+  stepCode: string;
+  stepName: string;
+  status: string;
+  note: string;
+}
+
+/** 从工作流任务的快照与状态 JSON 解析步骤轮次，供左侧栏项目树展开展示。 */
+function parseSidebarWorkflowRounds(task: WorkflowTaskRecord): SidebarWorkflowRound[] {
+  if (!task.stateJson) return [];
+  let state: WorkflowTaskState | null = null;
+  let def: WorkflowDefinition | null = null;
+  try {
+    state = JSON.parse(task.stateJson) as WorkflowTaskState;
+  } catch {
+    return [];
+  }
+  if (task.workflowSnapshotJson) {
+    try {
+      def = JSON.parse(task.workflowSnapshotJson) as WorkflowDefinition;
+    } catch {
+      def = null;
+    }
+  }
+  const steps = def?.steps || [];
+  const stepIndexMap = new Map<string, { code: string; name: string }>();
+  steps.forEach((s, idx) => {
+    stepIndexMap.set(s.id, {
+      code: String(idx + 1).padStart(2, '0'),
+      name: s.name || s.id,
+    });
+  });
+  const rounds = Array.isArray(state?.rounds) ? state.rounds : [];
+  return rounds.map((r, idx) => {
+    const info = stepIndexMap.get(r.stepId);
+    const code = info?.code || String(idx + 1).padStart(2, '0');
+    const name = info?.name || r.stepId;
+    return {
+      id: r.id || `${r.stepId}-${idx}`,
+      stepCode: code,
+      stepName: name,
+      status: r.status || '',
+      note: (r.note || r.outcome || '').trim(),
+    };
+  });
+}
 
 // 左侧栏主视图实现（通过底部 memo 导出）
 function SidebarView({
@@ -132,10 +195,14 @@ function SidebarView({
   onDeleteGroup,
   activeView = { kind: 'chat' },
   bots = [],
+  botConversations = {},
   workSessions = [],
+  workflowTasks = [],
   onNavigate,
+  onNewBotChat,
   onOpenProjectPage,
   onSelectWorkSession,
+  onSelectWorkflowTask,
 }: SidebarProps) {
   const [query, setQuery] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -143,7 +210,10 @@ function SidebarView({
   const [searchCollapsedProjects, setSearchCollapsedProjects] = useState<Record<string, boolean>>({});
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [groupsExpanded, setGroupsExpanded] = useState(true);
-  const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({});
+  // Bot 卡片默认展开显示其对话；这里记录被用户折叠的 Bot。
+  const [collapsedBots, setCollapsedBots] = useState<Record<string, boolean>>({});
+  // 工作流任务展开/折叠态（记录手动切换后的状态；未记录时首个含步骤的任务默认展开）。
+  const [wfTaskExpanded, setWfTaskExpanded] = useState<Record<string, boolean>>({});
   const [menu, setMenu] = useState<ContextMenuState>(null);
   const [copySubOpen, setCopySubOpen] = useState(false);
   const [projectSubOpen, setProjectSubOpen] = useState(false);
@@ -168,6 +238,13 @@ function SidebarView({
     lastExpandedChatRef.current = activeChatId;
     setCollapsedProjects((prev) => (prev[projectId] ? { ...prev, [projectId]: false } : prev));
   }, [activeChatId, chats]);
+
+  // 切换到某个 Bot 时自动展开它的对话列表。
+  useEffect(() => {
+    if (activeView.kind !== 'bot' && activeView.kind !== 'edit_bot') return;
+    const botId = activeView.botId;
+    setCollapsedBots((prev) => (prev[botId] ? { ...prev, [botId]: false } : prev));
+  }, [activeView]);
 
   useEffect(() => {
     if (!menu) {
@@ -451,9 +528,9 @@ function SidebarView({
 
       <div className="sidebar-list-wrap">
         {/* 第 2 段：Bots 区（含可折叠群聊子分组与 ＋ 新建 Bot） */}
-        <section className="sb-section" aria-label="Bots">
+        <section className="sb-section" aria-label="Bot">
           <div className="sidebar-section-head">
-            <span className="sidebar-section-label">Bots</span>
+            <span className="sidebar-section-label">Bot</span>
             {onNewBot && (
               <button type="button" className="section-icon-btn" onClick={onNewBot} title="新建 Bot">
                 <IconPlus />
@@ -462,55 +539,91 @@ function SidebarView({
           </div>
 
           {bots
-            .filter((b) => !q || b.name.toLowerCase().includes(q) || b.handle.toLowerCase().includes(q))
+            .filter((b) => {
+              if (!q) return true;
+              if (b.name.toLowerCase().includes(q) || b.handle.toLowerCase().includes(q)) return true;
+              return (botConversations[b.id] || []).some((c) =>
+                (c.kind === 'main' ? '主对话' : c.title || '新对话').toLowerCase().includes(q),
+              );
+            })
             .map((bot) => {
               const selected =
                 (activeView.kind === 'bot' || activeView.kind === 'edit_bot') && activeView.botId === bot.id;
-              const expanded = Boolean(expandedBots[bot.id]);
+              const collapsed = Boolean(collapsedBots[bot.id]);
               const st = bot.paused ? 'paused' : bot.runtimeStatus || 'idle';
+              const chats = (botConversations[bot.id] || []).filter((c) => !c.archived);
+              const defaultChatId = bot.defaultChatId || chats.find((c) => c.kind === 'main')?.id || chats[0]?.id || '';
+              const rel = formatRelativeTime(bot.updatedAt || bot.createdAt, nowTick);
               return (
-                <div key={bot.id} className="sb-bot-item">
-                  <div className={`sb-bot-row ${selected ? 'selected' : ''}`}>
+                <div key={bot.id} className={`sb-bot-card${selected ? ' selected' : ''}${collapsed ? '' : ' expanded'}`}>
+                  <div className="sb-bot-card-head">
                     <button
                       type="button"
-                      className={`sb-bot-chevron ${expanded ? 'expanded' : ''}`}
-                      aria-label={expanded ? '收起 Bot 对话' : '展开 Bot 对话'}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setExpandedBots((prev) => ({ ...prev, [bot.id]: !prev[bot.id] }));
-                      }}
+                      className="sb-bot-card-main"
+                      onClick={() => onNavigate?.({ kind: 'bot', botId: bot.id })}
+                    >
+                      <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={36} />
+                      <span className="sb-bot-card-info">
+                        <span className="sb-bot-card-top">
+                          <span className="sb-bot-card-name">{bot.name}</span>
+                          <span className={`status-dot ${st}`} title={BOT_STATUS_TEXT[st] || st} />
+                          <span className="sb-bot-card-time">{rel}</span>
+                        </span>
+                        <span className="sb-bot-card-meta">
+                          <span>{BOT_STATUS_TEXT[st] || st}</span>
+                          <span className="sb-bot-card-sep">·</span>
+                          <span>{chats.length} 个对话</span>
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`sb-bot-card-toggle${collapsed ? '' : ' expanded'}`}
+                      aria-label={collapsed ? '展开 Bot 对话' : '收起 Bot 对话'}
+                      title={collapsed ? '展开 Bot 对话' : '收起 Bot 对话'}
+                      onClick={() => setCollapsedBots((prev) => ({ ...prev, [bot.id]: !prev[bot.id] }))}
                     >
                       <IconChevronRight className="ico sm" />
                     </button>
-                    <button
-                      type="button"
-                      className="sb-bot-row-btn"
-                      onClick={() => onNavigate?.({ kind: 'bot', botId: bot.id })}
-                    >
-                      <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={20} />
-                      <span className="sb-bot-main">
-                        <span className="sb-bot-name">{bot.name}</span>
-                        <span className="sb-bot-handle">@{bot.handle}</span>
-                      </span>
-                      <span className={`status-dot ${st}`} title={st} />
-                    </button>
                   </div>
-                  {expanded && (
-                    <div className="sb-bot-children">
-                      <button
-                        type="button"
-                        className="sb-subrow-btn"
-                        onClick={() => onNavigate?.({ kind: 'bot', botId: bot.id, tab: 'work' })}
-                      >
-                        主对话
-                      </button>
-                      <button
-                        type="button"
-                        className="sb-subrow-btn"
-                        onClick={() => onNavigate?.({ kind: 'edit_bot', botId: bot.id })}
-                      >
-                        编辑与授权
-                      </button>
+                  {!collapsed && (
+                    <div className="sb-bot-card-chats">
+                      {chats.length === 0 ? (
+                        <div className="sb-bot-card-empty">还没有对话</div>
+                      ) : (
+                        chats.map((chat) => {
+                          const activeChat =
+                            activeView.kind === 'bot' &&
+                            activeView.botId === bot.id &&
+                            (activeView.chatId ? activeView.chatId === chat.id : chat.id === defaultChatId);
+                          const chatTitle = chat.kind === 'main' ? '主对话' : chat.title || '新对话';
+                          return (
+                            <button
+                              key={chat.id}
+                              type="button"
+                              className={`sb-bot-chat-row${activeChat ? ' active' : ''}`}
+                              title={chatTitle}
+                              onClick={() => onNavigate?.({ kind: 'bot', botId: bot.id, chatId: chat.id })}
+                            >
+                              <span className="sb-bot-chat-dot" />
+                              <span className="sb-bot-chat-title">{chatTitle}</span>
+                              <span className="sb-bot-chat-time">
+                                {formatRelativeTime(chat.updatedAt || chat.createdAt, nowTick)}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                      <div className="sb-bot-card-actions">
+                        {onNewBotChat && (
+                          <button type="button" onClick={() => void onNewBotChat(bot.id)}>
+                            ＋ 新对话
+                          </button>
+                        )}
+                        <button type="button" onClick={() => onNavigate?.({ kind: 'edit_bot', botId: bot.id })}>
+                          编辑与授权
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -591,10 +704,10 @@ function SidebarView({
           )}
         </section>
 
-        {/* 第 3 段：Projects 区 + 无项目临时会话 */}
-        <section className="sb-section" aria-label="Projects">
+        {/* 第 3 段：项目区 + 无项目临时会话 */}
+        <section className="sb-section" aria-label="项目">
           <div className="sidebar-section-head">
-            <span className="sidebar-section-label">Projects</span>
+            <span className="sidebar-section-label">项目</span>
             <button
               type="button"
               className="section-icon-btn"
@@ -618,6 +731,12 @@ function SidebarView({
                   if (!wp || wp !== normProjPath) return false;
                   if (!q) return true;
                   return (ws.title || '').toLowerCase().includes(q) || (ws.botName || '').toLowerCase().includes(q);
+                });
+                const projWorkflowTasks = workflowTasks.filter((t) => {
+                  const tp = (t.projectPath || '').replace(/\/+$/, '');
+                  if (!tp || tp !== normProjPath) return false;
+                  if (!q) return true;
+                  return (t.title || '').toLowerCase().includes(q) || (t.text || '').toLowerCase().includes(q);
                 });
                 const projHasBots = projChats.some((c) => Boolean(c.botModelId));
                 const collapsed = Boolean((q ? searchCollapsedProjects : collapsedProjects)[proj.id]);
@@ -656,8 +775,78 @@ function SidebarView({
                         <IconPlus className="ico sm" />
                       </button>
                     </div>
-                    {!collapsed && (projChats.length > 0 || projWorkSessions.length > 0) && (
+                    {!collapsed && (projWorkflowTasks.length > 0 || projChats.length > 0 || projWorkSessions.length > 0) && (
                       <div className={`project-children ${projHasBots ? 'has-bots' : ''}`}>
+                        {projWorkflowTasks.map((wfTask, taskIdx) => {
+                          const rounds = parseSidebarWorkflowRounds(wfTask);
+                          const hasRounds = rounds.length > 0;
+                          const expanded =
+                            wfTask.id in wfTaskExpanded
+                              ? wfTaskExpanded[wfTask.id]
+                              : hasRounds && (taskIdx === 0 || wfTask.status === 'running' || wfTask.status === 'needs_you');
+                          const rel = formatRelativeTime(wfTask.updatedAt || wfTask.createdAt, nowTick);
+                          return (
+                            <div key={wfTask.id} className="sb-wf-task-group">
+                              <div className="sb-wf-task-row">
+                                {hasRounds ? (
+                                  <button
+                                    type="button"
+                                    className={`sb-wf-chevron ${expanded ? 'expanded' : ''}`}
+                                    aria-label={expanded ? '收起步骤' : '展开步骤'}
+                                    onClick={() =>
+                                      setWfTaskExpanded((prev) => ({ ...prev, [wfTask.id]: !expanded }))
+                                    }
+                                  >
+                                    <IconChevronRight className="ico xs" />
+                                  </button>
+                                ) : (
+                                  <span className="sb-wf-chevron" aria-hidden="true" />
+                                )}
+                                <button
+                                  type="button"
+                                  className="sb-wf-task-main"
+                                  title={wfTask.title || '工作流任务'}
+                                  onClick={() => onSelectWorkflowTask?.(wfTask.id)}
+                                >
+                                  <span className={`sb-wf-status-ring ${wfTask.status}`} />
+                                  <span className="sb-wf-task-title">{wfTask.title || '工作流任务'}</span>
+                                  <span className="session-time">{rel}</span>
+                                </button>
+                              </div>
+                              {hasRounds && expanded && (
+                                <div className="sb-wf-rounds">
+                                  {rounds.map((rd) => {
+                                    const dotCls =
+                                      rd.status === 'done'
+                                        ? 'done'
+                                        : rd.status === 'running'
+                                          ? 'running'
+                                          : rd.status === 'needs_you'
+                                            ? 'needs_you'
+                                            : rd.status === 'failed' || rd.status === 'cancelled'
+                                              ? 'error'
+                                              : '';
+                                    return (
+                                      <button
+                                        key={rd.id}
+                                        type="button"
+                                        className="sb-wf-round-item"
+                                        title={`${rd.stepCode} ${rd.stepName}${rd.note ? ` · ${rd.note}` : ''}`}
+                                        onClick={() => onSelectWorkflowTask?.(wfTask.id)}
+                                      >
+                                        <span className={`sb-wf-round-dot ${dotCls}`} />
+                                        <span className="sb-wf-step-pill">
+                                          {rd.stepCode} {rd.stepName}
+                                        </span>
+                                        {rd.note && <span className="sb-wf-round-text">{rd.note}</span>}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                         {projChats.map((c) => renderChatRow(c, false, projHasBots))}
                         {projWorkSessions.map((ws) => (
                           <button

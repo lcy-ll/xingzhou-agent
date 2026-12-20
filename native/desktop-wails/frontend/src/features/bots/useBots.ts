@@ -27,6 +27,7 @@ import type {
 export function useBots(connected: boolean) {
   const [bots, setBots] = useState<BotRecord[]>([]);
   const [agents, setAgents] = useState<AgentDescriptor[]>([]);
+  const [botChats, setBotChats] = useState<Record<string, BotChatRecord[]>>({});
   const [workSessions, setWorkSessions] = useState<SessionRecord[]>([]);
   const [projectMetas, setProjectMetas] = useState<ProjectMeta[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowRecord[]>([]);
@@ -51,6 +52,37 @@ export function useBots(connected: boolean) {
       // 忽略暂不可用错误
     }
   }, [connected]);
+
+  // 拉取每个 Bot 的对话列表，供侧栏 Bot 卡片展开显示；单个 Bot 失败不影响其它 Bot。
+  const refreshBotChats = useCallback(async (botId?: string) => {
+    if (!connected) return;
+    const ids = botId ? [botId] : bots.map((b) => b.id);
+    if (ids.length === 0) return;
+    const pairs = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const list = await engineCall<BotChatRecord[]>('bots.chats.list', { botId: id });
+          return [id, Array.isArray(list) ? list : []] as const;
+        } catch {
+          return [id, [] as BotChatRecord[]] as const;
+        }
+      }),
+    );
+    setBotChats((prev) => {
+      const next = { ...prev };
+      for (const [id, list] of pairs) next[id] = list;
+      return next;
+    });
+  }, [connected, bots]);
+
+  useEffect(() => {
+    if (!connected) return;
+    if (bots.length === 0) {
+      setBotChats({});
+      return;
+    }
+    void refreshBotChats();
+  }, [connected, bots, refreshBotChats]);
 
   const reload = useCallback(async () => {
     if (!connected) return;
@@ -108,6 +140,8 @@ export function useBots(connected: boolean) {
         const botId = String(ev.data?.botId || '');
         if (botId) {
           setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, runtimeStatus: 'idle' } : b)));
+          // 对话结束后刷新该 Bot 的对话列表，更新侧栏的最近时间与顺序。
+          void refreshBotChats(botId);
         }
       } else if (ev.type === 'bot.work.updated') {
         void reloadWorkSessions();
@@ -124,7 +158,7 @@ export function useBots(connected: boolean) {
     return () => {
       if (typeof off === 'function') off();
     };
-  }, [connected, reloadWorkSessions]);
+  }, [connected, reloadWorkSessions, refreshBotChats]);
 
   const subscribeBotEvents = useCallback((listener: (ev: BotStreamEvent) => void) => {
     eventListenersRef.current.add(listener);
@@ -173,7 +207,9 @@ export function useBots(connected: boolean) {
   }, [call]);
 
   const createBotChat = useCallback(async (botId: string, title: string): Promise<BotChatRecord> => {
-    return call<BotChatRecord>('bots.chats.create', { botId, title });
+    const created = await call<BotChatRecord>('bots.chats.create', { botId, title });
+    setBotChats((prev) => ({ ...prev, [botId]: [...(prev[botId] || []), created] }));
+    return created;
   }, [call]);
 
   const listBotWork = useCallback(async (botId: string): Promise<BotWorkRecord[]> => {
@@ -303,6 +339,7 @@ export function useBots(connected: boolean) {
   return {
     bots,
     agents,
+    botChats,
     workSessions,
     projectMetas,
     workflows,
@@ -314,6 +351,7 @@ export function useBots(connected: boolean) {
     clearError,
     reload,
     reloadWorkSessions,
+    refreshBotChats,
     subscribeBotEvents,
     createBot,
     updateBot,

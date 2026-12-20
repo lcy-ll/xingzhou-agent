@@ -4,8 +4,8 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ModelInfo, ProjectRecord } from '../../types';
 import type { WorkflowRecord, WorkflowTaskRecord } from '../bots/types';
 import { approveWorkflow, startWorkflowTaskWithConfig, validateWorkflow } from './api';
+import { WorkflowCanvas } from './WorkflowCanvas';
 import {
-  KETTU_MODE_LABEL,
   PERMISSION_HINT,
   PERMISSION_LABEL,
   type WorkflowDefinition,
@@ -83,7 +83,6 @@ export function WorkflowBlueprint({ workflow, projects, models, onBack, onEdit, 
   const current = steps.find((st) => st.id === selectedStep) || steps[0] || null;
 
   const stepIndex = (id: string) => steps.findIndex((s) => s.id === id) + 1;
-  const stepName = (id: string) => (id === 'end' ? '结束' : steps.find((s) => s.id === id)?.name || id);
 
   const updatePin = (stepId: string, patch: Partial<WorkflowStepPin>) => {
     setPins((prev) => {
@@ -299,53 +298,32 @@ export function WorkflowBlueprint({ workflow, projects, models, onBack, onEdit, 
           <section className="wb-section wf-blueprint-canvas">
             <div className="wf-blueprint-section-head">
               <h2 className="wb-section-title">流程图</h2>
-              <span className="wb-section-sub">点击任意节点可单独指定该步模型或权限模式</span>
+              <span className="wb-section-sub">拖动画布平移、滚轮缩放；点击任意节点可单独指定该步模型或权限模式</span>
             </div>
-            {steps.length === 0 ? (
+            {!definition || steps.length === 0 ? (
               <div className="wb-empty">正在读取工作流定义…</div>
             ) : (
-              <div className="wf-bp-steps">
-                {steps.map((step, idx) => {
+              <WorkflowCanvas
+                definition={definition}
+                selectedStepId={selectedStep}
+                onSelectStep={setSelectedStep}
+                height={480}
+                stepInfo={(step) => {
                   const pin = pinOf(step.id);
                   const pinModel = pin.modelId || step.model || '';
                   const effectivePerm = pin.permission || step.permission || '';
-                  return (
-                    <button
-                      key={step.id}
-                      type="button"
-                      className={`wf-bp-node ${selectedStep === step.id ? 'selected' : ''}`}
-                      onClick={() => setSelectedStep(step.id)}
-                    >
-                      <div className="wf-bp-node-head">
-                        <span className="wf-bp-node-index">{String(idx + 1).padStart(2, '0')}</span>
-                        <strong>{step.name || step.id}</strong>
-                        <span className={`wf-chip ${step.mode === 'input' || step.mode === 'review' ? 'needs' : 'accent'}`}>
-                          {KETTU_MODE_LABEL[step.mode || 'auto'] || step.mode}
-                        </span>
-                        {step.outcomes?.some((oc) => oc.to.length > 1) && <span className="wf-chip">并行</span>}
-                      </div>
-                      {step.prompt && <p className="wf-bp-prompt">{step.prompt}</p>}
-                      <div className="wf-bp-node-meta">
-                        <span>
-                          {pinModel
-                            ? `模型：${modelLabel(models, pinModel)}${pin.effort || step.effort ? ` · ${pin.effort || step.effort}` : ''}`
-                            : autoModel
-                              ? '模型：Auto · Agent 选模型'
-                              : '模型：跟随任务'}
-                        </span>
-                        {effectivePerm && <span>权限：{PERMISSION_LABEL[effectivePerm] || effectivePerm}</span>}
-                      </div>
-                      <div className="wf-bp-outcomes">
-                        {(step.outcomes || []).map((oc) => (
-                          <span key={oc.name} className="wf-bp-outcome">
-                            {oc.name} → {oc.to.map((to) => `${stepIndex(to) ? String(stepIndex(to)).padStart(2, '0') : ''} ${stepName(to)}`.trim()).join(' / ')}
-                          </span>
-                        ))}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                  const lines: string[] = [];
+                  if (pinModel) {
+                    lines.push(`模型：${modelLabel(models, pinModel)}${pin.effort || step.effort ? ` · ${pin.effort || step.effort}` : ''}`);
+                  } else if (autoModel) {
+                    lines.push('模型：Auto · Agent 选模型');
+                  } else {
+                    lines.push('模型：跟随任务');
+                  }
+                  if (effectivePerm) lines.push(`权限：${PERMISSION_LABEL[effectivePerm] || effectivePerm}`);
+                  return { lines };
+                }}
+              />
             )}
           </section>
 

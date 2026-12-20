@@ -2261,7 +2261,8 @@ steps:
   );
   assert.equal(q('#wf-edit-name')?.value, '自动规划流程', '生成后应进入编辑器并带出名称');
   assert(q('#wf-edit-yaml')?.value.includes('id: design'), '生成后编辑器应带出规划 YAML');
-  assert(q('.wf-step'), '编辑器应预览规划出的步骤流程图');
+  assert(q('.wf-canvas .wf-cv-node'), '编辑器应预览规划出的步骤画布');
+  assert(q('.wf-cv-edge'), '编辑器画布应绘制步骤连线');
   await press('.wf-page button, .wb-page button', '保存到工作流库');
   await wait(150);
   assert.equal(w.__wfCreateReqs.length, 1, '确认后应保存规划出的工作流');
@@ -2503,15 +2504,25 @@ steps:
   await press('.wf-card-actions button', '启动');
   await wait(200);
   assert(q('.wf-blueprint-head')?.textContent.includes('权限与节点'), '应进入执行蓝图');
-  assert.equal(w.document.querySelectorAll('.wf-bp-node').length, 2, '蓝图应显示两个步骤节点');
+  assert(q('.wf-canvas'), '蓝图应显示图形画布');
+  assert.equal(w.document.querySelectorAll('.wf-cv-node').length, 2, '蓝图应显示两个步骤节点');
   assert(q('.wf-blueprint-head').textContent.includes('2 步'), '蓝图头部应显示步数统计');
-  assert(q('.wf-bp-node.selected')?.textContent.includes('步骤A'), '默认选中第一步');
-  const stepBNode = Array.from(w.document.querySelectorAll('.wf-bp-node')).find(
-    (el) => el.querySelector('.wf-bp-node-head strong')?.textContent === '步骤B',
+  assert.equal(w.document.querySelectorAll('.wf-cv-edge').length, 2, '画布应绘制两条流转连线');
+  assert(q('.wf-cv-edge-label')?.textContent.includes('完成'), '连线应标注结果名称');
+  assert(q('.wf-cv-end')?.textContent.includes('结束'), '画布应显示结束节点');
+  assert(q('.wf-cv-node.selected')?.textContent.includes('步骤A'), '默认选中第一步');
+  const stepBNode = Array.from(w.document.querySelectorAll('.wf-cv-node')).find(
+    (el) => el.querySelector('.wf-cv-node-name')?.textContent === '步骤B',
   );
   stepBNode.click();
   await wait();
-  assert(q('.wf-bp-inspector')?.textContent.includes('第 2 步 · 步骤B'), '点击节点应切换检查器');
+  assert(q('.wf-bp-inspector')?.textContent.includes('第 2 步 · 步骤B'), '点击画布节点应切换检查器');
+  const zoomBefore = q('.wf-canvas-zoom')?.textContent;
+  Array.from(w.document.querySelectorAll('.wf-canvas-tools button')).find((b) => b.getAttribute('aria-label') === '放大').click();
+  await wait();
+  assert.notEqual(q('.wf-canvas-zoom')?.textContent, zoomBefore, '画布放大按钮应改变缩放比例');
+  await press('.wf-canvas-tools button', '适应');
+  await wait();
   const pinnedBtn = Array.from(w.document.querySelectorAll('.wf-seg-sm button')).find((b) => b.textContent.trim() === '单独指定');
   pinnedBtn.click();
   await wait();

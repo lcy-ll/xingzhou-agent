@@ -22,6 +22,19 @@ export function planWorkflow(input: WorkflowPlanInput): Promise<WorkflowPlanResu
   return engineCall<WorkflowPlanResult>('workflows.plan', { ...input });
 }
 
+/** 启动工作流任务，支持传入蓝图节点配置与执行设置。 */
+export function startWorkflowTaskWithConfig(
+  input: StartTaskInput & {
+    pinsJson?: string;
+    permissionJson?: string;
+    worktreeJson?: string;
+    maxRounds?: number;
+    maxDurationMinutes?: number;
+  },
+): Promise<WorkflowTaskRecord> {
+  return engineCall<WorkflowTaskRecord>('workflows.tasks.start', { ...input });
+}
+
 export function approveWorkflow(id: string): Promise<WorkflowRecord> {
   return engineCall<WorkflowRecord>('workflows.approve', { id });
 }

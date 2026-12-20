@@ -11,6 +11,26 @@ export interface WorkflowOutcome {
   limit?: number;
 }
 
+export interface WorkflowStepInput {
+  placeholder?: string;
+  allowAttachments?: boolean;
+  required?: boolean;
+  choices?: string[];
+}
+
+export interface WorkflowStepOptions {
+  reviewOf?: string;
+  tools?: string[];
+  host?: string;
+  project?: string;
+  role?: string;
+  modelHint?: string;
+  permission?: string;
+  agent?: string;
+  model?: string;
+  effort?: string;
+}
+
 export interface WorkflowStep {
   id: string;
   name?: string;
@@ -21,6 +41,19 @@ export interface WorkflowStep {
   hint?: string;
   reviewOf?: string;
   outcomes: WorkflowOutcome[];
+  input?: WorkflowStepInput;
+  output?: string;
+  next?: string[];
+  branches?: { label: string; to?: string; end?: string; limit?: number }[];
+  options?: WorkflowStepOptions;
+  tools?: string[];
+  modelHint?: string;
+  host?: string;
+  project?: string;
+  permission?: string;
+  agent?: string;
+  model?: string;
+  effort?: string;
 }
 
 export interface WorkflowLimits {
@@ -31,8 +64,11 @@ export interface WorkflowLimits {
 }
 
 export interface WorkflowDefinition {
+  format?: number;
   name: string;
+  shortName?: string;
   description?: string;
+  when?: string;
   limits: WorkflowLimits;
   steps: WorkflowStep[];
 }
@@ -97,14 +133,38 @@ export interface WorkflowPlanInput {
   description: string;
   modelId?: string;
   allowParallel?: boolean;
-  autoReview?: boolean;
+  humanDecision?: boolean;
+  baseYaml?: string;
+  refineInstruction?: string;
 }
 
-/** 工作流自动规划结果：YAML 已通过静态校验，可直接交给编辑器确认保存。 */
+/** 工作流自动规划结果：可能匹配已有工作流（reuse），或返回已校验的新定义供确认保存。 */
 export interface WorkflowPlanResult {
   name: string;
+  shortName?: string;
+  summary?: string;
+  decision?: string;
+  matchedWorkflowId?: string;
   yaml: string;
   definition: WorkflowDefinition;
+}
+
+/** 蓝图节点单独指定配置（与后端 pins_json 字段一致）。 */
+export interface WorkflowStepPin {
+  agentId?: string;
+  modelId?: string;
+  effort?: string;
+  permission?: string;
+}
+
+/** 工作流任务执行设置（写入 permissionJson 与 pinsJson）。 */
+export interface WorkflowLaunchConfig {
+  mode: string;
+  auto: boolean;
+  sessionModel?: string;
+  maxRounds?: number;
+  maxDurationMinutes?: number;
+  pins: Record<string, WorkflowStepPin>;
 }
 
 export interface StartTaskInput {
@@ -148,6 +208,28 @@ export const STEP_MODE_LABEL: Record<string, string> = {
   input: '人工输入',
   collab: '人机协作',
   review: '人工审查',
+};
+
+export const KETTU_MODE_LABEL: Record<string, string> = {
+  auto: '自动',
+  input: '输入',
+  collab: '协作',
+  review: '审阅',
+};
+
+export const PERMISSION_LABEL: Record<string, string> = {
+  '': '跟随工作流',
+  read: '只读',
+  workspace: '工作区访问',
+  auto_review: '自动审查',
+  full: '完全访问',
+};
+
+export const PERMISSION_HINT: Record<string, string> = {
+  read: '只读分析，不修改文件也不执行命令',
+  workspace: '允许读写项目内文件，命令与项目外操作需人工确认',
+  auto_review: '安全操作自动放行，风险操作再升级人工确认',
+  full: '不弹审批，所有操作直接执行',
 };
 
 export const HAND_IN_LABEL: Record<string, string> = {

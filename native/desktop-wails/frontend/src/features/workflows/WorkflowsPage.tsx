@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { engineCall } from '../../bridge';
-import type { ProjectRecord } from '../../types';
+import type { ModelInfo, ProjectRecord } from '../../types';
 import type { WorkflowRecord, WorkflowTaskRecord } from '../bots/types';
 import { startWorkflowTask } from './api';
 import { WorkflowEditor } from './WorkflowEditor';
 import { WorkflowPlanner } from './WorkflowPlanner';
+import { WorkflowBlueprint } from './WorkflowBlueprint';
 import { WorkflowTaskView } from './WorkflowTaskView';
 import { TASK_STATUS_LABEL, type WorkflowPlanResult } from './types';
 import './workflows.css';
@@ -19,11 +20,16 @@ interface Props {
   /** 从对话输入框或项目页带入的规划草稿；非空时直接打开编辑器供用户确认。 */
   incomingDraft?: { name: string; yaml: string; nonce?: number } | null;
   onDraftConsumed?: () => void;
+  incomingBlueprintId?: string | null;
+  onBlueprintConsumed?: () => void;
+  incomingTaskId?: string | null;
+  onTaskConsumed?: () => void;
   /** 写操作成功后通知父级刷新 Bot/工作流/任务缓存，避免切换视图后状态回退。 */
+  models?: ModelInfo[];
   onChanged?: () => void;
 }
 
-type Mode = 'library' | 'editor' | 'task';
+type Mode = 'library' | 'editor' | 'task' | 'launch';
 
 function taskStatusClass(status: string): string {
   switch (status) {
@@ -43,11 +49,12 @@ function taskStatusClass(status: string): string {
   }
 }
 
-export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, incomingDraft, onDraftConsumed, onChanged }: Props) {
+export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, incomingDraft, onDraftConsumed, incomingBlueprintId, onBlueprintConsumed, incomingTaskId, onTaskConsumed, models = [], onChanged }: Props) {
   const [localWorkflows, setLocalWorkflows] = useState<WorkflowRecord[]>(workflows);
   const [localTasks, setLocalTasks] = useState<WorkflowTaskRecord[]>(tasks);
   const [mode, setMode] = useState<Mode>('library');
   const [editing, setEditing] = useState<WorkflowRecord | null>(null);
+  const [launchWorkflow, setLaunchWorkflow] = useState<WorkflowRecord | null>(null);
   const [editorDraft, setEditorDraft] = useState<{ name: string; yaml: string } | null>(null);
   const [draftNonce, setDraftNonce] = useState(0);
   const [taskId, setTaskId] = useState<string | null>(null);
@@ -67,6 +74,22 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, incomingDr
   useEffect(() => {
     setLocalTasks(tasks);
   }, [tasks]);
+
+  useEffect(() => {
+    if (!incomingBlueprintId) return;
+    const found = localWorkflows.find((w) => w.id === incomingBlueprintId);
+    onBlueprintConsumed?.();
+    if (!found) return;
+    setLaunchWorkflow(found);
+    setMode('launch');
+  }, [incomingBlueprintId, localWorkflows, onBlueprintConsumed]);
+
+  useEffect(() => {
+    if (!incomingTaskId) return;
+    setTaskId(incomingTaskId);
+    setMode('task');
+    onTaskConsumed?.();
+  }, [incomingTaskId, onTaskConsumed]);
 
   // 外部带入的规划草稿直接进入编辑器；消费后通知父级清空，避免再次切回时重复打开。
   useEffect(() => {
@@ -193,6 +216,38 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, incomingDr
     );
   }
 
+  if (mode === 'launch' && launchWorkflow) {
+    return (
+      <WorkflowBlueprint
+        key={launchWorkflow.id + launchWorkflow.hash}
+        workflow={launchWorkflow}
+        projects={projects}
+        models={models}
+        onBack={() => {
+          setLaunchWorkflow(null);
+          setMode('library');
+          void refreshTasks();
+        }}
+        onEdit={() => {
+          setEditing(launchWorkflow);
+          setMode('editor');
+        }}
+        onApproved={(wf) => {
+          upsertWorkflow(wf);
+          setLaunchWorkflow(wf);
+          onChanged?.();
+        }}
+        onStarted={(task) => {
+          void refreshTasks();
+          onChanged?.();
+          setTaskId(task.id);
+          setLaunchWorkflow(null);
+          setMode('task');
+        }}
+      />
+    );
+  }
+
   if (mode === 'editor') {
     return (
       <div className="wb-page">
@@ -248,6 +303,14 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, incomingDr
 
         <WorkflowPlanner
           onGenerated={(result: WorkflowPlanResult) => {
+            if (result.decision === 'reuse' && result.matchedWorkflowId) {
+              const matched = localWorkflows.find((w) => w.id === result.matchedWorkflowId);
+              if (matched) {
+                setLaunchWorkflow(matched);
+                setMode('launch');
+                return;
+              }
+            }
             setEditorDraft({ name: result.name, yaml: result.yaml });
             setDraftNonce((n) => n + 1);
             setEditing(null);
@@ -347,7 +410,10 @@ export function WorkflowsPage({ workflows, tasks, onCreate, onDelete, incomingDr
                         className="wb-btn-accent"
                         disabled={!canStart}
                         title={needsApproval ? '需先批准当前定义' : undefined}
-                        onClick={() => openStart(wf)}
+                        onClick={() => {
+                          setLaunchWorkflow(wf);
+                          setMode('launch');
+                        }}
                       >
                         启动
                       </button>

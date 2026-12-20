@@ -27,7 +27,7 @@ import { NewBotPage, EditBotPage } from './features/bots/NewBotPage';
 import { BotWorkspaceView } from './features/bots/BotWorkspaceView';
 import { OverviewPage } from './features/bots/OverviewPage';
 import { WorkflowsPage } from './features/bots/WorkflowsPage';
-import { planWorkflow } from './features/workflows/api';
+import { planWorkflow, startWorkflowTaskWithConfig } from './features/workflows/api';
 import { RoutinesPage } from './features/bots/RoutinesPage';
 import { ProjectPage } from './features/bots/ProjectPage';
 import { BotAvatarBadge } from './features/bots/BotAvatarBadge';
@@ -127,6 +127,8 @@ export function App() {
   const [groupDialog, setGroupDialog] = useState<{ mode: 'create' } | { mode: 'edit'; group: GroupInfo } | null>(null);
   const [workSessionModal, setWorkSessionModal] = useState<{ loading: boolean; detail: SessionDetail | null; error: string } | null>(null);
   const [workflowDraft, setWorkflowDraft] = useState<{ name: string; yaml: string; nonce: number } | null>(null);
+  const [blueprintWorkflowId, setBlueprintWorkflowId] = useState<string | null>(null);
+  const [workflowTaskId, setWorkflowTaskId] = useState<string | null>(null);
   const botsProject = engine.projects.find((project) => project.id === botsProjectId);
   const botsEnabled = Boolean(engine.connected && engine.hello?.capabilities.projectBots);
   const groups = useGroups(botsEnabled);
@@ -154,18 +156,52 @@ export function App() {
   const handlePlanWorkflow = useCallback(
     async (
       description: string,
-      opts: { allowParallel: boolean; autoReview: boolean; modelId?: string },
+      opts: { allowParallel: boolean; humanDecision: boolean; modelId?: string },
     ) => {
       const result = await planWorkflow({
         description,
         modelId: opts.modelId || engine.activeModelId || undefined,
         allowParallel: opts.allowParallel,
-        autoReview: opts.autoReview,
+        humanDecision: opts.humanDecision,
       });
+      if (result.decision === 'reuse' && result.matchedWorkflowId) {
+        setBlueprintWorkflowId(result.matchedWorkflowId);
+        setActiveView({ kind: 'workflows' });
+        return result;
+      }
       openWorkflowDraft({ name: result.name, yaml: result.yaml });
       return result;
     },
     [engine.activeModelId, openWorkflowDraft],
+  );
+  const clearBlueprintId = useCallback(() => setBlueprintWorkflowId(null), []);
+  const clearIncomingTask = useCallback(() => setWorkflowTaskId(null), []);
+  const handleOpenWorkflowBlueprint = useCallback((workflowId: string) => {
+    setBlueprintWorkflowId(workflowId);
+    setActiveView({ kind: 'workflows' });
+  }, []);
+  const handleStartWorkflow = useCallback(
+    async (
+      workflowId: string,
+      description: string,
+      opts: { modelId?: string; permission: string },
+    ) => {
+      const task = await startWorkflowTaskWithConfig({
+        workflowId,
+        projectPath: engine.activeProject?.path || '',
+        title: (description || '工作流任务').slice(0, 40),
+        text: description,
+        permissionJson: JSON.stringify({
+          mode: opts.permission,
+          sessionModel: opts.modelId || engine.activeModelId || undefined,
+          auto: false,
+        }),
+      });
+      setWorkflowTaskId(task.id);
+      setActiveView({ kind: 'workflows' });
+      return task;
+    },
+    [engine.activeModelId, engine.activeProject?.path],
   );
   const openActiveProjectBots = useCallback(() => {
     if (activeProjectId) setBotsProjectId(activeProjectId);
@@ -585,6 +621,11 @@ export function App() {
             onDelete={botStore.deleteWorkflow}
             incomingDraft={workflowDraft}
             onDraftConsumed={clearWorkflowDraft}
+            incomingBlueprintId={blueprintWorkflowId}
+            onBlueprintConsumed={clearBlueprintId}
+            incomingTaskId={workflowTaskId}
+            onTaskConsumed={clearIncomingTask}
+            models={engine.models}
             onChanged={() => void botStore.reload()}
           />
         ) : activeView.kind === 'routines' ? (
@@ -755,6 +796,9 @@ export function App() {
           onOpenSettings={actions.openSettings}
           onOpenInsights={actions.insights}
           onPlanWorkflow={handlePlanWorkflow}
+          workflows={botStore.workflows}
+          onStartWorkflow={handleStartWorkflow}
+          onOpenWorkflowBlueprint={handleOpenWorkflowBlueprint}
           onSteer={engine.steer}
           onSend={engine.sendMessage}
           onCancel={engine.cancelActiveTask}

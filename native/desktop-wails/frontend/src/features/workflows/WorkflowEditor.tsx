@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { WorkflowRecord } from '../bots/types';
-import { approveWorkflow, updateWorkflow, validateWorkflow } from './api';
+import { approveWorkflow, planWorkflow, updateWorkflow, validateWorkflow } from './api';
 import { WorkflowDiagram } from './WorkflowDiagram';
 import type { WorkflowDefinition } from './types';
 
@@ -54,6 +54,9 @@ export function WorkflowEditor({ workflow, draft, onCreate, onSaved, onApproved,
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [current, setCurrent] = useState<WorkflowRecord | null>(workflow || null);
+  const [refineText, setRefineText] = useState('');
+  const [refining, setRefining] = useState(false);
+  const [refineNotice, setRefineNotice] = useState('');
 
   const validate = useCallback(async (raw: string): Promise<WorkflowDefinition | null> => {
     if (!raw.trim()) {
@@ -83,6 +86,29 @@ export function WorkflowEditor({ workflow, draft, onCreate, onSaved, onApproved,
     if (!current) return false;
     return !current.approvedHash || current.approvedHash !== current.hash;
   }, [current]);
+
+  const handleRefine = async (regenerate = false) => {
+    if (!regenerate && !refineText.trim()) return;
+    setRefining(true);
+    setRefineNotice('');
+    setError('');
+    try {
+      const result = await planWorkflow(
+        regenerate
+          ? { description: name || '根据当前定义重新规划', humanDecision: true, allowParallel: false }
+          : { description: '', baseYaml: yaml, refineInstruction: refineText.trim() },
+      );
+      setName(result.name || name);
+      setYaml(result.yaml);
+      await validate(result.yaml);
+      setRefineNotice(result.summary || (regenerate ? '已重新规划流程图' : '已按意见微调流程图'));
+      if (!regenerate) setRefineText('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '规划失败');
+    } finally {
+      setRefining(false);
+    }
+  };
 
   const handleSave = async () => {
     setMessage('');
@@ -184,6 +210,40 @@ steps:
             </div>
           </div>
         </div>
+
+        <div className="wf-refine-bar">
+          <input
+            type="text"
+            className="wb-input"
+            aria-label="微调流程图"
+            value={refineText}
+            onChange={(e) => setRefineText(e.target.value)}
+            placeholder="继续让 AI 微调流程图（如：在第 2 步前加人工确认、把测试拆成并行）…"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleRefine(false);
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="wb-btn-accent"
+            disabled={refining || !refineText.trim()}
+            onClick={() => void handleRefine(false)}
+          >
+            {refining ? '规划中…' : '微调'}
+          </button>
+          <button
+            type="button"
+            className="wb-btn-ghost"
+            disabled={refining}
+            onClick={() => void handleRefine(true)}
+          >
+            重新规划
+          </button>
+        </div>
+        {refineNotice && <div className="wf-note">{refineNotice}</div>}
 
         <div className="wf-layout" style={{ marginTop: 10 }}>
           <div className="wf-stack">

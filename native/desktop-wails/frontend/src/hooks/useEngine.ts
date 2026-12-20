@@ -18,6 +18,7 @@ import {
 import { supportsReasoningTier } from '../types';
 import type {
   ApprovalDecision,
+  PermissionMode,
   ApprovalRequest,
   ChatRecord,
   CommandOutput,
@@ -1127,8 +1128,10 @@ export function useEngine() {
       if (modelId) params.modelId = modelId;
       const model = models.find((item) => item.id === modelId);
       if (savedReasoning && supportsReasoningTier(model, savedReasoning)) params.reasoningEffort = savedReasoning;
-      if (ctx.planOnly) params.planOnly = true;
-      if (scheduled || !uiPrefsRef.current.fullAccess) params.requireApproval = true;
+      const permission: PermissionMode = ctx.permission || (ctx.planOnly ? 'read' : uiPrefsRef.current.fullAccess ? 'full' : 'workspace');
+      if (permission === 'read') params.planOnly = true;
+      if (permission === 'auto_review') params.autoReview = true;
+      if (scheduled || permission !== 'full') params.requireApproval = true;
       if (scenario && helloRef.current?.mode === 'mock') params.scenario = scenario;
 
       try {

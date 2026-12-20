@@ -40,6 +40,7 @@ type runState struct {
 	draft                *ComposerDraft
 	retryTaskID          string
 	planOnly             bool
+	autoReview           bool
 	scenario             string
 	effectsTracked       bool
 	delegated            bool
@@ -276,7 +277,7 @@ func (s *Service) sendLockedWithOptions(input SendInput, team *TeamRun, stepInde
 	s.workers.Add(1)
 	go func() {
 		defer s.workers.Done()
-		s.execute(ctx, run, input.Scenario, input.ReasoningEffort, input.PlanOnly, input.RequireApproval, botName)
+		s.execute(ctx, run, input.Scenario, input.ReasoningEffort, input.PlanOnly, input.RequireApproval, input.AutoReview, botName)
 	}()
 	return run.sendResult(), nil
 }
@@ -330,7 +331,7 @@ func (r *runState) sendResult() SendResult {
 }
 
 // execute 在工作协程中组装 RunInput、调用 Runner.Run 流式处理更新，并在结束时加锁结算任务状态。
-func (s *Service) execute(ctx context.Context, run *runState, scenario, reasoningEffort string, planOnly, requireApproval bool, botName string) {
+func (s *Service) execute(ctx context.Context, run *runState, scenario, reasoningEffort string, planOnly, requireApproval, autoReview bool, botName string) {
 	s.mu.Lock()
 	if run.chat.active != run {
 		s.mu.Unlock()
@@ -345,7 +346,7 @@ func (s *Service) execute(ctx context.Context, run *runState, scenario, reasonin
 	}
 	input := RunInput{
 		ID: run.record.ID, Scenario: scenario, ModelID: run.record.ModelID,
-		ReasoningEffort: reasoningEffort, PlanOnly: planOnly, RequireApproval: requireApproval,
+		ReasoningEffort: reasoningEffort, PlanOnly: planOnly, RequireApproval: requireApproval, AutoReview: autoReview,
 		Project: s.project(run.record.ProjectID),
 		Steering: func(final bool) []string {
 			s.mu.Lock()

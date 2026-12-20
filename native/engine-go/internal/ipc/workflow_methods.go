@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"xingzhou-agent/native/engine-go/internal/model"
+	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/task"
 	"xingzhou-agent/native/engine-go/internal/workflows"
 )
@@ -41,12 +42,32 @@ type workflowTaskDetail struct {
 // dispatchWorkflowV2 处理工作流相关方法；未匹配时返回 handled=false 交给后续分发。
 func (s *Server) dispatchWorkflowV2(req request) (any, bool, error) {
 	switch req.Method {
+	case "workflow.settings.get":
+		if s.config == nil {
+			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持工作流设置。"}
+		}
+		prefs, getErr := s.config.Workflow()
+		return prefs, true, getErr
+
+	case "workflow.settings.save":
+		p, err := params[settings.WorkflowPrefs](req)
+		if err != nil {
+			return nil, true, err
+		}
+		if s.config == nil {
+			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持工作流设置。"}
+		}
+		prefs, saveErr := s.config.SaveWorkflow(p)
+		return prefs, true, saveErr
+
 	case "workflows.plan":
 		p, err := params[struct {
-			Description   string `json:"description"`
-			ModelID       string `json:"modelId"`
-			AllowParallel bool   `json:"allowParallel"`
-			AutoReview    bool   `json:"autoReview"`
+			Description       string `json:"description"`
+			ModelID           string `json:"modelId"`
+			AllowParallel     bool   `json:"allowParallel"`
+			HumanDecision     bool   `json:"humanDecision"`
+			BaseYAML          string `json:"baseYaml"`
+			RefineInstruction string `json:"refineInstruction"`
 		}](req)
 		if err != nil {
 			return nil, true, err
@@ -64,15 +85,36 @@ func (s *Server) dispatchWorkflowV2(req request) (any, bool, error) {
 		if clientErr != nil {
 			return nil, true, clientErr
 		}
+		var existing []workflows.PlanWorkflowRef
+		if s.stores != nil && s.stores.Workflows != nil && strings.TrimSpace(p.BaseYAML) == "" {
+			if list, listErr := s.stores.Workflows.List(); listErr == nil {
+				for _, wf := range list {
+					if !wf.Enabled {
+						continue
+					}
+					summary := ""
+					if def, parseErr := workflows.ParseDefinition(wf.YAML); parseErr == nil {
+						summary = def.Description
+					}
+					existing = append(existing, workflows.PlanWorkflowRef{ID: wf.ID, Name: wf.Name, Summary: summary, YAML: wf.YAML})
+					if len(existing) >= 12 {
+						break
+					}
+				}
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		result, planErr := workflows.Plan(ctx, func(ctx context.Context, messages []model.Message) (string, error) {
 			text, _, streamErr := client.Stream(ctx, selected.ID, "", messages, nil, nil, nil)
 			return text, streamErr
 		}, workflows.PlanOptions{
-			Description:   p.Description,
-			AllowParallel: p.AllowParallel,
-			AutoReview:    p.AutoReview,
+			Description:       p.Description,
+			AllowParallel:     p.AllowParallel,
+			HumanDecision:     p.HumanDecision,
+			Existing:          existing,
+			BaseYAML:          p.BaseYAML,
+			RefineInstruction: p.RefineInstruction,
 		})
 		if planErr != nil {
 			if errors.Is(planErr, workflows.ErrPlanEmpty) || errors.Is(planErr, workflows.ErrInvalidDefinition) {
@@ -110,13 +152,15 @@ func (s *Server) dispatchWorkflowV2(req request) (any, bool, error) {
 
 	case "workflows.tasks.start":
 		p, err := params[struct {
-			WorkflowID     string  `json:"workflowId"`
-			ProjectPath    string  `json:"projectPath"`
-			Title          string  `json:"title"`
-			Text           string  `json:"text"`
-			PinsJSON       string  `json:"pinsJson"`
-			PermissionJSON string  `json:"permissionJson"`
-			WorktreeJSON   *string `json:"worktreeJson"`
+			WorkflowID         string  `json:"workflowId"`
+			ProjectPath        string  `json:"projectPath"`
+			Title              string  `json:"title"`
+			Text               string  `json:"text"`
+			PinsJSON           string  `json:"pinsJson"`
+			PermissionJSON     string  `json:"permissionJson"`
+			WorktreeJSON       *string `json:"worktreeJson"`
+			MaxRounds          int     `json:"maxRounds"`
+			MaxDurationMinutes int     `json:"maxDurationMinutes"`
 		}](req)
 		if err != nil {
 			return nil, true, err
@@ -124,13 +168,20 @@ func (s *Server) dispatchWorkflowV2(req request) (any, bool, error) {
 		if s.stores == nil || s.stores.WorkflowSvc == nil {
 			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持工作流任务。"}
 		}
+		if s.config != nil {
+			if prefs, prefErr := s.config.Workflow(); prefErr == nil && !prefs.Enabled {
+				return nil, true, &task.Error{Code: "unsupported", Message: "工作流功能已在设置中停用。"}
+			}
+		}
 		item, startErr := s.stores.WorkflowSvc.StartTask(context.Background(), p.WorkflowID, workflows.StartOptions{
-			ProjectPath:    p.ProjectPath,
-			Title:          p.Title,
-			Text:           p.Text,
-			PinsJSON:       p.PinsJSON,
-			PermissionJSON: p.PermissionJSON,
-			WorktreeJSON:   p.WorktreeJSON,
+			ProjectPath:        p.ProjectPath,
+			Title:              p.Title,
+			Text:               p.Text,
+			PinsJSON:           p.PinsJSON,
+			PermissionJSON:     p.PermissionJSON,
+			WorktreeJSON:       p.WorktreeJSON,
+			MaxRounds:          p.MaxRounds,
+			MaxDurationMinutes: p.MaxDurationMinutes,
 		})
 		return item, true, mapWorkflowErr(startErr)
 

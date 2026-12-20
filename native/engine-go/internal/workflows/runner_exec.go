@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
+	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/storage"
 	"xingzhou-agent/native/engine-go/internal/task"
 )
@@ -26,6 +28,9 @@ type RunnerExecutor struct {
 
 	mu     sync.Mutex
 	active map[string]context.CancelFunc
+
+	limitMu      sync.Mutex
+	runningSteps int
 
 	hmu      sync.RWMutex
 	onReport func(ctx context.Context, taskID string, in ReportInput) (Task, error)
@@ -69,10 +74,11 @@ func (e *RunnerExecutor) StartStep(_ context.Context, req RunStepRequest) (strin
 			return "", fmt.Errorf("项目目录不可用：%s", projPath)
 		}
 	}
-	modelID := e.pickModel()
+	modelID, agentID := e.resolveStepModel(req)
 	if modelID == "" {
 		return "", errors.New("没有可用模型，请先在设置中配置模型后再执行工作流步骤")
 	}
+	effort := strings.TrimSpace(req.Effort)
 	sessionID := newID("sess")
 	now := nowISO()
 	title := strings.TrimSpace(req.WorkflowName + " · " + req.StepName)
@@ -86,8 +92,8 @@ func (e *RunnerExecutor) StartStep(_ context.Context, req RunStepRequest) (strin
 	err := e.db.WithSQL(func(conn *sql.DB) error {
 		if _, err := conn.Exec(`INSERT INTO sessions (
 			id, kind, origin, project_path, agent_id, model, effort, mode, title, status, task_id, step_id, created_at, updated_at
-		) VALUES (?, 'task_step', 'task', ?, '', ?, '', 'step', ?, 'running', ?, ?, ?, ?)`,
-			sessionID, nullableProject, modelID, title, req.TaskID, req.RoundID, now, now); err != nil {
+		) VALUES (?, 'task_step', 'task', ?, ?, ?, ?, 'step', ?, 'running', ?, ?, ?, ?)`,
+			sessionID, nullableProject, agentID, modelID, effort, title, req.TaskID, req.RoundID, now, now); err != nil {
 			return err
 		}
 		return appendThreadEntry(conn, sessionID, "user", map[string]any{
@@ -107,7 +113,16 @@ func (e *RunnerExecutor) StartStep(_ context.Context, req RunStepRequest) (strin
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
-		e.runStep(sctx, req, sessionID, projPath, modelID)
+		if !e.acquireStepSlot(sctx) {
+			e.touchSession(sessionID, "failed")
+			e.mu.Lock()
+			delete(e.active, sessionID)
+			e.mu.Unlock()
+			cancel()
+			return
+		}
+		defer e.releaseStepSlot()
+		e.runStep(sctx, req, sessionID, projPath, modelID, agentID)
 		e.mu.Lock()
 		delete(e.active, sessionID)
 		e.mu.Unlock()
@@ -128,7 +143,7 @@ func (e *RunnerExecutor) CancelSteps(_ context.Context, sessionIDs []string) err
 	return nil
 }
 
-func (e *RunnerExecutor) runStep(ctx context.Context, req RunStepRequest, sessionID, projPath, modelID string) {
+func (e *RunnerExecutor) runStep(ctx context.Context, req RunStepRequest, sessionID, projPath, modelID, agentID string) {
 	proj := &task.Project{ID: newID("wfproj"), Path: projPath}
 	if projPath != "" {
 		proj.Name = filepath.Base(projPath)
@@ -164,7 +179,9 @@ func (e *RunnerExecutor) runStep(ctx context.Context, req RunStepRequest, sessio
 		ID:              newID("wfrun"),
 		Scenario:        "reply",
 		SessionID:       sessionID,
+		AgentID:         agentID,
 		ModelID:         modelID,
+		ReasoningEffort: strings.TrimSpace(req.Effort),
 		PlanOnly:        req.PlanOnly,
 		RequireApproval: req.RequireApproval,
 		Project:         proj,
@@ -190,8 +207,8 @@ func (e *RunnerExecutor) runStep(ctx context.Context, req RunStepRequest, sessio
 	}
 
 	if req.RequireApproval {
-		// 工作流步骤暂不弹交互审批卡：显式要求审批的任务默认拒绝需要审批的操作。
-		input.Approve = func(context.Context, task.ApprovalRequest) (bool, error) { return false, nil }
+		// 工作流步骤不弹交互审批卡：按权限模式使用确定性的自动放行/拒绝策略。
+		input.Approve = workflowApprover(req.PermissionMode, projPath)
 	}
 
 	var buf strings.Builder
@@ -276,6 +293,52 @@ func (e *RunnerExecutor) handleUnreported(
 	})
 }
 
+// workflowPrefs 读取工作流全局设置；读取失败时使用默认值，保证调度不中断。
+func (e *RunnerExecutor) workflowPrefs() settings.WorkflowPrefs {
+	if e == nil || e.db == nil {
+		return settings.DefaultWorkflowPrefs()
+	}
+	store, err := settings.New(e.db)
+	if err != nil {
+		return settings.DefaultWorkflowPrefs()
+	}
+	prefs, err := store.Workflow()
+	if err != nil {
+		return settings.DefaultWorkflowPrefs()
+	}
+	return prefs
+}
+
+// acquireStepSlot 等待全局同时进行的步骤数低于设置上限；上下文取消时返回 false。
+func (e *RunnerExecutor) acquireStepSlot(ctx context.Context) bool {
+	limit := e.workflowPrefs().MaxWorkingSteps
+	if limit <= 0 {
+		limit = settings.DefaultWorkflowPrefs().MaxWorkingSteps
+	}
+	for {
+		e.limitMu.Lock()
+		if e.runningSteps < limit {
+			e.runningSteps++
+			e.limitMu.Unlock()
+			return true
+		}
+		e.limitMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func (e *RunnerExecutor) releaseStepSlot() {
+	e.limitMu.Lock()
+	if e.runningSteps > 0 {
+		e.runningSteps--
+	}
+	e.limitMu.Unlock()
+}
+
 // pickModel 选择步骤会话使用的模型：沿用与 Bot 相同的约定，取执行器当前可用模型列表中的第一个。
 func (e *RunnerExecutor) pickModel() string {
 	if e == nil || e.runner == nil {
@@ -286,6 +349,253 @@ func (e *RunnerExecutor) pickModel() string {
 		return ""
 	}
 	return strings.TrimSpace(models[0].ID)
+}
+
+// pickAutoModel 在不指定固定模型时，优先按 model_hint 关键词挑选内置模型，否则取首个内置模型。
+func (e *RunnerExecutor) pickAutoModel(hint string) string {
+	models := e.models()
+	var native []task.Model
+	for _, m := range models {
+		if strings.TrimSpace(m.ID) == "" {
+			continue
+		}
+		if m.CLIEngineID == "" && !m.GeminiDock {
+			native = append(native, m)
+		}
+	}
+	if len(native) == 0 {
+		for _, m := range models {
+			if id := strings.TrimSpace(m.ID); id != "" {
+				return id
+			}
+		}
+		return ""
+	}
+	h := strings.ToLower(strings.TrimSpace(hint))
+	if h != "" {
+		var fastWords, strongWords []string
+		if strings.Contains(h, "fast") || strings.Contains(h, "快") || strings.Contains(h, "轻") {
+			fastWords = []string{"mini", "flash", "haiku", "lite", "small", "fast"}
+		}
+		if strings.Contains(h, "strong") || strings.Contains(h, "强") || strings.Contains(h, "复杂") {
+			strongWords = []string{"opus", "pro", "max", "strong", "r1", "ultra"}
+		}
+		for _, words := range [][]string{fastWords, strongWords} {
+			if len(words) == 0 {
+				continue
+			}
+			for _, m := range native {
+				if hasModelToken(m, words...) {
+					return m.ID
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(native[0].ID)
+}
+
+// hasModelToken 按分隔符切分模型 id 与名称后匹配词元，避免提供商标识（如 prov）误命中 pro 等关键字。
+func hasModelToken(m task.Model, words ...string) bool {
+	fields := strings.FieldsFunc(strings.ToLower(m.ID+" "+m.Name), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r >= 0x4e00 && r <= 0x9fff)
+	})
+	for _, field := range fields {
+		for _, word := range words {
+			if field == word {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (e *RunnerExecutor) models() []task.Model {
+	if e == nil || e.runner == nil {
+		return nil
+	}
+	return e.runner.Models()
+}
+
+// resolveStepModel 按 pin/步骤定义 > Auto 提示 > 发起会话模型 > 可用列表首项的优先级确定模型与 Agent。
+func (e *RunnerExecutor) resolveStepModel(req RunStepRequest) (modelID, agentID string) {
+	prefs := e.workflowPrefs()
+	modelID = strings.TrimSpace(req.ModelID)
+	agentID = strings.TrimSpace(req.AgentID)
+	if modelID == "" && req.Auto {
+		modelID = pickFromCustomTiers(e.models(), prefs.CustomModels, req.ModelHint)
+		if modelID == "" && len(prefs.AutoPool) > 0 {
+			valid := map[string]bool{}
+			for _, m := range e.models() {
+				valid[strings.TrimSpace(m.ID)] = true
+			}
+			for _, id := range prefs.AutoPool {
+				if valid[strings.TrimSpace(id)] {
+					modelID = strings.TrimSpace(id)
+					break
+				}
+			}
+		}
+		if modelID == "" {
+			modelID = e.pickAutoModel(req.ModelHint)
+		}
+	}
+	if modelID == "" && prefs.DefaultStepMode == "pinned" && strings.TrimSpace(prefs.DefaultStepModel) != "" {
+		modelID = strings.TrimSpace(prefs.DefaultStepModel)
+	}
+	if modelID == "" {
+		modelID = strings.TrimSpace(req.SessionModel)
+	}
+	if modelID == "" {
+		modelID = e.pickModel()
+	}
+	if agentID == "" {
+		agentID = defaultAgentForModel(modelID)
+	}
+	return modelID, agentID
+}
+
+// pickFromCustomTiers 按用户为模型标注的档位匹配 Auto 提示词。
+func pickFromCustomTiers(models []task.Model, custom []settings.CustomModelTier, hint string) string {
+	h := strings.ToLower(strings.TrimSpace(hint))
+	want := ""
+	switch {
+	case strings.Contains(h, "fast") || strings.Contains(h, "快") || strings.Contains(h, "轻"):
+		want = "fast"
+	case strings.Contains(h, "strong") || strings.Contains(h, "强") || strings.Contains(h, "复杂"):
+		want = "strong"
+	}
+	if want == "" {
+		return ""
+	}
+	valid := map[string]bool{}
+	for _, m := range models {
+		valid[strings.TrimSpace(m.ID)] = true
+	}
+	for _, item := range custom {
+		if item.Tier == want && valid[strings.TrimSpace(item.Model)] {
+			return strings.TrimSpace(item.Model)
+		}
+	}
+	return ""
+}
+
+// defaultAgentForModel 在未显式指定 Agent 时根据模型标识推断执行 Agent：cli:<引擎>:<模型> / gemini-app / native。
+func defaultAgentForModel(modelID string) string {
+	modelID = strings.TrimSpace(modelID)
+	switch {
+	case modelID == "":
+		return ""
+	case strings.HasPrefix(modelID, "cli:"):
+		rest := strings.TrimPrefix(modelID, "cli:")
+		if idx := strings.Index(rest, ":"); idx > 0 {
+			return "cli:" + rest[:idx]
+		}
+		return "cli:" + rest
+	case modelID == "gemini-app":
+		return "gemini-app"
+	default:
+		return "native"
+	}
+}
+
+// workflowApprover 返回工作流步骤的非交互审批策略：
+// workspace 放行项目内读写、拒绝命令；auto_review 额外放行安全命令，危险操作与项目外访问一律拒绝。
+func workflowApprover(mode, projectPath string) func(context.Context, task.ApprovalRequest) (bool, error) {
+	mode = strings.TrimSpace(mode)
+	projectPath = strings.TrimSpace(projectPath)
+	return func(_ context.Context, req task.ApprovalRequest) (bool, error) {
+		switch mode {
+		case PermissionRead:
+			return false, nil
+		case PermissionWorkspace:
+			if req.Category == "write_file" {
+				return withinProject(req.Target, projectPath), nil
+			}
+			return false, nil
+		case PermissionAutoReview:
+			switch req.Category {
+			case "write_file":
+				return withinProject(req.Target, projectPath), nil
+			case "run_command":
+				return isSafeAutoReviewCommand(req.Target), nil
+			default:
+				return false, nil
+			}
+		default:
+			return false, nil
+		}
+	}
+}
+
+// withinProject 判断目标路径是否位于当前项目目录内；无关项目路径（如批量补丁列表）保守拒绝。
+func withinProject(target, projectPath string) bool {
+	if projectPath == "" {
+		return false
+	}
+	target = strings.TrimSpace(target)
+	if target == "" || strings.ContainsAny(target, ",，;；") {
+		return false
+	}
+	root := filepath.Clean(projectPath)
+	path := filepath.Clean(target)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..")
+}
+
+// isSafeAutoReviewCommand 按命令白名单与危险片段黑名单判断是否允许自动审查放行。
+func isSafeAutoReviewCommand(line string) bool {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return false
+	}
+	lower := strings.ToLower(line)
+	for _, bad := range []string{"sudo ", "rm ", "rmdir ", "chmod ", "chown ", "mkfs", "dd ", "shutdown", "reboot", "kill ", "pkill", "curl", "wget", "| sh", "| bash", "|sh", "|bash", "push --force", "push -f", "reset --hard", "clean -fd", "> /", ">>/", "$(", "`", ";", "&&", "||", "|", ">", "<", "&"} {
+		if strings.Contains(lower, bad) {
+			return false
+		}
+	}
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "git":
+		if len(fields) < 2 {
+			return false
+		}
+		switch fields[1] {
+		case "status", "diff", "log", "show", "branch", "add", "commit", "checkout", "switch", "stash", "rev-parse":
+			return true
+		}
+		return false
+	case "go", "cargo":
+		if len(fields) < 2 {
+			return false
+		}
+		switch fields[1] {
+		case "test", "build", "vet", "run", "list", "version", "check", "fmt":
+			return true
+		}
+		return false
+	case "npm", "pnpm", "yarn", "bun":
+		if len(fields) < 2 {
+			return false
+		}
+		switch fields[1] {
+		case "test", "run", "build", "lint", "exec", "install", "add", "ci":
+			return true
+		}
+		return false
+	case "ls", "cat", "head", "tail", "wc", "pwd", "echo", "rg", "grep", "find", "make", "node", "python", "python3", "tsc", "eslint", "pytest", "swift", "xcodebuild":
+		return true
+	}
+	return false
 }
 
 func stepErrorMessage(err error) string {

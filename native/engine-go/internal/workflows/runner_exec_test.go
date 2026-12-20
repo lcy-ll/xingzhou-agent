@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/storage"
 	"xingzhou-agent/native/engine-go/internal/task"
 )
@@ -373,4 +374,138 @@ func (noModelRunner) Models() []task.Model           { return nil }
 func (noModelRunner) Validate(string, *string) error { return nil }
 func (noModelRunner) Run(context.Context, task.RunInput, func(task.Update)) error {
 	return errors.New("不应被调用")
+}
+
+type multiModelRunner struct {
+	mu       sync.Mutex
+	captured []task.RunInput
+}
+
+func (m *multiModelRunner) Models() []task.Model {
+	return []task.Model{
+		{ID: "prov:fast-mini", Name: "Fast Mini"},
+		{ID: "prov:strong-pro", Name: "Strong Pro"},
+		{ID: "cli:c1:m1", Name: "CLI", CLIEngineID: "c1"},
+	}
+}
+func (m *multiModelRunner) Validate(string, *string) error { return nil }
+func (m *multiModelRunner) Run(ctx context.Context, in task.RunInput, emit func(task.Update)) error {
+	m.mu.Lock()
+	m.captured = append(m.captured, in)
+	m.mu.Unlock()
+	_, err := in.OnReportStep(ctx, task.ReportStepRequest{Outcome: "完成", Note: "done"})
+	return err
+}
+
+func TestRunnerExecutorAppliesStepPinsPermissionsAndSessionModel(t *testing.T) {
+	db, store := openTestEnv(t)
+	runner := &multiModelRunner{}
+	exec := NewRunnerExecutor(context.Background(), db, runner)
+	svc := NewService(store, exec)
+	exec.Bind(
+		func(rctx context.Context, taskID string, in ReportInput) (Task, error) {
+			return svc.ReportStep(rctx, taskID, in)
+		},
+		func(rctx context.Context, taskID, roundID, message string) error {
+			_, err := svc.FailStepRound(rctx, taskID, roundID, message)
+			return err
+		},
+	)
+	wf := approvedWorkflow(t, store, `format: 2
+name: 权限与节点
+steps:
+  - id: a
+    name: 步骤A
+    model_hint: fast
+    outcomes:
+      - name: 完成
+        to: b
+  - id: b
+    name: 步骤B
+    options:
+      permission: workspace
+    outcomes:
+      - name: 完成
+        to: end
+`)
+	started, err := svc.StartTask(context.Background(), wf.ID, StartOptions{
+		Title:          "节点配置",
+		ProjectPath:    t.TempDir(),
+		PermissionJSON: `{"mode":"read","auto":true,"sessionModel":"prov:strong-pro"}`,
+		PinsJSON:       `{"a":{"modelId":"prov:fast-mini","permission":"auto_review","agentId":"native"}}`,
+	})
+	if err != nil {
+		t.Fatalf("启动失败: %v", err)
+	}
+	exec.Wait()
+	waitTaskStatus(t, store, started.ID, TaskStatusDone, 2*time.Second)
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if len(runner.captured) != 2 {
+		t.Fatalf("应执行两个步骤，实际 %d", len(runner.captured))
+	}
+	first := runner.captured[0]
+	if first.ModelID != "prov:fast-mini" || first.AgentID != "native" {
+		t.Fatalf("节点 pin 模型/Agent 未生效: model=%s agent=%s", first.ModelID, first.AgentID)
+	}
+	if first.PlanOnly || !first.RequireApproval {
+		t.Fatalf("pin 权限 auto_review 应覆盖任务只读: planOnly=%v require=%v", first.PlanOnly, first.RequireApproval)
+	}
+	if first.Approve == nil {
+		t.Fatal("auto_review 权限应提供审批策略")
+	}
+	if ok, _ := first.Approve(context.Background(), task.ApprovalRequest{Category: "run_command", Target: "go test ./..."}); !ok {
+		t.Fatal("自动审查应放行安全命令")
+	}
+	if ok, _ := first.Approve(context.Background(), task.ApprovalRequest{Category: "run_command", Target: "rm -rf /"}); ok {
+		t.Fatal("自动审查不应放行危险命令")
+	}
+	// 第二步未固定模型，任务开启 Auto 时按步骤无 hint 选择首个内置模型，权限取步骤定义的 workspace（覆盖任务只读）。
+	second := runner.captured[1]
+	if second.ModelID != "prov:fast-mini" || second.AgentID != "native" {
+		t.Fatalf("Auto 模型选择异常: model=%s agent=%s", second.ModelID, second.AgentID)
+	}
+	if second.PlanOnly || !second.RequireApproval {
+		t.Fatalf("步骤 workspace 权限未生效: planOnly=%v require=%v", second.PlanOnly, second.RequireApproval)
+	}
+}
+
+func TestPickAutoModelByHint(t *testing.T) {
+	e := &RunnerExecutor{runner: &multiModelRunner{}}
+	if got := e.pickAutoModel("fast"); got != "prov:fast-mini" {
+		t.Fatalf("fast 提示应选快模型，实际 %s", got)
+	}
+	if got := e.pickAutoModel("strong"); got != "prov:strong-pro" {
+		t.Fatalf("strong 提示应选强模型，实际 %s", got)
+	}
+	if got := e.pickAutoModel(""); got != "prov:fast-mini" {
+		t.Fatalf("无提示应回退首个内置模型，实际 %s", got)
+	}
+}
+
+func TestResolveStepModelUsesWorkflowPrefs(t *testing.T) {
+	db, _ := openTestEnv(t)
+	store, err := settings.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveWorkflow(settings.WorkflowPrefs{
+		Enabled: true, MaxWorkingSteps: 6, DefaultStepMode: "pinned", DefaultStepModel: "prov:strong-pro",
+		AutoPool: []string{"prov:strong-pro"}, CustomModels: []settings.CustomModelTier{{Model: "prov:fast-mini", Tier: "fast"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e := &RunnerExecutor{db: db, runner: &multiModelRunner{}}
+	if model, agent := e.resolveStepModel(RunStepRequest{SessionModel: "prov:fast-mini"}); model != "prov:strong-pro" || agent != "native" {
+		t.Fatalf("固定默认步骤模型未生效: %s %s", model, agent)
+	}
+	if model, _ := e.resolveStepModel(RunStepRequest{Auto: true, ModelHint: "fast", SessionModel: "prov:strong-pro"}); model != "prov:fast-mini" {
+		t.Fatalf("Auto 应优先按自定义档位选模型，实际 %s", model)
+	}
+	if model, _ := e.resolveStepModel(RunStepRequest{Auto: true, ModelHint: "strong"}); model != "prov:strong-pro" {
+		t.Fatalf("Auto 候选池应生效，实际 %s", model)
+	}
+	if model, _ := e.resolveStepModel(RunStepRequest{ModelID: "prov:strong-pro", AgentID: "native"}); model != "native" && model != "prov:strong-pro" {
+		t.Fatalf("节点固定模型应优先: %s", model)
+	}
 }

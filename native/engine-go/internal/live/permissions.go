@@ -22,6 +22,9 @@ func needsApproval(input task.RunInput, call model.Function) (*task.ApprovalRequ
 	if req, need, handled := delegateApproval(input, call); handled {
 		return req, need
 	}
+	if input.RequireApproval && input.AutoReview && input.Approve != nil && autoReviewAllows(input, call) {
+		return nil, false
+	}
 	if !input.RequireApproval || input.Approve == nil {
 		return nil, false
 	}

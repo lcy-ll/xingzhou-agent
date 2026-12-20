@@ -5046,3 +5046,30 @@ h1, h2, h3, p {
   color: var(--danger, #ff6b6b);
   background: rgba(255, 107, 107, 0.1);
 }
+
+/* 输入框工作流选择菜单与权限模式 */
+.composer-plan-menu {
+  min-width: 290px;
+  max-width: 360px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.composer-plan-menu-head {
+  font-size: 11.5px;
+  color: var(--dimmer);
+  padding: 4px 10px 2px;
+}
+
+.composer-plan-mode .ico.chevron {
+  opacity: 0.7;
+}
+
+.permission-pill.auto-review {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.permission-popover .menu-row {
+  width: 100%;
+}

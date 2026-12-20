@@ -14,6 +14,7 @@ import type {
   FileReference,
   ModelInfo,
   PendingInstructionItem,
+  PermissionMode,
   ProjectDirEntry,
   ProjectRecord,
   ReasoningTier,
@@ -50,6 +51,8 @@ const MOCK_SCENARIOS = [
 
 import { useCompletions } from './useCompletions';
 import { PendingActions } from './PendingActions';
+import type { WorkflowRecord } from '../features/bots/types';
+import { PERMISSION_HINT, PERMISSION_LABEL } from '../features/workflows/types';
 
 /** 底部悬浮输入区组件属性。 */
 export interface ComposerProps {
@@ -85,8 +88,17 @@ export interface ComposerProps {
   /** 按需求自动规划工作流：成功后由父级切到工作流编辑器确认。 */
   onPlanWorkflow?: (
     description: string,
-    opts: { allowParallel: boolean; autoReview: boolean; modelId?: string },
+    opts: { allowParallel: boolean; humanDecision: boolean; modelId?: string },
   ) => Promise<unknown>;
+  /** 已保存的工作流，用于输入框选择器直接按其蓝图启动任务。 */
+  workflows?: WorkflowRecord[];
+  onStartWorkflow?: (
+    workflowId: string,
+    description: string,
+    opts: { modelId?: string; permission: PermissionMode },
+  ) => Promise<unknown>;
+  /** 打开当前选择工作流的执行蓝图，调整节点模型/权限后再启动。 */
+  onOpenWorkflowBlueprint?: (workflowId: string) => void;
   onSteer: () => Promise<void>;
   onSend: (scenario?: string) => void;
   onCancel: () => void;
@@ -126,6 +138,9 @@ function ComposerView({
   onOpenSettings,
   onOpenInsights,
   onPlanWorkflow,
+  workflows = [],
+  onStartWorkflow,
+  onOpenWorkflowBlueprint,
   onSteer,
   onSend,
   onCancel,
@@ -140,16 +155,17 @@ function ComposerView({
   const isComposingRef = useRef(false);
   const compositionEndedAtRef = useRef(0);
 
-  const [openMenu, setOpenMenu] = useState<'tools' | 'permission' | 'model' | 'reasoning' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'tools' | 'permission' | 'model' | 'reasoning' | 'plan' | null>(null);
   const [modelSearch, setModelSearch] = useState('');
   const [scenario, setScenario] = useState('reply');
-  // 自动规划模式：把输入框内容交给规划接口生成工作流草稿，而非作为聊天消息发送。
+  // 自动规划/工作流模式：把输入框内容交给规划接口或按已选工作流蓝图启动任务。
   const [planMode, setPlanMode] = useState(false);
-  const [planAutoReview, setPlanAutoReview] = useState(true);
+  const [planHumanDecision, setPlanHumanDecision] = useState(true);
   const [planAllowParallel, setPlanAllowParallel] = useState(false);
   const [planModelId, setPlanModelId] = useState('');
   const [planBusy, setPlanBusy] = useState(false);
   const [planError, setPlanError] = useState('');
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState('');
 
   // 目标编辑与文件引用弹窗状态
   const [goalDialogOpen, setGoalDialogOpen] = useState(false);
@@ -256,6 +272,14 @@ function ComposerView({
       return nativeModels[0]?.id || '';
     });
   }, [planMode, nativeModels, activeModelId]);
+  const selectedWorkflow = selectedWorkflowId ? workflows.find((w) => w.id === selectedWorkflowId) || null : null;
+  const permissionMode: PermissionMode =
+    composerContext.permission || (composerContext.planOnly ? 'read' : uiPrefs.fullAccess ? 'full' : 'workspace');
+  const selectPermission = (mode: PermissionMode) => {
+    onComposerContextChange({ ...composerContext, permission: mode, planOnly: mode === 'read' });
+    onSetFullAccess(mode === 'full');
+    setOpenMenu(null);
+  };
   const availableReasoningTiers = REASONING_TIERS.filter((tier) => supportsReasoningTier(activeModel, tier.value));
   const effectiveReasoning = reasoningOverride || (activeModel?.reasoningEffort as ReasoningTier) || '';
   const reasoningLabel = REASONING_TIERS.find((t) => t.value === effectiveReasoning)?.label || '默认';
@@ -292,7 +316,7 @@ function ComposerView({
     try {
       await onPlanWorkflow(draftText.trim(), {
         allowParallel: planAllowParallel,
-        autoReview: planAutoReview,
+        humanDecision: planHumanDecision,
         modelId: planModelId || undefined,
       });
       onDraftTextChange('');
@@ -304,8 +328,30 @@ function ComposerView({
     }
   };
 
-  // 校验可发送条件后触发消息发送或模拟场景提交；自动规划模式下改走工作流规划接口。
+  const triggerStartWorkflow = async () => {
+    if (!canSend || isRunning || planBusy || !selectedWorkflow || !draftText.trim() || !onStartWorkflow) return;
+    setPlanBusy(true);
+    setPlanError('');
+    try {
+      await onStartWorkflow(selectedWorkflow.id, draftText.trim(), {
+        modelId: activeModelId || undefined,
+        permission: permissionMode,
+      });
+      onDraftTextChange('');
+      setSelectedWorkflowId('');
+    } catch (err) {
+      setPlanError(err instanceof Error ? err.message : '启动工作流失败');
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  // 校验可发送条件后触发消息发送或模拟场景提交；规划/工作流模式下改走对应入口。
   const triggerSend = () => {
+    if (selectedWorkflow) {
+      void triggerStartWorkflow();
+      return;
+    }
     if (planMode) {
       void triggerPlan();
       return;
@@ -342,33 +388,105 @@ function ComposerView({
           </div>
         )}
 
-        {/* 自动规划流程条：切换输入目标为工作流规划，附自动审查、允许并行与规划模型 */}
-        {onPlanWorkflow && (
-          <div className={`composer-plan-row ${planMode ? 'active' : ''}`}>
-            <button
-              type="button"
-              className="composer-plan-mode"
-              onClick={() => {
-                setPlanMode((v) => !v);
-                setPlanError('');
-              }}
-              title="按需求自动规划工作流：输入目标与约束，生成流程图供确认"
-            >
-              <IconCompass className="ico sm" />
-              <span>按需求自动规划流程</span>
-              <span className="composer-plan-tag">{planMode ? '自动规划' : '普通对话'}</span>
-            </button>
+        {/* 模式与工作流选择器：对话 / 按需求自动规划 / 我的工作流，附选项胶囊与规划模型 */}
+        {(onPlanWorkflow || workflows.length > 0 || onStartWorkflow) && (
+          <div className={`composer-plan-row ${planMode || selectedWorkflow ? 'active' : ''}`}>
+            <div className="dropdown-anchor">
+              <button
+                type="button"
+                className="composer-plan-mode"
+                onClick={() => setOpenMenu((m) => (m === 'plan' ? null : 'plan'))}
+                title="选择对话、按需求自动规划流程，或使用已保存的工作流"
+              >
+                <IconCompass className="ico sm" />
+                <span>
+                  {selectedWorkflow
+                    ? `${selectedWorkflow.name} · 工作流`
+                    : planMode
+                      ? '按需求自动规划流程 · 自动规划'
+                      : '对话 · 普通模式'}
+                </span>
+                <IconChevronDown className="ico chevron" />
+              </button>
+              {openMenu === 'plan' && (
+                <div className="popover-card menu-popover up-left composer-plan-menu">
+                  <button
+                    type="button"
+                    className={`menu-row ${!planMode && !selectedWorkflow ? 'chosen' : ''}`}
+                    onClick={() => {
+                      setPlanMode(false);
+                      setSelectedWorkflowId('');
+                      setPlanError('');
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <div className="menu-row-main">
+                      <span>对话</span>
+                      <small>直接发送消息给当前智能体</small>
+                    </div>
+                  </button>
+                  {onPlanWorkflow && (
+                    <button
+                      type="button"
+                      className={`menu-row ${planMode ? 'chosen' : ''}`}
+                      onClick={() => {
+                        setPlanMode(true);
+                        setSelectedWorkflowId('');
+                        setPlanError('');
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <div className="menu-row-main">
+                        <span>按需求自动规划流程</span>
+                        <small>先出流程图确认，再按步骤执行；优先匹配现有工作流</small>
+                      </div>
+                    </button>
+                  )}
+                  {workflows.length > 0 && (
+                    <>
+                      <div className="menu-divider" />
+                      <div className="composer-plan-menu-head">我的工作流</div>
+                      {workflows.map((wf) => {
+                        const needsApproval = !wf.approvedHash || wf.approvedHash !== wf.hash;
+                        const blocked = !wf.enabled || needsApproval;
+                        return (
+                          <button
+                            key={wf.id}
+                            type="button"
+                            className={`menu-row ${selectedWorkflowId === wf.id ? 'chosen' : ''}`}
+                            disabled={blocked}
+                            onClick={() => {
+                              setSelectedWorkflowId(wf.id);
+                              setPlanMode(false);
+                              setPlanError('');
+                              setOpenMenu(null);
+                            }}
+                          >
+                            <div className="menu-row-main">
+                              <span>{wf.name}</span>
+                              <small>
+                                {!wf.enabled ? '已停用' : needsApproval ? '待批准，可先打开蓝图批准' : '已批准可直接启动'}
+                              </small>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
             {planMode && (
               <>
                 <button
                   type="button"
-                  className={`composer-plan-chip ${planAutoReview ? 'on' : ''}`}
-                  aria-pressed={planAutoReview}
-                  onClick={() => setPlanAutoReview((v) => !v)}
-                  title="在流程末尾加入自动审查步骤"
+                  className={`composer-plan-chip ${planHumanDecision ? 'on' : ''}`}
+                  aria-pressed={planHumanDecision}
+                  onClick={() => setPlanHumanDecision((v) => !v)}
+                  title="关键方案处插入由你拍板的人工确认节点"
                 >
                   <IconShield className="ico xs" />
-                  <span>自动审查</span>
+                  <span>由你拍板</span>
                 </button>
                 <button
                   type="button"
@@ -409,6 +527,31 @@ function ComposerView({
                 </button>
               </>
             )}
+            {selectedWorkflow && (
+              <>
+                <span className="composer-plan-tag">蓝图 · 按下方流程分步执行</span>
+                {onOpenWorkflowBlueprint && (
+                  <button
+                    type="button"
+                    className="composer-plan-chip on"
+                    onClick={() => onOpenWorkflowBlueprint(selectedWorkflow.id)}
+                  >
+                    查看蓝图
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="composer-plan-close"
+                  aria-label="退出工作流模式"
+                  onClick={() => {
+                    setSelectedWorkflowId('');
+                    setPlanError('');
+                  }}
+                >
+                  <IconClose className="ico xs" />
+                </button>
+              </>
+            )}
           </div>
         )}
 
@@ -430,7 +573,7 @@ function ComposerView({
                 <span>计划模式 · 只读</span>
                 <button
                   type="button"
-                  onClick={() => onComposerContextChange({ ...composerContext, planOnly: false })}
+                  onClick={() => onComposerContextChange({ ...composerContext, planOnly: false, permission: 'workspace' })}
                   aria-label="关闭计划模式"
                 >
                   <IconClose className="ico xs" />
@@ -525,11 +668,13 @@ function ComposerView({
           rows={1}
           value={draftText}
           placeholder={
-            planMode
-              ? `描述你的目标与约束，行舟会生成工作流流程图供你确认…`
-              : isRunning
-                ? `任务执行中，输入补充指令将自动排队…（${sendHint}）`
-                : `消息…输入 / 使用命令，输入 @ 查找文件（${sendHint}）`
+            selectedWorkflow
+              ? `描述你的需求，将按下方「${selectedWorkflow.name}」执行蓝图分步推进…`
+              : planMode
+                ? `描述你的目标与约束，行舟会生成工作流流程图供你确认…`
+                : isRunning
+                  ? `任务执行中，输入补充指令将自动排队…（${sendHint}）`
+                  : `消息…输入 / 使用命令，输入 @ 查找文件（${sendHint}）`
           }
           onChange={(e) => { onDraftTextChange(e.target.value); suggestions.update(e.currentTarget); }}
           onSelect={(e) => suggestions.update(e.currentTarget)}
@@ -558,7 +703,7 @@ function ComposerView({
           }}
         />
 
-        {planMode && planError && (
+        {(planMode || selectedWorkflow) && planError && (
           <div className="composer-plan-error" role="alert">
             {planError}
           </div>
@@ -609,6 +754,7 @@ function ComposerView({
                       className={`menu-row ${planMode ? 'chosen' : ''}`}
                       onClick={() => {
                         setPlanMode((v) => !v);
+                        setSelectedWorkflowId('');
                         setPlanError('');
                         setOpenMenu(null);
                       }}
@@ -625,7 +771,8 @@ function ComposerView({
                     type="button"
                     className={`menu-row ${composerContext.planOnly ? 'chosen' : ''}`}
                     onClick={() => {
-                      onComposerContextChange({ ...composerContext, planOnly: !composerContext.planOnly });
+                      const nextRead = !composerContext.planOnly;
+                      onComposerContextChange({ ...composerContext, planOnly: nextRead, permission: nextRead ? 'read' : 'workspace' });
                       setOpenMenu(null);
                     }}
                   >
@@ -639,43 +786,36 @@ function ComposerView({
               )}
             </div>
 
-            {/* 权限模式胶囊：安全审批 / 允许完全访问 */}
+            {/* 权限模式胶囊：只读 / 工作区访问 / 自动审查 / 完全访问 */}
             <div className="dropdown-anchor">
               <button
                 type="button"
-                className={`permission-pill ${uiPrefs.fullAccess ? 'full-access' : ''}`}
+                className={`permission-pill ${permissionMode === 'full' ? 'full-access' : permissionMode === 'auto_review' ? 'auto-review' : ''}`}
                 onClick={() => setOpenMenu((m) => (m === 'permission' ? null : 'permission'))}
-                title={
-                  uiPrefs.fullAccess
-                    ? '当前为允许完全访问模式（无审批直接执行）'
-                    : '当前为安全审批模式（写文件/跑命令/项目外访问需确认）'
-                }
+                title={`当前权限模式：${PERMISSION_LABEL[permissionMode]}。${PERMISSION_HINT[permissionMode]}`}
               >
-                {uiPrefs.fullAccess ? <IconShieldAlert className="ico sm" /> : <IconShield className="ico sm" />}
-                <span>{uiPrefs.fullAccess ? '允许完全访问' : '安全审批'}</span>
+                {permissionMode === 'full' ? <IconShieldAlert className="ico sm" /> : permissionMode === 'read' ? <IconCompass className="ico sm" /> : <IconShield className="ico sm" />}
+                <span>{PERMISSION_LABEL[permissionMode]}</span>
                 <IconChevronDown className="ico chevron" />
               </button>
 
               {openMenu === 'permission' && (
                 <div className="popover-card permission-popover up-left">
-                  <p className="permission-desc">
-                    {uiPrefs.fullAccess
-                      ? '当前权限为允许完全访问，请注意数据安全，建议执行可信任的任务。'
-                      : '当前为安全审批模式，写文件、执行命令及访问项目外路径前会先请求你的同意。'}
-                  </p>
+                  <p className="permission-desc">权限模式决定工具调用是否需要你审批，可随时切换。</p>
                   <div className="menu-divider" />
-                  <label className="permission-switch-row">
-                    <span>允许完全访问</span>
+                  {(['read', 'workspace', 'auto_review', 'full'] as PermissionMode[]).map((mode) => (
                     <button
+                      key={mode}
                       type="button"
-                      role="switch"
-                      aria-checked={uiPrefs.fullAccess}
-                      className={`mac-switch ${uiPrefs.fullAccess ? 'on' : ''}`}
-                      onClick={() => onSetFullAccess(!uiPrefs.fullAccess)}
+                      className={`menu-row ${permissionMode === mode ? 'chosen' : ''}`}
+                      onClick={() => selectPermission(mode)}
                     >
-                      <span />
+                      <div className="menu-row-main">
+                        <span>{PERMISSION_LABEL[mode]}</span>
+                        <small>{PERMISSION_HINT[mode]}</small>
+                      </div>
                     </button>
-                  </label>
+                  ))}
                 </div>
               )}
             </div>
@@ -836,6 +976,16 @@ function ComposerView({
               <button type="button" className="stop-btn" onClick={onCancel}>
                 <IconStop />
                 <span>停止</span>
+              </button>
+            ) : selectedWorkflow ? (
+              <button
+                type="button"
+                className="send-btn"
+                disabled={!canSend || !draftText.trim() || planBusy}
+                onClick={() => void triggerStartWorkflow()}
+              >
+                <IconCompass />
+                <span>{planBusy ? '启动中…' : '开始执行'}</span>
               </button>
             ) : planMode ? (
               <button

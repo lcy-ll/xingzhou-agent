@@ -299,7 +299,7 @@ func TestExecuteRunningEventFailureRollsBackActiveState(t *testing.T) {
 	svc.active++
 	svc.mu.Unlock()
 
-	svc.execute(runCtx, run, "reply", "", false, false, "")
+	svc.execute(runCtx, run, "reply", "", false, false, false, "")
 
 	svc.mu.Lock()
 	defer svc.mu.Unlock()

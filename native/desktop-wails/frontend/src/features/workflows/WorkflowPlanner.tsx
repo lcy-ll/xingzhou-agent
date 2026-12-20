@@ -18,7 +18,7 @@ export function WorkflowPlanner({ onGenerated, initialDescription = '', compact 
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [modelId, setModelId] = useState(defaultModelId || '');
   const [allowParallel, setAllowParallel] = useState(false);
-  const [autoReview, setAutoReview] = useState(true);
+  const [humanDecision, setHumanDecision] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -61,7 +61,7 @@ export function WorkflowPlanner({ onGenerated, initialDescription = '', compact 
         description: text,
         modelId: modelId || undefined,
         allowParallel,
-        autoReview,
+        humanDecision,
       });
       onGenerated(result);
     } catch (err) {
@@ -76,7 +76,7 @@ export function WorkflowPlanner({ onGenerated, initialDescription = '', compact 
       <div className="wf-planner-head">
         <div className="wf-planner-title">
           <h2 className="wb-section-title">原地规划你的工作流</h2>
-          <span className="wb-section-sub">描述目标与步骤，生成流程图供你确认后保存</span>
+          <span className="wb-section-sub">优先匹配已有工作流；没有匹配模板时再由 AI 画出流程图</span>
         </div>
         <div className="wf-planner-chips">
           <button
@@ -90,12 +90,12 @@ export function WorkflowPlanner({ onGenerated, initialDescription = '', compact 
           </button>
           <button
             type="button"
-            className={`wf-opt-chip ${autoReview ? 'active' : ''}`}
-            aria-pressed={autoReview}
-            onClick={() => setAutoReview((v) => !v)}
-            title="在流程末尾加入自动审查步骤，不通过时打回重做"
+            className={`wf-opt-chip ${humanDecision ? 'active' : ''}`}
+            aria-pressed={humanDecision}
+            onClick={() => setHumanDecision((v) => !v)}
+            title="关键方案处插入由你拍板的人工确认节点，不通过可打回"
           >
-            自动审查
+            关键方案由你拍板
           </button>
         </div>
       </div>

@@ -28,6 +28,11 @@ const (
 	HandInNote         = "note"
 	HandInOutcome      = "outcome"
 	HandInDocument     = "document"
+	// 权限模式与 Kettu 对齐：只读、工作区访问、自动审查、完全访问。
+	PermissionRead       = "read"
+	PermissionWorkspace  = "workspace"
+	PermissionAutoReview = "auto_review"
+	PermissionFull       = "full"
 )
 
 // Targets 表示 outcome 的去向，支持 YAML 单值（字符串）或列表（并行分支）。
@@ -78,6 +83,36 @@ type Limits struct {
 	MaxParallel        int `yaml:"maxParallel,omitempty" json:"maxParallel"`
 }
 
+// StepInput 描述人工输入步骤的占位提示、附件能力、必填与可选答案。
+type StepInput struct {
+	Placeholder      string   `yaml:"placeholder,omitempty" json:"placeholder,omitempty"`
+	AllowAttachments bool     `yaml:"allow_attachments,omitempty" json:"allowAttachments,omitempty"`
+	Required         bool     `yaml:"required,omitempty" json:"required,omitempty"`
+	Choices          []string `yaml:"choices,omitempty" json:"choices,omitempty"`
+}
+
+// Branch 是 Kettu format 2 中 step.branches 的单项，规整后转换成 Outcome。
+type Branch struct {
+	Label string `yaml:"label" json:"label"`
+	To    string `yaml:"to,omitempty" json:"to,omitempty"`
+	End   string `yaml:"end,omitempty" json:"end,omitempty"`
+	Limit int    `yaml:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// StepOptions 是 Kettu format 2 中 step.options 的嵌套写法；与扁平字段等价，扁平字段优先。
+type StepOptions struct {
+	ReviewOf   string   `yaml:"review_of,omitempty" json:"reviewOf,omitempty"`
+	Tools      []string `yaml:"tools,omitempty" json:"tools,omitempty"`
+	Host       string   `yaml:"host,omitempty" json:"host,omitempty"`
+	Project    string   `yaml:"project,omitempty" json:"project,omitempty"`
+	Role       string   `yaml:"role,omitempty" json:"role,omitempty"`
+	ModelHint  string   `yaml:"model_hint,omitempty" json:"modelHint,omitempty"`
+	Permission string   `yaml:"permission,omitempty" json:"permission,omitempty"`
+	Agent      string   `yaml:"agent,omitempty" json:"agent,omitempty"`
+	Model      string   `yaml:"model,omitempty" json:"model,omitempty"`
+	Effort     string   `yaml:"effort,omitempty" json:"effort,omitempty"`
+}
+
 // Outcome 描述某步骤结束时的一种结果及其去向。
 type Outcome struct {
 	Name  string  `yaml:"name" json:"name"`
@@ -96,12 +131,30 @@ type Step struct {
 	Hint     string    `yaml:"hint,omitempty" json:"hint,omitempty"`
 	ReviewOf string    `yaml:"reviewOf,omitempty" json:"reviewOf,omitempty"`
 	Outcomes []Outcome `yaml:"outcomes,omitempty" json:"outcomes"`
+
+	// Kettu format 2 扩展字段；旧 outcomes 写法与这些字段可以混用。
+	Input      *StepInput   `yaml:"input,omitempty" json:"input,omitempty"`
+	Output     string       `yaml:"output,omitempty" json:"output,omitempty"`
+	Next       Targets      `yaml:"next,omitempty" json:"next,omitempty"`
+	Branches   []Branch     `yaml:"branches,omitempty" json:"branches,omitempty"`
+	Options    *StepOptions `yaml:"options,omitempty" json:"options,omitempty"`
+	Tools      []string     `yaml:"tools,omitempty" json:"tools,omitempty"`
+	ModelHint  string       `yaml:"model_hint,omitempty" json:"modelHint,omitempty"`
+	Host       string       `yaml:"host,omitempty" json:"host,omitempty"`
+	Project    string       `yaml:"project,omitempty" json:"project,omitempty"`
+	Permission string       `yaml:"permission,omitempty" json:"permission,omitempty"`
+	Agent      string       `yaml:"agent,omitempty" json:"agent,omitempty"`
+	Model      string       `yaml:"model,omitempty" json:"model,omitempty"`
+	Effort     string       `yaml:"effort,omitempty" json:"effort,omitempty"`
 }
 
 // Definition 是一份完整的工作流定义；运行中的任务会保存它的快照。
 type Definition struct {
+	Format      int    `yaml:"format,omitempty" json:"format,omitempty"`
 	Name        string `yaml:"name" json:"name"`
+	ShortName   string `yaml:"short_name,omitempty" json:"shortName,omitempty"`
 	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	When        string `yaml:"when,omitempty" json:"when,omitempty"`
 	Limits      Limits `yaml:"limits,omitempty" json:"limits"`
 	Steps       []Step `yaml:"steps" json:"steps"`
 }
@@ -196,6 +249,40 @@ func NormalizeDefinition(def *Definition) error {
 		default:
 			return invalidf("步骤 %q 的 mode %q 不受支持（可选 auto / input / collab / review）", st.ID, st.Mode)
 		}
+		// Kettu format 2：先合并 options 嵌套字段，再把 branches/next 与 output 规整为现有结构。
+		applyStepOptions(st)
+		normalizeStepInput(st)
+		if len(st.Outcomes) == 0 {
+			if len(st.Branches) > 0 {
+				for _, br := range st.Branches {
+					name := strings.TrimSpace(br.Label)
+					target := strings.TrimSpace(br.To)
+					if strings.TrimSpace(br.End) != "" {
+						target = EndTarget
+					}
+					if name == "" || target == "" {
+						return invalidf("步骤 %q 的 branches 每项都需要 label 与 to/end", st.ID)
+					}
+					limit := br.Limit
+					if limit < 0 {
+						return invalidf("步骤 %q 的分支 %q limit 不能为负数", st.ID, name)
+					}
+					st.Outcomes = append(st.Outcomes, Outcome{Name: name, To: Targets{target}, Limit: limit})
+				}
+			} else if len(st.Next) > 0 {
+				st.Outcomes = []Outcome{{Name: "完成", To: append(Targets(nil), st.Next...)}}
+			}
+		}
+		if strings.EqualFold(strings.TrimSpace(st.Output), "document") {
+			if strings.TrimSpace(st.HandIn) == "" {
+				st.HandIn = HandInDocument
+			}
+		}
+		if st.Permission != "" {
+			if err := validatePermissionMode(st.Permission); err != nil {
+				return invalidf("步骤 %q：%v", st.ID, err)
+			}
+		}
 		st.HandIn = strings.TrimSpace(st.HandIn)
 		if st.HandIn == "" {
 			st.HandIn = HandInNote
@@ -259,6 +346,70 @@ func NormalizeDefinition(def *Definition) error {
 		}
 	}
 	return nil
+}
+
+// validatePermissionMode 校验步骤或任务权限模式取值。
+func validatePermissionMode(mode string) error {
+	switch strings.TrimSpace(mode) {
+	case "", PermissionRead, PermissionWorkspace, PermissionAutoReview, PermissionFull:
+		return nil
+	default:
+		return fmt.Errorf("permission %q 不受支持（可选 read / workspace / auto_review / full）", mode)
+	}
+}
+
+// applyStepOptions 把 format 2 的 options 嵌套字段填入扁平字段；扁平字段已填写时优先。
+func applyStepOptions(st *Step) {
+	if st.Options == nil {
+		return
+	}
+	opt := st.Options
+	if st.ReviewOf == "" {
+		st.ReviewOf = strings.TrimSpace(opt.ReviewOf)
+	}
+	if len(st.Tools) == 0 {
+		st.Tools = append([]string(nil), opt.Tools...)
+	}
+	if st.Host == "" {
+		st.Host = strings.TrimSpace(opt.Host)
+	}
+	if st.Project == "" {
+		st.Project = strings.TrimSpace(opt.Project)
+	}
+	if st.Role == "" {
+		st.Role = strings.TrimSpace(opt.Role)
+	}
+	if st.ModelHint == "" {
+		st.ModelHint = strings.TrimSpace(opt.ModelHint)
+	}
+	if st.Permission == "" {
+		st.Permission = strings.TrimSpace(opt.Permission)
+	}
+	if st.Agent == "" {
+		st.Agent = strings.TrimSpace(opt.Agent)
+	}
+	if st.Model == "" {
+		st.Model = strings.TrimSpace(opt.Model)
+	}
+	if st.Effort == "" {
+		st.Effort = strings.TrimSpace(opt.Effort)
+	}
+}
+
+// normalizeStepInput 清理输入步骤的配置并校验选项。
+func normalizeStepInput(st *Step) {
+	if st.Input == nil {
+		return
+	}
+	st.Input.Placeholder = strings.TrimSpace(st.Input.Placeholder)
+	clean := make([]string, 0, len(st.Input.Choices))
+	for _, choice := range st.Input.Choices {
+		choice = strings.TrimSpace(choice)
+		if choice != "" {
+			clean = append(clean, choice)
+		}
+	}
+	st.Input.Choices = clean
 }
 
 // StepIndex 返回指定步骤在定义中的下标，不存在时返回 -1。

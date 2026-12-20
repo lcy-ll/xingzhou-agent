@@ -180,6 +180,10 @@ export function WorkflowTaskView({ taskId, onBack, onTaskUpdated }: Props) {
 
   const submitGate = async (outcome: string) => {
     if (!selectedRound) return;
+    if (gateMode === 'input' && selectedStep?.input?.required && !gateNote.trim()) {
+      setActionError('该步骤要求填写输入内容');
+      return;
+    }
     setActing(true);
     setActionError('');
     try {
@@ -475,14 +479,30 @@ export function WorkflowTaskView({ taskId, onBack, onTaskUpdated }: Props) {
                             : '可与步骤会话多轮沟通，确认完成后选择结果结束本步骤。'}
                       </p>
                       <div className="wb-field">
-                        <label htmlFor="wf-gate-note">说明 / 输入</label>
+                        <label htmlFor="wf-gate-note">
+                          说明 / 输入{gateMode === 'input' && selectedStep.input?.required ? '（必填）' : ''}
+                        </label>
+                        {gateMode === 'input' && (selectedStep.input?.choices?.length || 0) > 0 && (
+                          <div className="wf-gate-choices">
+                            {(selectedStep.input?.choices || []).map((choice) => (
+                              <button
+                                key={choice}
+                                type="button"
+                                className={`wf-opt-chip ${gateNote === choice ? 'active' : ''}`}
+                                onClick={() => setGateNote(choice)}
+                              >
+                                {choice}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                         <textarea
                           id="wf-gate-note"
                           className="wb-textarea"
                           style={{ minHeight: 64 }}
                           value={gateNote}
                           onChange={(e) => setGateNote(e.target.value)}
-                          placeholder={gateMode === 'input' ? '提供给步骤的输入内容' : '完成说明（可选）'}
+                          placeholder={gateMode === 'input' ? selectedStep.input?.placeholder || '提供给步骤的输入内容' : '完成说明（可选）'}
                         />
                       </div>
                       {gateMode === 'review' && (

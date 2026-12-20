@@ -406,3 +406,302 @@
 .wf-planner.compact {
   margin: 0 0 4px;
 }
+
+/* 执行蓝图与节点配置 */
+.wf-blueprint-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.wf-blueprint-title {
+  flex: 1;
+  min-width: 220px;
+}
+
+.wf-blueprint-title h1 {
+  margin: 0;
+  font-size: 19px;
+}
+
+.wf-blueprint-title p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+
+.wf-approve-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-card);
+  margin-bottom: 12px;
+}
+
+.wf-blueprint-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.wf-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.wf-inline-inputs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wf-inline-inputs .wb-input {
+  flex: 1 1 140px;
+}
+
+.wf-hint-text {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.wf-blueprint-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 16px;
+  align-items: start;
+  margin-top: 12px;
+}
+
+@media (max-width: 1100px) {
+  .wf-blueprint-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.wf-bp-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wf-bp-node {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  padding: 10px 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.wf-bp-node:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.wf-bp-node.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.wf-bp-node-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.wf-bp-node-index {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--raised);
+  color: var(--dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.wf-bp-prompt {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--dim);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.wf-bp-prompt.full {
+  display: block;
+  -webkit-line-clamp: unset;
+}
+
+.wf-bp-node-meta {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.wf-bp-outcomes {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wf-bp-outcome {
+  font-size: 11.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--dim);
+}
+
+.wf-bp-inspector {
+  position: sticky;
+  top: 10px;
+}
+
+.wf-seg-sm {
+  display: inline-flex;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.wf-seg-sm button {
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--dim);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.wf-seg-sm button.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.wf-run-panel {
+  margin-top: 14px;
+}
+
+.wf-refine-bar {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+  align-items: center;
+}
+
+.wf-refine-bar .wb-input {
+  flex: 1;
+}
+
+.wf-gate-choices {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+/* 设置 › 工作流 */
+.wf-settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wf-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.wf-settings-row:last-child {
+  border-bottom: none;
+}
+
+.wf-settings-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wf-settings-row small {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.wf-settings-number {
+  width: 84px;
+}
+
+.wf-settings-select {
+  min-width: 190px;
+  max-width: 260px;
+}
+
+.wf-settings-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 6px;
+}
+
+.wf-settings-model-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.wf-settings-tier-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.wf-settings-tier-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.wf-settings-tier-row .wb-input {
+  flex: 1;
+}
+
+.wf-settings-tier-row .wb-select {
+  width: 120px;
+}

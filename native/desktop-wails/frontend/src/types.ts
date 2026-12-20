@@ -78,11 +78,15 @@ export interface FileReference {
 }
 
 /** 输入框附加的上下文配置（文件引用、任务目标、仅规划模式与引用文本）。 */
+export type PermissionMode = 'read' | 'workspace' | 'auto_review' | 'full';
+
 export interface ComposerContext {
   references: FileReference[];
   goal: string;
   planOnly: boolean;
   quote: string;
+  /** 四级权限模式；缺省时按 planOnly / fullAccess 推导，兼容旧草稿。 */
+  permission?: PermissionMode;
 }
 
 /** 引擎返回的可恢复重试草稿数据。 */

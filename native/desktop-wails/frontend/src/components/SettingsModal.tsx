@@ -17,14 +17,16 @@ import {
   IconRefresh,
   IconSearch,
   IconSliders,
+  IconTarget,
   IconTrash,
 } from './Icons';
 
 import { AgentSettings } from './AgentSettings';
 import { SshSettingsPanel } from '../features/ssh/SshSettingsPanel';
+import { WorkflowSettingsPanel } from './WorkflowSettingsPanel';
 
 /** 设置弹窗左侧导航标签页类型。 */
-type SettingsTab = 'providers' | 'search' | 'general' | 'agent' | 'ssh';
+type SettingsTab = 'providers' | 'search' | 'general' | 'agent' | 'workflow' | 'ssh';
 
 /** 常用模型提供商快捷预设模板。 */
 interface ProviderPreset {
@@ -405,7 +407,7 @@ export function SettingsModal({
 
   const workspaceRoot = config?.workspaceRoot || '';
 
-  const tabTitle = tab === 'agent' ? '智能体与工具' : tab === 'ssh' ? 'SSH 服务器' : tab === 'providers' ? '模型提供商' : tab === 'search' ? '联网搜索' : '常规与外观';
+  const tabTitle = tab === 'agent' ? '智能体与工具' : tab === 'workflow' ? '工作流' : tab === 'ssh' ? 'SSH 服务器' : tab === 'providers' ? '模型提供商' : tab === 'search' ? '联网搜索' : '常规与外观';
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -448,6 +450,14 @@ export function SettingsModal({
           </button>
           <button
             type="button"
+            className={`settings-nav-item ${tab === 'workflow' ? 'active' : ''}`}
+            onClick={() => setTab('workflow')}
+          >
+            <IconTarget />
+            <span>工作流</span>
+          </button>
+          <button
+            type="button"
             className={`settings-nav-item ${tab === 'ssh' ? 'active' : ''}`}
             onClick={() => setTab('ssh')}
           >
@@ -467,6 +477,7 @@ export function SettingsModal({
 
           <div className="settings-scroll">
             {tab === 'agent' && <AgentSettings onRestartEngine={onRestartEngine} onRunRoutine={onRunRoutine} />}
+            {tab === 'workflow' && <WorkflowSettingsPanel />}
             {tab === 'ssh' && <SshSettingsPanel onServersChanged={onSshServersChanged} />}
 
             {tab === 'providers' && (

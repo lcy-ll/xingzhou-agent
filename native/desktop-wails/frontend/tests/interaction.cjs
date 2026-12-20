@@ -2256,7 +2256,7 @@ steps:
   await wait(150);
   assert.equal(w.__wfPlanReqs.length, 1);
   assert.deepEqual(
-    [w.__wfPlanReqs[0].description, w.__wfPlanReqs[0].allowParallel, w.__wfPlanReqs[0].autoReview, w.__wfPlanReqs[0].modelId],
+    [w.__wfPlanReqs[0].description, w.__wfPlanReqs[0].allowParallel, w.__wfPlanReqs[0].humanDecision, w.__wfPlanReqs[0].modelId],
     ['先设计，再并行开发前后端，最后自动审查', true, true, 'prov1:m1'],
   );
   assert.equal(q('#wf-edit-name')?.value, '自动规划流程', '生成后应进入编辑器并带出名称');
@@ -2279,12 +2279,22 @@ steps:
         import { createRoot } from 'react-dom/client';
         import { Composer } from './src/components/Composer';
         window.__composerPlanCalls = [];
+        window.__composerSendCalls = [];
+        window.__composerStartCalls = [];
+        const wfList = [{
+          id: 'wf-1', name: '已批准流程', yaml: 'name: x', hash: 'h', approvedHash: 'h',
+          enabled: true, source: 'local', createdAt: '', updatedAt: '',
+        }];
         function Host() {
           const [text, setText] = useState('');
           const [ctx, setCtx] = useState({ references: [], goal: '', planOnly: false, quote: '' });
           const onPlanWorkflow = async (description, opts) => {
             window.__composerPlanCalls.push({ description, ...opts });
             return { name: 'x' };
+          };
+          const onStartWorkflow = async (workflowId, description, opts) => {
+            window.__composerStartCalls.push({ workflowId, description, ...opts });
+            return {};
           };
           return React.createElement(Composer, {
             mode: 'core', canSend: true, isRunning: false, activeProject: null,
@@ -2299,7 +2309,8 @@ steps:
             onComposerContextChange: setCtx, onUpdatePending: () => {}, onResolveApproval: () => {}, onSetFullAccess: () => {},
             onListProjectFiles: async () => [], onSelectModel: () => {}, onSelectReasoning: () => {},
             onOpenSettings: () => {}, onOpenInsights: () => {}, onPlanWorkflow,
-            onSteer: async () => {}, onSend: () => {}, onCancel: () => {}, onWarn: () => {},
+            workflows: wfList, onStartWorkflow, onOpenWorkflowBlueprint: () => {},
+            onSteer: async () => {}, onSend: () => window.__composerSendCalls.push(ctx), onCancel: () => {}, onWarn: () => {},
           });
         }
         createRoot(document.getElementById('root')).render(React.createElement(Host));
@@ -2316,16 +2327,23 @@ steps:
   });
   w.eval(composerHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
   await wait(250);
-  assert(q('.composer-plan-row'), '输入框应显示按需求自动规划流程入口');
+  assert(q('.composer-plan-row'), '输入框应显示模式与工作流选择入口');
   q('.composer-plan-mode').click();
   await wait();
+  assert(q('.composer-plan-menu'), '点击模式选择应打开菜单');
+  const planOption = Array.from(w.document.querySelectorAll('.composer-plan-menu button')).find((b) =>
+    b.textContent.includes('按需求自动规划流程'),
+  );
+  assert(planOption, '模式菜单应包含按需求自动规划流程');
+  planOption.click();
+  await wait();
   const planChips = Array.from(w.document.querySelectorAll('.composer-plan-chip'));
-  assert.equal(planChips.length, 2, '自动规划模式应显示自动审查与允许并行两个选项');
+  assert.equal(planChips.length, 2, '自动规划模式应由你拍板与允许并行两个选项');
   const planModelOpts = Array.from(q('.composer-plan-model').options).map((o) => o.value);
   assert.deepEqual(planModelOpts, ['prov1:m1'], '规划模型下拉只列内置模型');
-  const autoReviewChip = planChips.find((b) => b.textContent.includes('自动审查'));
+  const decisionChip = planChips.find((b) => b.textContent.includes('由你拍板'));
   const parallelPlanChip = planChips.find((b) => b.textContent.includes('允许并行'));
-  assert.equal(autoReviewChip.getAttribute('aria-pressed'), 'true', '自动审查默认开启');
+  assert.equal(decisionChip.getAttribute('aria-pressed'), 'true', '由你拍板默认开启');
   parallelPlanChip.click();
   await wait();
   await setText(q('.composer-textarea'), '把需求拆成前后端并行实现并自动审查');
@@ -2335,12 +2353,266 @@ steps:
   await wait(150);
   assert.equal(w.__composerPlanCalls.length, 1);
   assert.deepEqual(
-    [w.__composerPlanCalls[0].description, w.__composerPlanCalls[0].allowParallel, w.__composerPlanCalls[0].autoReview, w.__composerPlanCalls[0].modelId],
+    [w.__composerPlanCalls[0].description, w.__composerPlanCalls[0].allowParallel, w.__composerPlanCalls[0].humanDecision, w.__composerPlanCalls[0].modelId],
     ['把需求拆成前后端并行实现并自动审查', true, true, 'prov1:m1'],
   );
   assert.equal(q('.composer-textarea').value, '', '生成后应清空输入框');
   assert.equal(q('.composer-plan-chip'), null, '生成后应退出自动规划模式');
   console.log('composer workflow plan mode OK');
+
+  // 四级权限模式：只读 / 工作区访问 / 自动审查 / 完全访问；选择自动审查后发送携带 autoReview 上下文。
+  q('.permission-pill').click();
+  await wait();
+  const permOptions = Array.from(w.document.querySelectorAll('.permission-popover .menu-row')).map((b) =>
+    b.querySelector('.menu-row-main span')?.textContent,
+  );
+  assert.deepEqual(permOptions, ['只读', '工作区访问', '自动审查', '完全访问'], '权限菜单应提供四级模式');
+  const autoPermBtn = Array.from(w.document.querySelectorAll('.permission-popover .menu-row')).find((b) =>
+    b.textContent.includes('自动审查'),
+  );
+  autoPermBtn.click();
+  await wait();
+  assert(q('.permission-pill').textContent.includes('自动审查'), '权限胶囊应显示自动审查');
+  await setText(q('.composer-textarea'), '检查一下');
+  q('.send-btn').click();
+  await wait();
+  assert.equal(w.__composerSendCalls.length, 1);
+  assert.equal(w.__composerSendCalls[0].permission, 'auto_review', '发送上下文应携带自动审查模式');
+  console.log('composer permission modes OK');
+
+  // 输入框工作流选择器：选中已批准工作流后主按钮变为开始执行并携带权限与模型。
+  q('.composer-plan-mode').click();
+  await wait();
+  const wfOption = Array.from(w.document.querySelectorAll('.composer-plan-menu button')).find((b) =>
+    b.textContent.includes('已批准流程'),
+  );
+  assert(wfOption, '工作流菜单应列出已保存的工作流');
+  wfOption.click();
+  await wait();
+  assert(q('.composer-plan-row').textContent.includes('已批准流程'), '选择后模式行应显示工作流名称');
+  await setText(q('.composer-textarea'), '按流程执行需求');
+  const wfSendBtn = q('.send-btn');
+  assert(wfSendBtn?.textContent.includes('开始执行'), '选中工作流后主按钮应变为开始执行');
+  wfSendBtn.click();
+  await wait(150);
+  assert.equal(w.__composerStartCalls.length, 1);
+  assert.deepEqual(
+    [w.__composerStartCalls[0].workflowId, w.__composerStartCalls[0].description, w.__composerStartCalls[0].permission, w.__composerStartCalls[0].modelId],
+    ['wf-1', '按流程执行需求', 'auto_review', 'prov1:m1'],
+  );
+  assert.equal(q('.composer-textarea').value, '', '启动工作流后应清空输入框');
+  console.log('composer workflow picker start OK');
+
+  // 执行蓝图：从工作流库点启动进入蓝图，节点单独指定模型/权限，执行设置与需求一起提交。
+  w.document.getElementById('root').innerHTML = '';
+  w.__wfStartReqs = [];
+  const blueprintDef = {
+    format: 2,
+    name: '权限与节点',
+    description: '验证蓝图节点配置',
+    limits: { sendBack: 2, maxRounds: 200, maxDurationMinutes: 480, maxParallel: 2 },
+    steps: [
+      { id: 'a', name: '步骤A', mode: 'auto', handIn: 'note', prompt: '先做 A', outcomes: [{ name: '完成', to: ['b'], limit: 2 }] },
+      { id: 'b', name: '步骤B', mode: 'auto', handIn: 'note', prompt: '再做 B', permission: 'workspace', outcomes: [{ name: '完成', to: ['end'], limit: 2 }] },
+    ],
+  };
+  const blueprintYaml = `format: 2
+name: 权限与节点
+description: 验证蓝图节点配置
+limits:
+  sendBack: 2
+  maxRounds: 200
+  maxDurationMinutes: 480
+  maxParallel: 2
+steps:
+  - id: a
+    name: 步骤A
+    mode: auto
+    prompt: 先做 A
+    outcomes:
+      - name: 完成
+        to: b
+  - id: b
+    name: 步骤B
+    mode: auto
+    prompt: 再做 B
+    permission: workspace
+    outcomes:
+      - name: 完成
+        to: end
+`;
+  const approvedWf = {
+    id: 'wf-bp', name: '权限与节点', yaml: blueprintYaml, hash: 'h1', approvedHash: 'h1',
+    enabled: true, source: 'local', createdAt: '2026-01-01', updatedAt: '2026-01-01',
+  };
+  let startedTask = null;
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'model.list') {
+      return reply([
+        { id: 'prov1:m1', name: '模型一', supportsImage: false },
+        { id: 'prov1:m2', name: '模型二', supportsImage: false },
+      ]);
+    }
+    if (name === 'project.list') return reply([p]);
+    if (name === 'workflows.validate') return reply({ valid: true, definition: blueprintDef });
+    if (name === 'workflows.tasks.list') return reply([]);
+    if (name === 'workflows.tasks.start') {
+      w.__wfStartReqs.push(params);
+      startedTask = {
+        id: 'wt1', workflowId: params.workflowId, workflowHash: 'h1', projectPath: params.projectPath,
+        title: params.title, text: params.text, status: 'running', createdAt: '2026-01-01', updatedAt: '2026-01-01',
+      };
+      return reply(startedTask);
+    }
+    if (name === 'workflows.tasks.get') {
+      return reply({
+        task: startedTask,
+        definition: blueprintDef,
+        state: { status: 'running', rounds: [], waiting: [], arrows: {}, notes: [], totalRounds: 0, startedAt: '2026-01-01' },
+      });
+    }
+    return reply(undefined);
+  };
+  const blueprintHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { WorkflowsPage } from './src/features/workflows/WorkflowsPage';
+        const noop = async () => {};
+        createRoot(document.getElementById('root')).render(
+          React.createElement(WorkflowsPage, {
+            workflows: [${JSON.stringify(approvedWf)}], tasks: [], onCreate: noop, onDelete: noop,
+            models: [{ id: 'prov1:m1', name: '模型一', supportsImage: false }, { id: 'prov1:m2', name: '模型二', supportsImage: false }],
+          }),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(blueprintHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(250);
+  await press('.wf-card-actions button', '启动');
+  await wait(200);
+  assert(q('.wf-blueprint-head')?.textContent.includes('权限与节点'), '应进入执行蓝图');
+  assert.equal(w.document.querySelectorAll('.wf-bp-node').length, 2, '蓝图应显示两个步骤节点');
+  assert(q('.wf-blueprint-head').textContent.includes('2 步'), '蓝图头部应显示步数统计');
+  assert(q('.wf-bp-node.selected')?.textContent.includes('步骤A'), '默认选中第一步');
+  const stepBNode = Array.from(w.document.querySelectorAll('.wf-bp-node')).find(
+    (el) => el.querySelector('.wf-bp-node-head strong')?.textContent === '步骤B',
+  );
+  stepBNode.click();
+  await wait();
+  assert(q('.wf-bp-inspector')?.textContent.includes('第 2 步 · 步骤B'), '点击节点应切换检查器');
+  const pinnedBtn = Array.from(w.document.querySelectorAll('.wf-seg-sm button')).find((b) => b.textContent.trim() === '单独指定');
+  pinnedBtn.click();
+  await wait();
+  const pinModelSelect = q('.wf-bp-inspector select[aria-label="固定模型"]');
+  assert(pinModelSelect, '单独指定后应出现模型选择');
+  pinModelSelect.value = 'prov1:m2';
+  pinModelSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait();
+  const permSelect = q('#wf-bp-step-permission');
+  permSelect.value = 'full';
+  permSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait();
+  await press('.wf-blueprint-head button', '执行设置');
+  assert(q('.wf-exec-settings'), '应展开执行设置');
+  await setText(q('#wf-bp-max-rounds'), '88');
+  await setText(q('#wf-bp-text'), '实现一个功能并验证');
+  await press('.wf-run-panel button', '开始执行');
+  await wait(200);
+  assert.equal(w.__wfStartReqs.length, 1, '应提交工作流启动');
+  const startParams = w.__wfStartReqs[0];
+  assert.equal(startParams.workflowId, 'wf-bp');
+  assert.equal(startParams.projectPath, '/fixture');
+  assert.equal(startParams.text, '实现一个功能并验证');
+  assert.equal(startParams.maxRounds, 88);
+  const pins = JSON.parse(startParams.pinsJson);
+  assert.equal(pins.b.permission, 'full');
+  assert.equal(pins.b.modelId, 'prov1:m2');
+  const permCfg = JSON.parse(startParams.permissionJson);
+  assert.deepEqual(
+    [permCfg.mode, permCfg.auto, permCfg.sessionModel],
+    ['auto_review', false, 'prov1:m1'],
+    '执行设置应写入 permissionJson',
+  );
+  console.log('workflow blueprint node config and launch OK');
+
+  // 设置 › 工作流：开关、并行上限、默认步骤智能体、Auto 候选池与保存。
+  w.document.getElementById('root').innerHTML = '';
+  w.__wfSettingsSave = [];
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'model.list') {
+      return reply([
+        { id: 'prov1:m1', name: '模型一', supportsImage: false },
+        { id: 'prov1:m2', name: '模型二', supportsImage: false },
+        { id: 'cli:c1:m', name: 'CLI 模型', supportsImage: false, cliEngineId: 'c1' },
+      ]);
+    }
+    if (name === 'workflow.settings.get') {
+      return reply({
+        enabled: true, suggestInChat: true, maxWorkingSteps: 6, defaultStepMode: 'session',
+        defaultStepModel: '', autoPool: [], customModels: [],
+      });
+    }
+    if (name === 'workflow.settings.save') {
+      w.__wfSettingsSave.push(params);
+      return reply({ ...params });
+    }
+    return reply(undefined);
+  };
+  const wfSettingsHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { WorkflowSettingsPanel } from './src/components/WorkflowSettingsPanel';
+        createRoot(document.getElementById('root')).render(React.createElement(WorkflowSettingsPanel));
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(wfSettingsHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(250);
+  assert(q('.wf-settings-panel'), '应显示工作流设置面板');
+  await setText(q('input[aria-label="同时进行的步骤上限"]'), '4');
+  const defaultModeSelect = q('select[aria-label="步骤默认智能体"]');
+  defaultModeSelect.value = 'pinned';
+  defaultModeSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait();
+  const defaultModelSelect = q('select[aria-label="固定步骤模型"]');
+  assert(defaultModelSelect, '选择固定模型后应显示模型下拉');
+  defaultModelSelect.value = 'prov1:m2';
+  defaultModelSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
+  const poolChecks = Array.from(w.document.querySelectorAll('.wf-settings-model-item'));
+  assert.equal(poolChecks.length, 2, 'Auto 候选池只列内置模型');
+  poolChecks[1].querySelector('input').click();
+  await wait();
+  await press('.wf-settings-panel button', '保存工作流设置');
+  await wait(120);
+  assert.equal(w.__wfSettingsSave.length, 1);
+  assert.deepEqual(
+    [w.__wfSettingsSave[0].maxWorkingSteps, w.__wfSettingsSave[0].defaultStepMode, w.__wfSettingsSave[0].defaultStepModel, w.__wfSettingsSave[0].autoPool],
+    [4, 'pinned', 'prov1:m2', ['prov1:m2']],
+  );
+  console.log('workflow settings panel OK');
 
   // Git 面板：非 Git 项目显示引导态而非底层报错，并提供一键初始化仓库。
   w.document.getElementById('root').innerHTML = '';

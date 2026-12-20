@@ -190,6 +190,7 @@ type SendInput struct {
 	ReasoningEffort string         `json:"reasoningEffort,omitempty"`
 	PlanOnly        bool           `json:"planOnly,omitempty"`
 	RequireApproval bool           `json:"requireApproval,omitempty"`
+	AutoReview      bool           `json:"autoReview,omitempty"`
 	Scenario        string         `json:"scenario"`
 	Draft           *ComposerDraft `json:"draft,omitempty"`
 	RetryTaskID     string         `json:"retryTaskId,omitempty"`
@@ -320,6 +321,7 @@ type RunInput struct {
 	ReasoningEffort   string
 	PlanOnly          bool
 	RequireApproval   bool
+	AutoReview        bool
 	Project           *Project
 	WorkspacePath     string
 	Turns             []Turn

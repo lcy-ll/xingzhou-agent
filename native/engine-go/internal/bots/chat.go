@@ -4,9 +4,11 @@ package bots
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,18 +16,30 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"xingzhou-agent/native/engine-go/internal/agents"
 	"xingzhou-agent/native/engine-go/internal/ssh"
 	"xingzhou-agent/native/engine-go/internal/storage"
 	"xingzhou-agent/native/engine-go/internal/task"
 )
 
 var (
-	ErrChatNotFound = errors.New("未找到指定的 Bot 对话")
-	ErrChatBusy     = errors.New("当前对话正在运行，请等待完成或先停止")
-	ErrBotPaused    = errors.New("该 Bot 已暂停，请先恢复后再对话")
-	ErrGrantDenied  = errors.New("该 Bot 未获授权在目标路径执行工作")
-	ErrEmptyPrompt  = errors.New("消息内容不能为空")
+	ErrChatNotFound     = errors.New("未找到指定的 Bot 对话")
+	ErrChatBusy         = errors.New("当前对话正在运行，请等待完成或先停止")
+	ErrBotPaused        = errors.New("该 Bot 已暂停，请先恢复后再对话")
+	ErrGrantDenied      = errors.New("该 Bot 未获授权在目标路径执行工作")
+	ErrEmptyPrompt      = errors.New("消息内容不能为空")
+	ErrInvalidImages    = errors.New("图片附件不合法")
+	ErrImageUnsupported = errors.New("当前模型不支持图片")
+	ErrImageNotFound    = errors.New("未找到指定的图片")
 )
+
+// chatImageMeta 记录图片附件的归属与元数据，用于按 Bot/对话校验读取权限。
+type chatImageMeta struct {
+	BotID     string `json:"botId"`
+	ChatID    string `json:"chatId"`
+	MediaType string `json:"mediaType"`
+	SizeBytes int    `json:"sizeBytes"`
+}
 
 // ThreadEntry 表示 thread_entries 表中的单条持久化线程记录（seq 单调递增）。
 type ThreadEntry struct {
@@ -336,9 +350,10 @@ func (s *ChatService) touchChat(chatID string) {
 }
 
 // Send 向 Bot 指定对话追加用户消息并启动异步流式执行（同一对话同时仅允许 1 个活跃运行）。
-func (s *ChatService) Send(botID, chatID, text string) (ChatSendResult, error) {
+// images 为可选图片附件（每张含 MediaType 与 Base64），最多 4 张、单张不超过 3 MiB，仅视觉模型可用。
+func (s *ChatService) Send(botID, chatID, text string, images ...task.ImageInput) (ChatSendResult, error) {
 	text = strings.TrimSpace(text)
-	if text == "" {
+	if text == "" && len(images) == 0 {
 		return ChatSendResult{}, ErrEmptyPrompt
 	}
 	if s.runner == nil {
@@ -351,6 +366,13 @@ func (s *ChatService) Send(botID, chatID, text string) (ChatSendResult, error) {
 	if bot.Paused {
 		return ChatSendResult{}, ErrBotPaused
 	}
+	metas, blobs, err := decodeChatImages(images)
+	if err != nil {
+		return ChatSendResult{}, err
+	}
+	if len(metas) > 0 && !s.modelSupportsImage(bot) {
+		return ChatSendResult{}, fmt.Errorf("%w：请为该 Bot 选择支持视觉的模型，或去掉图片只发送文字", ErrImageUnsupported)
+	}
 
 	s.mu.Lock()
 	if s.active[chat.ID] != nil {
@@ -361,12 +383,27 @@ func (s *ChatService) Send(botID, chatID, text string) (ChatSendResult, error) {
 	s.active[chat.ID] = &activeChatRun{cancel: cancel}
 	s.mu.Unlock()
 
-	userEntry, err := s.AppendEntry(chat.SessionID, "user", map[string]any{"text": text})
+	payload := map[string]any{"text": text}
+	if len(metas) > 0 {
+		// 图片正文单独落库（kind=bot_image），线程条目只记录归属元数据，避免历史条目膨胀。
+		stored, storeErr := s.storeChatImages(bot.ID, chat.ID, metas, blobs)
+		if storeErr != nil {
+			cancel()
+			s.mu.Lock()
+			delete(s.active, chat.ID)
+			s.mu.Unlock()
+			return ChatSendResult{}, storeErr
+		}
+		metas = stored
+		payload["images"] = stored
+	}
+	userEntry, err := s.AppendEntry(chat.SessionID, "user", payload)
 	if err != nil {
 		cancel()
 		s.mu.Lock()
 		delete(s.active, chat.ID)
 		s.mu.Unlock()
+		s.discardChatImages(metas)
 		return ChatSendResult{}, err
 	}
 	s.touchChat(chat.ID)
@@ -387,6 +424,166 @@ func (s *ChatService) Send(botID, chatID, text string) (ChatSendResult, error) {
 	}, nil
 }
 
+// decodeChatImages 校验并解码图片附件（PNG/JPEG/WebP/GIF，最多 4 张、单张不超过 3 MiB）。
+func decodeChatImages(inputs []task.ImageInput) ([]task.Image, [][]byte, error) {
+	if len(inputs) == 0 {
+		return nil, nil, nil
+	}
+	if len(inputs) > task.MaxImages {
+		return nil, nil, fmt.Errorf("%w：一条消息最多发送 %d 张图片", ErrInvalidImages, task.MaxImages)
+	}
+	metas := make([]task.Image, 0, len(inputs))
+	blobs := make([][]byte, 0, len(inputs))
+	for _, input := range inputs {
+		switch input.MediaType {
+		case "image/png", "image/jpeg", "image/webp", "image/gif":
+		default:
+			return nil, nil, fmt.Errorf("%w：仅支持 PNG、JPEG、WebP 和 GIF 图片", ErrInvalidImages)
+		}
+		if len(input.DataBase64) > base64.StdEncoding.EncodedLen(task.MaxImageBytes) {
+			return nil, nil, fmt.Errorf("%w：单张图片最多 3 MiB", ErrInvalidImages)
+		}
+		data, err := base64.StdEncoding.Strict().DecodeString(input.DataBase64)
+		if err != nil || len(data) == 0 || http.DetectContentType(data) != input.MediaType {
+			return nil, nil, fmt.Errorf("%w：图片内容与类型不符或编码无效", ErrInvalidImages)
+		}
+		if len(data) > task.MaxImageBytes {
+			return nil, nil, fmt.Errorf("%w：单张图片最多 3 MiB", ErrInvalidImages)
+		}
+		metas = append(metas, task.Image{MediaType: input.MediaType, SizeBytes: len(data)})
+		blobs = append(blobs, data)
+	}
+	return metas, blobs, nil
+}
+
+// storeChatImages 保存图片正文与归属元数据，返回带 ID 的图片元数据（供线程条目记录）。
+func (s *ChatService) storeChatImages(botID, chatID string, metas []task.Image, blobs [][]byte) ([]task.Image, error) {
+	if s.db == nil || len(metas) != len(blobs) {
+		return nil, errors.New("存储尚未就绪")
+	}
+	out := make([]task.Image, 0, len(metas))
+	entries := make([]storage.Entry, 0, len(metas)*2)
+	for i, meta := range metas {
+		meta.ID = newID("bimg")
+		metaJSON, err := json.Marshal(chatImageMeta{BotID: botID, ChatID: chatID, MediaType: meta.MediaType, SizeBytes: meta.SizeBytes})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, meta)
+		entries = append(entries,
+			storage.Entry{Kind: "bot_image", Key: meta.ID, Value: blobs[i]},
+			storage.Entry{Kind: "bot_image_meta", Key: meta.ID, Value: metaJSON},
+		)
+	}
+	if err := s.db.Save(entries...); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// discardChatImages 在条目写入失败时清理刚保存的图片记录，避免留下孤儿数据。
+func (s *ChatService) discardChatImages(metas []task.Image) {
+	if s == nil || s.db == nil || len(metas) == 0 {
+		return
+	}
+	keys := make([]storage.Key, 0, len(metas)*2)
+	for _, meta := range metas {
+		if meta.ID == "" {
+			continue
+		}
+		keys = append(keys,
+			storage.Key{Kind: "bot_image", Key: meta.ID},
+			storage.Key{Kind: "bot_image_meta", Key: meta.ID},
+		)
+	}
+	if len(keys) > 0 {
+		_ = s.db.Delete(keys...)
+	}
+}
+
+// Image 按 Bot/对话归属校验并读取指定图片附件的 Base64 数据。
+func (s *ChatService) Image(botID, chatID, imageID string) (task.ImageData, error) {
+	if s == nil || s.db == nil {
+		return task.ImageData{}, ErrImageNotFound
+	}
+	bot, chat, err := s.resolveChat(botID, chatID)
+	if err != nil {
+		return task.ImageData{}, err
+	}
+	raw, err := s.db.Read("bot_image_meta", imageID)
+	if err != nil || len(raw) == 0 {
+		return task.ImageData{}, ErrImageNotFound
+	}
+	var meta chatImageMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return task.ImageData{}, ErrImageNotFound
+	}
+	if meta.BotID != bot.ID || meta.ChatID != chat.ID {
+		return task.ImageData{}, ErrImageNotFound
+	}
+	data, err := s.db.Read("bot_image", imageID)
+	if err != nil || len(data) != meta.SizeBytes {
+		return task.ImageData{}, errors.New("图片资料不可读取")
+	}
+	return task.ImageData{
+		Image:      task.Image{ID: imageID, MediaType: meta.MediaType, SizeBytes: meta.SizeBytes},
+		DataBase64: base64.StdEncoding.EncodeToString(data),
+	}, nil
+}
+
+// payloadImageMetas 解析线程条目 payload 中保存的图片元数据（兼容内存 []task.Image 与 JSON 回读的 []any）。
+func payloadImageMetas(raw any) []task.Image {
+	if raw == nil {
+		return nil
+	}
+	bytes, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var metas []task.Image
+	if err := json.Unmarshal(bytes, &metas); err != nil {
+		return nil
+	}
+	out := make([]task.Image, 0, len(metas))
+	for _, meta := range metas {
+		if meta.ID != "" && meta.MediaType != "" && meta.SizeBytes > 0 {
+			out = append(out, meta)
+		}
+	}
+	return out
+}
+
+// modelSupportsImage 判断 Bot 当前实际使用的模型是否支持图像输入；CLI 与 Gemini Dock 不支持附件图片。
+func (s *ChatService) modelSupportsImage(bot Bot) bool {
+	return s.modelSupportsImageID(bot.AgentID, bot.Model)
+}
+
+func (s *ChatService) modelSupportsImageID(agentID, modelID string) bool {
+	if s == nil || s.runner == nil {
+		return false
+	}
+	if _, ok := agents.CLIEngineID(agents.NormalizeID(agentID, modelID)); ok {
+		return false
+	}
+	modelID = strings.TrimSpace(modelID)
+	models := s.runner.Models()
+	if modelID == "" {
+		// 与执行器一致：未指定模型时取首个内置（非 CLI、非独立 Gemini）模型。
+		for _, m := range models {
+			if m.CLIEngineID == "" && !m.GeminiDock {
+				return m.SupportsImage
+			}
+		}
+		return false
+	}
+	for _, m := range models {
+		if m.ID == modelID {
+			return m.SupportsImage
+		}
+	}
+	return false
+}
+
 // Cancel 取消 Bot 指定对话当前正在进行的流式生成。
 func (s *ChatService) Cancel(botID, chatID string) (ChatCancelResult, error) {
 	bot, chat, err := s.resolveChat(botID, chatID)
@@ -401,6 +598,52 @@ func (s *ChatService) Cancel(botID, chatID string) (ChatCancelResult, error) {
 	}
 	active.cancel()
 	return ChatCancelResult{BotID: bot.ID, ChatID: chat.ID, Cancelled: true}, nil
+}
+
+// buildTurns 读取线程条目并转换为传给模型执行器的轮次；withImages 为真时加载用户图片附件正文。
+// 纯图片消息会补文字占位，使非视觉模型或 CLI 仍能感知用户曾发送图片。
+func (s *ChatService) buildTurns(sessionID string, withImages bool) []task.Turn {
+	entries, _ := s.ListEntries(sessionID, 0)
+	turns := make([]task.Turn, 0, len(entries))
+	for _, e := range entries {
+		switch e.Kind {
+		case "user":
+			text, _ := e.Payload["text"].(string)
+			text = strings.TrimSpace(text)
+			metas := payloadImageMetas(e.Payload["images"])
+			images := make([]task.ImageData, 0, len(metas))
+			if withImages && s.db != nil {
+				for _, meta := range metas {
+					data, err := s.db.Read("bot_image", meta.ID)
+					if err != nil || len(data) == 0 {
+						continue
+					}
+					images = append(images, task.ImageData{Image: meta, DataBase64: base64.StdEncoding.EncodeToString(data)})
+				}
+			}
+			if text == "" && len(metas) > 0 {
+				text = fmt.Sprintf("（用户发送了 %d 张图片，请结合图片内容回复。）", len(metas))
+			}
+			if text != "" || len(images) > 0 {
+				turns = append(turns, task.Turn{Role: "user", Text: text, Images: images})
+			}
+		case "assistant":
+			if t, _ := e.Payload["text"].(string); strings.TrimSpace(t) != "" {
+				turns = append(turns, task.Turn{Role: "assistant", Text: t})
+			}
+		case "work_result":
+			title, _ := e.Payload["title"].(string)
+			status, _ := e.Payload["status"].(string)
+			summary, _ := e.Payload["summary"].(string)
+			if summary != "" {
+				turns = append(turns, task.Turn{
+					Role: "assistant",
+					Text: fmt.Sprintf("[工作会话完成 · %s（%s）]\n%s", title, status, summary),
+				})
+			}
+		}
+	}
+	return turns
 }
 
 func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
@@ -420,30 +663,6 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 	s.mu.Unlock()
 
 	taskKey := "bot:" + bot.ID
-	entries, _ := s.ListEntries(chat.SessionID, 0)
-	turns := make([]task.Turn, 0, len(entries))
-	for _, e := range entries {
-		switch e.Kind {
-		case "user":
-			if t, _ := e.Payload["text"].(string); strings.TrimSpace(t) != "" {
-				turns = append(turns, task.Turn{Role: "user", Text: t})
-			}
-		case "assistant":
-			if t, _ := e.Payload["text"].(string); strings.TrimSpace(t) != "" {
-				turns = append(turns, task.Turn{Role: "assistant", Text: t})
-			}
-		case "work_result":
-			title, _ := e.Payload["title"].(string)
-			status, _ := e.Payload["status"].(string)
-			summary, _ := e.Payload["summary"].(string)
-			if summary != "" {
-				turns = append(turns, task.Turn{
-					Role: "assistant",
-					Text: fmt.Sprintf("[工作会话完成 · %s（%s）]\n%s", title, status, summary),
-				})
-			}
-		}
-	}
 
 	wsPath := filepath.Join(s.db.ProfileDir(), "bot-workspaces", bot.ID, chat.ID)
 	approvalProject := ""
@@ -469,6 +688,8 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 	if override := strings.TrimSpace(opts.Effort); override != "" {
 		effort = override
 	}
+	// 历史轮次在当前模型支持视觉时附带用户图片；非视觉模型或 CLI 只保留文字占位。
+	turns := s.buildTurns(chat.SessionID, s.modelSupportsImageID(bot.AgentID, modelID))
 	// 对话权限以 Bot 的默认对话权限为准：旧对话创建时快照的 level 不覆盖已放开的权限。
 	planOnly := bot.ChatLevel == "read" || opts.PlanOnly
 	approver := s.BuildApprover(bot, chat.SessionID, chat.ID, approvalProject, planOnly)

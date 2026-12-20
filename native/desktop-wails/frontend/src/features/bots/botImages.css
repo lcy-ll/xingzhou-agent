@@ -1,0 +1,130 @@
+/* Bot 对话图片附件：待发预览、选图按钮、历史缩略图与灯箱 */
+.bot-composer-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bot-attach-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--dim);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.bot-attach-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.bot-attach-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.bot-draft-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bot-draft-image {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.bot-draft-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.bot-draft-image button {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  cursor: pointer;
+}
+
+.bot-user-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bot-bubble-user.has-only-images {
+  padding: 6px;
+}
+
+.bot-image-thumb {
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--raised);
+  cursor: zoom-in;
+}
+
+.bot-image-thumb img {
+  display: block;
+  width: 132px;
+  height: 132px;
+  object-fit: cover;
+}
+
+.bot-image-loading {
+  display: inline-block;
+  width: 132px;
+  height: 132px;
+  border-radius: 10px;
+  background: var(--hover);
+}
+
+.bot-image-failed {
+  font-size: 11px;
+  color: var(--dimmer);
+}
+
+.bot-image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.72);
+  cursor: zoom-out;
+}
+
+.bot-image-lightbox img {
+  max-width: 90vw;
+  max-height: 88vh;
+  border-radius: 10px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+}

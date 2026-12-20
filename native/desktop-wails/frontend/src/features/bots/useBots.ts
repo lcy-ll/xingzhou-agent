@@ -24,6 +24,7 @@ import type {
   WorkflowRecord,
   WorkflowTaskRecord,
 } from './types';
+import type { DraftImage } from '../../types';
 
 export function useBots(connected: boolean) {
   const [bots, setBots] = useState<BotRecord[]>([]);
@@ -258,16 +259,47 @@ export function useBots(connected: boolean) {
   );
 
   const sendBotChat = useCallback(
-    async (botId: string, chatId: string, text: string): Promise<ChatSendResult> => {
+    async (botId: string, chatId: string, text: string, images: DraftImage[] = []): Promise<ChatSendResult> => {
       setBotRuntimeStatus(botId, 'running');
       try {
-        return await call<ChatSendResult>('bot.chat.send', { botId, chatId, text });
+        return await call<ChatSendResult>('bot.chat.send', {
+          botId,
+          chatId,
+          text,
+          ...(images.length > 0
+            ? { images: images.map((img) => ({ mediaType: img.mediaType, dataBase64: img.dataBase64 })) }
+            : {}),
+        });
       } catch (err) {
         setBotRuntimeStatus(botId, 'idle');
         throw err;
       }
     },
     [call, setBotRuntimeStatus],
+  );
+
+  const botImageCacheRef = useRef<Map<string, string>>(new Map());
+  const loadBotImage = useCallback(
+    async (botId: string, chatId: string, imageId: string): Promise<string | null> => {
+      const key = `${botId}:${chatId}:${imageId}`;
+      const cache = botImageCacheRef.current;
+      const cached = cache.get(key);
+      if (cached) return cached;
+      try {
+        const res = await call<{ mediaType?: string; dataBase64?: string }>('bot.chat.image', { botId, chatId, imageId });
+        if (!res?.dataBase64) return null;
+        const url = `data:${res.mediaType || 'image/png'};base64,${res.dataBase64}`;
+        if (cache.size > 60) {
+          const oldest = cache.keys().next().value;
+          if (oldest) cache.delete(oldest);
+        }
+        cache.set(key, url);
+        return url;
+      } catch {
+        return null;
+      }
+    },
+    [call],
   );
 
   const cancelBotChat = useCallback(
@@ -404,6 +436,7 @@ export function useBots(connected: boolean) {
     listBotWork,
     getBotChatHistory,
     sendBotChat,
+    loadBotImage,
     cancelBotChat,
     resolveBotApproval,
     getSessionDetail,

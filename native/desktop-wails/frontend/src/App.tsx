@@ -627,6 +627,7 @@ export function App() {
             listWork={botStore.listBotWork}
             getChatHistory={botStore.getBotChatHistory}
             sendChat={botStore.sendBotChat}
+            loadImage={botStore.loadBotImage}
             cancelChat={botStore.cancelBotChat}
             resolveApproval={botStore.resolveBotApproval}
             subscribeBotEvents={botStore.subscribeBotEvents}

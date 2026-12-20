@@ -16,11 +16,15 @@ import (
 type stubCapRunner struct {
 	reply  string
 	delay  time.Duration
+	models []task.Model
 	lastIn task.RunInput
 	onRun  func(ctx context.Context, in task.RunInput) (string, error)
 }
 
 func (r *stubCapRunner) Models() []task.Model {
+	if len(r.models) > 0 {
+		return r.models
+	}
 	return []task.Model{{ID: "test-model", Name: "Test"}}
 }
 

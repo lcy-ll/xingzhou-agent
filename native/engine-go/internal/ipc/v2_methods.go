@@ -28,16 +28,18 @@ func mapBotErr(err error) error {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return &task.Error{Code: "not_found", Message: "未找到指定记录"}
-	case errors.Is(err, bots.ErrNotFound), errors.Is(err, bots.ErrChatNotFound), errors.Is(err, bots.ErrApprovalNotFound):
+	case errors.Is(err, bots.ErrNotFound), errors.Is(err, bots.ErrChatNotFound), errors.Is(err, bots.ErrApprovalNotFound), errors.Is(err, bots.ErrImageNotFound):
 		return &task.Error{Code: "not_found", Message: err.Error()}
 	case errors.Is(err, bots.ErrChatBusy):
 		return &task.Error{Code: "busy", Message: err.Error()}
 	case errors.Is(err, bots.ErrBotPaused), errors.Is(err, bots.ErrGrantDenied):
 		return &task.Error{Code: "forbidden", Message: err.Error()}
+	case errors.Is(err, bots.ErrImageUnsupported):
+		return &task.Error{Code: "unsupported", Message: err.Error()}
 	case errors.Is(err, bots.ErrHandleConflict):
 		return &task.Error{Code: "handle_conflict", Message: err.Error()}
 	case errors.Is(err, bots.ErrInvalidHandle), errors.Is(err, bots.ErrInvalidName), errors.Is(err, bots.ErrRoleMDTooLong),
-		errors.Is(err, bots.ErrInvalidMemory), errors.Is(err, bots.ErrEmptyPrompt), errors.Is(err, workflows.ErrInvalidName),
+		errors.Is(err, bots.ErrInvalidMemory), errors.Is(err, bots.ErrEmptyPrompt), errors.Is(err, bots.ErrInvalidImages), errors.Is(err, workflows.ErrInvalidName),
 		errors.Is(err, routines.ErrInvalidName), errors.Is(err, routines.ErrEmptyPrompt), errors.Is(err, routines.ErrInvalidSchedule),
 		errors.Is(err, ssh.ErrInvalidHost):
 		return &task.Error{Code: "invalid_params", Message: err.Error()}
@@ -170,9 +172,10 @@ func (s *Server) dispatchV2(req request) (any, bool, error) {
 		return res, true, mapBotErr(err)
 	case "bot.chat.send":
 		p, err := params[struct {
-			BotID  string `json:"botId"`
-			ChatID string `json:"chatId"`
-			Text   string `json:"text"`
+			BotID  string            `json:"botId"`
+			ChatID string            `json:"chatId"`
+			Text   string            `json:"text"`
+			Images []task.ImageInput `json:"images"`
 		}](req)
 		if err != nil {
 			return nil, true, err
@@ -180,7 +183,21 @@ func (s *Server) dispatchV2(req request) (any, bool, error) {
 		if s.stores == nil || s.stores.BotChat == nil {
 			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持 Bot 主对话。"}
 		}
-		res, err := s.stores.BotChat.Send(p.BotID, p.ChatID, p.Text)
+		res, err := s.stores.BotChat.Send(p.BotID, p.ChatID, p.Text, p.Images...)
+		return res, true, mapBotErr(err)
+	case "bot.chat.image":
+		p, err := params[struct {
+			BotID   string `json:"botId"`
+			ChatID  string `json:"chatId"`
+			ImageID string `json:"imageId"`
+		}](req)
+		if err != nil {
+			return nil, true, err
+		}
+		if s.stores == nil || s.stores.BotChat == nil {
+			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持 Bot 主对话。"}
+		}
+		res, err := s.stores.BotChat.Image(p.BotID, p.ChatID, p.ImageID)
 		return res, true, mapBotErr(err)
 	case "bot.approval.respond":
 		p, err := params[struct {

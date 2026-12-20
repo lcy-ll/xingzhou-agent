@@ -1,11 +1,16 @@
 /** Bot 工作台：顶栏、多对话切换条、完整流式对话区（user/assistant/tool/work_result/system）与右侧 6 标签面板。 */
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { MarkdownView } from '../../components/MarkdownView';
-import { IconSend, IconStop } from '../../components/Icons';
+import { IconClose, IconImage, IconSend, IconStop } from '../../components/Icons';
+import { filesToDraftImages } from '../../draftImages';
+import { formatBytes } from '../../format';
+import type { DraftImage } from '../../types';
 import { BotAvatarBadge } from './BotAvatarBadge';
+import './botImages.css';
 import {
   GRANT_LEVEL_LABELS,
+  type BotChatImageMeta,
   type BotChatRecord,
   type BotMemoryRecord,
   type BotRecord,
@@ -27,7 +32,8 @@ interface Props {
   createChat: (botId: string, title: string) => Promise<BotChatRecord>;
   listWork: (botId: string) => Promise<BotWorkRecord[]>;
   getChatHistory: (botId: string, chatId?: string, afterSeq?: number) => Promise<ChatHistoryResult>;
-  sendChat: (botId: string, chatId: string, text: string) => Promise<ChatSendResult>;
+  sendChat: (botId: string, chatId: string, text: string, images?: DraftImage[]) => Promise<ChatSendResult>;
+  loadImage?: (botId: string, chatId: string, imageId: string) => Promise<string | null>;
   cancelChat: (botId: string, chatId: string) => Promise<ChatCancelResult>;
   resolveApproval: (botId: string, approvalId: string, decision: 'allow' | 'deny') => Promise<unknown>;
   subscribeBotEvents: (listener: (ev: BotStreamEvent) => void) => () => void;
@@ -63,6 +69,56 @@ function workStatusLabel(status: string): string {
     default:
       return status || '未知';
   }
+}
+
+const MAX_BOT_IMAGES = 4;
+
+// Bot 历史对话中的用户图片缩略图：按需通过 bot.chat.image 读取，点击可放大查看。
+function BotImageThumb({
+  botId,
+  chatId,
+  meta,
+  loadImage,
+}: {
+  botId: string;
+  chatId: string;
+  meta: BotChatImageMeta;
+  loadImage?: (botId: string, chatId: string, imageId: string) => Promise<string | null>;
+}) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [zoom, setZoom] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    if (!loadImage || !chatId) {
+      setFailed(true);
+      return () => {
+        alive = false;
+      };
+    }
+    void loadImage(botId, chatId, meta.id).then((url) => {
+      if (!alive) return;
+      if (url) setSrc(url);
+      else setFailed(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [botId, chatId, meta.id, loadImage]);
+  if (failed) return <span className="bot-image-failed">图片不可用</span>;
+  if (!src) return <span className="bot-image-loading" aria-hidden="true" />;
+  return (
+    <>
+      <button type="button" className="bot-image-thumb" onClick={() => setZoom(true)} title="点击放大">
+        <img src={src} alt="图片附件" />
+      </button>
+      {zoom && (
+        <div className="bot-image-lightbox" role="dialog" aria-label="查看图片" onClick={() => setZoom(false)}>
+          <img src={src} alt="图片附件" />
+        </div>
+      )}
+    </>
+  );
 }
 
 interface PendingApprovalView {
@@ -120,6 +176,7 @@ export function BotWorkspaceView({
   listWork,
   getChatHistory,
   sendChat,
+  loadImage,
   cancelChat,
   resolveApproval,
   subscribeBotEvents,
@@ -144,6 +201,7 @@ export function BotWorkspaceView({
   const [chatError, setChatError] = useState('');
   const [approvalRequest, setApprovalRequest] = useState<PendingApprovalView | null>(null);
   const [draft, setDraft] = useState('');
+  const [draftImages, setDraftImages] = useState<DraftImage[]>([]);
   const [sending, setSending] = useState(false);
   const [works, setWorks] = useState<BotWorkRecord[]>([]);
   const [selectedWorkId, setSelectedWorkId] = useState<string | null>(null);
@@ -152,6 +210,7 @@ export function BotWorkspaceView({
   const [settingsNotice, setSettingsNotice] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const isComposingRef = useRef(false);
 
   // 侧栏子入口切换（主对话 / 设置与授权）时同步右侧面板标签。
@@ -170,6 +229,7 @@ export function BotWorkspaceView({
     setActiveChatId(initialChatId || bot.defaultChatId || '');
     setSelectedWorkId(null);
     setChatError('');
+    setDraftImages([]);
     setSettingsNotice('');
     setConfirmDelete(false);
     setApprovalRequest(null);
@@ -332,19 +392,52 @@ export function BotWorkspaceView({
     const created = await createChat(bot.id, `对话 ${chats.length + 1}`);
     setChats((prev) => [...prev, created]);
     setActiveChatId(created.id);
+    setDraftImages([]);
+  };
+
+  // 将选择或粘贴的图片转为待发草稿，最多 4 张
+  const appendImages = async (files: File[]) => {
+    if (files.length === 0) return;
+    const remaining = MAX_BOT_IMAGES - draftImages.length;
+    if (remaining <= 0) {
+      setChatError(`一条消息最多发送 ${MAX_BOT_IMAGES} 张图片。`);
+      return;
+    }
+    const { valid, error } = await filesToDraftImages(files.slice(0, remaining));
+    if (files.length > remaining) setChatError(`一条消息最多发送 ${MAX_BOT_IMAGES} 张图片，已保留前 ${MAX_BOT_IMAGES} 张。`);
+    else if (error) setChatError(error);
+    else setChatError('');
+    if (valid.length > 0) setDraftImages((prev) => [...prev, ...valid].slice(0, MAX_BOT_IMAGES));
+  };
+
+  // 拦截剪贴板图片粘贴
+  const handleComposerPaste = async (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const files: File[] = [];
+    for (const item of items) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length === 0) return;
+    e.preventDefault();
+    await appendImages(files);
   };
 
   const handleSend = async () => {
     const text = draft.trim();
     const targetChatId = activeChatId || bot.defaultChatId;
-    if (!text || !targetChatId || sending || running || bot.paused) return;
+    const pendingImages = draftImages;
+    if ((!text && pendingImages.length === 0) || !targetChatId || sending || running || bot.paused) return;
     setSending(true);
     setChatError('');
     setStreamingText('');
     setLiveTool(null);
     try {
-      const res = await sendChat(bot.id, targetChatId, text);
+      const res = await sendChat(bot.id, targetChatId, text, pendingImages);
       setDraft('');
+      setDraftImages([]);
       setRunning(true);
       if (res.userEntry && res.userEntry.seq) {
         setEntries((prev) => (prev.some((e) => e.seq === res.userEntry.seq) ? prev : [...prev, res.userEntry]));
@@ -472,7 +565,10 @@ export function BotWorkspaceView({
               key={c.id}
               type="button"
               className={`bot-ws-chat-pill ${activeChatId === c.id ? 'active' : ''}`}
-              onClick={() => setActiveChatId(c.id)}
+              onClick={() => {
+                setActiveChatId(c.id);
+                setDraftImages([]);
+              }}
             >
               {c.kind === 'main' ? '主对话' : c.title}
             </button>
@@ -495,11 +591,28 @@ export function BotWorkspaceView({
                 {visibleEntries.map((entry) => {
                   const p = entry.payload || {};
                   if (entry.kind === 'user') {
+                    const entryImages = (Array.isArray(p.images) ? p.images : []).filter(
+                      (item): item is BotChatImageMeta =>
+                        Boolean(item && typeof item === 'object' && typeof (item as BotChatImageMeta).id === 'string'),
+                    );
                     return (
                       <div key={entry.seq} className="bot-entry bot-entry-user">
                         <span className="bot-entry-time bot-entry-user-time">{formatEntryClock(entry.createdAt)}</span>
-                        <div className="bot-bubble-user">
-                          <div className="bot-entry-text">{String(p.text || '')}</div>
+                        <div className={`bot-bubble-user ${entryImages.length > 0 && !String(p.text || '').trim() ? 'has-only-images' : ''}`}>
+                          {entryImages.length > 0 && (
+                            <div className="bot-user-images">
+                              {entryImages.map((meta) => (
+                                <BotImageThumb
+                                  key={meta.id}
+                                  botId={bot.id}
+                                  chatId={activeChatId || bot.defaultChatId || ''}
+                                  meta={meta}
+                                  loadImage={loadImage}
+                                />
+                              ))}
+                            </div>
+                          )}
+                          {String(p.text || '') && <div className="bot-entry-text">{String(p.text || '')}</div>}
                         </div>
                       </div>
                     );
@@ -619,6 +732,23 @@ export function BotWorkspaceView({
           )}
 
           <div className="bot-composer">
+            {draftImages.length > 0 && (
+              <div className="bot-draft-images">
+                {draftImages.map((img) => (
+                  <div key={img.localId} className="bot-draft-image" title={`${img.filename} · ${formatBytes(img.sizeBytes)}`}>
+                    <img src={img.previewUrl} alt={img.filename} />
+                    <button
+                      type="button"
+                      onClick={() => setDraftImages((prev) => prev.filter((item) => item.localId !== img.localId))}
+                      title="移除图片"
+                      aria-label={`移除 ${img.filename}`}
+                    >
+                      <IconClose className="ico sm" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <textarea
               className="bot-composer-input"
               rows={2}
@@ -627,9 +757,10 @@ export function BotWorkspaceView({
               placeholder={
                 bot.paused
                   ? '该 Bot 已暂停，请先在右侧设置中恢复运行…'
-                  : `给 ${bot.name} 发消息（Enter 发送，Shift+Enter 换行）…`
+                  : `给 ${bot.name} 发消息（Enter 发送，Shift+Enter 换行，可粘贴图片）…`
               }
               onChange={(e) => setDraft(e.target.value)}
+              onPaste={(e) => void handleComposerPaste(e)}
               onCompositionStart={() => {
                 isComposingRef.current = true;
               }}
@@ -639,9 +770,32 @@ export function BotWorkspaceView({
               onKeyDown={handleComposerKeyDown}
             />
             <div className="bot-composer-actions">
-              <small className="bot-composer-hint">
-                {bot.model || '默认模型'} · 权限：{GRANT_LEVEL_LABELS[activeChatLevel]}
-              </small>
+              <div className="bot-composer-left">
+                <button
+                  type="button"
+                  className="bot-attach-btn"
+                  disabled={bot.paused}
+                  onClick={() => fileInputRef.current?.click()}
+                  title="添加图片（也可以直接粘贴图片）"
+                  aria-label="添加图片"
+                >
+                  <IconImage className="ico sm" />
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  multiple
+                  hidden
+                  onChange={(e) => {
+                    void appendImages(Array.from(e.target.files || []));
+                    e.target.value = '';
+                  }}
+                />
+                <small className="bot-composer-hint">
+                  {bot.model || '默认模型'} · 权限：{GRANT_LEVEL_LABELS[activeChatLevel]}
+                </small>
+              </div>
               <div style={{ display: 'flex', gap: 8 }}>
                 {running ? (
                   <button
@@ -656,7 +810,7 @@ export function BotWorkspaceView({
                   <button
                     type="button"
                     className="wb-btn-accent bot-send-btn"
-                    disabled={!draft.trim() || sending || bot.paused}
+                    disabled={(!draft.trim() && draftImages.length === 0) || sending || bot.paused}
                     onClick={() => void handleSend()}
                   >
                     <IconSend className="ico sm" />

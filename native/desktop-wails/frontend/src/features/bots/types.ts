@@ -248,6 +248,13 @@ export interface RoutineRecord {
   updatedAt: string;
 }
 
+/** Bot 对话用户消息附带的图片元数据（图片正文按需通过 bot.chat.image 读取）。 */
+export interface BotChatImageMeta {
+  id: string;
+  mediaType: string;
+  sizeBytes: number;
+}
+
 export interface ThreadEntry {
   sessionId: string;
   seq: number;

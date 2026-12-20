@@ -1,4 +1,4 @@
-/** SSH 服务器、凭据（macOS Keychain 托管）与审计日志设置面板。 */
+/** SSH 服务器、凭据（本机凭据文件托管）与审计日志设置面板。 */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { engineCall } from '../../bridge';
@@ -467,7 +467,7 @@ export function SshSettingsPanel({ onServersChanged }: SshSettingsPanelProps) {
         <>
           <div className="wb-section">
             <h3 className="wb-section-title">已保存凭据</h3>
-            <p className="wb-section-sub">托管私钥保存在 macOS Keychain 中，界面与数据库仅展示指纹与脱敏摘要。</p>
+            <p className="wb-section-sub">托管私钥与密码保存在本机资料目录的 ssh-secrets.json（权限 0600，仅当前用户可读，不写入系统钥匙串），界面与数据库仅展示指纹与脱敏摘要。</p>
             {credentials.length === 0 ? (
               <div className="wb-empty">尚未配置任何凭据。</div>
             ) : (
@@ -511,7 +511,7 @@ export function SshSettingsPanel({ onServersChanged }: SshSettingsPanelProps) {
                   onChange={(e) => setCredKind(e.target.value as 'key_file' | 'managed_key' | 'agent')}
                 >
                   <option value="key_file">本地私钥文件路径 (key_file)</option>
-                  <option value="managed_key">粘贴私钥托管至 Keychain (managed_key)</option>
+                  <option value="managed_key">粘贴私钥托管至本机凭据文件 (managed_key)</option>
                   <option value="agent">系统 ssh-agent (agent)</option>
                 </select>
               </div>
@@ -531,7 +531,7 @@ export function SshSettingsPanel({ onServersChanged }: SshSettingsPanelProps) {
 
             {credKind === 'managed_key' && (
               <div className="wb-field">
-                <label className="wb-label">私钥正文（保存后立即写入 macOS Keychain，界面不再回显）</label>
+                <label className="wb-label">私钥正文（保存后写入本机凭据文件，界面不再回显）</label>
                 <textarea
                   className="wb-textarea"
                   rows={5}

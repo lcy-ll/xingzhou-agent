@@ -1,4 +1,4 @@
-// SSH 服务器元数据存储：密钥仅存 Keychain 或本机受限权限文件，SQLite 仅保存非敏感元数据、检测记录、租约与审计日志。
+// SSH 服务器元数据存储：托管密钥保存在资料目录下的本机凭据文件（0600），SQLite 仅保存非敏感元数据、检测记录、租约与审计日志。
 package ssh
 
 import (
@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -69,20 +70,35 @@ type AuditEntry struct {
 
 // Store 提供 SSH 服务器、凭据、租约与审计日志存储及执行能力。
 type Store struct {
-	db       *storage.DB
-	keychain KeychainBackend
+	db      *storage.DB
+	secrets SecretBackend
 }
 
-// NewStore 创建绑定 SQLite 的 SSH 元数据存储。
+// NewStore 创建绑定 SQLite 的 SSH 元数据存储；托管密钥默认写入资料目录下的 ssh-secrets.json（不写系统钥匙串）。
 func NewStore(db *storage.DB) *Store {
-	return &Store{db: db, keychain: macOSKeychain{}}
+	st := &Store{db: db}
+	if db != nil {
+		st.secrets = newLocalSecretVault(filepath.Join(db.ProfileDir(), secretsFileName))
+	}
+	return st
 }
 
-// SetKeychain 允许测试注入内存 Keychain 实现。
-func (s *Store) SetKeychain(kc KeychainBackend) {
-	if s != nil && kc != nil {
-		s.keychain = kc
+// SetSecretBackend 允许测试注入内存凭据后端。
+func (s *Store) SetSecretBackend(backend SecretBackend) {
+	if s != nil && backend != nil {
+		s.secrets = backend
 	}
+}
+
+// secretStore 返回当前生效的凭据后端；未显式注入时回退到资料目录下的本机文件。
+func (s *Store) secretStore() SecretBackend {
+	if s != nil && s.secrets != nil {
+		return s.secrets
+	}
+	if s != nil && s.db != nil {
+		return newLocalSecretVault(filepath.Join(s.db.ProfileDir(), secretsFileName))
+	}
+	return newLocalSecretVault("")
 }
 
 func newID() string {

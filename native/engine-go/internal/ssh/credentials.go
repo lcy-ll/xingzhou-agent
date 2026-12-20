@@ -1,4 +1,4 @@
-// SSH 凭据管理：通过 macOS Keychain (/usr/bin/security) 托管敏感私钥，SQLite 仅存脱敏元数据与指纹。
+// SSH 凭据管理：托管私钥/密码保存在资料目录下的 ssh-secrets.json（0600，不写系统钥匙串），SQLite 仅存脱敏元数据与指纹。
 package ssh
 
 import (
@@ -13,46 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 )
-
-const keychainServiceName = "xingzhou-agent-ssh"
-
-// KeychainBackend 抽象系统钥匙串读写，便于测试环境注入内存实现。
-type KeychainBackend interface {
-	Set(account, secret string) error
-	Get(account string) (string, error)
-	Delete(account string) error
-}
-
-type macOSKeychain struct{}
-
-func (macOSKeychain) Set(account, secret string) error {
-	// 先删除同名旧项（忽略不存在错误），再写入最新密钥，避免 -U 在部分环境下的交互弹窗。
-	_ = exec.Command("/usr/bin/security", "delete-generic-password", "-s", keychainServiceName, "-a", account).Run()
-	encoded := base64.StdEncoding.EncodeToString([]byte(secret))
-	cmd := exec.Command("/usr/bin/security", "add-generic-password", "-U", "-s", keychainServiceName, "-a", account, "-w", encoded)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("写入 macOS Keychain 失败: %s", strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-func (macOSKeychain) Get(account string) (string, error) {
-	cmd := exec.Command("/usr/bin/security", "find-generic-password", "-s", keychainServiceName, "-a", account, "-w")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", errors.New("无法从 macOS Keychain 读取 SSH 凭据")
-	}
-	raw := strings.TrimSpace(string(out))
-	if decoded, dErr := base64.StdEncoding.DecodeString(raw); dErr == nil {
-		return string(decoded), nil
-	}
-	return raw, nil
-}
-
-func (macOSKeychain) Delete(account string) error {
-	_ = exec.Command("/usr/bin/security", "delete-generic-password", "-s", keychainServiceName, "-a", account).Run()
-	return nil
-}
 
 // CreateCredentialInput 描述新增 SSH 凭据的输入参数（明文私钥仅在内存短暂停留，绝不写入 SQLite 或返回前端）。
 type CreateCredentialInput struct {
@@ -84,13 +44,13 @@ func MaskCredential(kind, fingerprint, storageRef string) string {
 		return base
 	case "managed_key":
 		if fingerprint != "" {
-			return fmt.Sprintf("Keychain 托管私钥 (%s)", shortFingerprint(fingerprint))
+			return fmt.Sprintf("本机托管私钥 (%s)", shortFingerprint(fingerprint))
 		}
-		return "Keychain 托管私钥"
+		return "本机托管私钥"
 	case "agent":
 		return "系统 ssh-agent"
 	case "password":
-		return "Keychain 托管密码 (••••••)"
+		return "本机托管密码 (••••••)"
 	default:
 		return shortFingerprint(fingerprint)
 	}
@@ -138,7 +98,7 @@ func fingerprintPrivateKeyMaterial(pem string) string {
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 }
 
-// CreateCredential 校验并持久化 SSH 凭据：私钥仅写入 Keychain 或引用本地受限路径，返回脱敏元数据。
+// CreateCredential 校验并持久化 SSH 凭据：托管私钥/密码写入本机凭据文件，key_file 引用本地受限路径，返回脱敏元数据。
 func (s *Store) CreateCredential(in CreateCredentialInput) (CredentialMeta, error) {
 	if s == nil || s.db == nil {
 		return CredentialMeta{}, errors.New("存储尚未就绪")
@@ -189,14 +149,10 @@ func (s *Store) CreateCredential(in CreateCredentialInput) (CredentialMeta, erro
 		if !strings.HasSuffix(pem, "\n") {
 			pem += "\n"
 		}
-		kc := s.keychain
-		if kc == nil {
-			kc = macOSKeychain{}
-		}
-		if err := kc.Set(id, pem); err != nil {
+		if err := s.secretStore().Set(id, pem); err != nil {
 			return CredentialMeta{}, err
 		}
-		storageRef = fmt.Sprintf("keychain:%s:%s", keychainServiceName, id)
+		storageRef = "local:" + id
 		fingerprint = fingerprintPrivateKeyMaterial(pem)
 
 	case "agent":
@@ -208,14 +164,10 @@ func (s *Store) CreateCredential(in CreateCredentialInput) (CredentialMeta, erro
 		if strings.TrimSpace(pw) == "" {
 			return CredentialMeta{}, errors.New("密码不能为空")
 		}
-		kc := s.keychain
-		if kc == nil {
-			kc = macOSKeychain{}
-		}
-		if err := kc.Set(id, pw); err != nil {
+		if err := s.secretStore().Set(id, pw); err != nil {
 			return CredentialMeta{}, err
 		}
-		storageRef = fmt.Sprintf("keychain:%s:%s", keychainServiceName, id)
+		storageRef = "local:" + id
 		sum := sha256.Sum256([]byte(id + ":" + now))
 		fingerprint = "PW:" + base64.RawStdEncoding.EncodeToString(sum[:8])
 
@@ -239,13 +191,9 @@ func (s *Store) CreateCredential(in CreateCredentialInput) (CredentialMeta, erro
 		return err
 	})
 	if err != nil {
-		if strings.HasPrefix(storageRef, "keychain:") {
-			// 统一使用实际写入的钥匙串后端回滚，避免默认后端写入后清理条件漏判产生孤儿项。
-			kc := s.keychain
-			if kc == nil {
-				kc = macOSKeychain{}
-			}
-			_ = kc.Delete(id)
+		if strings.HasPrefix(storageRef, "local:") {
+			// SQLite 写入失败时回滚本机凭据文件中的对应密钥，避免留下孤儿条目。
+			_ = s.secretStore().Delete(id)
 		}
 		return CredentialMeta{}, err
 	}
@@ -303,18 +251,15 @@ func (s *Store) GetCredential(id string) (CredentialMeta, error) {
 	return c, nil
 }
 
-// DeleteCredential 删除指定凭据（若是 Keychain 托管凭据，同时从 Keychain 移除）。
+// DeleteCredential 删除指定凭据（若是托管凭据，同时从本机凭据文件移除对应密钥）。
 func (s *Store) DeleteCredential(id string) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
 	cred, err := s.GetCredential(id)
-	if err == nil && strings.HasPrefix(cred.StorageRef, "keychain:") {
-		kc := s.keychain
-		if kc == nil {
-			kc = macOSKeychain{}
-		}
-		_ = kc.Delete(cred.ID)
+	if err == nil && (strings.HasPrefix(cred.StorageRef, "local:") || strings.HasPrefix(cred.StorageRef, "keychain:")) {
+		// local: 为本机凭据文件；keychain: 为旧版本遗留引用，一并清理残留条目。
+		_ = s.secretStore().Delete(cred.ID)
 	}
 	return s.db.WithSQL(func(conn *sql.DB) error {
 		_, _ = conn.Exec(`UPDATE ssh_servers SET credential_id='' WHERE credential_id=?`, id)
@@ -323,7 +268,7 @@ func (s *Store) DeleteCredential(id string) error {
 	})
 }
 
-// MaterializeKey 为 ssh 执行准备私钥文件：key_file 直接返回路径，managed_key 从 Keychain 写入 0600 临时文件并在清理时覆写删除。
+// MaterializeKey 为 ssh 执行准备私钥文件：key_file 直接返回路径，managed_key 从本机凭据文件读出后写入 0600 临时文件并在清理时覆写删除。
 func (s *Store) MaterializeKey(cred CredentialMeta) (keyPath string, cleanup func(), err error) {
 	noop := func() {}
 	switch cred.Kind {
@@ -335,11 +280,7 @@ func (s *Store) MaterializeKey(cred CredentialMeta) (keyPath string, cleanup fun
 		}
 		return cred.StorageRef, noop, nil
 	case "managed_key":
-		kc := s.keychain
-		if kc == nil {
-			kc = macOSKeychain{}
-		}
-		secret, gErr := kc.Get(cred.ID)
+		secret, gErr := s.secretStore().Get(cred.ID)
 		if gErr != nil {
 			return "", noop, gErr
 		}

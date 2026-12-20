@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -47,7 +48,7 @@ func openTestSSHStore(t *testing.T) *Store {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	st := NewStore(db)
-	st.SetKeychain(&memKeychain{data: map[string]string{}})
+	st.SetSecretBackend(&memKeychain{data: map[string]string{}})
 	return st
 }
 
@@ -133,7 +134,7 @@ Host staging-box
 func TestCredentialsNoPlaintextAndPermissions(t *testing.T) {
 	st := openTestSSHStore(t)
 
-	// managed_key: 私钥仅写 Keychain，返回的 JSON 和 SQLite 绝不包含明文
+	// managed_key: 私钥仅写入本机凭据文件，返回的 JSON 和 SQLite 绝不包含明文
 	secretPEM := "-----BEGIN OPENSSH PRIVATE KEY-----\nSUPER_SECRET_MATERIAL_DO_NOT_LEAK\n-----END OPENSSH PRIVATE KEY-----\n"
 	cred, err := st.CreateCredential(CreateCredentialInput{
 		Label:      "托管测试私钥",
@@ -290,7 +291,7 @@ func TestValidateTargetsAndPlanOnlyGuard(t *testing.T) {
 	}
 	defer db.Close()
 	store := NewStore(db)
-	store.SetKeychain(&memKeychain{})
+	store.SetSecretBackend(&memKeychain{})
 	if _, err := store.UpsertServer(Server{Name: "bad", Host: "-oProxyCommand=id"}); !errors.Is(err, ErrInvalidTarget) {
 		t.Fatalf("UpsertServer 应拒绝注入型主机，实际: %v", err)
 	}
@@ -305,5 +306,85 @@ func TestValidateTargetsAndPlanOnlyGuard(t *testing.T) {
 	}, "ssh_exec", map[string]any{"server_id": "any", "command": "id"})
 	if err == nil || out != "" || !strings.Contains(err.Error(), "PlanOnly") {
 		t.Fatalf("PlanOnly 应拒绝 ssh_exec，实际 out=%q err=%v", out, err)
+	}
+}
+
+func TestCredentialsUseLocalVaultFileNotSystemKeychain(t *testing.T) {
+	profileDir := filepath.Join(t.TempDir(), "profile")
+	db, err := storage.Open(profileDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := NewStore(db) // 不注入内存后端：走默认的本机凭据文件
+
+	pem := "-----BEGIN OPENSSH PRIVATE KEY-----\nLOCAL_VAULT_SECRET_MATERIAL\n-----END OPENSSH PRIVATE KEY-----\n"
+	cred, err := store.CreateCredential(CreateCredentialInput{
+		Label:      "本机托管私钥",
+		Kind:       "managed_key",
+		PrivateKey: pem,
+	})
+	if err != nil {
+		t.Fatalf("CreateCredential 失败: %v", err)
+	}
+	if !strings.HasPrefix(cred.StorageRef, "local:") {
+		t.Fatalf("storageRef 应为 local: 前缀，实际 %q", cred.StorageRef)
+	}
+	if strings.Contains(cred.Mask, "Keychain") || strings.Contains(cred.Mask, "钥匙串") {
+		t.Fatalf("脱敏摘要不应再提及系统钥匙串: %q", cred.Mask)
+	}
+
+	secretFile := filepath.Join(profileDir, secretsFileName)
+	info, err := os.Stat(secretFile)
+	if err != nil {
+		t.Fatalf("默认凭据文件应创建在资料目录: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("ssh-secrets.json 权限应为 0600，实际 %04o", info.Mode().Perm())
+	}
+
+	// SQLite 中只保存元数据，不应出现私钥正文或编码串
+	var storageRef string
+	if err := db.WithSQL(func(conn *sql.DB) error {
+		return conn.QueryRow(`SELECT storage_ref FROM ssh_credentials WHERE id=?`, cred.ID).Scan(&storageRef)
+	}); err != nil {
+		t.Fatalf("读取元数据失败: %v", err)
+	}
+	if strings.Contains(storageRef, "PRIVATE KEY") || strings.Contains(storageRef, "LOCAL_VAULT_SECRET") {
+		t.Fatalf("SQLite 不应保存私钥内容: %q", storageRef)
+	}
+
+	// 执行时能从凭据文件还原出私钥并写入 0600 临时文件
+	keyPath, cleanup, err := store.MaterializeKey(cred)
+	if err != nil {
+		t.Fatalf("MaterializeKey 失败: %v", err)
+	}
+	keyInfo, err := os.Stat(keyPath)
+	if err != nil || keyInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("临时私钥文件应为 0600: %v", err)
+	}
+	got, _ := os.ReadFile(keyPath)
+	if !strings.Contains(string(got), "LOCAL_VAULT_SECRET_MATERIAL") {
+		t.Fatalf("临时私钥内容不符: %q", string(got))
+	}
+	cleanup()
+	if _, statErr := os.Stat(keyPath); !os.IsNotExist(statErr) {
+		t.Fatalf("cleanup 应删除临时私钥文件")
+	}
+
+	// 删除凭据后凭据文件中的密钥条目应被清理
+	if err := store.DeleteCredential(cred.ID); err != nil {
+		t.Fatalf("DeleteCredential 失败: %v", err)
+	}
+	raw, err := os.ReadFile(secretFile)
+	if err != nil {
+		t.Fatalf("读取凭据文件失败: %v", err)
+	}
+	var file secretsFile
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("凭据文件格式异常: %v", err)
+	}
+	if _, exists := file.Secrets[cred.ID]; exists {
+		t.Fatalf("删除凭据后凭据文件仍保留该条目")
 	}
 }

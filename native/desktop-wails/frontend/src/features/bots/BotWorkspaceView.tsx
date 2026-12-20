@@ -437,9 +437,9 @@ export function BotWorkspaceView({
                   if (entry.kind === 'user') {
                     return (
                       <div key={entry.seq} className="bot-entry bot-entry-user">
+                        <span className="bot-entry-time bot-entry-user-time">{formatEntryClock(entry.createdAt)}</span>
                         <div className="bot-bubble-user">
                           <div className="bot-entry-text">{String(p.text || '')}</div>
-                          <span className="bot-entry-time">{formatEntryClock(entry.createdAt)}</span>
                         </div>
                       </div>
                     );

@@ -1054,6 +1054,16 @@
 
 .bot-entry-user {
   justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.bot-entry-user-time {
+  margin: 0 2px 0 0;
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--dimmer);
 }
 
 .bot-bubble-user {

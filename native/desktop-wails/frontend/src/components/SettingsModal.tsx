@@ -86,6 +86,10 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(providerSettingsEnabled ? 'providers' : 'general');
+  const [agentDirty, setAgentDirty] = useState(false);
+  const agentSaveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const closingRef = useRef(false);
+  const [closing, setClosing] = useState(false);
   const [config, setConfig] = useState<EngineConfig | null>(null);
   const [busy, setBusy] = useState(false);
   const [statusLevel, setStatusLevel] = useState<'info' | 'ok' | 'err'>('info');
@@ -180,15 +184,33 @@ export function SettingsModal({
     };
   }, [applyConfig, providerSettingsEnabled]);
 
+  // 关闭设置前保存智能体页未保存的改动（如电脑操控开关、MCP 草稿），保存失败则保持弹窗并显示错误。
+  const closeSettings = useCallback(async () => {
+    if (closingRef.current) return;
+    if (tab === 'agent' && agentDirty && agentSaveRef.current) {
+      closingRef.current = true;
+      setClosing(true);
+      try {
+        const ok = await agentSaveRef.current();
+        if (!ok) return;
+        setAgentDirty(false);
+      } finally {
+        closingRef.current = false;
+        setClosing(false);
+      }
+    }
+    onClose();
+  }, [agentDirty, onClose, tab]);
+
   useEffect(() => {
     const onEsc = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (editingModel) setEditingModel(null);
-      else onClose();
+      else void closeSettings();
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [editingModel, onClose]);
+  }, [editingModel, closeSettings]);
 
   const activeProvider = config?.providers.find((p) => p.id === selectedId) || null;
   const configuredIds = useMemo(() => new Set(models.map((m) => m.id)), [models]);
@@ -408,7 +430,7 @@ export function SettingsModal({
   const tabTitle = tab === 'agent' ? '智能体与工具' : tab === 'workflow' ? '工作流' : tab === 'ssh' ? 'SSH 服务器' : tab === 'providers' ? '模型提供商' : tab === 'search' ? '联网搜索' : '常规与外观';
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div className="modal-backdrop" onMouseDown={() => void closeSettings()}>
       <div className="settings-modal" onMouseDown={(e) => e.stopPropagation()}>
         <aside className="settings-nav">
           <div className="settings-nav-title">设置</div>
@@ -468,13 +490,19 @@ export function SettingsModal({
           {/* 独立固定顶栏，彻底避免关闭按钮遮挡滚动正文 */}
           <header className="settings-header">
             <h2>{tabTitle}</h2>
-            <button type="button" className="icon-btn" onClick={onClose} title="关闭设置">
+            <button type="button" className="icon-btn" onClick={() => void closeSettings()} title="关闭设置">
               <IconClose />
             </button>
           </header>
 
           <div className="settings-scroll">
-            {tab === 'agent' && <AgentSettings onRestartEngine={onRestartEngine} />}
+            {tab === 'agent' && (
+              <AgentSettings
+                onRestartEngine={onRestartEngine}
+                onDirtyChange={setAgentDirty}
+                saveRef={agentSaveRef}
+              />
+            )}
             {tab === 'workflow' && <WorkflowSettingsPanel />}
             {tab === 'ssh' && <SshSettingsPanel onServersChanged={onSshServersChanged} />}
 
@@ -968,8 +996,8 @@ export function SettingsModal({
                   恢复默认
                 </button>
               )}
-              <button type="button" className="btn-outline" onClick={onClose}>
-                完成
+              <button type="button" className="btn-outline" disabled={closing} onClick={() => void closeSettings()}>
+                {closing ? '保存中…' : '完成'}
               </button>
             </div>
           </footer>

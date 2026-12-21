@@ -1,6 +1,6 @@
 /** 智能体运行设置面板，配置电脑操控授权与护栏、辅助/备用模型、本地 stdio MCP 服务、存储清理与每日定时任务。 */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { engineCall } from '../bridge';
 import { ScheduleSettings, StorageSettings } from './DesktopSettings';
 import './agentSettings.css';
@@ -37,11 +37,17 @@ interface ComputerPermissions {
 interface AgentSettingsProps {
   /** 重启本地引擎以刷新 macOS 权限判定并重新连接（会重新拉起引擎进程）。 */
   onRestartEngine?: () => Promise<void>;
+  /** 未保存改动状态变化通知（供设置弹窗在关闭前保存）。 */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** 设置弹窗持有，注册“保存当前草稿”的方法，点击「完成」或关闭前调用。 */
+  saveRef?: MutableRefObject<(() => Promise<boolean>) | null>;
 }
 
 /** 智能体设置页组件。 */
-export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
+export function AgentSettings({ onRestartEngine, onDirtyChange, saveRef }: AgentSettingsProps = {}) {
   const [config, setConfig] = useState<Config>();
+  const configRef = useRef<Config | null>(null);
+  const savedSnapshotRef = useRef('');
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [perms, setPerms] = useState<ComputerPermissions | null>(null);
   const [defaultBlocked, setDefaultBlocked] = useState<string[]>([]);
@@ -53,6 +59,46 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
   const [appFilter, setAppFilter] = useState('');
   const [appsLoading, setAppsLoading] = useState(false);
   const [appsError, setAppsError] = useState('');
+
+  // 保存完整 Agent 配置：成功时更新已保存快照并返回是否成功。
+  const persistConfig = useCallback(async (next: Config, message?: string): Promise<boolean> => {
+    configRef.current = next;
+    try {
+      await engineCall('agent.set', { ...next });
+      savedSnapshotRef.current = JSON.stringify(next);
+      setStatus(message || '已保存，下次任务生效。');
+      return true;
+    } catch (e) {
+      setStatus(String(e));
+      return false;
+    }
+  }, []);
+
+  // 保持草稿 ref 与 state 同步，供连续切换开关与关闭前保存时读取最新值。
+  useEffect(() => {
+    if (config) configRef.current = config;
+  }, [config]);
+
+  // 通知设置弹窗是否有未保存改动（用于「完成」前自动保存）。
+  useEffect(() => {
+    if (!config) return;
+    onDirtyChange?.(JSON.stringify(config) !== savedSnapshotRef.current);
+  }, [config, onDirtyChange]);
+
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+
+  // 注册“立即保存当前草稿”的方法；无改动时直接返回成功。
+  useEffect(() => {
+    if (!saveRef) return;
+    saveRef.current = async () => {
+      const next = configRef.current;
+      if (!next || JSON.stringify(next) === savedSnapshotRef.current) return true;
+      return persistConfig(next);
+    };
+    return () => {
+      saveRef.current = null;
+    };
+  }, [saveRef, persistConfig]);
 
   const refreshPermissions = useCallback(async (prompt = false) => {
     setCheckingPerms(true);
@@ -105,11 +151,14 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
   useEffect(() => {
     engineCall<Config>('agent.get')
       .then((c) => {
-        setConfig({
+        const loaded: Config = {
           ...c,
           servers: (c.servers || []).map((s) => ({ ...s, args: s.args || [] })),
           blockedApps: c.blockedApps || [],
-        });
+        };
+        configRef.current = loaded;
+        savedSnapshotRef.current = JSON.stringify(loaded);
+        setConfig(loaded);
       })
       .catch((e) => setStatus(String(e)));
     engineCall<ModelInfo[]>('model.list')
@@ -119,6 +168,18 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
   }, [refreshPermissions]);
 
   if (!config) return <p>{status || '正在读取设置…'}</p>;
+
+  // 立即更新本地草稿并保存：用于电脑操控开关、模型选择、禁止应用等离散设置，避免改了忘记点底部保存而丢失。
+  function applyAndSave(patch: Partial<Config>, message?: string) {
+    const base = configRef.current || config;
+    if (!base) return;
+    const next = { ...base, ...patch };
+    configRef.current = next;
+    setConfig(next);
+    setStatus('');
+    void persistConfig(next, message || '已保存，下次任务生效。');
+  }
+
   const computerEnabled = config.computerUseEnabled !== false;
   const desktopActionEnabled = config.computerWriteEnabled === true;
   const browserEnabled = config.browserUseEnabled === true;
@@ -173,16 +234,14 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
       setStatus('该应用已在禁止操控列表中。');
       return;
     }
-    setConfig({ ...config, blockedApps: [...existing, name] });
+    applyAndSave({ blockedApps: [...existing, name] }, `已保存，已添加禁止操作应用：${name}`);
     setAppFilter('');
-    setStatus(`已添加禁止操作应用：${name}`);
   }
 
   // 从禁止操控名单移除应用
   function removeBlockedApp(name: string) {
     if (!config) return;
-    setConfig({ ...config, blockedApps: (config.blockedApps || []).filter((item) => item !== name) });
-    setStatus('');
+    applyAndSave({ blockedApps: (config.blockedApps || []).filter((item) => item !== name) });
   }
 
   const blockedApps = config.blockedApps || [];
@@ -204,10 +263,7 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
           <input
             type="checkbox"
             checked={computerEnabled}
-            onChange={(e) => {
-              setConfig({ ...config, computerUseEnabled: e.target.checked });
-              setStatus('');
-            }}
+            onChange={(e) => applyAndSave({ computerUseEnabled: e.target.checked })}
           />
           启用电脑操控：允许行舟在我确认后查看界面并操作本机应用
         </label>
@@ -218,16 +274,13 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
         {computerEnabled && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
             <small style={{ color: 'var(--dim)', lineHeight: 1.5 }}>
-              当前状态：只读巡检已开启 · 桌面键鼠{desktopActionEnabled ? '已开启' : '未开启'} · 浏览器{browserEnabled ? '已开启' : '未开启'}。多步任务优先交给电脑操控子 Agent 自动完成；首次操作需你确认，可选择「本任务内允许」减少重复弹窗。
+              当前状态：只读巡检已开启 · 桌面键鼠{desktopActionEnabled ? '已开启' : '未开启'} · 浏览器{browserEnabled ? '已开启' : '未开启'}。多步任务优先交给电脑操控子 Agent 自动完成；首次操作需你确认，可选择「本任务内允许」减少重复弹窗。以下开关勾选后立即保存并在下次任务生效。
             </small>
             <label className="mac-check">
               <input
                 type="checkbox"
                 checked={desktopActionEnabled}
-                onChange={(e) => {
-                  setConfig({ ...config, computerWriteEnabled: e.target.checked });
-                  setStatus('');
-                }}
+                onChange={(e) => applyAndSave({ computerWriteEnabled: e.target.checked })}
               />
               允许桌面键鼠操控（点击、输入、拖拽、快捷键）
             </label>
@@ -235,14 +288,12 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
               <input
                 type="checkbox"
                 checked={browserEnabled}
-                onChange={(e) => {
-                  setConfig({
-                    ...config,
+                onChange={(e) =>
+                  applyAndSave({
                     browserUseEnabled: e.target.checked,
                     browserEvalEnabled: e.target.checked ? config.browserEvalEnabled : false,
-                  });
-                  setStatus('');
-                }}
+                  })
+                }
               />
               允许浏览器操控（Chrome 页面快照、点击、填写）
             </label>
@@ -251,10 +302,7 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
                 type="checkbox"
                 checked={browserEvalEnabled}
                 disabled={!browserEnabled}
-                onChange={(e) => {
-                  setConfig({ ...config, browserEvalEnabled: e.target.checked });
-                  setStatus('');
-                }}
+                onChange={(e) => applyAndSave({ browserEvalEnabled: e.target.checked })}
               />
               允许在浏览器执行自定义脚本（高风险，建议保持关闭）
             </label>
@@ -403,10 +451,7 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
             {key === 'helper' ? '辅助模型 · 代码探索、标题、历史摘要' : '备用模型 · 主模型限流或服务错误时接续'}
             <select
               value={config[key]}
-              onChange={(e) => {
-                setConfig({ ...config, [key]: e.target.value });
-                setStatus('');
-              }}
+              onChange={(e) => applyAndSave({ [key]: e.target.value })}
             >
               <option value="">未启用</option>
               {models.map((m) => (
@@ -474,11 +519,7 @@ export function AgentSettings({ onRestartEngine }: AgentSettingsProps = {}) {
         </button>
         <button
           className="btn-primary"
-          onClick={() =>
-            engineCall('agent.set', { ...config })
-              .then(() => setStatus('已保存，下次任务生效。'))
-              .catch((e) => setStatus(String(e)))
-          }
+          onClick={() => void persistConfig(configRef.current || config)}
         >
           保存设置
         </button>

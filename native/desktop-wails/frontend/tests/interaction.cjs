@@ -1885,7 +1885,13 @@ async function test() {
     { supported: true, accessibility: true, screenRecording: true, hint: '' },
   ];
   let permCalls = 0;
-  w.go.main.App.EngineCall = async (name) => {
+  w.__agentSets = [];
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'agent.set') {
+      w.__agentSets.push(params);
+      return reply(params);
+    }
     if (name === 'agent.get') return reply({ servers: [], blockedApps: [] });
     if (name === 'model.list') return reply([]);
     if (name === 'schedule.list' || name === 'project.list') return reply([]);
@@ -1940,7 +1946,81 @@ async function test() {
   assert.equal(w.__restartCalls, 1, '点击应调用重启引擎回调');
   assert(!agentPane()?.textContent.includes('重启引擎使授权生效'), '重启后授权全部就绪应隐藏重启按钮');
   assert(agentPane()?.textContent.includes('屏幕录制（视觉截屏与标号框）：✓ 已授权'));
-  console.log('agent settings permission refresh OK');
+
+  // 电脑操控开关：勾选后立即保存（无需滚到底部点保存），下次任务生效。
+  const computerChecks = Array.from(agentPane().querySelectorAll('.mac-check input[type=checkbox]'));
+  assert(computerChecks.length >= 4, '电脑操控区应有 4 个开关（总开关、桌面键鼠、浏览器、自定义脚本）');
+  computerChecks[1].click();
+  await wait(140);
+  assert(w.__agentSets.some((p) => p.computerWriteEnabled === true), '勾选桌面键鼠操控应立即保存 computerWriteEnabled');
+  computerChecks[2].click();
+  await wait(140);
+  assert(w.__agentSets.some((p) => p.browserUseEnabled === true), '勾选浏览器操控应立即保存 browserUseEnabled');
+  computerChecks[3].click();
+  await wait(140);
+  assert(w.__agentSets.some((p) => p.browserEvalEnabled === true), '勾选浏览器自定义脚本应立即保存 browserEvalEnabled');
+  assert(agentPane()?.textContent.includes('桌面键鼠已开启') && agentPane()?.textContent.includes('浏览器已开启'), '开关状态文案应实时更新为已开启');
+  console.log('computer toggles auto save OK');
+
+  // 设置弹窗「完成」：关闭前自动保存智能体页未保存的草稿（如本地存储自动清理），保存成功后才关闭。
+  w.document.getElementById('root').innerHTML = '';
+  w.__agentSets = [];
+  w.__modalClosed = false;
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'agent.set') {
+      w.__agentSets.push(params);
+      return reply(params);
+    }
+    if (name === 'agent.get') return reply({ autoClean: false, servers: [], blockedApps: [] });
+    if (name === 'model.list') return reply([]);
+    if (name === 'computer.permissions') return reply({ permissions: { supported: false, accessibility: false, screenRecording: false }, defaultBlockedApps: [] });
+    if (name === 'storage.info') return reply({ bytes: 0, workspaces: 0, logs: 0, cache: 0, expired: 0, removed: 0 });
+    return reply(undefined);
+  };
+  const modalHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { SettingsModal } from './src/components/SettingsModal';
+        import { DEFAULT_UI_PREFS } from './src/hooks/useEngine';
+        createRoot(document.getElementById('root')).render(
+          React.createElement(SettingsModal, {
+            providerSettingsEnabled: false,
+            uiPrefs: DEFAULT_UI_PREFS,
+            onUpdateUiPrefs: () => {},
+            onEngineConfigChanged: async () => {},
+            onClose: () => { window.__modalClosed = true; },
+          }),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(modalHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(200);
+  Array.from(w.document.querySelectorAll('.settings-nav-item')).find((b) => b.textContent.includes('智能体与工具')).click();
+  await wait(200);
+  const autoCleanLabel = Array.from(w.document.querySelectorAll('.settings-pane .mac-check')).find((l) => l.textContent.includes('启动时清理'));
+  assert(autoCleanLabel, '智能体设置应包含本地存储自动清理选项');
+  autoCleanLabel.querySelector('input').click();
+  await wait(100);
+  assert(!w.__agentSets.some((p) => p.autoClean === true), '草稿改动在点击完成前不应提前保存');
+  const doneBtn = Array.from(w.document.querySelectorAll('button')).find((b) => b.textContent.trim() === '完成');
+  assert(doneBtn, '设置弹窗应有完成按钮');
+  doneBtn.click();
+  await wait(220);
+  assert(w.__agentSets.some((p) => p.autoClean === true), '点击完成前应自动保存智能体页未保存的草稿');
+  assert.equal(w.__modalClosed, true, '保存完成后应关闭设置弹窗');
+  console.log('settings modal done saves agent draft OK');
 
   // 普通对话与侧边提问：向上翻阅较远时显示「回到最新消息」按钮，点击后回到底部并隐藏。
   w.document.getElementById('root').innerHTML = '';

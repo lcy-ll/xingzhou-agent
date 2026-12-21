@@ -2,6 +2,8 @@ package bots
 
 import (
 	"context"
+	"database/sql"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -296,5 +298,63 @@ func TestBotWorkCompletionAndSummaryWriteback(t *testing.T) {
 	detail, err := svc.GetSession(res.SessionID)
 	if err != nil || detail.Work == nil || detail.Work.Status != "done" {
 		t.Fatalf("GetSession 异常: err=%v detail=%+v", err, detail)
+	}
+}
+
+func TestChatModelSwitchAcrossChannels(t *testing.T) {
+	runner := &stubCapRunner{
+		reply: "ok",
+		models: []task.Model{
+			{ID: "cli:eng1:gpt-x", Name: "GPT-X", Provider: "Codex CLI", CLIEngineID: "eng1"},
+			{ID: "local:deepseek", Name: "DeepSeek", Provider: "lcy 本机", Local: true, SupportsImage: true},
+		},
+	}
+	st, cs := openCapTestEnv(t, runner)
+	bot, err := st.Create(CreateInput{Handle: "clibot", Name: "本地 CLI Bot", AgentID: "cli:eng1", Model: "cli:eng1:gpt-x"})
+	if err != nil {
+		t.Fatalf("create bot: %v", err)
+	}
+	if bot.AgentID != "cli:eng1" || bot.Model != "cli:eng1:gpt-x" {
+		t.Fatalf("CLI Bot 默认通道/模型异常: agent=%q model=%q", bot.AgentID, bot.Model)
+	}
+	encoded := base64.StdEncoding.EncodeToString(testPNG(t))
+	image := task.ImageInput{MediaType: "image/png", DataBase64: encoded}
+	if _, err := cs.Send(bot.ID, bot.DefaultChatID, "", image); !errors.Is(err, ErrImageUnsupported) {
+		t.Fatalf("CLI 模型应拒绝图片附件，实际 err=%v", err)
+	}
+	// 切到内置本地模型：下一条消息改走 native 通道并使用所选模型，图片按实际模型校验。
+	if _, err := cs.SetChatModel(bot.ID, bot.DefaultChatID, "local:deepseek"); err != nil {
+		t.Fatalf("set model: %v", err)
+	}
+	if _, err := cs.Send(bot.ID, bot.DefaultChatID, "用本地模型回答", image); err != nil {
+		t.Fatalf("切到视觉本地模型后应允许图片: %v", err)
+	}
+	cs.Wait()
+	if runner.lastIn.AgentID != "native" || runner.lastIn.ModelID != "local:deepseek" {
+		t.Fatalf("切到本地模型后应走 native 通道，实际 agent=%q model=%q", runner.lastIn.AgentID, runner.lastIn.ModelID)
+	}
+	var agent, model string
+	_ = st.db.WithSQL(func(conn *sql.DB) error {
+		return conn.QueryRow(`SELECT agent_id, model FROM sessions WHERE id=?`, bot.MainSessionID).Scan(&agent, &model)
+	})
+	if agent != "native" || model != "local:deepseek" {
+		t.Fatalf("会话记录应同步通道与模型，实际 agent=%q model=%q", agent, model)
+	}
+	// 清除对话模型：恢复 Bot 默认的本地 CLI 通道与模型。
+	if _, err := cs.SetChatModel(bot.ID, bot.DefaultChatID, ""); err != nil {
+		t.Fatalf("clear model: %v", err)
+	}
+	if _, err := cs.Send(bot.ID, bot.DefaultChatID, "回到 CLI"); err != nil {
+		t.Fatalf("send 2: %v", err)
+	}
+	cs.Wait()
+	if runner.lastIn.AgentID != "cli:eng1" || runner.lastIn.ModelID != "cli:eng1:gpt-x" {
+		t.Fatalf("清除覆盖后应回到 CLI 通道，实际 agent=%q model=%q", runner.lastIn.AgentID, runner.lastIn.ModelID)
+	}
+	_ = st.db.WithSQL(func(conn *sql.DB) error {
+		return conn.QueryRow(`SELECT agent_id, model FROM sessions WHERE id=?`, bot.MainSessionID).Scan(&agent, &model)
+	})
+	if agent != "cli:eng1" || model != "cli:eng1:gpt-x" {
+		t.Fatalf("恢复默认后会话记录应回到 CLI 通道，实际 agent=%q model=%q", agent, model)
 	}
 }

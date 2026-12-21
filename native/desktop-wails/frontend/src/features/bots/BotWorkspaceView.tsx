@@ -873,8 +873,9 @@ export function BotWorkspaceView({
   // 引擎以 Bot 的默认对话权限为准（旧对话的 level 快照可能过期），界面统一归一化为四档显示。
   const activeChatLevel: BotChatMode = normalizeBotChatMode(bot.chatLevel || activeChat?.level || 'read');
 
-  // Bot 当前 Agent 可用的模型列表（与新建/编辑 Bot 页的分组规则一致）。
-  const botModels = useMemo(() => {
+  // Bot 当前 Agent 的模型列表（与新建/编辑 Bot 页的分组规则一致）。
+  const isCliAgent = (bot.agentId || '').trim().startsWith('cli:');
+  const agentModels = useMemo(() => {
     const agentId = (bot.agentId || '').trim();
     if (agentId === 'gemini-app' || agentId === 'gemini') return models.filter((m) => m.geminiDock);
     if (agentId.startsWith('cli:')) {
@@ -883,6 +884,30 @@ export function BotWorkspaceView({
     }
     return models.filter((m) => !m.cliEngineId && !m.geminiDock);
   }, [models, bot.agentId]);
+  // 行舟内置模型（含本机部署的本地模型），本地模型排在前面。
+  const nativeModels = useMemo(() => {
+    const native = models.filter((m) => !m.cliEngineId && !m.geminiDock);
+    return [...native.filter((m) => m.local), ...native.filter((m) => !m.local)];
+  }, [models]);
+  // 本地 CLI Bot 的对话也可以切换到行舟内置模型（含本地模型）：引擎按所选模型决定执行通道。
+  const botModels = useMemo(() => {
+    if (!isCliAgent) return agentModels;
+    const seen = new Set(agentModels.map((m) => m.id));
+    return [...agentModels, ...nativeModels.filter((m) => !seen.has(m.id))];
+  }, [isCliAgent, agentModels, nativeModels]);
+  // CLI Agent 的模型弹层按来源分组：当前 CLI 模型 / 本地模型 / 云端模型。
+  const modelSections = useMemo(() => {
+    if (!isCliAgent) return [] as { title: string; models: ModelInfo[] }[];
+    const sections: { title: string; models: ModelInfo[] }[] = [];
+    if (agentModels.length > 0) {
+      sections.push({ title: agentModels[0].provider || '当前 Agent', models: agentModels });
+    }
+    const local = nativeModels.filter((m) => m.local);
+    const cloud = nativeModels.filter((m) => !m.local);
+    if (local.length > 0) sections.push({ title: '本地模型', models: local });
+    if (cloud.length > 0) sections.push({ title: '云端模型', models: cloud });
+    return sections;
+  }, [isCliAgent, agentModels, nativeModels]);
 
   // 当前对话生效模型：对话单独指定优先，否则跟随 Bot 设置；都为空时取该 Agent 首个可用模型。
   const currentModelId = (activeChat?.model || bot.model || botModels[0]?.id || '').trim();
@@ -903,6 +928,32 @@ export function BotWorkspaceView({
     } finally {
       setModelSaving(false);
     }
+  };
+
+  const renderModelRow = (m: ModelInfo) => {
+    const chosen = m.id === currentModelId;
+    return (
+      <button
+        key={m.id}
+        type="button"
+        role="menuitemradio"
+        aria-checked={chosen}
+        className={`bot-model-row${chosen ? ' chosen' : ''}`}
+        onClick={() => void handleModelChange(m.id)}
+      >
+        <span className="bot-model-row-main">
+          <strong>{m.name || m.id}</strong>
+          {m.id !== m.name && <small>{m.id}</small>}
+        </span>
+        {m.local && <span className="bot-model-tag local">本地</span>}
+        {m.supportsImage && <span className="bot-model-tag">视觉</span>}
+        {chosen && (
+          <span className="bot-model-check" aria-hidden="true">
+            ✓
+          </span>
+        )}
+      </button>
+    );
   };
 
   // 模型菜单：点击外部或 Esc 关闭。
@@ -2187,31 +2238,21 @@ export function BotWorkspaceView({
                         <small>下一条消息起生效</small>
                       </div>
                       <div className="bot-model-list">
-                        {botModels.length === 0 && <span className="bot-model-empty">当前 Agent 暂无可用模型</span>}
-                        {botModels.map((m) => {
-                          const chosen = m.id === currentModelId;
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              role="menuitemradio"
-                              aria-checked={chosen}
-                              className={`bot-model-row${chosen ? ' chosen' : ''}`}
-                              onClick={() => void handleModelChange(m.id)}
-                            >
-                              <span className="bot-model-row-main">
-                                <strong>{m.name || m.id}</strong>
-                                {m.id !== m.name && <small>{m.id}</small>}
-                              </span>
-                              {m.supportsImage && <span className="bot-model-tag">视觉</span>}
-                              {chosen && (
-                                <span className="bot-model-check" aria-hidden="true">
-                                  ✓
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
+                        {modelSections.length > 0 ? (
+                          modelSections.map((section) => (
+                            <Fragment key={section.title}>
+                              <div className="bot-model-group">{section.title}</div>
+                              {section.models.map(renderModelRow)}
+                            </Fragment>
+                          ))
+                        ) : (
+                          <>
+                            {botModels.length === 0 && (
+                              <span className="bot-model-empty">当前 Agent 暂无可用模型</span>
+                            )}
+                            {botModels.map(renderModelRow)}
+                          </>
+                        )}
                       </div>
                     </div>
                   )}

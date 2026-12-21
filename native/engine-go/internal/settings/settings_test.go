@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"xingzhou-agent/native/engine-go/internal/agentcli"
 	"xingzhou-agent/native/engine-go/internal/storage"
 	"xingzhou-agent/native/engine-go/internal/task"
 )
@@ -238,5 +239,64 @@ func TestAgentComputerAccessDefaultsAndBlockedAppsAppend(t *testing.T) {
 	}
 	if len(saved.BlockedApps) != 1 || saved.BlockedApps[0] != "微信支付" {
 		t.Fatalf("保存 Agent 配置时应清洗、去重并过滤超长黑名单条目: %+v", saved.BlockedApps)
+	}
+}
+
+func TestModelsMarkLocalProvidersAndCLIProviderName(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveProvider(ProviderInput{Provider: Provider{
+		ID: "local", Name: "lcy 本机", Base: "http://127.0.0.1:7864/v1",
+		Models: []Model{{ID: "deepseek", SupportsImage: true}},
+	}}); err != nil {
+		t.Fatalf("保存本机提供商失败: %v", err)
+	}
+	if _, err := store.SaveProvider(ProviderInput{Provider: Provider{
+		ID: "cloud", Name: "云端服务", Base: "https://example.com/v1",
+		Models: []Model{{ID: "gpt-x"}},
+	}, APIKey: "test-secret"}); err != nil {
+		t.Fatalf("保存云端提供商失败: %v", err)
+	}
+	if _, err := store.SaveCLI(agentcli.Config{
+		ID: "eng1", Kind: "codex", Name: "Codex CLI", Executable: "/bin/echo",
+		Models: []agentcli.Model{{ID: "gpt-6-luna", Name: "GPT-6-Luna"}},
+	}); err != nil {
+		t.Fatalf("保存 CLI 引擎失败: %v", err)
+	}
+	byID := map[string]task.Model{}
+	for _, m := range store.Models() {
+		byID[m.ID] = m
+	}
+	local, ok := byID["local:deepseek"]
+	if !ok || !local.Local || local.Provider != "lcy 本机" {
+		t.Fatalf("本机提供商的模型应标记为本地并带提供商名称: %+v", local)
+	}
+	cloud, ok := byID["cloud:gpt-x"]
+	if !ok || cloud.Local || cloud.Provider != "云端服务" {
+		t.Fatalf("云端模型不应标记为本地: %+v", cloud)
+	}
+	cli, ok := byID["cli:eng1:gpt-6-luna"]
+	if !ok || cli.Provider != "Codex CLI" || cli.Local {
+		t.Fatalf("CLI 模型应带引擎名称且不标记为本地: %+v", cli)
+	}
+	for base, want := range map[string]bool{
+		"http://localhost:11434/v1":   true,
+		"http://127.0.0.1:7864/v1":    true,
+		"http://[::1]:8080/v1":        true,
+		"http://0.0.0.0:3425/v1":      true,
+		"https://example.com/v1":      false,
+		"http://192.168.1.20:8000/v1": false,
+		"":                            false,
+	} {
+		if got := providerLocalBase(base); got != want {
+			t.Fatalf("providerLocalBase(%q)=%v，期望 %v", base, got, want)
+		}
 	}
 }

@@ -110,12 +110,15 @@ type Message struct {
 }
 
 // Model 描述一个可选的大模型或本地 CLI 引擎的能力元数据与上下文窗口配置。
+// Provider 为模型来源名称（提供商名称或本地 CLI 引擎名称），Local 表示模型来自本机地址的提供商。
 type Model struct {
 	CLIEngineID       string   `json:"cliEngineId,omitempty"`
 	CLICanReview      bool     `json:"cliCanReview,omitempty"`
 	GeminiDock        bool     `json:"geminiDock,omitempty"`
 	ID                string   `json:"id"`
 	Name              string   `json:"name"`
+	Provider          string   `json:"provider,omitempty"`
+	Local             bool     `json:"local,omitempty"`
 	SupportsImage     bool     `json:"supportsImage"`
 	SupportsReasoning bool     `json:"supportsReasoning,omitempty"`
 	ReasoningEffort   string   `json:"reasoningEffort,omitempty"`

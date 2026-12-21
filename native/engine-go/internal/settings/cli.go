@@ -126,7 +126,7 @@ func cliModels(configs []agentcli.Config) []task.Model {
 	for _, cfg := range configs {
 		for _, model := range cfg.Models {
 			models = append(models, task.Model{
-				ID: cfg.ModelID(model.ID), Name: model.Name, CLIEngineID: cfg.ID,
+				ID: cfg.ModelID(model.ID), Name: model.Name, Provider: cfg.Name, CLIEngineID: cfg.ID,
 				CLICanReview: cfg.SupportsReview(), SupportsReasoning: len(model.Effort) > 0,
 				ReasoningLevels: slices.Clone(model.Effort),
 			})

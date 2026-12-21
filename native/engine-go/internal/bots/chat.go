@@ -327,6 +327,37 @@ func (s *ChatService) pickModel(bot Bot) string {
 	return strings.TrimSpace(bot.Model)
 }
 
+// chatAgentID 按本次实际使用的模型推导执行通道：CLI 模型走对应本地 CLI 引擎，Gemini 走独立通道，
+// 其余内置模型（含本机部署的本地模型）走 native；模型为空时沿用 Bot 默认 Agent。
+func chatAgentID(botAgentID, modelID string) string {
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return botAgentID
+	}
+	if modelID == "gemini" || modelID == agents.GeminiID {
+		return agents.GeminiID
+	}
+	if rest, ok := strings.CutPrefix(modelID, agents.CLIPrefix); ok {
+		if idx := strings.Index(rest, ":"); idx > 0 {
+			return agents.CLIPrefix + rest[:idx]
+		}
+		return botAgentID
+	}
+	return agents.NativeID
+}
+
+// chatModelOverride 读取单个 Bot 对话单独切换过的模型；未设置或查询失败时返回空字符串。
+func (s *ChatService) chatModelOverride(botID, chatID string) string {
+	if s == nil || s.db == nil || strings.TrimSpace(botID) == "" || strings.TrimSpace(chatID) == "" {
+		return ""
+	}
+	var model string
+	_ = s.db.WithSQL(func(conn *sql.DB) error {
+		return conn.QueryRow(`SELECT model FROM bot_chats WHERE id=? AND bot_id=?`, chatID, botID).Scan(&model)
+	})
+	return strings.TrimSpace(model)
+}
+
 func (s *ChatService) updateSessionStatus(sessionID, status string) {
 	if s == nil || s.db == nil {
 		return
@@ -363,6 +394,10 @@ func (s *ChatService) SetChatModel(botID, chatID, modelID string) (BotChat, erro
 	if sessionModel == "" {
 		sessionModel = strings.TrimSpace(bot.Model)
 	}
+	sessionAgent := chatAgentID(bot.AgentID, modelID)
+	if modelID == "" {
+		sessionAgent = bot.AgentID
+	}
 	err = s.db.WithSQL(func(conn *sql.DB) error {
 		tx, err := conn.Begin()
 		if err != nil {
@@ -372,7 +407,12 @@ func (s *ChatService) SetChatModel(botID, chatID, modelID string) (BotChat, erro
 		if _, err := tx.Exec(`UPDATE bot_chats SET model=?, updated_at=? WHERE id=? AND bot_id=?`, modelID, now, chat.ID, bot.ID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE sessions SET model=?, updated_at=? WHERE id=?`, sessionModel, now, chat.SessionID); err != nil {
+		// 切换到另一执行通道（如从本地 CLI 切到内置本地模型）时重置外部 CLI 会话绑定，避免复用错误通道的会话。
+		if _, err := tx.Exec(`UPDATE sessions SET
+			external_session_id = CASE WHEN agent_id = ? THEN external_session_id ELSE '' END,
+			external_agent_id = CASE WHEN agent_id = ? THEN external_agent_id ELSE '' END,
+			agent_id = ?, model = ?, updated_at = ? WHERE id = ?`,
+			sessionAgent, sessionAgent, sessionAgent, sessionModel, now, chat.SessionID); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -408,7 +448,7 @@ func (s *ChatService) Send(botID, chatID, text string, images ...task.ImageInput
 	if chatModel == "" {
 		chatModel = strings.TrimSpace(bot.Model)
 	}
-	if len(metas) > 0 && !s.modelSupportsImageID(bot.AgentID, chatModel) {
+	if len(metas) > 0 && !s.modelSupportsImageID(chatAgentID(bot.AgentID, chatModel), chatModel) {
 		return ChatSendResult{}, fmt.Errorf("%w：请为该 Bot 选择支持视觉的模型，或去掉图片只发送文字", ErrImageUnsupported)
 	}
 
@@ -600,23 +640,28 @@ func (s *ChatService) modelSupportsImageID(agentID, modelID string) bool {
 	if s == nil || s.runner == nil {
 		return false
 	}
+	modelID = strings.TrimSpace(modelID)
+	models := s.runner.Models()
+	// 按实际生效的模型判断：对话可能切到与 Bot 默认 Agent 不同通道的模型（如 CLI Bot 切到内置视觉模型）。
+	if modelID != "" {
+		for _, m := range models {
+			if m.ID == modelID {
+				if m.CLIEngineID != "" || m.GeminiDock {
+					return false
+				}
+				return m.SupportsImage
+			}
+		}
+	}
 	if _, ok := agents.CLIEngineID(agents.NormalizeID(agentID, modelID)); ok {
 		return false
 	}
-	modelID = strings.TrimSpace(modelID)
-	models := s.runner.Models()
 	if modelID == "" {
 		// 与执行器一致：未指定模型时取首个内置（非 CLI、非独立 Gemini）模型。
 		for _, m := range models {
 			if m.CLIEngineID == "" && !m.GeminiDock {
 				return m.SupportsImage
 			}
-		}
-		return false
-	}
-	for _, m := range models {
-		if m.ID == modelID {
-			return m.SupportsImage
 		}
 	}
 	return false
@@ -726,12 +771,14 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 	if override := strings.TrimSpace(opts.ModelID); override != "" {
 		modelID = override
 	}
+	// 对话单独切换过模型时按实际模型选择执行通道：本地 CLI Bot 的对话可切到本机内置模型，下一条消息改由内置模型循环执行。
+	runAgentID := chatAgentID(bot.AgentID, modelID)
 	effort := bot.Effort
 	if override := strings.TrimSpace(opts.Effort); override != "" {
 		effort = override
 	}
 	// 历史轮次在当前模型支持视觉时附带用户图片；非视觉模型或 CLI 只保留文字占位。
-	turns := s.buildTurns(chat.SessionID, s.modelSupportsImageID(bot.AgentID, modelID))
+	turns := s.buildTurns(chat.SessionID, s.modelSupportsImageID(runAgentID, modelID))
 	// 对话权限以 Bot 的默认对话权限为准：旧对话创建时快照的 level 不覆盖已放开的权限。
 	planOnly := bot.ChatLevel == "read" || opts.PlanOnly
 	approver := s.BuildApprover(bot, chat.SessionID, chat.ID, approvalProject, planOnly)
@@ -794,7 +841,7 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 		BotID:              bot.ID,
 		BotChatID:          chat.ID,
 		BotName:            bot.Name,
-		AgentID:            bot.AgentID,
+		AgentID:            runAgentID,
 		SessionID:          chat.SessionID,
 		RoleMD:             s.BuildRoleWithMemory(bot, ""),
 		Scenario:           "reply",
@@ -1050,6 +1097,13 @@ func (s *ChatService) StartWork(
 	workID := newID("bwork")
 	sessionID := newID("sess")
 	modelID := s.pickModel(bot)
+	if override := s.chatModelOverride(bot.ID, chatID); override != "" {
+		modelID = override
+	}
+	// 工作会话跟随所在对话的实际模型与执行通道。
+	runAgentID := chatAgentID(bot.AgentID, modelID)
+	runBot := bot
+	runBot.AgentID = runAgentID
 	wtInt := 0
 	if req.Worktree {
 		wtInt = 1
@@ -1064,7 +1118,7 @@ func (s *ChatService) StartWork(
 		if _, err := tx.Exec(`INSERT INTO sessions (
 			id, kind, origin, project_path, agent_id, model, effort, mode, title, status, bot_id, bot_chat_id, created_at, updated_at
 		) VALUES (?, 'bot_work', 'bot_work', ?, ?, ?, ?, 'work', ?, 'running', ?, ?, ?, ?)`,
-			sessionID, canonPath, bot.AgentID, modelID, bot.Effort, req.Title, bot.ID, chatID, now, now); err != nil {
+			sessionID, canonPath, runAgentID, modelID, bot.Effort, req.Title, bot.ID, chatID, now, now); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO bot_work (
@@ -1105,7 +1159,7 @@ func (s *ChatService) StartWork(
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		s.executeWork(bot, work, modelID, onComplete)
+		s.executeWork(runBot, work, modelID, onComplete)
 	}()
 
 	return task.StartWorkResult{

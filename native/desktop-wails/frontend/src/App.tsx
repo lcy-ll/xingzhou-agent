@@ -1117,7 +1117,11 @@ export function App() {
           sendBotCommand={engine.sendBotCommand}
           openBot={(chatId) => { closeBots(); selectChatFromSidebar(chatId); }}
           openSettings={actions.openSettings}
-          onRefreshModels={() => { void engine.refreshModelsAndHello(); }}
+          onRefreshModels={() => {
+            void engine.refreshModelsAndHello();
+            // 注册或移除本地 CLI 后同步刷新 Bot Agent 目录，新建/编辑 Bot 页无需重启即可选到最新引擎。
+            void botStore.reload();
+          }}
           reload={teamHistory.reload}
           close={closeBots}
         />

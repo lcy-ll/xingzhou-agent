@@ -37,8 +37,8 @@ const reactRequests = [];
 const teams = [];
 const localCLIs = [];
 const detectedCLI = { kind: 'codex', name: 'Codex CLI', executable: '/fixture/bin/codex' };
-const customModel = { id: 'local:custom', name: '自定义模型' };
-const altNativeModel = { id: 'local:alt', name: '备用模型', supportsImage: false };
+const customModel = { id: 'local:custom', name: '自定义模型', provider: 'lcy 本机', local: true };
+const altNativeModel = { id: 'local:alt', name: '备用模型', provider: '云端服务', supportsImage: false };
 const fixtures = {
   'chat.list': { items: [chat] },
   'chat.get': chat,
@@ -69,7 +69,7 @@ w.go = {
           return reply(engine);
         }
         if (name === 'model.list') return reply([customModel, altNativeModel, ...localCLIs.flatMap((engine) => engine.models.map((model) => ({
-          ...model, id: `cli:${engine.id}:${model.id}`, cliEngineId: engine.id, cliCanReview: true,
+          ...model, id: `cli:${engine.id}:${model.id}`, cliEngineId: engine.id, provider: engine.name, cliCanReview: true,
         })))]);
         if (name === 'bot.create') {
           botRequests.push(params);
@@ -788,6 +788,41 @@ async function test() {
   assert.equal(q('.bot-model-popover'), null, '选择后模型列表应收起');
   assert(q('.bot-model-btn')?.textContent.includes('备用模型'), '切换后模型按钮应显示新模型');
   console.log('bot composer model switch OK');
+
+  // 本地 CLI Bot 的模型弹层：除 CLI 模型外还应可选行舟内置的本地模型，并按来源分组展示。
+  q('.bot-head-settings').click();
+  await wait();
+  await press('.bot-ws-side button', '编辑 Bot');
+  assert(q('.wb-page h1')?.textContent === '编辑 Bot', '应进入 Bot 编辑页');
+  await select(q('#nb-agent'), `cli:${localCLIs[0].id}`);
+  assert.equal(q('#nb-model').value, `cli:${localCLIs[0].id}:real-a`, '切换 CLI Agent 后默认选中该 CLI 首个模型');
+  await press('.wb-page-foot button', '保存修改');
+  await wait(150);
+  q('.bot-head-newchat').click();
+  await wait(250);
+  assert(q('.bot-model-btn')?.textContent.includes('Model A'), 'CLI Bot 新对话默认显示该 CLI 的首个模型');
+  q('.bot-model-btn').click();
+  await wait();
+  const modelGroupTitles = Array.from(w.document.querySelectorAll('.bot-model-group')).map((el) => el.textContent);
+  assert(modelGroupTitles.includes(localCLIs[0].name), `模型弹层应显示 CLI 引擎分组，实际 ${JSON.stringify(modelGroupTitles)}`);
+  assert(modelGroupTitles.includes('本地模型'), `模型弹层应包含本地模型分组，实际 ${JSON.stringify(modelGroupTitles)}`);
+  const localModelRow = Array.from(w.document.querySelectorAll('.bot-model-row')).find((r) => r.textContent.includes('自定义模型'));
+  assert(localModelRow && localModelRow.querySelector('.bot-model-tag.local'), '本地模型应带「本地」标识');
+  localModelRow.click();
+  await wait(200);
+  const localModelReq = botChatAdminRequests.filter((r) => r.method === 'bots.chat.setModel').pop();
+  assert(localModelReq && localModelReq.modelId === 'local:custom' && localModelReq.botId === 'nb1', 'CLI Bot 选择本地模型应调用 bots.chat.setModel');
+  assert(q('.bot-model-btn')?.textContent.includes('自定义模型'), '切换后模型按钮应显示本地模型');
+  // 切回原生 Agent 与主对话，避免影响后续断言。
+  q('.bot-head-settings').click();
+  await wait();
+  await press('.bot-ws-side button', '编辑 Bot');
+  await select(q('#nb-agent'), 'native');
+  await press('.wb-page-foot button', '保存修改');
+  await wait(150);
+  Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('主对话'))?.click();
+  await wait(200);
+  console.log('bot cli model popover includes local models OK');
 
   // 首条消息自动命名：解除暂停 → 新建对话默认「新对话」→ 发送首条消息后标题变为精简摘要并同步到对话条。
   const botResumeBtn = Array.from(w.document.querySelectorAll('.bot-paused-banner button')).find((b) => b.textContent.includes('恢复运行'));

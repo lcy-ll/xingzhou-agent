@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -334,10 +336,13 @@ func (s *Store) NativeModels() []task.Model {
 func (s *Store) nativeModelsLocked() []task.Model {
 	models := []task.Model{}
 	for _, provider := range s.providers {
+		local := providerLocalBase(provider.Base)
 		for _, m := range provider.Models {
 			models = append(models, task.Model{
 				ID:                provider.ID + ":" + m.ID,
 				Name:              m.Name,
+				Provider:          provider.Name,
+				Local:             local,
 				SupportsImage:     m.SupportsImage,
 				SupportsReasoning: m.SupportsReasoning,
 				ReasoningEffort:   m.ReasoningEffort,
@@ -349,9 +354,23 @@ func (s *Store) nativeModelsLocked() []task.Model {
 		}
 	}
 	if s.env.ID != "" {
-		models = append(models, task.Model{ID: s.env.ID, Name: s.env.Name, SupportsImage: s.env.SupportsImage})
+		models = append(models, task.Model{ID: s.env.ID, Name: s.env.Name, Local: providerLocalBase(s.envBase), SupportsImage: s.env.SupportsImage})
 	}
 	return models
+}
+
+// providerLocalBase 判断提供商地址是否指向本机（localhost 或回环地址），用于在模型列表中标注本地模型。
+func providerLocalBase(base string) bool {
+	u, err := url.Parse(strings.TrimSpace(base))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || host == "0.0.0.0" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Models 合并已配置提供商、环境变量模型与本地 CLI 模型，返回统一可选模型列表。

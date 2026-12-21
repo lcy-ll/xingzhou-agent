@@ -177,6 +177,10 @@ export interface ModelInfo {
   geminiDock?: boolean;
   id: string;
   name: string;
+  /** 模型来源名称（提供商名称或本地 CLI 引擎名称）。 */
+  provider?: string;
+  /** 是否来自本机地址的模型提供商（本地模型）。 */
+  local?: boolean;
   supportsImage: boolean;
   supportsReasoning?: boolean;
   reasoningEffort?: string;

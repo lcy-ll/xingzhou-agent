@@ -18,6 +18,10 @@ interface Props {
   onSelectStep?: (stepId: string) => void;
   stepInfo?: (step: WorkflowStep, index: number) => WorkflowCanvasStepInfo;
   height?: number;
+  /** 撑满父容器高度（工作台全屏编辑器使用），优先级低于全屏切换。 */
+  fill?: boolean;
+  /** 初始视图策略：all 完整适配全图（蓝图总览），comfortable 保持 100% 可读、纵向超出时平移查看（编辑器）。 */
+  fitMode?: 'all' | 'comfortable';
   /** 可选：画布左上角额外操作区（例如编辑器中的「+ 添加步骤」）。 */
   toolbarExtra?: ReactNode;
 }
@@ -38,10 +42,10 @@ export function useWorkflowCanvasHeight(min = 520, max = 760, ratio = 0.68): num
   return height;
 }
 
-const NODE_W = 246;
-const NODE_H = 108;
-const GAP_X = 48;
-const GAP_Y = 74;
+const NODE_W = 272;
+const NODE_H = 136;
+const GAP_X = 46;
+const GAP_Y = 78;
 const END_W = 36;
 const END_H = 36;
 const PAD = 36;
@@ -301,7 +305,16 @@ export function layoutWorkflow(definition: WorkflowDefinition): CanvasLayout {
   return { nodes, edges, width, height };
 }
 
-export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepInfo, height = 460, toolbarExtra }: Props) {
+export function WorkflowCanvas({
+  definition,
+  selectedStepId,
+  onSelectStep,
+  stepInfo,
+  height = 460,
+  fill = false,
+  fitMode = 'all',
+  toolbarExtra,
+}: Props) {
   const markerBase = useId().replace(/:/g, '');
   const arrowId = `wf-arrow-${markerBase}`;
   const arrowBackId = `wf-arrow-back-${markerBase}`;
@@ -321,20 +334,31 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
   const [innerSelected, setInnerSelected] = useState<string | null>(null);
   const activeStepId = selectedStepId !== undefined ? selectedStepId : innerSelected;
 
-  const fitView = useCallback(() => {
-    const el = wrapRef.current;
-    if (!el || layout.width === 0 || layout.height === 0) return;
-    const rect = el.getBoundingClientRect();
-    const w = rect.width || 800;
-    const h = rect.height || height;
-    interactedRef.current = false;
-    const scale = Math.max(0.4, Math.min(1.15, Math.min((w - 32) / layout.width, (h - 32) / layout.height)));
-    setView({
-      scale,
-      x: (w - layout.width * scale) / 2,
-      y: Math.max(14, (h - layout.height * scale) / 2),
-    });
-  }, [layout.width, layout.height, height]);
+  const fitView = useCallback(
+    (fitAll = fitMode === 'all') => {
+      const el = wrapRef.current;
+      if (!el || layout.width === 0 || layout.height === 0) return;
+      const rect = el.getBoundingClientRect();
+      const w = rect.width || 800;
+      const h = rect.height || height;
+      interactedRef.current = false;
+      let scale: number;
+      if (fitAll) {
+        scale = Math.max(0.35, Math.min(1.15, Math.min((w - 32) / layout.width, (h - 32) / layout.height)));
+      } else {
+        // 舒服视图：尽量维持 100% 可读，只在横向放不下时缩小；纵向超出时从顶部开始，由用户平移浏览。
+        scale = Math.max(0.55, Math.min(1, (w - 32) / layout.width));
+      }
+      const totalH = layout.height * scale;
+      const fitsHeight = totalH <= h - 28;
+      setView({
+        scale,
+        x: (w - layout.width * scale) / 2,
+        y: fitsHeight ? Math.max(14, (h - totalH) / 2) : fitAll ? 16 : 22,
+      });
+    },
+    [layout.width, layout.height, height, fitMode],
+  );
 
   useEffect(() => {
     fitView();
@@ -346,15 +370,18 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
     if (!el || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       if (interactedRef.current) return;
-      if (el.getBoundingClientRect().width > 0) fitView();
+      if (el.getBoundingClientRect().width > 0) fitView(fitMode === 'all');
     });
     observer.observe(el);
     return () => observer.disconnect();
   }, [fitView]);
 
-  // 进入/退出全屏后容器尺寸变化，重新适配视图。
+  // 进入/退出全屏后容器尺寸变化，重新适配视图（首次挂载不覆盖 fitMode）。
+  const wasExpandedRef = useRef(false);
   useEffect(() => {
-    const timer = window.setTimeout(() => fitView(), 0);
+    if (wasExpandedRef.current === expanded) return;
+    wasExpandedRef.current = expanded;
+    const timer = window.setTimeout(() => fitView(true), 0);
     return () => window.clearTimeout(timer);
   }, [expanded, fitView]);
 
@@ -455,8 +482,8 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
   return (
     <div
       ref={wrapRef}
-      className={`wf-canvas${panning ? ' panning' : ''}${expanded ? ' expanded' : ''}`}
-      style={expanded ? undefined : { height }}
+      className={`wf-canvas${panning ? ' panning' : ''}${expanded ? ' expanded' : ''}${fill ? ' wf-canvas-fill' : ''}`}
+      style={expanded ? undefined : fill ? { height: '100%' } : { height }}
       data-fullscreen={expanded ? 'true' : 'false'}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -522,7 +549,7 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
           )
             .replace(/\s+/g, ' ')
             .trim()
-            .slice(0, 72);
+            .slice(0, 96);
 
           return (
             <button
@@ -550,6 +577,14 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
                 <span className="wf-cv-node-name">{step.name || step.id}</span>
                 <span className={`wf-cv-mode mode-${mode}`}>{KETTU_MODE_LABEL[mode] || mode}</span>
               </span>
+              {isInput && (
+                <span className="wf-cv-node-hint">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />
+                  </svg>
+                  由你决定
+                </span>
+              )}
               <span className="wf-cv-node-desc">
                 {info.lines && info.lines.length > 0 ? (
                   info.lines.slice(0, 2).map((line, i) => (
@@ -601,7 +636,7 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
         <button type="button" aria-label="放大" title="放大" onClick={() => zoomBy(1.2)}>
           +
         </button>
-        <button type="button" className="wf-canvas-fit" title="适应画布" onClick={fitView}>
+        <button type="button" className="wf-canvas-fit" title="适应画布" onClick={() => fitView(true)}>
           适应
         </button>
         <button

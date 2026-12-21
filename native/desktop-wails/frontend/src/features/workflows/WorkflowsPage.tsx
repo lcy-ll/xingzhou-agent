@@ -323,39 +323,35 @@ export function WorkflowsPage({
 
   if (mode === 'editor') {
     return (
-      <div className="wb-page wf-page-wide">
-        <div className="wb-page-inner wf-page-wide-inner">
-          <WorkflowEditor
-            key={editing?.id || `draft-${draftNonce}`}
-            workflow={editing}
-            draft={editorDraft || undefined}
-            models={models}
-            onCreate={onCreate}
-            onSaved={(wf) => {
-              upsertWorkflow(wf);
-              setEditing(wf);
-              setEditorDraft(null);
-              onChanged?.();
-            }}
-            onApproved={(wf) => {
-              upsertWorkflow(wf);
-              setEditing(wf);
-              onChanged?.();
-            }}
-            onStart={(wf) => {
-              setEditing(null);
-              setEditorDraft(null);
-              setLaunchWorkflow(wf);
-              setMode('launch');
-            }}
-            onCancel={() => {
-              setEditing(null);
-              setEditorDraft(null);
-              setMode('library');
-            }}
-          />
-        </div>
-      </div>
+      <WorkflowEditor
+        key={editing?.id || `draft-${draftNonce}`}
+        workflow={editing}
+        draft={editorDraft || undefined}
+        models={models}
+        onCreate={onCreate}
+        onSaved={(wf) => {
+          upsertWorkflow(wf);
+          setEditing(wf);
+          setEditorDraft(null);
+          onChanged?.();
+        }}
+        onApproved={(wf) => {
+          upsertWorkflow(wf);
+          setEditing(wf);
+          onChanged?.();
+        }}
+        onStart={(wf) => {
+          setEditing(null);
+          setEditorDraft(null);
+          setLaunchWorkflow(wf);
+          setMode('launch');
+        }}
+        onCancel={() => {
+          setEditing(null);
+          setEditorDraft(null);
+          setMode('library');
+        }}
+      />
     );
   }
 

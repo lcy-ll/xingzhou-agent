@@ -14,7 +14,7 @@
 
 ## 窗口与界面约定
 
-- 自动化验证均采用无窗口测试与 `--verify-bundle` 冒烟；不要在未经用户同意的情况下自动 `open .../行舟.app` 弹出可见窗口。
+- 自动化验证均采用无窗口测试与 `--verify-bundle` 冒烟。用户已授权：**换新版本后若没有任务在跑**（引擎会话全部 `idle`，`bot_work` 与 `workflow_tasks` 无运行中/排队项），可直接退出正在运行的「行舟.app」并 `open native/desktop-wails/dist/行舟.app` 打开新包，无需再次询问；若仍有任务在跑，先告知用户并等其确认，不要直接关掉。
 - 前端依赖仅维护在 `native/desktop-wails/frontend/` 内，使用 `npm --prefix native/desktop-wails/frontend ...` 操作。
 
 ## 群聊协作

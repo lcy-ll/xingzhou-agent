@@ -13,8 +13,10 @@ import {
 import { MarkdownView } from '../../components/MarkdownView';
 import {
   IconArchive,
+  IconChevronDown,
   IconChevronRight,
   IconClose,
+  IconCompass,
   IconCopy,
   IconEdit,
   IconFile,
@@ -24,8 +26,10 @@ import {
   IconPlus,
   IconRefresh,
   IconSend,
+  IconShield,
   IconShieldAlert,
   IconStop,
+  IconTerminal,
   IconTrash,
 } from '../../components/Icons';
 import { filesToDraftImages } from '../../draftImages';
@@ -132,6 +136,23 @@ const MEMORY_KIND_OPTIONS: { value: BotMemoryRecord['kind']; label: string }[] =
   { value: 'preference', label: '偏好' },
   { value: 'correction', label: '纠正' },
 ];
+
+/** Bot 对话权限模式：顺序与快捷键编号一致，样式对齐权限模式弹层。 */
+const BOT_PERM_MODES: { id: BotChatLevel; label: string; hint: string; danger?: boolean }[] = [
+  { id: 'read', label: '只读', hint: '分析、只读查看，不修改文件也不执行命令' },
+  { id: 'write', label: '读写文件', hint: '可读取和修改授权目录里的文件，不执行命令' },
+  { id: 'commands', label: '读写 + 命令', hint: '可在授权目录里改文件并运行授权范围内的命令' },
+  { id: 'ask', label: '逐次审批', hint: '每个操作前都先停下来等你确认，适合敏感任务' },
+  { id: 'full', label: '完全访问', hint: '授权范围内所有操作直接执行，不再弹出审批', danger: true },
+];
+
+function botPermIcon(mode: BotChatLevel) {
+  if (mode === 'read') return <IconCompass className="ico sm" />;
+  if (mode === 'write') return <IconEdit className="ico sm" />;
+  if (mode === 'commands') return <IconTerminal className="ico sm" />;
+  if (mode === 'full') return <IconShieldAlert className="ico sm" />;
+  return <IconShield className="ico sm" />;
+}
 
 const MEMORY_KIND_LABEL: Record<string, string> = {
   fact: '事实',
@@ -323,6 +344,11 @@ export function BotWorkspaceView({
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [savingChatLevel, setSavingChatLevel] = useState(false);
   const [chatLevelNotice, setChatLevelNotice] = useState('');
+  const [permMenuOpen, setPermMenuOpen] = useState(false);
+  const [permPos, setPermPos] = useState<{ left: number; bottom: number } | null>(null);
+  const [permNotice, setPermNotice] = useState('');
+  const permAnchorRef = useRef<HTMLDivElement | null>(null);
+  const permNoticeTimerRef = useRef<number | null>(null);
   const [draft, setDraft] = useState('');
   const [draftImages, setDraftImages] = useState<DraftImage[]>([]);
   const [sending, setSending] = useState(false);
@@ -962,19 +988,85 @@ export function BotWorkspaceView({
 
   // 切换 Bot 默认对话权限（含「逐次审批」模式），并把已有对话的权限快照同步到新级别。
   const handleChatLevelChange = async (next: BotChatLevel) => {
-    if (savingChatLevel || next === bot.chatLevel) return;
+    setPermMenuOpen(false);
+    if (savingChatLevel || next === activeChatLevel) return;
     setSavingChatLevel(true);
     setChatLevelNotice('');
     try {
       await onUpdateBot({ id: bot.id, chatLevel: next });
       setChats((prev) => prev.map((c) => ({ ...c, level: next })));
       setChatLevelNotice(`默认对话权限已切换为「${GRANT_LEVEL_LABELS[next]}」。`);
+      setPermNotice(`当前对话权限已切换为「${GRANT_LEVEL_LABELS[next]}」`);
+      if (permNoticeTimerRef.current !== null) window.clearTimeout(permNoticeTimerRef.current);
+      permNoticeTimerRef.current = window.setTimeout(() => {
+        setPermNotice('');
+        permNoticeTimerRef.current = null;
+      }, 3200);
     } catch (err) {
-      setChatLevelNotice(err instanceof Error ? err.message : '切换对话权限失败');
+      const message = err instanceof Error ? err.message : '切换对话权限失败';
+      setChatLevelNotice(message);
+      setPermNotice(message);
     } finally {
       setSavingChatLevel(false);
     }
   };
+
+  // 打开权限弹层：按锚点计算 fixed 坐标，避免被对话区裁剪或在窄窗口溢出。
+  const togglePermMenu = () => {
+    if (permMenuOpen) {
+      setPermMenuOpen(false);
+      return;
+    }
+    const anchor = permAnchorRef.current;
+    if (anchor) {
+      const rect = anchor.getBoundingClientRect();
+      const width = 304;
+      const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+      const bottom = Math.max(12, window.innerHeight - rect.top + 10);
+      setPermPos({ left, bottom });
+    }
+    setPermMenuOpen(true);
+  };
+
+  // 权限弹层：点击外部或 Esc 关闭；打开时按 1–5 直接切换对应模式。
+  useEffect(() => {
+    if (!permMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (permAnchorRef.current && !permAnchorRef.current.contains(event.target as Node)) {
+        setPermMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPermMenuOpen(false);
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const idx = Number(event.key);
+      if (idx >= 1 && idx <= BOT_PERM_MODES.length) {
+        event.preventDefault();
+        setPermMenuOpen(false);
+        void handleChatLevelChange(BOT_PERM_MODES[idx - 1].id);
+      }
+    };
+    const onResize = () => setPermMenuOpen(false);
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permMenuOpen]);
+
+  useEffect(
+    () => () => {
+      if (permNoticeTimerRef.current !== null) window.clearTimeout(permNoticeTimerRef.current);
+    },
+    [],
+  );
 
   const handleComposerKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (isComposingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
@@ -1535,9 +1627,69 @@ export function BotWorkspaceView({
                     e.target.value = '';
                   }}
                 />
-                <small className="bot-composer-hint">
-                  {bot.model || '默认模型'} · 权限：{GRANT_LEVEL_LABELS[activeChatLevel]}
-                </small>
+                <div className="bot-perm-anchor" ref={permAnchorRef}>
+                  <button
+                    type="button"
+                    className={`permission-pill bot-perm-pill${activeChatLevel === 'full' ? ' full-access' : ''}${activeChatLevel === 'ask' ? ' auto-review' : ''}`}
+                    aria-haspopup="menu"
+                    aria-expanded={permMenuOpen}
+                    title={`当前权限模式：${GRANT_LEVEL_LABELS[activeChatLevel]}，点击切换`}
+                    onClick={togglePermMenu}
+                  >
+                    {botPermIcon(activeChatLevel)}
+                    <span>{GRANT_LEVEL_LABELS[activeChatLevel]}</span>
+                    <IconChevronDown className="ico chevron" />
+                  </button>
+                  {permMenuOpen && (
+                    <div
+                      className="popover-card bot-perm-popover"
+                      role="menu"
+                      aria-label="权限模式"
+                      style={permPos ? { position: 'fixed', left: permPos.left, bottom: permPos.bottom, top: 'auto' } : undefined}
+                    >
+                      <div className="bot-perm-head">
+                        <span>权限模式</span>
+                        <small>点击或按 1–5 切换</small>
+                      </div>
+                      <div className="bot-perm-list">
+                        {BOT_PERM_MODES.map((opt, idx) => {
+                          const chosen = activeChatLevel === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={chosen}
+                              className={`bot-perm-row${chosen ? ' chosen' : ''}${opt.danger ? ' danger' : ''}`}
+                              onClick={() => void handleChatLevelChange(opt.id)}
+                            >
+                              <span className="bot-perm-row-icon">{botPermIcon(opt.id)}</span>
+                              <span className="bot-perm-row-main">
+                                <strong>{opt.label}</strong>
+                                <small>{opt.hint}</small>
+                              </span>
+                              <span className="bot-perm-row-side">
+                                {chosen && (
+                                  <span className="bot-perm-check" aria-hidden="true">
+                                    ✓
+                                  </span>
+                                )}
+                                <kbd>{idx + 1}</kbd>
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="bot-perm-foot">
+                        此模式决定 Bot 在授权目录里的操作：
+                        {BOT_PERM_MODES.find((m) => m.id === activeChatLevel)?.hint || '跟随 Bot 设置'}。
+                      </p>
+                    </div>
+                  )}
+                </div>
+                <span className="bot-composer-model" title={`当前模型：${bot.model || '默认模型'}`}>
+                  {bot.model || '默认模型'}
+                </span>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
                 {running ? (
@@ -1562,6 +1714,11 @@ export function BotWorkspaceView({
                 )}
               </div>
             </div>
+            {permNotice && (
+              <p className="bot-perm-notice" role="status">
+                {permNotice}
+              </p>
+            )}
           </div>
         </div>
 

@@ -711,7 +711,11 @@ function SidebarView({
                               onClick={() => onNavigate?.({ kind: 'bot', botId: bot.id, chatId: chat.id })}
                               onContextMenu={(e) => openBotChatMenu(e, bot, chat)}
                             >
-                              <span className="sb-bot-chat-dot" />
+                              {activeChat ? (
+                                <IconChat className="ico sm sb-bot-chat-ico" />
+                              ) : (
+                                <span className="sb-bot-chat-dot" />
+                              )}
                               <span className="sb-bot-chat-title">{chatTitle}</span>
                               <span className="sb-bot-chat-time">
                                 {formatRelativeTime(chat.updatedAt || chat.createdAt, nowTick)}

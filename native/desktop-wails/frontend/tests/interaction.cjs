@@ -622,6 +622,7 @@ async function test() {
   assert(q('.sb-bot-card')?.textContent.includes('新 Bot'), '新建的 Bot 应出现在侧栏 Bot 卡片区');
   assert(q('.sb-bot-card')?.textContent.includes('个对话'), 'Bot 卡片应显示对话数量');
   assert(q('.sb-bot-card .sb-bot-chat-row')?.textContent.includes('主对话'), 'Bot 卡片应展开显示其对话列表');
+  assert(q('.sb-bot-card .sb-bot-chat-row .sb-bot-chat-dot') || q('.sb-bot-card .sb-bot-chat-row .sb-bot-chat-ico'), '对话行应带状态点或当前对话图标');
   const sectionLabels = Array.from(w.document.querySelectorAll('.sidebar-section-label')).map((el) => el.textContent.trim());
   assert(sectionLabels.includes('项目') && !sectionLabels.includes('Projects'), '侧栏项目区标题应为中文「项目」');
   assert(!w.document.body.textContent.includes('Projects'), '侧栏不应再出现英文 Projects');
@@ -679,6 +680,47 @@ async function test() {
   assert(String(q('.bot-chat-level-notice')?.textContent || '').includes('逐次审批'), '切换后应提示已切换为逐次审批');
   assert(q('#bot-chat-level')?.value === 'ask', '权限下拉应保持逐次审批');
   console.log('bot ask mode OK');
+
+  // Bot 输入区权限模式胶囊与弹层：显示当前模式，展开五档选项，支持点击与数字键切换。
+  assert(q('.sb-bot-chat-row.active .sb-bot-chat-ico'), '侧栏当前对话行应显示对话图标');
+  const permPill = q('.bot-perm-pill');
+  assert(permPill, 'Bot 输入区应提供权限模式胶囊');
+  assert(permPill.textContent.includes('逐次审批'), '权限胶囊应显示当前对话权限');
+  permPill.click();
+  await wait();
+  assert(q('.bot-perm-popover'), '点击权限胶囊应展开权限模式弹层');
+  const permRows = Array.from(w.document.querySelectorAll('.bot-perm-row'));
+  assert.deepEqual(
+    permRows.map((r) => r.querySelector('strong')?.textContent),
+    ['只读', '读写文件', '读写 + 命令', '逐次审批', '完全访问'],
+    '权限弹层应列出五档模式',
+  );
+  assert.equal(q('.bot-perm-row.chosen strong')?.textContent, '逐次审批', '当前生效模式应有选中标记');
+  assert(q('.bot-perm-foot')?.textContent.includes('每个操作前都先停下来等你确认'), '弹层底部应说明当前模式含义');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: '1', bubbles: true }));
+  await wait(200);
+  assert.equal(q('.bot-perm-popover'), null, '用数字键切换后弹层应收起');
+  assert(botUpdateRequests.some((r) => r.chatLevel === 'read'), '按 1 应切换到只读模式');
+  assert(q('.bot-perm-pill')?.textContent.includes('只读'), '切换后权限胶囊应更新为只读');
+  assert(q('.bot-perm-notice')?.textContent.includes('只读'), '切换后输入区应给出提示');
+  q('.bot-perm-pill').click();
+  await wait();
+  Array.from(w.document.querySelectorAll('.bot-perm-row'))
+    .find((r) => r.querySelector('strong')?.textContent === '完全访问')
+    .click();
+  await wait(200);
+  assert(botUpdateRequests.some((r) => r.chatLevel === 'full'), '点击完全访问应切换权限');
+  assert(q('.bot-perm-pill')?.classList.contains('full-access'), '完全访问模式胶囊应有警示样式');
+  q('.bot-perm-pill').click();
+  await wait();
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await wait();
+  assert.equal(q('.bot-perm-popover'), null, '按 Esc 应关闭权限弹层');
+  q('.bot-perm-pill').click();
+  await wait();
+  q('.bot-perm-row').click();
+  await wait(200);
+  console.log('bot composer permission popover OK');
 
   // Bot 审批卡片：bot.approval_required 事件出现审批条，点击「允许本次」回传决策并收起卡片。
   // Wails 外壳把引擎事件序列化为 JSON 字符串转发，测试按真实形态发送字符串。

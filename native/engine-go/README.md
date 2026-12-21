@@ -8,13 +8,13 @@ CGO_ENABLED=0 go build -trimpath -o dist/xingzhou-engine ./cmd/engine
 ./dist/xingzhou-engine --mode mock
 ```
 
-程序从 stdin 等待一行一条的 JSON 请求，stdout 输出响应和事件，stderr 输出进程诊断。第一条请求发 `hello`。GUI 接入见[反重力对接说明](../contracts/python-handoff.md)。
+程序从 stdin 等待一行一条的 JSON 请求，stdout 输出响应和事件，stderr 输出进程诊断。第一条请求发 `hello`。GUI 接入与桥接入口见[本机协议](../contracts/README.md)与 [Wails 桌面端说明](../desktop-wails/README.md)。
 
 Go 引擎与 SQLite 驱动可以关闭 CGO 构建。开发联调也可通过启动环境提供凭据。
 
 ## 启动真实引擎
 
-在配置了模型凭据的终端启动 Python 客户端，让它启动以下进程。也可直接运行进程进行协议调试：
+在桌面端中由 Wails 外壳启动以下进程，或在配置了模型凭据的终端直接运行进程进行协议调试：
 
 ```sh
 export XINGZHOU_MODEL_NAME=your-model

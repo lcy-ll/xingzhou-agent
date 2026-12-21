@@ -219,23 +219,11 @@ export function NewChatHome({
   return (
     <div className={`new-chat-home ${homeMode === 'workflow' ? 'workflow-mode' : ''}`}>
       <div className="new-chat-home-inner">
+        {/* 上方为可滚动内容区：问候语与「接着上次继续」/ 内联执行蓝图；输入区固定在最下方。 */}
+        <div className="new-chat-home-content">
         <h1 className="new-chat-greeting">{greeting}</h1>
 
-        <Composer
-          {...composerProps}
-          homeMode={homeMode}
-          onHomeModeChange={setHomeMode}
-          selectedWorkflowId={selectedWorkflowId}
-          onSelectedWorkflowChange={setSelectedWorkflowId}
-          selectedWorkflowStepCount={steps.length || undefined}
-          projects={projects}
-          onSelectProject={onSelectProject}
-          onPickProject={onPickProject}
-          onEditWorkflow={onEditWorkflow}
-          onStartWorkflow={handleStartFromComposer}
-        />
-
-        {/* 对话模式：下方展示「接着上次继续」卡片 */}
+        {/* 对话模式：问候语下方展示「接着上次继续」卡片 */}
         {homeMode === 'chat' && recentChats.length > 0 && (
           <section className="resume-recent-card" aria-label="接着上次继续">
             <div className="resume-recent-title">接着上次继续</div>
@@ -445,6 +433,21 @@ export function NewChatHome({
             )}
           </section>
         )}
+        </div>
+
+        <Composer
+          {...composerProps}
+          homeMode={homeMode}
+          onHomeModeChange={setHomeMode}
+          selectedWorkflowId={selectedWorkflowId}
+          onSelectedWorkflowChange={setSelectedWorkflowId}
+          selectedWorkflowStepCount={steps.length || undefined}
+          projects={projects}
+          onSelectProject={onSelectProject}
+          onPickProject={onPickProject}
+          onEditWorkflow={onEditWorkflow}
+          onStartWorkflow={handleStartFromComposer}
+        />
       </div>
     </div>
   );

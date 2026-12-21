@@ -1,26 +1,54 @@
-/* 新对话居中首页（问候语 / 居中输入框 / 对话与工作流切换 / 接着上次继续 / 内联执行蓝图）及侧栏项目工作流树样式 */
+/* 新对话首页：上方内容区（问候语 / 接着上次继续 / 内联执行蓝图）可滚动，输入区固定在底部中央；附带侧栏项目工作流树样式 */
 
 .new-chat-home {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: clamp(44px, 11vh, 118px) 24px 36px;
-}
-
-.new-chat-home.workflow-mode {
-  padding-top: clamp(28px, 6vh, 64px);
+  padding: 0 24px 16px;
 }
 
 .new-chat-home-inner {
   width: 100%;
   max-width: 720px;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.new-chat-home-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 14px;
+  padding: 20px 2px 14px;
+}
+
+/* 对话模式下问候语与最近会话在输入区上方垂直居中；内容超出时可正常滚动不被裁切。 */
+.new-chat-home-content > .new-chat-greeting {
+  margin-top: auto;
+}
+
+.new-chat-home-content > :last-child {
+  margin-bottom: auto;
+}
+
+.new-chat-home.workflow-mode .new-chat-home-content {
+  padding-top: clamp(20px, 4vh, 44px);
+}
+
+.new-chat-home.workflow-mode .new-chat-home-content > .new-chat-greeting,
+.new-chat-home.workflow-mode .new-chat-home-content > :last-child {
+  margin-top: 0;
+  margin-bottom: 0;
 }
 
 .new-chat-greeting {
@@ -33,6 +61,7 @@
 }
 
 .new-chat-home .composer-dock {
+  flex: none;
   padding: 0;
 }
 

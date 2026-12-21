@@ -921,6 +921,30 @@ async function test() {
   assert(noticeRows[0].textContent.includes('人工已拒绝'), '展开后的明细应保留审批结果');
   w.__botHistoryEntries = [];
   console.log('bot approval history restore OK');
+  // Bot 左侧轮次导航：按用户提问生成锚点，悬停预览摘要，点击切换当前轮次。
+  w.__botHistoryEntries = [
+    { seq: 21, kind: 'user', createdAt: '2026-12-21T02:01:00Z', payload: { text: '第一个问题' } },
+    { seq: 22, kind: 'assistant', createdAt: '2026-12-21T02:01:05Z', payload: { text: '第一个回答' } },
+    { seq: 23, kind: 'user', createdAt: '2026-12-21T02:02:00Z', payload: { text: '第二个问题' } },
+    { seq: 24, kind: 'assistant', createdAt: '2026-12-21T02:02:05Z', payload: { text: '第二个回答' } },
+  ];
+  Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('主对话'))?.click();
+  await wait(200);
+  const botTurnNav = q('.bot-chat-pane > .turn-nav');
+  assert(botTurnNav, 'Bot 对话左侧应显示轮次导航条');
+  const botMarkers = Array.from(botTurnNav.querySelectorAll('.turn-markers button'));
+  assert.equal(botMarkers.length, 2, 'Bot 轮次导航应按用户提问生成两轮锚点');
+  assert(botMarkers[1].classList.contains('current'), '默认高亮最新一条轮次');
+  botMarkers[0].dispatchEvent(new w.MouseEvent('mouseover', { bubbles: true }));
+  await wait();
+  assert(botTurnNav.querySelector('.turn-preview')?.textContent.includes('第一个问题'), '悬停轮次锚点应显示问题摘要');
+  botMarkers[0].click();
+  await wait();
+  assert(botMarkers[0].classList.contains('current'), '点击轮次锚点后应高亮对应轮次');
+  w.__botHistoryEntries = [];
+  console.log('bot turn navigation OK');
+  Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('第二个对话'))?.click();
+  await wait(140);
   // 运行中的对话：字符串事件应驱动流式输出，点击停止后应立即退出运行态并恢复发送按钮。
   w.__botRunning = true;
   const stopMainPill = Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('主对话'));

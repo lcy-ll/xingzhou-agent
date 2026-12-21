@@ -37,7 +37,8 @@ import {
   IconTrash,
 } from '../../components/Icons';
 import { filesToDraftImages } from '../../draftImages';
-import { formatBytes } from '../../format';
+import { formatBytes, plainExcerpt } from '../../format';
+import { TurnNav, type TurnMarker } from '../../components/TurnNav';
 import type { DraftImage } from '../../types';
 import type { GroupInfo } from '../group-chat/types';
 import {
@@ -332,6 +333,30 @@ function formatEntryClock(iso?: string): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** 从 Bot 对话记录中提取每轮提问与最后一条回复摘要，用于左侧轮次导航条。 */
+function extractBotTurnMarkers(entries: ThreadEntry[]): TurnMarker[] {
+  const visible = entries.filter((entry) => entry.kind !== 'tool');
+  const markers: TurnMarker[] = [];
+  for (let i = 0; i < visible.length; i += 1) {
+    const entry = visible[i];
+    if (entry.kind !== 'user') continue;
+    const p = entry.payload || {};
+    const text = typeof p.text === 'string' ? p.text.trim() : '';
+    const imageCount = Array.isArray(p.images) ? p.images.length : 0;
+    const question = plainExcerpt(text || (imageCount > 0 ? `[${imageCount} 张图片]` : ''), 60) || '（空消息）';
+    let answer = '';
+    for (let j = i + 1; j < visible.length; j += 1) {
+      if (visible[j].kind === 'user') break;
+      if (visible[j].kind !== 'assistant') continue;
+      const reply = visible[j].payload || {};
+      const replyText = typeof reply.text === 'string' ? reply.text.trim() : '';
+      if (replyText) answer = plainExcerpt(replyText, 76);
+    }
+    markers.push({ id: String(entry.seq), index: markers.length + 1, question, answer });
+  }
+  return markers;
+}
+
 /** 将 ISO 时间格式化为简短的相对时间（刚刚 / N 分钟前 / N 小时前 / N 天前）。 */
 function formatRelativeShort(iso?: string): string {
   if (!iso) return '';
@@ -393,6 +418,7 @@ export function BotWorkspaceView({
   const [deleteTarget, setDeleteTarget] = useState<BotChatRecord | null>(null);
   const [menuError, setMenuError] = useState('');
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyTick, setHistoryTick] = useState(0);
   const [running, setRunning] = useState(false);
@@ -432,6 +458,7 @@ export function BotWorkspaceView({
   const [settingsNotice, setSettingsNotice] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isComposingRef = useRef(false);
   const allChatsRef = useRef<HTMLDivElement>(null);
@@ -441,6 +468,7 @@ export function BotWorkspaceView({
   const copyTimerRef = useRef<number | null>(null);
 
   const activeChats = useMemo(() => chats.filter((c) => !c.archived), [chats]);
+  const turnMarkers = useMemo(() => extractBotTurnMarkers(entries), [entries]);
   const archivedChats = useMemo(() => chats.filter((c) => c.archived), [chats]);
   const botRoutines = useMemo(
     () => routines.filter((r) => r.target?.botId === bot.id),
@@ -763,11 +791,19 @@ export function BotWorkspaceView({
     });
   }, [bot.id, activeChatId, bot.defaultChatId, subscribeBotEvents, getChatHistory]);
 
-  // 自动滚动至最新消息
+  // 切换 Bot 或对话时恢复贴底并重置当前轮次锚点
+  useEffect(() => {
+    stickToBottomRef.current = true;
+    setActiveTurnId(null);
+  }, [bot.id, activeChatId]);
+
+  // 自动滚动至最新消息；用户上翻查看历史时保持当前位置
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [entries.length, streamingText, liveTool]);
+    if (!el || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+    if (turnMarkers.length > 0) setActiveTurnId(turnMarkers[turnMarkers.length - 1].id);
+  }, [entries.length, streamingText, liveTool, turnMarkers]);
 
   const activeChat = chats.find((c) => c.id === (activeChatId || bot.defaultChatId));
   // 引擎以 Bot 的默认对话权限为准（旧对话的 level 快照可能过期），界面统一归一化为三档显示。
@@ -1232,6 +1268,40 @@ export function BotWorkspaceView({
   const pendingElsewhere = (pendingApprovalChatIds || []).filter((id) => id && id !== currentChatId);
   const currentPreviewPath = filePreview ? filePreview.path : '';
 
+  // 监听滚动：更新贴底状态与左侧轮次导航当前高亮
+  const handleBotScroll = () => {
+    const host = scrollRef.current;
+    if (!host) return;
+    const dist = host.scrollHeight - host.scrollTop - host.clientHeight;
+    stickToBottomRef.current = dist < 80;
+    const hostTop = host.getBoundingClientRect().top;
+    const topThreshold = host.scrollTop + 60;
+    let current = turnMarkers[0]?.id ?? null;
+    for (const turn of turnMarkers) {
+      const node = host.querySelector<HTMLElement>(`[data-bot-turn-id="${turn.id}"]`);
+      if (!node) continue;
+      const top = node.getBoundingClientRect().top - hostTop + host.scrollTop;
+      if (top <= topThreshold) current = turn.id;
+    }
+    if (current) setActiveTurnId(current);
+  };
+
+  // 跳转到左侧轮次锚点并暂停自动贴底
+  const jumpToBotTurn = (turnId: string) => {
+    const host = scrollRef.current;
+    const node = host?.querySelector<HTMLElement>(`[data-bot-turn-id="${turnId}"]`);
+    if (!host || !node) return;
+    stickToBottomRef.current = false;
+    const top = Math.max(0, node.getBoundingClientRect().top - host.getBoundingClientRect().top + host.scrollTop - 18);
+    try {
+      if (typeof host.scrollTo === 'function') host.scrollTo({ top, behavior: 'smooth' });
+      else host.scrollTop = top;
+    } catch {
+      host.scrollTop = top;
+    }
+    setActiveTurnId(turnId);
+  };
+
   return (
     <div className={`bot-ws-shell${sideOpen ? '' : ' no-side'}`}>
       <header className="bot-ws-header">
@@ -1468,6 +1538,7 @@ export function BotWorkspaceView({
 
       <div className={`bot-ws-body ${sideOpen ? '' : 'no-side'}`}>
         <div className="bot-ws-main bot-chat-pane">
+          <TurnNav turns={turnMarkers} activeTurnId={activeTurnId} onJump={jumpToBotTurn} />
           {bot.paused && (
             <div className="bot-paused-banner" role="status">
               <span>该 Bot 已暂停，恢复后才能继续发送消息。</span>
@@ -1481,7 +1552,7 @@ export function BotWorkspaceView({
               {copiedNotice}
             </div>
           )}
-          <div className="bot-chat-scroll" ref={scrollRef}>
+          <div className="bot-chat-scroll" ref={scrollRef} onScroll={handleBotScroll}>
             {historyLoading ? (
               <div className="wb-empty">正在加载对话历史…</div>
             ) : visibleEntries.length === 0 && !running && !streamingText ? (
@@ -1539,7 +1610,7 @@ export function BotWorkspaceView({
                         Boolean(item && typeof item === 'object' && typeof (item as BotChatImageMeta).id === 'string'),
                     );
                     return (
-                      <div key={entry.seq} className="bot-entry bot-entry-user">
+                      <div key={entry.seq} className="bot-entry bot-entry-user" data-bot-turn-id={entry.seq}>
                         <span className="bot-entry-time bot-entry-user-time">{formatEntryClock(entry.createdAt)}</span>
                         <div className={`bot-bubble-user ${entryImages.length > 0 && !String(p.text || '').trim() ? 'has-only-images' : ''}`}>
                           {entryImages.length > 0 && (

@@ -1,27 +1,38 @@
-# 共享协议 v0
+# 本机协议 v1
 
-`@xingzhou/protocol` 是桌面应用、CLI 与引擎共同使用的 TypeScript 契约。该包只包含类型，不规定传输层、存储实现或运行时验证方式。
+当前桌面端（Wails 外壳 + Go 引擎）通过 stdio JSON Lines 使用本机协议 v1，请求方法、事件、错误码与样例以 [native/contracts/README.md](../native/contracts/README.md) 为准。旧版 v0 TypeScript 契约与 Electron 相关说明已废弃。
 
-## 任务
+## 传输与握手
 
-`TaskRecord` 包含任务标识、项目目录、用户提示、当前状态、工作目录及创建/更新时间。状态为 `queued`、`running`、`waiting_input`、`completed`、`failed`、`cancelled` 或 `interrupted`。
+- 外壳启动 `xingzhou-engine --mode core|mock [--data-dir <dir>]`，通过 stdin/stdout 交换单行 JSON；单帧上限 18 MiB。
+- 首条请求必须是 `hello`（`{"protocolVersion":1}`）。回复包含 `protocolVersion`、`engineVersion`、`mode`、`capabilities` 与 `limits`；握手前的业务请求返回 `handshake_required`。
+- `capabilities.chatSend` 表示当前至少有一个可选模型（含本机自动发现的 Gemini.app 与已配置本地 CLI）。空档案且未发现本地 Agent 时为 `false`，此时 `chat.send` 返回 `model_not_configured`；测试通过 `GEMINI_APP_RUN_BIN` 指向不可执行路径隔离本机安装。
+- 响应帧为 `{"type":"response","id":...,"result":...}` 或带 `error:{code,message,details?}`；事件帧为 `{"type":"event","event":{...}}`。
+
+## 方法分组
+
+| 分组 | 代表方法 |
+| --- | --- |
+| 聊天与任务 | `chat.*`、`task.*`（含 `task.subscribe/events/steer/answer/approve/cancel/undo`）、`context.insights`、`agents.list`、`model.*` |
+| 项目与文件 | `project.*`、`editor.*`、`git.workspace`、`storage.*` |
+| Bot 工作台 | `bots.*`、`bots.chat.*`、`bots.files.*`、`bot.chat.*`、`bot.approval.respond`、`bots.memory.*`、`projects.meta.*`、`sessions.*` |
+| 群聊与协作 | `bot.group.*`、`bot.team.*`、`bot.werewolf.*` |
+| 工作流与定时任务 | `workflows.*`、`workflows.tasks.*`、`routines.*`（`schedule.*` 为旧每日任务接口，客户端已不再轮询） |
+| 桌面与 SSH | `computer.*`、`search.settings.set`、`ssh.servers.*`、`ssh.credentials.*`、`ssh.leases.*`、`ssh.audit.list` |
+| 外壳扩展 | 由 `engine-go/internal/ipc/config.go` 分发：`config.get`、`provider.*`、`cli.*`、`agent.get/set`、`workspace.root.set` 等 |
+
+Wails 外壳只允许前端调用白名单中的方法（`native/desktop-wails/engine_methods.go`），未知方法返回 `unknown_method`；同步请求默认 20 秒超时，`workflows.plan` 为 3 分钟，`provider.models/provider.test/model.settings.set` 为 90 秒，SSH 探测与 Git/存储清理为 60 秒。
 
 ## 事件
 
-`TaskEvent` 以 `taskId` 与任务内单调递增的 `seq` 标识顺序，并带有时间 `at`。其 `type` 是判别字段，决定 `data` 的形状。v0 覆盖状态变化、文本增量、工具开始与结果、文件变更、检查结果、用量和终态事件。消费者可从指定序号之后继续读取。
+- 主聊天任务事件使用 `taskId + seq` 作为游标，可通过 `task.subscribe`/`task.events` 从 `afterSeq` 之后追补；`task.finished`、`approval.required` 等事件驱动系统通知。
+- Bot 实时事件由引擎 `PushEvent` 推送到 `engine:event`：流式增量（`bot.chat.delta`、`bot.chat.tool`）在队列满时可丢弃，审批/完成/错误/工作状态等控制事件不会静默丢弃（服务关闭时解除阻塞）。
+- 交互式审批：`task.approve` 用于主聊天；`bot.approval.respond`（`allow`/`deny`）用于 Bot 对话，挂起审批 10 分钟未处理自动拒绝。`bot.approval_required` 事件会触发侧栏「需要你审批」入口、系统通知与 Dock 角标，点击后直接定位待审批对话。
 
-## 操作
+## 验证入口
 
-协议定义 `startTask`、`listTasks`、`getTask`、`getEvents(afterSeq)`、`cancelTask`、`getDiff`、`undoTask` 与 `replyToTask` 的请求和返回类型。返回值保持为数据契约；错误映射、认证、IPC/HTTP 传输与存储行为由各自适配层定义。
-
-## 桌面任务历史
-
-真实任务历史保存在主进程内存中。默认跨项目保留 **100 个已结算任务**，按创建先后淘汰最旧的任务。排队、运行、待答复、结算未释放及正在写入式撤销的任务单独保留，释放后重新裁剪。已淘汰任务不再提供详情、diff 或撤销。界面会提示并回到当前项目最近的任务，若没有任务则回到指令输入页。
-
-每个真实任务默认保留 **500 条最近事件**。桌面测试可用正整数环境变量 `XINGZHOU_DESKTOP_TASK_HISTORY_LIMIT` 和 `XINGZHOU_DESKTOP_TASK_EVENT_LIMIT` 缩小窗口。序号从 1 开始，裁剪后继续递增。`afterSeq` 是已读的最后一条序号。可选的 `limit` 限制单页条数，`nextSeq` 是本页最后一条序号，空页则回传请求游标。`hasMore` 为真时可继续读下一页。如果 `afterSeq + 1 < firstAvailableSeq`，中间的事件已经裁剪，响应从仍可读的最早一条开始。
-
-渲染进程只持有当前对话的事件和结果，事件最多保留 500 条。真实任务的结果版本变化时才重新取得 diff 和检查摘要，检查结果即使离开事件窗口仍可查看。演示适配器沿用原来的接口，前端限制演示历史列表，并在收到新事件时更新演示结果。列表轮询仍读取保留窗口内的任务摘要。
-
-真实桌面任务关闭了 `TaskSession.getEvents()` 的额外回放副本，CLI 和其他调用方保留默认行为。此窗口按任务数和事件条数计算，不限制单条事件、diff 或引擎运行中事件总线和模型上下文的字节数。淘汰只释放桌面进程中的引用，不删除磁盘事件日志、引擎产物或撤销备份，也不引入持久化数据库。
-
-专项验证使用临时项目和本地模型，在隐藏的 Electron 窗口中运行。先运行 `npm run check:no-ui`，再运行 `env -u XINGZHOU_VISIBLE_UI XINGZHOU_TEST_HIDDEN=1 node --test apps/desktop/test/task-history.test.cjs`。
+```sh
+sh native/verification/check-protocol.sh
+sh native/verification/check-live-runtime.sh
+PATH="$PWD/native/desktop-wails/frontend/node_modules/.bin:$PATH" node native/desktop-wails/frontend/tests/interaction.cjs
+```

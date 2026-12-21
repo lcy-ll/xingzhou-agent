@@ -138,7 +138,8 @@ class WireTests(unittest.TestCase):
         self.assertEqual(engine.request(method, params)["error"]["code"], code)
 
     def test_core_handshake_and_fresh_state(self):
-        engine = self.engine("core", hello=False)
+        # 用无效的 GeminiDock 路径隔离本机已安装的 gemini-app-run，确保空档案能力与机器环境无关。
+        engine = self.engine("core", hello=False, env={"GEMINI_APP_RUN_BIN": "/nonexistent/geminidock"})
         self.assert_error(engine, "chat.list", "handshake_required")
         self.assert_error(engine, "hello", "version_mismatch", {"protocolVersion": 2})
         engine.write(b"\xff\n")

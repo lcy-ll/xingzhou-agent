@@ -56,7 +56,9 @@ func (result CommandResult) DisplayCommand() string {
 }
 
 var commandName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-var deniedCommands = strings.Fields("sudo su rm rmdir dd mkfs shutdown reboot halt kill killall chmod chown launchctl systemctl diskutil curl wget ssh scp nc telnet ftp sh bash zsh fish ksh security")
+
+// deniedCommands 拦截会破坏数据、提权或作为其它命令/脚本包装器绕过名单的程序。
+var deniedCommands = strings.Fields("sudo su rm rmdir dd mkfs shutdown reboot halt kill killall chmod chown launchctl systemctl diskutil curl wget ssh scp nc telnet ftp sh bash zsh fish ksh security env xargs nohup timeout script busybox make perl ruby php lua")
 var unsafeGit = strings.Fields("push commit reset clean checkout switch rebase merge tag remote submodule config")
 var allowedNPM = strings.Fields("run run-script test --version -v --help -h")
 
@@ -197,6 +199,26 @@ func validateCommand(input CommandInput) error {
 		if name == "node" && (strings.HasPrefix(arg, "-e") || strings.HasPrefix(arg, "-p") ||
 			strings.HasPrefix(arg, "--eval") || strings.HasPrefix(arg, "--print")) {
 			return errors.New("请以项目脚本的形式运行 Node")
+		}
+		// 解释器内联执行会绕过命令名单（如 python3 -c 可执行任意代码），统一拦截。
+		switch name {
+		case "python", "python3":
+			if arg == "-c" || strings.HasPrefix(arg, "-c") {
+				return errors.New("不允许以内联代码方式运行 Python")
+			}
+		case "perl", "ruby", "php", "lua":
+			if arg == "-e" || strings.HasPrefix(arg, "-e") {
+				return errors.New("不允许以内联代码方式运行解释器")
+			}
+		case "deno", "bun":
+			if arg == "eval" || arg == "-e" || strings.HasPrefix(arg, "--eval") {
+				return errors.New("不允许以内联代码方式运行脚本运行时")
+			}
+		case "find":
+			switch arg {
+			case "-exec", "-execdir", "-ok", "-okdir", "-delete":
+				return errors.New("find 不允许执行子命令或删除文件")
+			}
 		}
 		target := strings.TrimPrefix(arg, "@")
 		if strings.HasPrefix(target, "-") {

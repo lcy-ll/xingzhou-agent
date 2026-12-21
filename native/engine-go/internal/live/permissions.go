@@ -386,26 +386,7 @@ func computerApproval(call model.Function) (*task.ApprovalRequest, bool, bool) {
 
 // resolveRealPath 解析目标路径的真实物理路径；若目标尚不存在，则沿父目录向上解析首个已存在目录后再拼接剩余部分。
 func resolveRealPath(p string) string {
-	cleaned := filepath.Clean(p)
-	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
-		return filepath.Clean(resolved)
-	}
-	var tail []string
-	cur := cleaned
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return cleaned
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			for i := len(tail) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, tail[i])
-			}
-			return filepath.Clean(resolved)
-		}
-	}
+	return workspace.ResolveRealPath(p)
 }
 
 // isInsideDir 判断目标路径（解析符号链接后）是否位于基准目录内部（或等于基准目录），用于区分工作区内外访问。
@@ -419,12 +400,29 @@ func isInsideDir(base, target string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-// isSensitivePath 判断路径是否命中敏感凭据或元数据文件/目录（如 .env、.ssh、.git）。
+// sensitiveSegments 列出可能包含凭据、密钥或会话历史的文件/目录名（小写比较）。
+var sensitiveSegments = map[string]bool{
+	".ssh": true, ".git": true, ".aws": true, ".gnupg": true, ".kube": true, ".docker": true, ".azure": true,
+	"keychains": true, ".netrc": true, "_netrc": true, ".npmrc": true, ".pypirc": true, ".git-credentials": true,
+	".bash_history": true, ".zsh_history": true, "id_rsa": true, "id_dsa": true, "id_ecdsa": true, "id_ed25519": true,
+	"credentials": true, "credentials.json": true, "ssh-secrets.json": true, "login.keychain-db": true,
+	"service-account.json": true,
+}
+
+// sensitiveExts 列出凭据/密钥类文件扩展名。
+var sensitiveExts = map[string]bool{
+	".pem": true, ".key": true, ".p12": true, ".pfx": true, ".jks": true, ".keystore": true, ".kdbx": true, ".ppk": true,
+}
+
+// isSensitivePath 判断路径是否命中敏感凭据或元数据（.env、.ssh、云厂商凭据、密钥文件、浏览器/钥匙串目录等）。
 func isSensitivePath(target string) bool {
 	resolved := resolveRealPath(target)
 	parts := strings.Split(filepath.ToSlash(strings.ToLower(resolved)), "/")
-	for _, seg := range parts {
-		if seg == ".ssh" || seg == ".git" {
+	for i, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		if sensitiveSegments[seg] {
 			return true
 		}
 		if seg == ".env" {
@@ -432,6 +430,12 @@ func isSensitivePath(target string) bool {
 		}
 		if strings.HasPrefix(seg, ".env.") &&
 			seg != ".env.example" && seg != ".env.sample" && seg != ".env.template" && seg != ".env.dist" {
+			return true
+		}
+		if i > 0 && parts[i-1] == ".config" && (seg == "gcloud" || seg == "gh") {
+			return true
+		}
+		if sensitiveExts[filepath.Ext(seg)] {
 			return true
 		}
 	}

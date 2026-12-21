@@ -1,17 +1,17 @@
 /** 桌面端快捷动作层，监听全局“快问”浮窗唤起事件与每日定时任务触发器。 */
 
 import { useEffect, useRef, useState } from 'react';
-import { closeQuick, engineCall } from '../bridge';
+import { closeQuick } from '../bridge';
 import { filesToDraftImages } from '../draftImages';
 import type { DraftImage } from '../types';
 import type { useEngine } from '../hooks/useEngine';
 import './desktopActions.css';
 
 /** 桌面端快捷动作组件属性。 */
-type Props = Pick<ReturnType<typeof useEngine>, 'startFresh' | 'raiseNotice'> & { ready: boolean };
+type Props = Pick<ReturnType<typeof useEngine>, 'startFresh' | 'raiseNotice'>;
 
 /** 承载桌面快问弹窗及定时任务轮询调度的全局组件。 */
-export function DesktopActions({ startFresh, raiseNotice, ready }: Props) {
+export function DesktopActions({ startFresh, raiseNotice }: Props) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
   const [images, setImages] = useState<DraftImage[]>([]);
@@ -33,24 +33,6 @@ export function DesktopActions({ startFresh, raiseNotice, ready }: Props) {
       }),
     [raiseNotice],
   );
-  useEffect(() => {
-    if (!ready) return;
-    const tick = async () => {
-      try {
-        const jobs = await engineCall<{ prompt: string; projectId: string }[]>('schedule.due');
-        for (const job of jobs) {
-          try {
-            await startFresh(job.prompt, [], job.projectId);
-          } catch (err) {
-            raiseNotice('warn', String(err));
-          }
-        }
-      } catch (err) {
-        raiseNotice('warn', String(err));
-      }
-    };
-    return window.runtime?.EventsOn('desktop:tick', tick);
-  }, [ready, startFresh, raiseNotice]);
   if (!open) return null;
   // 关闭快问浮层并通知原生壳收起窗口
   function close() {

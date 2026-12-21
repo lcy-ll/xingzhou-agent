@@ -691,6 +691,12 @@ async function test() {
   }));
   await wait();
   assert(q('.bot-approval-bar'), '应显示挂起的审批卡片');
+  assert(q('.sb-needs-you')?.textContent.includes('需要你审批'), 'Bot 审批请求应在侧栏显示待审批聚合入口');
+  assert(q('.sb-needs-you')?.textContent.includes('等待审批'), '侧栏待审批入口应显示等待审批标记');
+  assert(q('.sb-needs-you-row')?.textContent.includes('新 Bot 改'), '侧栏待审批入口应显示 Bot 名称');
+  q('.sb-needs-you-row').click();
+  await wait();
+  assert(q('.bot-approval-bar'), '从侧栏待审批入口跳转后审批条仍应显示');
   assert(q('.bot-approval-bar').textContent.includes('write_file'), '审批卡片应显示工具名');
   assert(q('.bot-approval-bar').textContent.includes('等待你确认'), '审批卡片应显示等待你确认标记');
   assert(q('.bot-approval-bar').textContent.includes('动作：越界写入'), '审批卡片应显示动作');
@@ -700,7 +706,9 @@ async function test() {
   await press('.bot-approval-bar button', '允许本次');
   assert.equal(approvalResponses.length, 1);
   assert.deepEqual([approvalResponses[0].botId, approvalResponses[0].approvalId, approvalResponses[0].decision], ['nb1', 'aprv1', 'allow']);
+  await wait();
   assert.equal(q('.bot-approval-bar'), null, '提交审批决策后应收起卡片');
+  assert.equal(q('.sb-needs-you'), null, '提交审批决策后应清除侧栏待审批入口');
   bus['engine:event'](JSON.stringify({
     type: 'bot.approval_required',
     data: { botId: 'nb1', chatId: 'dc1', sessionId: 'ms1', approvalId: 'aprv2', tool: 'ssh_exec', reason: '远程 SSH 需要人工确认' },
@@ -2135,31 +2143,15 @@ async function test() {
   assert(q('.approval-diff .diff-stat')?.textContent.includes('+1'), '预览应显示增删行统计');
   console.log('approval preview diff OK');
 
-  // Routines 设置：展示卡片、切换星期、立即运行回调。
-  w.go.main.App.EngineCall = async (name, raw) => {
-    const params = raw ? JSON.parse(raw) : {};
-    if (name === 'schedule.list') {
-      return reply([
-        { id: 'job_1', name: '每日巡检', projectId: 'p', time: '09:00', prompt: '巡检项目', enabled: true },
-      ]);
-    }
-    if (name === 'project.list') return reply([{ id: 'p', name: 'foo', path: '/fixture' }]);
-    if (name === 'schedule.save') return reply(params.jobs || []);
-    return reply(undefined);
-  };
+  // 旧「每日任务」设置已下线：设置页只显示指向左侧栏「定时任务」的入口说明，不再保留第二套调度。
   w.document.getElementById('root').innerHTML = '';
-  w.__routineRuns = [];
-  const scheduleHarness = await esbuild.build({
+  const scheduleNoteHarness = await esbuild.build({
     stdin: {
       contents: `
         import React from 'react';
         import { createRoot } from 'react-dom/client';
         import { ScheduleSettings } from './src/components/DesktopSettings';
-        createRoot(document.getElementById('root')).render(
-          React.createElement(ScheduleSettings, {
-            onRun: async (prompt, projectId) => { window.__routineRuns.push([prompt, projectId]); return true; },
-          }),
-        );
+        createRoot(document.getElementById('root')).render(React.createElement(ScheduleSettings));
       `,
       resolveDir: front,
       loader: 'tsx',
@@ -2171,20 +2163,11 @@ async function test() {
     loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
     define: { 'process.env.NODE_ENV': '"production"' },
   });
-  w.eval(scheduleHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
-  await wait(220);
-  assert(q('.routine-card .routine-name-input')?.value === '每日巡检', '应加载已保存的 Routine 名称');
-  assert(q('.routine-next')?.textContent.includes('09:00'), '应显示下一次运行时间');
-  const dayBtn = Array.from(w.document.querySelectorAll('.routine-day-btn')).find((b) => b.textContent === '三');
-  dayBtn.click();
-  await wait();
-  assert(!dayBtn.classList.contains('active'), '点击星期三后该天应取消选中');
-  const runBtn = Array.from(w.document.querySelectorAll('.routine-card button')).find((b) => b.textContent.includes('立即运行'));
-  assert(runBtn, 'Routine 卡片应提供立即运行按钮');
-  runBtn.click();
-  await wait(200);
-  assert.deepEqual(Array.from(w.__routineRuns[0]), ['巡检项目', 'p'], '立即运行应携带任务内容与项目 ID');
-  console.log('routines settings OK');
+  w.eval(scheduleNoteHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(120);
+  const legacyScheduleNote = q('.schedule-legacy-note');
+  assert(legacyScheduleNote && legacyScheduleNote.textContent.includes('定时任务已统一到左侧栏「定时任务」页面'), '设置页应提示定时任务已统一入口');
+  console.log('legacy schedule settings note OK');
 
   // 并行协作指挥台：已有工程协作占用部分 Bot 时，仍可用其余 Bot 发起新协作，并自动启用独立 Worktree。
   w.document.getElementById('root').innerHTML = '';

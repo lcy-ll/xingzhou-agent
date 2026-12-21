@@ -1,10 +1,14 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestResolveSafeProjectFile(t *testing.T) {
@@ -131,5 +135,55 @@ func TestVerifyPackagedAppRejectsNonemptyProfile(t *testing.T) {
 	data, err := os.ReadFile(marker)
 	if err != nil || string(data) != "已有资料" {
 		t.Fatalf("已有资料被改动: %q %v", data, err)
+	}
+}
+
+func TestEngineCallAllowlist(t *testing.T) {
+	// 白名单覆盖核心与新增方法，并拒绝未知方法（不依赖未启动的引擎）。
+	app := NewApp("", "core", "")
+	for _, method := range []string{
+		"chat.send", "bots.chat.rename", "bots.files.read", "workflows.plan",
+		"routines.run", "ssh.servers.test", "model.settings.set", "provider.models", "hello",
+	} {
+		if !isAllowedEngineMethod(method) {
+			t.Errorf("方法 %q 应在白名单内", method)
+		}
+	}
+	for _, method := range []string{"", "rm.everything", "exit", "task.execShell", "engine.stop"} {
+		if isAllowedEngineMethod(method) {
+			t.Errorf("方法 %q 不应在白名单内", method)
+		}
+		resp := app.EngineCall(method, "{}")
+		if resp.Error == nil || resp.Error.Code != "unknown_method" {
+			t.Errorf("未知方法 %q 应返回 unknown_method，实际 %+v", method, resp.Error)
+		}
+	}
+}
+
+func TestEngineCallTimeouts(t *testing.T) {
+	if got := engineCallTimeout("workflows.plan"); got < 2*time.Minute {
+		t.Errorf("workflows.plan 超时应至少 2 分钟，实际 %v", got)
+	}
+	if got := engineCallTimeout("provider.models"); got <= 20*time.Second {
+		t.Errorf("provider.models 应放宽超时，实际 %v", got)
+	}
+	if got := engineCallTimeout("chat.list"); got != 20*time.Second {
+		t.Errorf("普通请求应保持 20 秒上限，实际 %v", got)
+	}
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	handler := securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "default-src 'self'") || !strings.Contains(csp, "object-src 'none'") {
+		t.Errorf("CSP 头缺失关键策略: %q", csp)
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("缺少 nosniff 头")
 	}
 }

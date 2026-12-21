@@ -58,6 +58,10 @@ interface Props {
   bot: BotRecord;
   initialTab?: BotRightTab;
   initialChatId?: string;
+  /** 事件驱动：该 Bot 最早一个待审批对话，切换/打开 Bot 时优先定位到它。 */
+  pendingApprovalChat?: string;
+  /** 该 Bot 所有有待审批的对话 ID，用于提示「其他对话有等待审批」。 */
+  pendingApprovalChatIds?: string[];
   listChats: (botId: string) => Promise<BotChatRecord[]>;
   createChat: (botId: string, title: string) => Promise<BotChatRecord>;
   renameChat?: (botId: string, chatId: string, title: string) => Promise<BotChatRecord>;
@@ -266,6 +270,8 @@ export function BotWorkspaceView({
   bot,
   initialTab = 'work',
   initialChatId,
+  pendingApprovalChat,
+  pendingApprovalChatIds = [],
   listChats,
   createChat,
   renameChat,
@@ -303,7 +309,6 @@ export function BotWorkspaceView({
   const [activeChatId, setActiveChatId] = useState<string>(bot.defaultChatId || '');
   const [allChatsOpen, setAllChatsOpen] = useState(false);
   const [chatMenu, setChatMenu] = useState<{ chat: BotChatRecord; x: number; y: number } | null>(null);
-  const [chatMenuFor, setChatMenuFor] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ id: string; value: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BotChatRecord | null>(null);
   const [menuError, setMenuError] = useState('');
@@ -345,6 +350,9 @@ export function BotWorkspaceView({
   const isComposingRef = useRef(false);
   const allChatsRef = useRef<HTMLDivElement>(null);
   const chatMenuRef = useRef<HTMLDivElement>(null);
+  const streamBufRef = useRef('');
+  const streamTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const activeChats = useMemo(() => chats.filter((c) => !c.archived), [chats]);
   const archivedChats = useMemo(() => chats.filter((c) => c.archived), [chats]);
@@ -382,7 +390,7 @@ export function BotWorkspaceView({
     };
   }, [allChatsOpen, chatMenu]);
 
-  // 复制文本到剪贴板并显示短时提示。
+  // 复制文本到剪贴板并显示短时提示；多次复制时重置计时器，卸载时统一清理。
   const copyText = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -390,8 +398,42 @@ export function BotWorkspaceView({
     } catch {
       setCopiedNotice(`复制${label}失败`);
     }
-    window.setTimeout(() => setCopiedNotice(''), 1800);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedNotice('');
+    }, 1800);
   };
+
+  // 流式增量按 60ms 合并刷新，减少长回复时整段 Markdown 重解析次数。
+  const flushStreamBuffer = () => {
+    streamTimerRef.current = null;
+    const chunk = streamBufRef.current;
+    streamBufRef.current = '';
+    if (chunk) setStreamingText((prev) => prev + chunk);
+  };
+  const appendStreamChunk = (chunk: string) => {
+    if (!chunk) return;
+    streamBufRef.current += chunk;
+    if (streamTimerRef.current === null) {
+      streamTimerRef.current = window.setTimeout(flushStreamBuffer, 60);
+    }
+  };
+  const clearStreamBuffer = () => {
+    streamBufRef.current = '';
+    if (streamTimerRef.current !== null) {
+      window.clearTimeout(streamTimerRef.current);
+      streamTimerRef.current = null;
+    }
+  };
+
+  useEffect(
+    () => () => {
+      if (streamTimerRef.current !== null) window.clearTimeout(streamTimerRef.current);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
 
   // 切换对话：同步父级当前视图，让侧栏高亮与工作台保持一致。
   const selectChat = (chatId: string) => {
@@ -433,10 +475,10 @@ export function BotWorkspaceView({
     if (initialChatId) setActiveChatId(initialChatId);
   }, [initialChatId, bot.id]);
 
-  // 切换 Bot 时拉取聊天 / 工作 / 记忆列表并重置默认对话。
+  // 切换 Bot 时拉取聊天 / 工作 / 记忆列表并重置默认对话；有待审批对话时优先定位到它。
   useEffect(() => {
     let alive = true;
-    setActiveChatId(initialChatId || bot.defaultChatId || '');
+    setActiveChatId(initialChatId || pendingApprovalChat || bot.defaultChatId || '');
     setChats([]);
     setEntries([]);
     setRunning(false);
@@ -448,6 +490,7 @@ export function BotWorkspaceView({
     setSettingsNotice('');
     setConfirmDelete(false);
     setApprovalRequest(null);
+    clearStreamBuffer();
     setStreamingText('');
     setLiveTool(null);
     setAllChatsOpen(false);
@@ -519,6 +562,7 @@ export function BotWorkspaceView({
     setHistoryLoading(true);
     setChatError('');
     setApprovalRequest(null);
+    clearStreamBuffer();
     setStreamingText('');
     setLiveTool(null);
     void getChatHistory(bot.id, targetChatId, 0)
@@ -587,7 +631,7 @@ export function BotWorkspaceView({
       if (ev.type === 'bot.chat.delta') {
         const chunk = String(data.text || '');
         setRunning(true);
-        if (chunk) setStreamingText((prev) => prev + chunk);
+        if (chunk) appendStreamChunk(chunk);
       } else if (ev.type === 'bot.chat.tool') {
         setRunning(true);
         const name = String(data.name || '');
@@ -600,6 +644,7 @@ export function BotWorkspaceView({
         }
       } else if (ev.type === 'bot.chat.done') {
         setRunning(false);
+        clearStreamBuffer();
         setStreamingText('');
         setLiveTool(null);
         const entry = data.entry as ThreadEntry | undefined;
@@ -612,6 +657,7 @@ export function BotWorkspaceView({
         }
       } else if (ev.type === 'bot.chat.error') {
         setRunning(false);
+        clearStreamBuffer();
         setStreamingText('');
         setLiveTool(null);
         setChatError(String(data.error || '生成失败'));
@@ -857,6 +903,7 @@ export function BotWorkspaceView({
     if ((!text && pendingImages.length === 0) || !targetChatId || sending || running || bot.paused) return;
     setSending(true);
     setChatError('');
+    clearStreamBuffer();
     setStreamingText('');
     setLiveTool(null);
     try {
@@ -882,6 +929,7 @@ export function BotWorkspaceView({
       const res = await cancelChat(bot.id, targetChatId);
       // 取消成功后立即退出运行态，不必等待 done 事件；随后按后端真实状态回读历史。
       setRunning(false);
+      clearStreamBuffer();
       setStreamingText('');
       setLiveTool(null);
       setApprovalRequest(null);
@@ -975,6 +1023,8 @@ export function BotWorkspaceView({
   // 工具调用记录只在引擎内部留痕，不展示在对话线程中。
   const visibleEntries = entries.filter((entry) => entry.kind !== 'tool');
   const selectedWork = selectedWorkId ? works.find((w) => w.id === selectedWorkId) || null : null;
+  const currentChatId = activeChatId || bot.defaultChatId || '';
+  const pendingElsewhere = (pendingApprovalChatIds || []).filter((id) => id && id !== currentChatId);
   const currentPreviewPath = filePreview ? filePreview.path : '';
 
   return (
@@ -1350,7 +1400,7 @@ export function BotWorkspaceView({
                       </div>
                       {streamingText ? (
                         <div className="bot-entry-md">
-                          <MarkdownView text={streamingText} />
+                          <MarkdownView text={streamingText} streaming />
                         </div>
                       ) : (
                         <div className="bot-thinking-line">等待回复中…</div>
@@ -1361,6 +1411,20 @@ export function BotWorkspaceView({
               </div>
             )}
           </div>
+
+          {pendingElsewhere.length > 0 && (
+            <div className="bot-other-approval" role="status">
+              <IconShieldAlert className="ico sm" />
+              <span>其他对话有 {pendingElsewhere.length} 项等待你审批</span>
+              <button
+                type="button"
+                className="wb-btn-ghost"
+                onClick={() => selectChat(pendingElsewhere[0])}
+              >
+                去处理
+              </button>
+            </div>
+          )}
 
           {approvalRequest && (
             <div className="bot-approval-bar" role="alert" aria-live="assertive">

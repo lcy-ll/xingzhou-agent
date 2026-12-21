@@ -33,14 +33,15 @@ func (a *App) terminalManager() *terminal.Manager {
 	defer a.terminalMu.Unlock()
 	if a.terminals == nil {
 		a.terminals = terminal.NewManager(a.terminalDataDir(), func(event string, payload any) {
-			if a.ctx == nil {
+			ctx := a.currentContext()
+			if ctx == nil {
 				return
 			}
 			raw, err := json.Marshal(payload)
 			if err != nil {
 				return
 			}
-			runtime.EventsEmit(a.ctx, event, string(raw))
+			runtime.EventsEmit(ctx, event, string(raw))
 		})
 	}
 	return a.terminals

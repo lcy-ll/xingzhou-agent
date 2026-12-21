@@ -9,7 +9,7 @@
 - 首条请求发 `hello`。成功回复包含 `protocolVersion`、`engineVersion`、`mode`、`capabilities` 和 `limits`。默认模式是 `core`，模拟端为 `mock`。能力为 `false` 时，界面应禁用相应入口。支持的协议目前为整数 `1`。
 - 成功响应为 `{"type":"response","id":"r1","result":{...}}`，失败响应把 `result` 换成 `"error":{"code":"…","message":"…","details":{...}}`。`details` 可省略。无法识别请求 ID 的错误使用 `id:null`。事件可在其他请求等待响应时到达。
 - 请求上限为每行 18 MiB，能够容纳四张各 3 MiB 的图片经 Base64 编码后的请求。超限属于传输错误，进程退出。写端关闭或进程终止会结束连接。进程重启后重新握手并刷新列表，清空旧进程的待响应请求。按 `persistence` 判断旧聊天、图片和任务 ID 是否可以重新打开。真实模式见[运行配置](../engine-go/README.md#启动真实引擎)。
-- `capabilities` 的键为 `projects`、`chats`、`taskEvents`、`chatSend`、`images`、`modelSettings`、`search`、`fileResults`、`undo`、`persistence`、`realExecution`、`providerSettings`、`tokenUsage`、`commandExecution`、`fileEditor`、`contextInsights`、`projectBots`、`artifacts` 和 `werewolf`。`limits` 提供 `maxFrameBytes`、`maxImagesPerMessage`、`maxImageBytes`、`maxTextBytes` 和 `maxPageSize`。
+- `capabilities` 的键为 `projects`、`chats`、`taskEvents`、`chatSend`、`images`、`modelSettings`、`search`、`fileResults`、`undo`、`persistence`、`realExecution`、`providerSettings`、`tokenUsage`、`commandExecution`、`fileEditor`、`contextInsights`、`projectBots`、`artifacts` 和 `werewolf`。其中 `chatSend` 表示当前至少有一个可选模型（含本机自动发现的 Gemini.app 与已保存的本地 CLI）；空档案且本机未发现本地 Agent 时为 `false`，此时 `chat.send` 返回 `model_not_configured`。`limits` 提供 `maxFrameBytes`、`maxImagesPerMessage`、`maxImageBytes`、`maxTextBytes` 和 `maxPageSize`。
 
 ## 请求方法
 
@@ -216,6 +216,21 @@
 | `schedule.save` | `{"jobs":[{"id":"j","name":"每日巡检","projectId":"","time":"09:00","prompt":"检查今日改动","enabled":true,"weekdays":[1,3,5]}]}` | 全量保存，返回任务数组。空项目 ID 使用本地工作区；`weekdays` 为 0（周日）…6（周六），为空表示每天。`schedule.list` 读取；`schedule.due` 在匹配本地时分、星期且当日未执行时领取，记录 `last` 与 `lastAt`，一天一次。 |
 
 `task.result.decisions` 记录交互提问的答复。辅助模型生成标题后发送 `chat.title`。`contextSteps[].cachedTokens` 与 `context.insights.steps[].cachedTokens` 只在提供商报告时出现，零命中和未报告分开处理。
+
+### Bot 工作台、工作流、定时任务与 SSH 扩展
+
+真实引擎在 `projectBots:true` 时提供以下方法；Bot 实时事件通过 `engine:event` 以 `bot.*` 类型推送（流式增量可合并丢弃，审批/完成/错误等控制事件不会静默丢弃）。
+
+| 方法 | 参数与语义 |
+| --- | --- |
+| `bots.list` / `bots.get` / `bots.create` / `bots.update` / `bots.setAvatar` / `bots.delete` / `agents.list` | Bot 定义（`agentId`、`model`、`grants`、`chatLevel`、`paused` 等）、头像与可用 Agent 目录。 |
+| `bots.chats.list` / `bots.chats.create` / `bots.chat.rename` / `bots.chat.archive` / `bots.chat.delete` | Bot 对话管理；主对话（`kind:main`）不可归档或删除，删除会取消运行中的任务并清理消息、图片与工作区。 |
+| `bots.files.list`（`dir` 可选）/ `bots.files.read`（`path`） | 列出或读取 Bot 私有工作区（`<档案>/bot-workspaces/<botId>`）内文件；拒绝越界路径、敏感文件与符号链接。 |
+| `bot.chat.history` / `bot.chat.send` / `bot.chat.cancel` / `bot.chat.image` / `bot.approval.respond` | 历史与异步流式发送（`bot.chat.delta/tool/done/error/work_result`）；审批决策 `allow`/`deny`，挂起审批 10 分钟超时自动拒绝；`chatLevel=ask` 表示逐次审批。 |
+| `bots.memory.list` / `bots.memory.add` / `bots.memory.delete`、`projects.meta.list` / `projects.meta.upsert` | 记忆条目与项目元数据（图标、分组、脚本、模型覆盖、置顶/归档等）。 |
+| `workflows.list/create/update/delete/validate/plan`、`workflows.settings.get/save`、`workflows.tasks.*`、`workflows.approve` | 工作流定义、模型自动规划（同步调用，外壳超时 3 分钟）、任务启动/查询/取消/恢复/人工决策与报告。 |
+| `routines.list/upsert/delete/next/run` | 定时任务（cron、间隔、once）；引擎后台每 30 秒调度。`schedule.*` 为旧每日任务接口，客户端已不再轮询 `schedule.due`。 |
+| `ssh.servers.*` / `ssh.credentials.*` / `ssh.leases.*` / `ssh.audit.list` | SSH 服务器、凭据（私钥/密码仅保存在资料目录 `ssh-secrets.json`，权限 0600）、租约与审计日志。 |
 
 ### 典型请求与响应
 

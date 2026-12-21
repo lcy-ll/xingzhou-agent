@@ -71,7 +71,6 @@ interface SettingsModalProps {
   onEngineConfigChanged: () => Promise<void>;
   onSshServersChanged?: () => void;
   onRestartEngine?: () => Promise<void>;
-  onRunRoutine?: (prompt: string, projectId: string) => Promise<boolean>;
   onClose: () => void;
 }
 
@@ -84,7 +83,6 @@ export function SettingsModal({
   onEngineConfigChanged,
   onSshServersChanged,
   onRestartEngine,
-  onRunRoutine,
   onClose,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(providerSettingsEnabled ? 'providers' : 'general');
@@ -476,7 +474,7 @@ export function SettingsModal({
           </header>
 
           <div className="settings-scroll">
-            {tab === 'agent' && <AgentSettings onRestartEngine={onRestartEngine} onRunRoutine={onRunRoutine} />}
+            {tab === 'agent' && <AgentSettings onRestartEngine={onRestartEngine} />}
             {tab === 'workflow' && <WorkflowSettingsPanel />}
             {tab === 'ssh' && <SshSettingsPanel onServersChanged={onSshServersChanged} />}
 

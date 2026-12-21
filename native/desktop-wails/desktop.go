@@ -27,8 +27,10 @@ func desktopReady(ctx context.Context, onEmergencyStop func()) {
 }
 
 // notification 根据引擎推送的任务完成或审批请求事件生成系统通知文案，不需提醒时返回空串。
+// 主聊天（task.*/approval.required）与 Bot 对话（bot.approval_required）的审批都会提醒。
 func notification(event json.RawMessage, now time.Time) string {
-	if !bytes.Contains(event, []byte("task.finished")) && !bytes.Contains(event, []byte("approval.required")) {
+	if !bytes.Contains(event, []byte("task.finished")) && !bytes.Contains(event, []byte("approval.required")) &&
+		!bytes.Contains(event, []byte("bot.approval_required")) {
 		return ""
 	}
 	var e struct {
@@ -37,6 +39,8 @@ func notification(event json.RawMessage, now time.Time) string {
 		Data struct {
 			Status, Tool string
 			DurationMS   int64
+			ApprovalID   string `json:"approvalId"`
+			Action       string
 		}
 	}
 	if json.Unmarshal(event, &e) != nil || now.Sub(e.At) > time.Minute {
@@ -48,6 +52,18 @@ func notification(event json.RawMessage, now time.Time) string {
 			return "有个问题等你回答"
 		}
 		return "任务正在等待审批"
+	case "bot.approval_required":
+		// 无审批 ID 的升级仅为系统记录，无法交互处理，不提醒。
+		if e.Data.ApprovalID == "" {
+			return ""
+		}
+		if e.Data.Action != "" {
+			return "Bot 正在等待你审批：" + e.Data.Action
+		}
+		if e.Data.Tool != "" {
+			return "Bot 正在等待你审批：" + e.Data.Tool
+		}
+		return "Bot 正在等待你审批"
 	case "task.finished":
 		if e.Data.Status == "failed" {
 			return "任务执行失败"

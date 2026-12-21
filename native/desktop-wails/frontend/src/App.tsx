@@ -312,6 +312,8 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (editor || !(e.metaKey || e.ctrlKey)) return;
+      // 仅响应不带 Shift/Alt 的 ⌘ 快捷键，避免 ⌘⇧N、⌘⇧F 被误判为新建聊天或搜索。
+      if (e.shiftKey || e.altKey) return;
       if (e.key.toLowerCase() === 'n') {
         e.preventDefault();
         startNewChatRef.current(null);
@@ -331,9 +333,10 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [editor, engine]);
 
-  // 未读会话与待审批驱动 Dock 角标数字。
+  // 未读会话、主聊天待审批与 Bot 待审批共同驱动 Dock 角标数字。
   const unreadCount = engine.chats.filter((chat) => chat.unread).length;
-  const badgeCount = unreadCount + (engine.pendingApproval ? 1 : 0);
+  const botApprovalCount = Object.values(botStore.approvalChats).reduce((sum, ids) => sum + ids.length, 0);
+  const badgeCount = unreadCount + (engine.pendingApproval ? 1 : 0) + botApprovalCount;
   useEffect(() => {
     void setDockBadge(badgeCount);
   }, [badgeCount]);
@@ -515,7 +518,7 @@ export function App() {
         aria-hidden="true"
         onDoubleClick={handleTitlebarDoubleClick}
       />
-      <DesktopActions startFresh={engine.startFresh} raiseNotice={engine.raiseNotice} ready={Boolean(engine.connected && engine.hello?.capabilities.providerSettings)}/>
+      <DesktopActions startFresh={engine.startFresh} raiseNotice={engine.raiseNotice} />
       {!sidebarCollapsed && (
         <>
           <Sidebar
@@ -556,6 +559,7 @@ export function App() {
             activeView={activeView}
             bots={botStore.bots}
             botConversations={botStore.botChats}
+            approvalChats={botStore.approvalChats}
             workSessions={botStore.workSessions}
             workflowTasks={botStore.workflowTasks}
             onNavigate={handleNavigate}
@@ -626,6 +630,8 @@ export function App() {
             bot={botStore.bots.find((b) => b.id === activeView.botId)!}
             initialTab={activeView.tab}
             initialChatId={activeView.chatId}
+            pendingApprovalChat={botStore.approvalChats[activeView.botId]?.[0]}
+            pendingApprovalChatIds={botStore.approvalChats[activeView.botId] || []}
             listChats={botStore.listBotChats}
             createChat={botStore.createBotChat}
             renameChat={botStore.renameBotChat}
@@ -1130,10 +1136,6 @@ export function App() {
             onEngineConfigChanged={() => engine.refreshModelsAndHello()}
             onSshServersChanged={() => void botStore.reload()}
             onRestartEngine={engine.handleRestartEngine}
-            onRunRoutine={async (prompt, projectId) => {
-              setSettingsOpen(false);
-              return engine.runRoutineNow(prompt, projectId);
-            }}
             onClose={() => setSettingsOpen(false)}
           />
         </Suspense>

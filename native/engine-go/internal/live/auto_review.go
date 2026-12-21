@@ -60,57 +60,7 @@ func autoReviewAllows(input task.RunInput, call model.Function) bool {
 		if len(args.Args) > 0 {
 			line += " " + strings.Join(args.Args, " ")
 		}
-		return isAutoReviewSafeCommand(line)
-	}
-	return false
-}
-
-// isAutoReviewSafeCommand 按命令白名单与危险片段黑名单判断命令能否被自动审查放行。
-func isAutoReviewSafeCommand(line string) bool {
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return false
-	}
-	lower := strings.ToLower(line)
-	for _, bad := range []string{"sudo ", "rm ", "rmdir ", "chmod ", "chown ", "mkfs", "dd ", "shutdown", "reboot", "kill ", "pkill", "curl", "wget", "| sh", "| bash", "|sh", "|bash", "push --force", "push -f", "reset --hard", "clean -fd", "> /", ">>/", "$(", "`", ";", "&&", "||", "|", ">", "<", "&"} {
-		if strings.Contains(lower, bad) {
-			return false
-		}
-	}
-	fields := strings.Fields(line)
-	if len(fields) == 0 {
-		return false
-	}
-	switch fields[0] {
-	case "git":
-		if len(fields) < 2 {
-			return false
-		}
-		switch fields[1] {
-		case "status", "diff", "log", "show", "branch", "add", "commit", "checkout", "switch", "stash", "rev-parse":
-			return true
-		}
-		return false
-	case "go", "cargo":
-		if len(fields) < 2 {
-			return false
-		}
-		switch fields[1] {
-		case "test", "build", "vet", "run", "list", "version", "check", "fmt":
-			return true
-		}
-		return false
-	case "npm", "pnpm", "yarn", "bun":
-		if len(fields) < 2 {
-			return false
-		}
-		switch fields[1] {
-		case "test", "run", "build", "lint", "exec", "install", "add", "ci":
-			return true
-		}
-		return false
-	case "ls", "cat", "head", "tail", "wc", "pwd", "echo", "rg", "grep", "find", "make", "node", "python", "python3", "tsc", "eslint", "pytest", "swift", "xcodebuild":
-		return true
+		return workspace.IsSafeAutoReviewCommand(line)
 	}
 	return false
 }

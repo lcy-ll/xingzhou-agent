@@ -22,7 +22,7 @@ const (
 	// ProtocolVersion 为引擎与桌面外壳约定的 IPC 协议主版本号。
 	ProtocolVersion = 1
 	// MaxFrameBytes 限制单行 JSON 请求帧的最大字节数，防止异常输入耗尽内存。
-	MaxFrameBytes   = 18 * 1024 * 1024
+	MaxFrameBytes = 18 * 1024 * 1024
 )
 
 // Server 维护单连接 stdio IPC 会话状态、任务事件订阅游标及配置请求并发槽位。
@@ -38,22 +38,43 @@ type Server struct {
 	slots         chan struct{}
 	completed     chan response
 	extraEvents   chan task.Event
+	closed        chan struct{}
+	closeOnce     sync.Once
 }
 
 // New 创建 IPC 服务器实例，配置类请求默认限制最多 4 个并发。
 func New(service *task.Service, mode, version string, config *settings.Store) *Server {
 	return &Server{service: service, mode: mode, version: version, config: config, subscriptions: make(map[string]int),
-		slots: make(chan struct{}, 4), completed: make(chan response), extraEvents: make(chan task.Event, 256)}
+		slots: make(chan struct{}, 4), completed: make(chan response), extraEvents: make(chan task.Event, 1024),
+		closed: make(chan struct{})}
+}
+
+// droppableEvent 判断事件是否为可丢弃的高频过程事件（流式增量、工具进度）；
+// 审批、完成、错误、工作状态等控制类事件必须送达，不允许静默丢弃。
+func droppableEvent(evType string) bool {
+	switch evType {
+	case "bot.chat.delta", "bot.chat.tool":
+		return true
+	}
+	return false
 }
 
 // PushEvent 向 IPC 主写循环推入非 task.Service 产生的实时事件（如 Bot 主对话流式增量与工作会话状态变更）。
+// 高频过程事件在队列满时丢弃以避免阻塞生成；控制类事件阻塞等待入队（服务关闭时解除），避免审批请求或完成通知丢失。
 func (s *Server) PushEvent(ev task.Event) {
 	if s == nil || s.extraEvents == nil {
 		return
 	}
+	if droppableEvent(ev.Type) {
+		select {
+		case s.extraEvents <- ev:
+		default:
+		}
+		return
+	}
 	select {
 	case s.extraEvents <- ev:
-	default:
+	case <-s.closed:
 	}
 }
 
@@ -89,6 +110,7 @@ type frame struct {
 // Serve 启动单写者主事件循环，串行写出响应与事件帧并在退出前等待后台配置协程结束。
 func (s *Server) Serve(ctx context.Context, input io.Reader, output io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
+	defer s.closeOnce.Do(func() { close(s.closed) })
 	defer func() {
 		cancel()
 		s.pending.Wait()

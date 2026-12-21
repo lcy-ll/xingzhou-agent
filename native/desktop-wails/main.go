@@ -6,6 +6,7 @@ import (
 	"embed"
 	"flag"
 	"log"
+	"net/http"
 	"os"
 
 	"github.com/wailsapp/wails/v2"
@@ -52,7 +53,8 @@ func main() {
 		Menu:             appMenu,
 		BackgroundColour: &options.RGBA{R: 17, G: 17, B: 17, A: 255},
 		AssetServer: &assetserver.Options{
-			Assets: assets,
+			Assets:     assets,
+			Middleware: securityHeaders,
 		},
 		OnDomReady:    func(ctx context.Context) { desktopReady(ctx, app.emergencyStop) },
 		OnStartup:     app.startup,
@@ -82,6 +84,21 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// securityHeaders 为内嵌前端响应补充 CSP 与安全头：脚本仅允许同源（Wails 运行时由 WKWebView 用户脚本注入，
+// 不受页面 CSP 限制），样式允许内联以兼容 React 内联样式；网络请求仅允许同源，Markdown 外链图片仍可加载。
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "+
+				"img-src 'self' data: blob: https: http:; font-src 'self' data:; media-src 'self' blob:; "+
+				"connect-src 'self'; object-src 'none'; base-uri 'self'; frame-src 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // envOr 读取指定环境变量，为空时返回默认值。

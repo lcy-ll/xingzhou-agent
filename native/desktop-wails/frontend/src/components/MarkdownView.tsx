@@ -114,20 +114,22 @@ const cjkPunctuationStrong: TokenizerAndRendererExtension = {
   },
 };
 
-const markedInstance = new Marked({
-  gfm: true,
-  breaks: true,
-  renderer: {
-    code({ text, lang }: { text: string; lang?: string }) {
-      const language = (lang || '').trim().toLowerCase().split(/\s+/)[0];
-      let highlighted = escapeHtml(text);
-      if (language && hljs.getLanguage(language)) {
-        try {
-          highlighted = hljs.highlight(text, { language, ignoreIllegals: true }).value;
-        } catch {
-          highlighted = escapeHtml(text);
+// buildMarked 构造 Marked 实例；流式输出时关闭语法高亮，避免每个增量片段都对整段代码做高亮计算。
+function buildMarked(highlightCode: boolean): Marked {
+  const instance = new Marked({
+    gfm: true,
+    breaks: true,
+    renderer: {
+      code({ text, lang }: { text: string; lang?: string }) {
+        const language = (lang || '').trim().toLowerCase().split(/\s+/)[0];
+        let highlighted = escapeHtml(text);
+        if (highlightCode && language && hljs.getLanguage(language)) {
+          try {
+            highlighted = hljs.highlight(text, { language, ignoreIllegals: true }).value;
+          } catch {
+            highlighted = escapeHtml(text);
+          }
         }
-      }
       const encoded = encodeURIComponent(text);
       return `<div class="code-card">
         <div class="code-card-head">
@@ -152,27 +154,35 @@ const markedInstance = new Marked({
       const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
       return `<img src="${escapeHtml(href)}" alt="${escapeHtml(text || '')}"${titleAttr} loading="lazy" referrerpolicy="no-referrer">`;
     },
-    html({ text }: { text: string }) {
-      return escapeHtml(text);
+      html({ text }: { text: string }) {
+        return escapeHtml(text);
+      },
     },
-  },
-});
-markedInstance.use({ extensions: [cjkPunctuationStrong] });
+  });
+  instance.use({ extensions: [cjkPunctuationStrong] });
+  return instance;
+}
+
+const markedInstance = buildMarked(true);
+const markedStreamingInstance = buildMarked(false);
 
 /** Markdown 视图属性。 */
 interface MarkdownViewProps {
   text: string;
+  /** 流式输出中：跳过代码语法高亮以降低整段重解析成本。 */
+  streaming?: boolean;
 }
 
 /** 将 Markdown 文本渲染为带语法高亮与外链拦截的安全 HTML 视图。 */
-export function MarkdownView({ text }: MarkdownViewProps) {
+export function MarkdownView({ text, streaming = false }: MarkdownViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const copiedTimersRef = useRef<Set<number>>(new Set());
 
   const html = useMemo(() => {
     if (!text) return '';
-    return markedInstance.parse(text) as string;
-  }, [text]);
+    const instance = streaming ? markedStreamingInstance : markedInstance;
+    return instance.parse(text) as string;
+  }, [text, streaming]);
 
   useEffect(() => {
     const timers = copiedTimersRef.current;

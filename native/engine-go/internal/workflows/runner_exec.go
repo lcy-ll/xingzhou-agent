@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	"xingzhou-agent/native/engine-go/internal/workspace"
 
 	"xingzhou-agent/native/engine-go/internal/settings"
 	"xingzhou-agent/native/engine-go/internal/storage"
@@ -536,11 +537,13 @@ func withinProject(target, projectPath string) bool {
 	if target == "" || strings.ContainsAny(target, ",，;；") {
 		return false
 	}
-	root := filepath.Clean(projectPath)
+	root := workspace.ResolveRealPath(projectPath)
 	path := filepath.Clean(target)
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(root, path)
+		path = filepath.Join(projectPath, path)
 	}
+	// 解析符号链接后再比较，防止项目内指向外部的链接绕过写入审批。
+	path = workspace.ResolveRealPath(path)
 	rel, err := filepath.Rel(root, path)
 	if err != nil {
 		return false
@@ -548,54 +551,9 @@ func withinProject(target, projectPath string) bool {
 	return rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..")
 }
 
-// isSafeAutoReviewCommand 按命令白名单与危险片段黑名单判断是否允许自动审查放行。
+// isSafeAutoReviewCommand 复用 workspace 的统一命令策略，避免 live 与 workflows 两处规则漂移。
 func isSafeAutoReviewCommand(line string) bool {
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return false
-	}
-	lower := strings.ToLower(line)
-	for _, bad := range []string{"sudo ", "rm ", "rmdir ", "chmod ", "chown ", "mkfs", "dd ", "shutdown", "reboot", "kill ", "pkill", "curl", "wget", "| sh", "| bash", "|sh", "|bash", "push --force", "push -f", "reset --hard", "clean -fd", "> /", ">>/", "$(", "`", ";", "&&", "||", "|", ">", "<", "&"} {
-		if strings.Contains(lower, bad) {
-			return false
-		}
-	}
-	fields := strings.Fields(line)
-	if len(fields) == 0 {
-		return false
-	}
-	switch fields[0] {
-	case "git":
-		if len(fields) < 2 {
-			return false
-		}
-		switch fields[1] {
-		case "status", "diff", "log", "show", "branch", "add", "commit", "checkout", "switch", "stash", "rev-parse":
-			return true
-		}
-		return false
-	case "go", "cargo":
-		if len(fields) < 2 {
-			return false
-		}
-		switch fields[1] {
-		case "test", "build", "vet", "run", "list", "version", "check", "fmt":
-			return true
-		}
-		return false
-	case "npm", "pnpm", "yarn", "bun":
-		if len(fields) < 2 {
-			return false
-		}
-		switch fields[1] {
-		case "test", "run", "build", "lint", "exec", "install", "add", "ci":
-			return true
-		}
-		return false
-	case "ls", "cat", "head", "tail", "wc", "pwd", "echo", "rg", "grep", "find", "make", "node", "python", "python3", "tsc", "eslint", "pytest", "swift", "xcodebuild":
-		return true
-	}
-	return false
+	return workspace.IsSafeAutoReviewCommand(line)
 }
 
 func stepErrorMessage(err error) string {

@@ -32,6 +32,7 @@ import {
   IconPlus,
   IconSearch,
   IconSettings,
+  IconShieldAlert,
   IconSidebar,
   IconSliders,
   IconStop,
@@ -80,6 +81,8 @@ interface SidebarProps {
   bots?: BotRecord[];
   /** 每个 Bot 的对话列表（按 botId 分组），用于侧栏 Bot 卡片展开显示。 */
   botConversations?: Record<string, BotChatRecord[]>;
+  /** 每个 Bot 当前有待审批对话的 chatId 列表（Bot 审批事件驱动）。 */
+  approvalChats?: Record<string, string[]>;
   workSessions?: SessionRecord[];
   workflowTasks?: WorkflowTaskRecord[];
   onNavigate?: (view: ActiveView) => void;
@@ -206,6 +209,7 @@ function SidebarView({
   activeView = { kind: 'chat' },
   bots = [],
   botConversations = {},
+  approvalChats = {},
   workSessions = [],
   workflowTasks = [],
   onNavigate,
@@ -434,6 +438,14 @@ function SidebarView({
   };
 
   const modeBadge = !connected ? '已断开' : mode === 'mock' ? '模拟' : '本地';
+  const pendingApprovalBots = useMemo(
+    () => bots.filter((b) => (approvalChats[b.id] || []).length > 0),
+    [bots, approvalChats],
+  );
+  const pendingApprovalCount = useMemo(
+    () => Object.values(approvalChats).reduce((sum, ids) => sum + ids.length, 0),
+    [approvalChats],
+  );
 
   return (
     <aside className="sidebar">
@@ -555,6 +567,28 @@ function SidebarView({
           </div>
         )}
 
+        {pendingApprovalBots.length > 0 && onNavigate && (
+          <div className="sb-needs-you" role="status" aria-label="等待你审批">
+            <div className="sb-needs-you-title">
+              <IconShieldAlert className="ico sm" />
+              <span>需要你审批（{pendingApprovalCount}）</span>
+            </div>
+            {pendingApprovalBots.map((bot) => (
+              <button
+                key={bot.id}
+                type="button"
+                className="sb-needs-you-row"
+                onClick={() => onNavigate({ kind: 'bot', botId: bot.id, chatId: approvalChats[bot.id]?.[0] })}
+                title={`打开 ${bot.name} 的待审批对话`}
+              >
+                <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={20} />
+                <span className="sb-needs-you-name">{bot.name}</span>
+                <span className="sb-needs-you-tag">等待审批</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         <label className="sidebar-search">
           <IconSearch />
           <input
@@ -604,13 +638,22 @@ function SidebarView({
                     <button
                       type="button"
                       className="sb-bot-card-main"
-                      onClick={() => onNavigate?.({ kind: 'bot', botId: bot.id })}
+                      onClick={() =>
+                        onNavigate?.({
+                          kind: 'bot',
+                          botId: bot.id,
+                          chatId: approvalChats[bot.id]?.[0],
+                        })
+                      }
                     >
                       <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={36} />
                       <span className="sb-bot-card-info">
                         <span className="sb-bot-card-top">
                           <span className="sb-bot-card-name">{bot.name}</span>
                           <span className={`status-dot ${st}`} title={BOT_STATUS_TEXT[st] || st} />
+                          {approvalChats[bot.id]?.length ? (
+                            <span className="sb-bot-approval-flag">待审批</span>
+                          ) : null}
                           <span className="sb-bot-card-time">{rel}</span>
                         </span>
                         <span className="sb-bot-card-meta">

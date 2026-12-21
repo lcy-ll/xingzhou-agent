@@ -49,6 +49,7 @@ type App struct {
 	engineBin   string
 	mode        string
 	dataDir     string
+	engineMu    sync.Mutex // 保护引擎客户端、上下文与启动/重启/关闭顺序，避免并发绑定调用竞态
 	client      *bridge.Client
 	editorDirty atomic.Bool
 	terminalMu  sync.Mutex
@@ -58,12 +59,19 @@ type App struct {
 // SetEditorDirty 让系统关窗操作知道编辑器中有未保存的内容。
 func (a *App) SetEditorDirty(dirty bool) { a.editorDirty.Store(dirty) }
 
+// currentContext 并发安全地读取 Wails 上下文。
+func (a *App) currentContext() context.Context {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+	return a.ctx
+}
+
 // emergencyStop 响应全局急停快捷键（⌘⇧Esc），立即下发 computer.abort 取消所有活跃操控并通知前端。
 func (a *App) emergencyStop() {
 	_ = a.EngineCall("computer.abort", `{}`)
 	notify("已触发全局急停（⌘⇧Esc），所有桌面操控任务已中止")
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "desktop:emergency-stop")
+	if ctx := a.currentContext(); ctx != nil {
+		runtime.EventsEmit(ctx, "desktop:emergency-stop")
 	}
 }
 
@@ -124,6 +132,8 @@ func (a *App) startup(ctx context.Context) {
 
 // startEngine 定位引擎二进制并创建桥接客户端，完成进程启动与协议握手。
 func (a *App) startEngine(ctx context.Context, extraEnv map[string]string, callbacks bridge.Callbacks) error {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
 	a.ctx = ctx
 	bin, err := bridge.ResolveEngineBinary(a.engineBin)
 	if err != nil {
@@ -143,13 +153,19 @@ func (a *App) shutdown(_ context.Context) {
 	if manager != nil {
 		manager.CloseAll()
 	}
-	if a.client != nil {
-		a.client.Stop()
+	a.engineMu.Lock()
+	client := a.client
+	a.client = nil
+	a.engineMu.Unlock()
+	if client != nil {
+		client.Stop()
 	}
 }
 
 // EngineHello 返回当前已握手的 hello JSON；若尚未启动则自动拉起。
 func (a *App) EngineHello() CallResponse {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
 	if a.client == nil {
 		return CallResponse{Error: &bridge.CallError{Code: "disconnected", Message: "未找到可用的 xingzhou-engine 引擎二进制。"}}
 	}
@@ -162,6 +178,8 @@ func (a *App) EngineHello() CallResponse {
 
 // RestartEngine 重启底层 Go 引擎并重新完成 v1 握手。
 func (a *App) RestartEngine() CallResponse {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
 	if a.client == nil {
 		return CallResponse{Error: &bridge.CallError{Code: "disconnected", Message: "未找到可用的 xingzhou-engine 引擎二进制。"}}
 	}
@@ -171,22 +189,41 @@ func (a *App) RestartEngine() CallResponse {
 
 // EngineCall 转发任意 v1 协议方法到 xingzhou-engine。
 func (a *App) EngineCall(method string, paramsJSON string) CallResponse {
-	if a.client == nil {
+	if !isAllowedEngineMethod(method) {
+		return CallResponse{Error: &bridge.CallError{Code: "unknown_method", Message: "不支持的引擎方法：" + method}}
+	}
+	a.engineMu.Lock()
+	client := a.client
+	baseCtx := a.ctx
+	a.engineMu.Unlock()
+	if client == nil || baseCtx == nil {
 		return CallResponse{Error: &bridge.CallError{Code: "disconnected", Message: "引擎未连接。"}}
 	}
-	// 工作流自动规划需要等待模型输出完整 YAML，单独放宽到 3 分钟；其余请求保持 20 秒上限。
-	timeout := 20 * time.Second
-	if method == "workflows.plan" {
-		timeout = 3 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(a.ctx, timeout)
+	ctx, cancel := context.WithTimeout(baseCtx, engineCallTimeout(method))
 	defer cancel()
 	var params json.RawMessage
 	if strings.TrimSpace(paramsJSON) != "" {
 		params = json.RawMessage(paramsJSON)
 	}
-	raw, err := a.client.Call(ctx, method, params)
+	raw, err := client.Call(ctx, method, params)
 	return toCallResponse(raw, err)
+}
+
+// engineCallTimeout 按方法类型设置请求超时：模型规划、远端模型探测/测试与 SSH 探测可能较慢，
+// 给予更长时间；其余本地读写请求保持 20 秒上限，避免前端被慢请求长时间阻塞。
+func engineCallTimeout(method string) time.Duration {
+	switch {
+	case method == "workflows.plan":
+		return 3 * time.Minute
+	case method == "provider.models", method == "provider.test", method == "model.settings.set":
+		return 90 * time.Second
+	case method == "ssh.servers.test":
+		return 60 * time.Second
+	case method == "git.workspace", method == "storage.clean", method == "ssh.servers.importConfig":
+		return 60 * time.Second
+	default:
+		return 20 * time.Second
+	}
 }
 
 // toCallResponse 将桥接层返回的原始结果或错误转换为前端可解析的 CallResponse。
@@ -203,14 +240,14 @@ func toCallResponse(raw json.RawMessage, err error) CallResponse {
 
 // ToggleWindowMaximize 切换窗口铺满屏幕/还原（双击顶栏空白处触发）。
 func (a *App) ToggleWindowMaximize() {
-	if a.ctx != nil {
-		runtime.WindowToggleMaximise(a.ctx)
+	if ctx := a.currentContext(); ctx != nil {
+		runtime.WindowToggleMaximise(ctx)
 	}
 }
 
 // PickDirectory 调起系统原生目录选择框，返回所选项目绝对路径。
 func (a *App) PickDirectory() (string, error) {
-	return pickDirectoryDialog(a.ctx, "选择项目文件夹")
+	return pickDirectoryDialog(a.currentContext(), "选择项目文件夹")
 }
 
 // OpenExternalURL 仅允许打开 http/https 外部网页来源。
@@ -219,7 +256,7 @@ func (a *App) OpenExternalURL(rawURL string) error {
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return errors.New("仅允许打开 http/https 链接")
 	}
-	runtime.BrowserOpenURL(a.ctx, parsed.String())
+	runtime.BrowserOpenURL(a.currentContext(), parsed.String())
 	return nil
 }
 
@@ -232,7 +269,7 @@ func (a *App) OpenProjectFile(projectPath, relPath string) error {
 	if goruntime.GOOS == "darwin" {
 		return startAndReap("/usr/bin/open", target)
 	}
-	runtime.BrowserOpenURL(a.ctx, "file://"+target)
+	runtime.BrowserOpenURL(a.currentContext(), "file://"+target)
 	return nil
 }
 
@@ -278,7 +315,7 @@ func (a *App) SaveTextFile(defaultName, content string) (bool, error) {
 	if strings.TrimSpace(defaultName) == "" {
 		defaultName = "chat.md"
 	}
-	dest, err := saveFileDialog(a.ctx, "导出聊天记录", defaultName)
+	dest, err := saveFileDialog(a.currentContext(), "导出聊天记录", defaultName)
 	if err != nil || dest == "" {
 		return false, err
 	}

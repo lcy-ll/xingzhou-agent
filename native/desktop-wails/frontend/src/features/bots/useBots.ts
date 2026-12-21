@@ -1,7 +1,7 @@
 /** Bot / 工作会话 / 项目元数据 / 工作流 / 例行 / SSH 服务器数据管理与实时事件订阅 Hook。 */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { engineCall } from '../../bridge';
+import { engineCall, notifyNative } from '../../bridge';
 import type {
   AgentDescriptor,
   BotAvatar,
@@ -39,7 +39,12 @@ export function useBots(connected: boolean) {
   const [sshServers, setSshServers] = useState<SSHServerRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // 每个 Bot 当前有待审批对话的 chatId 列表（用于侧栏待办入口、Dock 角标与直达待审批对话）。
+  const [approvalChats, setApprovalChats] = useState<Record<string, string[]>>({});
   const eventListenersRef = useRef(new Set<(ev: BotStreamEvent) => void>());
+  // approvalId -> 来源 Bot 与对话；审批事件与解决事件可能乱序或丢失，用于准确维护待审批状态。
+  const approvalMapRef = useRef(new Map<string, { botId: string; chatId: string }>());
+  const botsRef = useRef<BotRecord[]>([]);
 
   const clearError = useCallback(() => setError(''), []);
   const fail = useCallback((err: unknown) => {
@@ -52,6 +57,36 @@ export function useBots(connected: boolean) {
       prev.map((b) => (b.id === botId && b.runtimeStatus !== status ? { ...b, runtimeStatus: status } : b)),
     );
   }, []);
+
+  useEffect(() => {
+    botsRef.current = bots;
+  }, [bots]);
+
+  const syncApprovalChats = useCallback(() => {
+    const next: Record<string, string[]> = {};
+    for (const item of approvalMapRef.current.values()) {
+      if (!item.botId || !item.chatId) continue;
+      const list = next[item.botId] || [];
+      if (!list.includes(item.chatId)) list.push(item.chatId);
+      next[item.botId] = list;
+    }
+    setApprovalChats(next);
+  }, []);
+
+  // 审批已解决（用户点击或收到解决事件）：移除待办记录并更新 Bot 运行态。
+  // 若同一 Bot 还有其它待审批对话，仍保持「需要你」。
+  const settleApproval = useCallback(
+    (approvalId: string, botId?: string) => {
+      const entry = approvalMapRef.current.get(approvalId);
+      approvalMapRef.current.delete(approvalId);
+      syncApprovalChats();
+      const targetBot = botId || entry?.botId || '';
+      if (!targetBot) return;
+      const stillPending = Array.from(approvalMapRef.current.values()).some((item) => item.botId === targetBot);
+      setBotRuntimeStatus(targetBot, stillPending ? 'needs_you' : 'running');
+    },
+    [setBotRuntimeStatus, syncApprovalChats],
+  );
 
   const reloadWorkSessions = useCallback(async () => {
     if (!connected) return;
@@ -96,6 +131,9 @@ export function useBots(connected: boolean) {
 
   const reload = useCallback(async () => {
     if (!connected) return;
+    // 引擎重启或重新连接后，内存中的审批等待已失效，清空旧待办避免出现无法操作的审批入口。
+    approvalMapRef.current.clear();
+    syncApprovalChats();
     setLoading(true);
     try {
       const results = await Promise.allSettled([
@@ -115,10 +153,11 @@ export function useBots(connected: boolean) {
       const nextBots = Array.isArray(value(0, [])) ? value<BotRecord[]>(0, []) : [];
       setBots((prev) => {
         const prevStatus = new Map(prev.map((b) => [b.id, b.runtimeStatus]));
-        return nextBots.map((b) => ({
-          ...b,
-          runtimeStatus: b.runtimeStatus || prevStatus.get(b.id),
-        }));
+        return nextBots.map((b) => {
+          const prev = prevStatus.get(b.id);
+          // 重新连接后旧审批等待已失效，遗留的 needs_you 复位为 idle，避免出现无法处理的「需要你」状态点。
+          return { ...b, runtimeStatus: b.runtimeStatus || (prev === 'needs_you' ? 'idle' : prev) };
+        });
       });
       setAgents(Array.isArray(value(7, [])) ? value<AgentDescriptor[]>(7, []) : []);
       setProjectMetas(Array.isArray(value(1, [])) ? value<ProjectMeta[]>(1, []) : []);
@@ -130,7 +169,7 @@ export function useBots(connected: boolean) {
     } finally {
       setLoading(false);
     }
-  }, [connected, fail]);
+  }, [connected, fail, syncApprovalChats]);
 
   useEffect(() => {
     void reload();
@@ -162,9 +201,21 @@ export function useBots(connected: boolean) {
       const botId = String(ev.data?.botId || '');
       if (ev.type === 'bot.approval_required') {
         // 只有带审批 ID 的请求才能交互响应；无 ID 的升级仅是系统记录，不把 Bot 标为「等待你」。
-        if (String(ev.data?.approvalId || '')) setBotRuntimeStatus(botId, 'needs_you');
+        const approvalId = String(ev.data?.approvalId || '');
+        if (approvalId) {
+          const chatId = String(ev.data?.chatId || '');
+          approvalMapRef.current.set(approvalId, { botId, chatId });
+          syncApprovalChats();
+          setBotRuntimeStatus(botId, 'needs_you');
+          const botName = botsRef.current.find((b) => b.id === botId)?.name || 'Bot';
+          const action = String(ev.data?.action || '');
+          const tool = String(ev.data?.tool || '');
+          void notifyNative(`${botName} 等待你审批`, action || tool || '有一项操作需要你确认');
+        }
       } else if (ev.type === 'bot.approval_resolved') {
-        setBotRuntimeStatus(botId, 'running');
+        const approvalId = String(ev.data?.approvalId || '');
+        if (approvalId) settleApproval(approvalId, botId);
+        else setBotRuntimeStatus(botId, 'running');
       } else if (ev.type === 'bot.chat.delta' || ev.type === 'bot.chat.tool' || ev.type === 'bot.chat.work_result') {
         setBotRuntimeStatus(botId, 'running');
       } else if (ev.type === 'bot.chat.done' || ev.type === 'bot.chat.error') {
@@ -188,7 +239,7 @@ export function useBots(connected: boolean) {
     return () => {
       if (typeof off === 'function') off();
     };
-  }, [connected, reloadWorkSessions, refreshBotChats, setBotRuntimeStatus]);
+  }, [connected, reloadWorkSessions, refreshBotChats, setBotRuntimeStatus, syncApprovalChats, settleApproval]);
 
   const subscribeBotEvents = useCallback((listener: (ev: BotStreamEvent) => void) => {
     eventListenersRef.current.add(listener);
@@ -230,7 +281,11 @@ export function useBots(connected: boolean) {
   const deleteBot = useCallback(async (id: string): Promise<void> => {
     await call('bots.delete', { id });
     setBots((prev) => prev.filter((b) => b.id !== id));
-  }, [call]);
+    for (const [approvalId, item] of approvalMapRef.current) {
+      if (item.botId === id) approvalMapRef.current.delete(approvalId);
+    }
+    syncApprovalChats();
+  }, [call, syncApprovalChats]);
 
   const listBotChats = useCallback(async (botId: string): Promise<BotChatRecord[]> => {
     return (await call<BotChatRecord[]>('bots.chats.list', { botId }).catch(() => [])) || [];
@@ -352,9 +407,12 @@ export function useBots(connected: boolean) {
 
   const resolveBotApproval = useCallback(
     async (botId: string, approvalId: string, decision: 'allow' | 'deny'): Promise<{ resolved: boolean }> => {
-      return call<{ resolved: boolean }>('bot.approval.respond', { botId, approvalId, decision });
+      const result = await call<{ resolved: boolean }>('bot.approval.respond', { botId, approvalId, decision });
+      // 提交成功即视为已处理，即使解决事件尚未到达也清除待办入口。
+      settleApproval(approvalId, botId);
+      return result;
     },
-    [call],
+    [call, settleApproval],
   );
 
   const getSessionDetail = useCallback(
@@ -459,6 +517,7 @@ export function useBots(connected: boolean) {
     workflowTasks,
     routines,
     sshServers,
+    approvalChats,
     loading,
     error,
     clearError,

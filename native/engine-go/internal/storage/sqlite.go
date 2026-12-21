@@ -109,7 +109,7 @@ func (db *DB) initialize() error {
 	if err := db.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version < 0 || version > 4 {
+	if version < 0 || version > 5 {
 		return fmt.Errorf("不支持的资料版本 %d", version)
 	}
 	// WAL 模式下 synchronous=NORMAL 兼顾崩溃一致性与高吞吐，避免流式输出时每批都触发同步 fsync 阻塞。
@@ -123,7 +123,7 @@ func (db *DB) initialize() error {
 			return err
 		}
 	}
-	if version == 4 {
+	if version == 5 {
 		return nil
 	}
 	tx, err := db.db.Begin()
@@ -165,7 +165,7 @@ func (db *DB) initialize() error {
 	if _, err := tx.Exec(`UPDATE bots SET agent_id='native' WHERE agent_id LIKE 'model:%'`); err != nil {
 		return fmt.Errorf("迁移 native Bot 标识失败: %w", err)
 	}
-	if _, err := tx.Exec("PRAGMA user_version = 4"); err != nil {
+	if _, err := tx.Exec("PRAGMA user_version = 5"); err != nil {
 		return err
 	}
 	return tx.Commit()

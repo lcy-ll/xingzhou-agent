@@ -135,8 +135,8 @@ func TestMigrateVersion2To3CreatesPhase4Tables(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("检查迁移结果失败: %v", err)
 	}
-	if version != 4 || tables != 2 {
-		t.Fatalf("期望迁移到 user_version=4 且补齐 2 张表，实际 version=%d tables=%d", version, tables)
+	if version != 5 || tables != 2 {
+		t.Fatalf("期望迁移到 user_version=5 且补齐 2 张表，实际 version=%d tables=%d", version, tables)
 	}
 }
 
@@ -204,8 +204,8 @@ func TestMigrateVersion3To4AddsExternalSessionColumnsAndBotAgentIDs(t *testing.T
 		if err := conn.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 			return err
 		}
-		if version != 4 {
-			t.Fatalf("user_version = %d, 期望 4", version)
+		if version != 5 {
+			t.Fatalf("user_version = %d, 期望 5", version)
 		}
 		rows, err := conn.Query(`PRAGMA table_info(sessions)`)
 		if err != nil {
@@ -252,6 +252,70 @@ func TestMigrateVersion3To4AddsExternalSessionColumnsAndBotAgentIDs(t *testing.T
 		_, err = conn.Exec(`INSERT INTO sessions (id, kind, origin, agent_id, model, effort, mode, title, status, external_session_id, external_agent_id, created_at, updated_at)
 			VALUES ('sess_new', 'bot_main', 'bot_main', 'cli:codex1', 'cli:codex1:real-a', '', 'chat', '新会话', 'idle', 'thr_1', 'cli:codex1', '2026-01-02', '2026-01-02')`)
 		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+
+func TestMigrateVersion4To5AddsBotChatModelColumnPreservingRows(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "profile")
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WithSQL(func(conn *sql.DB) error {
+		if _, err := conn.Exec(`DROP TABLE bot_chats`); err != nil {
+			return err
+		}
+		if _, err := conn.Exec(`CREATE TABLE bot_chats (
+			id TEXT PRIMARY KEY,
+			bot_id TEXT NOT NULL,
+			kind TEXT NOT NULL DEFAULT 'main',
+			session_id TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '',
+			archived INTEGER NOT NULL DEFAULT 0,
+			level TEXT NOT NULL DEFAULT 'read',
+			start_json TEXT,
+			channel_json TEXT,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`); err != nil {
+			return err
+		}
+		if _, err := conn.Exec(`INSERT INTO bot_chats (id, bot_id, kind, session_id, title, archived, level, created_at, updated_at)
+			VALUES ('bchat_old', 'bot_x', 'user', 'sess_x', '旧对话', 0, 'read', '2026-01-01', '2026-01-01')`); err != nil {
+			return err
+		}
+		_, err := conn.Exec(`PRAGMA user_version = 4`)
+		return err
+	}); err != nil {
+		t.Fatalf("构造 v4 旧库失败: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("重新打开 v4 库失败: %v", err)
+	}
+	defer reopened.Close()
+	if err := reopened.WithSQL(func(conn *sql.DB) error {
+		var version int
+		if err := conn.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+			return err
+		}
+		if version != 5 {
+			t.Fatalf("user_version = %d, 期望 5", version)
+		}
+		var model, title string
+		if err := conn.QueryRow(`SELECT model, title FROM bot_chats WHERE id='bchat_old'`).Scan(&model, &title); err != nil {
+			return err
+		}
+		if model != "" || title != "旧对话" {
+			t.Fatalf("旧对话记录不应丢失: model=%q title=%q", model, title)
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

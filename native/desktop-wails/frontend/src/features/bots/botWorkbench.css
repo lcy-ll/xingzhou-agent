@@ -1730,3 +1730,161 @@ details.bot-notice-group {
   color: var(--dim);
   border-top: 1px solid var(--line);
 }
+
+
+/* ========================================================================== */
+/* Bot 工作台布局：主对话与右侧面板拆成两张独立圆角卡片，右侧带 Bot 资料头与胶囊标签 */
+/* ========================================================================== */
+
+.center-pane.bot-ws-host {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.center-pane.bot-ws-host .bot-ws-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 10px auto;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: transparent;
+}
+
+.center-pane.bot-ws-host .bot-ws-shell.no-side {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.center-pane.bot-ws-host .bot-ws-header {
+  grid-column: 1;
+  grid-row: 1;
+  height: 50px;
+  padding: 0 14px 0 16px;
+  border: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-panel) var(--radius-panel) 0 0;
+  background: var(--panel);
+}
+
+.center-pane.bot-ws-host .bot-ws-chats-bar {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-top: none;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.center-pane.bot-ws-host .bot-ws-body {
+  display: contents;
+}
+
+.center-pane.bot-ws-host .bot-ws-main {
+  grid-column: 1;
+  grid-row: 3;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-top: none;
+  border-radius: 0 0 var(--radius-panel) var(--radius-panel);
+  background: var(--panel);
+}
+
+.center-pane.bot-ws-host .bot-side-resizer {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  width: 10px;
+  flex: none;
+  margin: 0;
+  align-self: stretch;
+  cursor: col-resize;
+}
+
+.center-pane.bot-ws-host .bot-side-resizer::after {
+  display: none;
+}
+
+.center-pane.bot-ws-host .bot-ws-side {
+  grid-column: 3;
+  grid-row: 1 / span 3;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  max-width: 62vw;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.bot-ws-side-profile {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 14px 14px;
+  text-align: center;
+}
+
+.bot-ws-side-profile > strong {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.bot-ws-side-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.center-pane.bot-ws-host .bot-ws-side-tabs {
+  flex: none;
+  margin: 0 12px 8px;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.center-pane.bot-ws-host .bot-ws-side-tabs button {
+  flex: 1 0 auto;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.center-pane.bot-ws-host .bot-ws-side-tabs button.active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--shadow-panel);
+}
+
+.center-pane.bot-ws-host .bot-ws-side-body {
+  padding: 4px 14px 14px;
+}

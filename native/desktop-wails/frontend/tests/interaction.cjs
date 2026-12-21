@@ -636,6 +636,9 @@ async function test() {
   assert(q('.bot-head-settings') && q('.bot-head-panel'), '顶栏应提供设置与面板切换图标按钮');
   assert(q('.bot-all-chats-btn')?.textContent.includes('全部'), '对话条右侧应显示全部对话计数');
   assert(q('.bot-chat-pill-more'), '当前对话胶囊仍应保留操作菜单入口');
+  assert(q('.center-pane.bot-ws-host'), 'Bot 工作台应使用主对话与右侧面板分离的双卡片布局');
+  assert(q('.bot-ws-side-profile')?.textContent.includes('新 Bot'), '右侧面板顶部应显示 Bot 资料头');
+  assert(q('.bot-ws-side-profile .bot-ws-side-status')?.textContent.includes('空闲'), '右侧资料头应显示运行状态');
   // Bot 编辑：从设置图标进入右侧设置面板，再进入完整编辑页，修改名称、ROLE.md、限额与协作后保存。
   q('.bot-head-settings').click();
   await wait();

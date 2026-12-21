@@ -1246,7 +1246,7 @@ export function BotWorkspaceView({
   const currentPreviewPath = filePreview ? filePreview.path : '';
 
   return (
-    <div className="bot-ws-shell">
+    <div className={`bot-ws-shell${sideOpen ? '' : ' no-side'}`}>
       <header className="bot-ws-header">
         <div className="bot-ws-identity">
           <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={26} />
@@ -1953,6 +1953,14 @@ export function BotWorkspaceView({
               onPointerDown={startSideResize}
             />
             <aside className="bot-ws-side" style={{ width: sideWidth }}>
+            <div className="bot-ws-side-profile">
+              <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={46} />
+              <strong>{bot.name}</strong>
+              <span className="bot-ws-side-status">
+                <span className={`status-dot ${statusKey}`} title={statusLabel} />
+                <span>{statusLabel} · 本机</span>
+              </span>
+            </div>
             <div className="bot-ws-side-tabs" role="tablist" aria-label="Bot 右侧面板">
               {RIGHT_TABS.map((t) => (
                 <button

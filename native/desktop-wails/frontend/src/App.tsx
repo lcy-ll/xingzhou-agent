@@ -594,7 +594,11 @@ export function App() {
         </>
       )}
 
-      <main className="center-pane">
+      <main
+        className={`center-pane${
+          activeView.kind === 'bot' && botStore.bots.some((b) => b.id === activeView.botId) ? ' bot-ws-host' : ''
+        }`}
+      >
         {sidebarCollapsed && activeView.kind !== 'chat' && !groupActive && (
           <button
             type="button"

@@ -1690,7 +1690,7 @@ export function BotWorkspaceView({
                   <div className="bot-side-toolbar">
                     <small>记忆条目（{memories.length}）</small>
                   </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
+                  <div className="bot-memory-add-row">
                     <select
                       className="wb-input bot-memory-kind"
                       value={memKind}

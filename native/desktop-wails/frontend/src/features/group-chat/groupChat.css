@@ -1445,3 +1445,15 @@
 :root[data-theme="light"] .group-compact-notice {
   background: var(--surface);
 }
+
+
+/* 群聊操作区：按钮保持单行，容器空间不足时整行换行而非压扁按钮 */
+.group-turn-actions {
+  flex-wrap: wrap;
+}
+.group-turn-actions button,
+.group-header-actions button,
+.group-composer button {
+  flex: none;
+  white-space: nowrap;
+}

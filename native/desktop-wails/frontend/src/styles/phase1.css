@@ -547,6 +547,27 @@
   color: var(--dimmer);
 }
 
+.wb-inline-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wb-inline-form > .wb-input,
+.wb-inline-form > .wb-select {
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto;
+}
+
+.wb-inline-form > .wb-btn-ghost,
+.wb-inline-form > .wb-btn-accent,
+.wb-inline-form > .wb-btn-ink {
+  flex: none;
+  white-space: nowrap;
+}
+
 .wb-field {
   display: flex;
   flex-direction: column;
@@ -669,6 +690,13 @@
   font-size: 12.5px;
 }
 
+.wb-btn-ink,
+.wb-btn-accent,
+.wb-btn-ghost {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .wb-btn-ink {
   height: 34px;
   padding: 0 16px;
@@ -724,6 +752,49 @@
 
 .wb-btn-ghost:hover:not(:disabled) {
   background: var(--hover);
+}
+
+/* 文字按钮统一不换行：避免在窄侧栏/卡片里被压缩成竖排单字。 */
+.wf-icon-btn,
+.wf-link-btn,
+.wf-target-chip,
+.wf-canvas-add-btn,
+.wf-canvas-undo-btn,
+.wf-canvas-fit,
+.wf-canvas-expand,
+.wf-filter-pills button,
+.wf-opt-chip,
+.wf-ai-replan,
+.wf-ai-apply,
+.wf-mode-switch button,
+.wf-mode-seg button,
+.wf-insp-tabs button,
+.wf-seg-sm button,
+.rt-preset-btn,
+.rt-weekday-btn,
+.rt-add-dir-btn,
+.rt-back-btn,
+.group-turn-action,
+.group-reply-option,
+.group-dialog-foot button,
+.group-discussion-control,
+.team-mode-tabs button,
+.team-note-bar button,
+.team-busy-note button,
+.inline-blueprint-btn,
+.composer-wf-action-btn,
+.composer-plan-mode,
+.composer-plan-chip,
+.composer-plan-close,
+.usage-open-insights,
+.bot-entry-action-btn,
+.bot-attach-btn,
+.bot-ws-chat-pill,
+.bot-chat-pill-more,
+.settings-nav-item,
+.provider-pill,
+.preset-chip {
+  white-space: nowrap;
 }
 
 .wb-seg {
@@ -897,10 +968,12 @@
 }
 
 .wb-list-card-main {
+  flex: 1 1 auto;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  overflow-wrap: anywhere;
 }
 
 .wb-list-card-main strong {

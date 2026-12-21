@@ -309,7 +309,7 @@ export function ProjectPage({
                   </span>
                 ))}
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div className="wb-inline-form">
                 <input
                   type="text"
                   className="wb-input"
@@ -350,7 +350,7 @@ export function ProjectPage({
                   </div>
                 ))
               )}
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div className="wb-inline-form">
                 <input
                   type="text"
                   className="wb-input"

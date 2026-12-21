@@ -517,3 +517,13 @@
   max-height: 220px;
   overflow: auto;
 }
+
+
+/* 工作台工具条与卡片操作不压扁按钮 */
+.workbench-toolbar > button,
+.artifact-card-head > button,
+.artifact-actions > button,
+.workbench-panel-head > button {
+  flex: none;
+  white-space: nowrap;
+}

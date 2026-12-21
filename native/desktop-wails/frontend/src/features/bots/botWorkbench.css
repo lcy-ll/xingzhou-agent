@@ -295,9 +295,15 @@
 }
 
 .bot-side-toolbar .wb-btn-ghost {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
+}
+
+.bot-side-toolbar small {
+  min-width: 0;
 }
 
 .bot-side-notice {
@@ -335,7 +341,7 @@
   border-color: var(--accent);
 }
 
-.bot-memory-kind {
+.bot-memory-kind.wb-input {
   flex: 0 0 76px;
   width: 76px;
 }
@@ -434,14 +440,42 @@
 }
 
 .bot-routine-actions {
+  flex: none;
   display: flex;
+  align-items: center;
   gap: 4px;
+  flex-wrap: nowrap;
 }
 
 .bot-routine-actions .wb-btn-ghost {
+  flex: none;
   height: 26px;
   padding: 0 8px;
   font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.bot-memory-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bot-memory-add-row .bot-memory-kind {
+  flex: 0 0 76px;
+  width: 76px;
+}
+
+.bot-memory-add-row > .wb-input:not(.bot-memory-kind) {
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto;
+}
+
+.bot-memory-add-row .wb-btn-ghost {
+  flex: none;
+  white-space: nowrap;
 }
 
 .bot-channel-group {

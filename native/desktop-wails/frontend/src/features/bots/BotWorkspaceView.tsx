@@ -13,6 +13,7 @@ import {
 import { MarkdownView } from '../../components/MarkdownView';
 import {
   IconArchive,
+  IconChat,
   IconChevronDown,
   IconChevronRight,
   IconClose,
@@ -26,8 +27,10 @@ import {
   IconPlus,
   IconRefresh,
   IconSend,
+  IconSettings,
   IconShield,
   IconShieldAlert,
+  IconSidebar,
   IconStop,
   IconTerminal,
   IconTrash,
@@ -1237,25 +1240,37 @@ export function BotWorkspaceView({
     <div className="bot-ws-shell">
       <header className="bot-ws-header">
         <div className="bot-ws-identity">
-          <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={28} />
+          <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={26} />
           <strong>{bot.name}</strong>
           <small>@{bot.handle}</small>
           <span className={`status-dot ${statusKey}`} title={statusLabel} />
           <small>{statusLabel}</small>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" className="wb-btn-ghost" onClick={() => onEditBot(bot.id)}>
-            编辑 Bot
-          </button>
-          <button type="button" className="wb-btn-ghost" onClick={() => void handleNewChat()}>
-            ＋ 新对话
+        <div className="bot-ws-head-actions">
+          <button type="button" className="bot-head-newchat" onClick={() => void handleNewChat()}>
+            <IconPlus className="ico sm" />
+            <span>新对话</span>
           </button>
           <button
             type="button"
-            className="wb-btn-ghost"
+            className="bot-head-icon-btn bot-head-settings"
+            title="Bot 设置"
+            aria-label="Bot 设置"
+            onClick={() => {
+              setSideOpen(true);
+              setTab('settings');
+            }}
+          >
+            <IconSettings className="ico" />
+          </button>
+          <button
+            type="button"
+            className="bot-head-icon-btn bot-head-panel"
+            title={sideOpen ? '收起面板' : '展开面板'}
+            aria-label={sideOpen ? '收起面板' : '展开面板'}
             onClick={() => setSideOpen((v) => !v)}
           >
-            {sideOpen ? '收起面板' : '展开面板'}
+            <IconSidebar className="ico" />
           </button>
         </div>
       </header>
@@ -1292,7 +1307,8 @@ export function BotWorkspaceView({
                       });
                     }}
                   >
-                    {label}
+                    {isActive && <IconChat className="ico sm bot-chat-pill-ico" />}
+                    <span className="bot-chat-pill-label">{label}</span>
                   </button>
                   {isActive && (
                     <button
@@ -1318,17 +1334,16 @@ export function BotWorkspaceView({
               );
             })
           )}
-          <button type="button" className="bot-chat-strip-tools" onClick={() => void handleNewChat()} title="新建对话" aria-label="新建对话">
-            <IconPlus className="ico sm" />
-          </button>
+          <span className="bot-chats-strip-spacer" />
           <button
             type="button"
-            className={`bot-chat-strip-tools bot-all-chats-btn${allChatsOpen ? ' active' : ''}`}
+            className={`bot-all-chats-btn${allChatsOpen ? ' active' : ''}`}
             onClick={() => setAllChatsOpen((v) => !v)}
             title="查看全部对话（含已归档）"
             aria-expanded={allChatsOpen}
           >
-            全部对话{archivedChats.length > 0 ? ` · 归档 ${archivedChats.length}` : ''}
+            <span>全部 {chats.length}</span>
+            <IconChevronDown className="ico sm" />
           </button>
         </div>
         {allChatsOpen && (

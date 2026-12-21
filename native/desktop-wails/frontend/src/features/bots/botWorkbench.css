@@ -1427,3 +1427,183 @@ details.bot-notice-group {
   background: var(--hover);
   color: var(--text);
 }
+
+/* ========================================================================== */
+/* Bot 工作台顶栏与对话条：精简为图标操作与标签式对话（对齐参考工作台）           */
+/* ========================================================================== */
+
+.bot-ws-shell .bot-ws-header {
+  gap: 10px;
+}
+
+.bot-ws-head-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bot-head-newchat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.bot-head-newchat:hover {
+  background: var(--hover);
+  border-color: var(--line-strong);
+}
+
+.bot-head-newchat .ico {
+  width: 12px;
+  height: 12px;
+}
+
+.bot-head-icon-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.bot-head-icon-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.bot-head-icon-btn .ico {
+  width: 16px;
+  height: 16px;
+}
+
+.bot-ws-shell .bot-ws-chats-bar .bot-ws-chats-strip {
+  gap: 2px;
+  padding: 8px 14px;
+  border-bottom: 0;
+  align-items: center;
+}
+
+.bot-ws-chat-pill-wrap {
+  min-width: 0;
+}
+
+.bot-ws-shell .bot-ws-chat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 12.5px;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.bot-ws-shell .bot-ws-chat-pill:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.bot-ws-shell .bot-ws-chat-pill.active {
+  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.bot-chat-pill-ico {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--accent);
+}
+
+.bot-chat-pill-label {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-ws-shell .bot-ws-chat-pill-wrap.active .bot-ws-chat-pill {
+  padding-right: 24px;
+}
+
+.bot-ws-shell .bot-chat-pill-more {
+  opacity: 0;
+  color: var(--dim);
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.bot-ws-shell .bot-ws-chat-pill-wrap.active:hover .bot-chat-pill-more,
+.bot-ws-shell .bot-chat-pill-more:focus-visible {
+  opacity: 1;
+}
+
+.bot-ws-shell .bot-chat-pill-more:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--text);
+}
+
+.bot-chats-strip-spacer {
+  flex: 1 1 auto;
+  min-width: 8px;
+}
+
+.bot-ws-shell .bot-all-chats-btn {
+  flex: none;
+  width: auto;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.bot-ws-shell .bot-all-chats-btn:hover,
+.bot-ws-shell .bot-all-chats-btn.active {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.bot-ws-shell .bot-all-chats-btn .ico {
+  width: 12px;
+  height: 12px;
+  opacity: 0.7;
+}
+
+.bot-ws-shell .bot-all-chats-panel {
+  left: auto;
+  right: 16px;
+}

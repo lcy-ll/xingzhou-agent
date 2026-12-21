@@ -628,8 +628,16 @@ async function test() {
   assert(!w.document.body.textContent.includes('Projects'), '侧栏不应再出现英文 Projects');
   console.log('sidebar new bot page OK');
 
-  // Bot 编辑：从工作台顶栏进入完整编辑页，修改名称、ROLE.md、限额与协作后保存。
-  await press('.bot-ws-header button', '编辑 Bot');
+  // 顶栏与对话条精简：操作按钮改为图标，对话条右侧显示「全部 N」。
+  assert(!q('.bot-ws-header')?.textContent.includes('收起面板'), '顶栏不应再显示收起面板文字按钮');
+  assert(!q('.bot-ws-header')?.textContent.includes('编辑 Bot'), '顶栏不应再显示编辑 Bot 文字按钮');
+  assert(q('.bot-head-settings') && q('.bot-head-panel'), '顶栏应提供设置与面板切换图标按钮');
+  assert(q('.bot-all-chats-btn')?.textContent.includes('全部'), '对话条右侧应显示全部对话计数');
+  assert(q('.bot-chat-pill-more'), '当前对话胶囊仍应保留操作菜单入口');
+  // Bot 编辑：从设置图标进入右侧设置面板，再进入完整编辑页，修改名称、ROLE.md、限额与协作后保存。
+  q('.bot-head-settings').click();
+  await wait();
+  await press('.bot-ws-side button', '编辑 Bot');
   assert(q('.wb-page h1')?.textContent === '编辑 Bot', '应进入 Bot 编辑页');
   assert.equal(q('#nb-name').value, '新 Bot');
   assert.equal(q('#nb-handle').value, 'bot');
@@ -924,7 +932,7 @@ async function test() {
   assert.deepEqual([wsArchiveReq.chatId, wsArchiveReq.archived], ['chat-nb1', true]);
   assert(!Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).some((b) => b.textContent.includes('第二个对话')), '归档后的对话不应出现在对话条');
   // 全部对话面板中仍能看到已归档对话并删除（需二次确认）。
-  Array.from(w.document.querySelectorAll('.bot-chat-strip-tools')).find((b) => b.textContent.includes('全部对话')).click();
+  q('.bot-all-chats-btn').click();
   await wait();
   const allPanel = q('.bot-all-chats-panel');
   assert(allPanel && allPanel.textContent.includes('已归档'), '全部对话面板应列出已归档对话');

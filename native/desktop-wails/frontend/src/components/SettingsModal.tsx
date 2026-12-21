@@ -90,6 +90,7 @@ export function SettingsModal({
   const [workflowDirty, setWorkflowDirty] = useState(false);
   const agentSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const workflowSaveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const providerSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const closingRef = useRef(false);
   const [closing, setClosing] = useState(false);
   const [config, setConfig] = useState<EngineConfig | null>(null);
@@ -192,6 +193,7 @@ export function SettingsModal({
     const pendingSaves: (() => Promise<boolean>)[] = [];
     if (agentDirty && agentSaveRef.current) pendingSaves.push(agentSaveRef.current);
     if (workflowDirty && workflowSaveRef.current) pendingSaves.push(workflowSaveRef.current);
+    if (providerSaveRef.current) pendingSaves.push(providerSaveRef.current);
     if (pendingSaves.length === 0) {
       onClose();
       return;
@@ -230,6 +232,26 @@ export function SettingsModal({
     () => config?.providers.find((p) => p.id === draftId) || null,
     [config, draftId],
   );
+
+  // 提供商连接表单是否存在未保存改动（名称 / Base URL / API Key / 清除密钥 / 新建表单内容）。
+  const defaultBaseUrl = 'https://api.openai.com/v1';
+  const providerDirty = useMemo(() => {
+    if (!providerSettingsEnabled) return false;
+    if (savedProvider) {
+      return (
+        name.trim() !== savedProvider.name ||
+        baseUrl.trim() !== (savedProvider.baseUrl || defaultBaseUrl) ||
+        apiKey.trim() !== '' ||
+        clearKey
+      );
+    }
+    return (
+      name.trim() !== '' ||
+      apiKey.trim() !== '' ||
+      models.length > 0 ||
+      (baseUrl.trim() !== '' && baseUrl.trim() !== defaultBaseUrl)
+    );
+  }, [providerSettingsEnabled, savedProvider, name, baseUrl, apiKey, clearKey, models]);
   const autoSaveTimer = useRef<number | undefined>(undefined);
   const autoSaveQueue = useRef<Promise<void>>(Promise.resolve());
   const onConfigChangedRef = useRef(onEngineConfigChanged);
@@ -333,17 +355,17 @@ export function SettingsModal({
     });
   };
 
-  // 校验表单并将提供商及模型列表持久化到引擎配置
-  const saveProvider = async () => {
+  // 校验表单并将提供商及模型列表持久化到引擎配置；返回是否保存成功。
+  const persistProvider = async (): Promise<boolean> => {
     const trimmedName = name.trim();
     const trimmedUrl = baseUrl.trim();
     if (!trimmedName) {
       setStatus('err', '请先填写提供商显示名称。');
-      return;
+      return false;
     }
     if (!trimmedUrl) {
       setStatus('err', '请先填写 Base URL。');
-      return;
+      return false;
     }
     const cleanModels = normalizeModelRows(models);
 
@@ -362,11 +384,34 @@ export function SettingsModal({
       applyConfig(updated, draftId);
       await onEngineConfigChanged();
       setStatus('ok', `已保存「${trimmedName}」（共 ${cleanModels.length} 个模型）。`);
+      return true;
     } catch (err) {
       setStatus('err', err instanceof Error ? err.message : '保存失败');
+      return false;
     } finally {
       setBusy(false);
     }
+  };
+
+  const saveProvider = async () => {
+    await persistProvider();
+  };
+
+  // 供关闭设置前调用：仅在连接字段有改动且表单可保存时写入；新建表单不完整时直接放行关闭。
+  providerSaveRef.current = async () => {
+    if (!providerDirty) return true;
+    if (!name.trim() || !baseUrl.trim()) return true;
+    return persistProvider();
+  };
+
+  // 切换提供商或新建前保存当前可保存的草稿，避免修改静默丢失。
+  const switchProvider = async (targetId: string) => {
+    if (!config) return;
+    if (providerDirty && name.trim() && baseUrl.trim()) {
+      const ok = await persistProvider();
+      if (!ok) return;
+    }
+    fillProvider(config, targetId);
   };
 
   // 删除当前选中的模型提供商并刷新配置
@@ -534,7 +579,7 @@ export function SettingsModal({
                       type="button"
                       className={`provider-pill ${selectedId === p.id ? 'active' : ''}`}
                       disabled={busy}
-                      onClick={() => config && fillProvider(config, p.id)}
+                      onClick={() => void switchProvider(p.id)}
                     >
                       <span>{p.name}</span>
                       <small>{p.models.length}</small>
@@ -544,7 +589,7 @@ export function SettingsModal({
                     type="button"
                     className={`provider-pill new-pill ${selectedId === '' ? 'active' : ''}`}
                     disabled={busy}
-                    onClick={() => config && fillProvider(config, '')}
+                    onClick={() => void switchProvider('')}
                   >
                     <IconPlus className="ico sm" />
                     <span>新建提供商</span>
@@ -1035,7 +1080,18 @@ export function SettingsModal({
               return prev.map((row, idx) => (idx === editingModel.index ? saved : row));
             });
             setEditingModel(null);
-            setStatus('info', `已更新模型「${saved.name || saved.id}」，请点击右下角「保存提供商」生效。`);
+            const autoSaved =
+              Boolean(savedProvider) &&
+              name.trim() === savedProvider!.name &&
+              baseUrl.trim() === (savedProvider!.baseUrl || defaultBaseUrl) &&
+              apiKey.trim() === '' &&
+              !clearKey;
+            setStatus(
+              'info',
+              autoSaved
+                ? `已更新模型「${saved.name || saved.id}」，正在自动保存…`
+                : `已更新模型「${saved.name || saved.id}」，请点击右下角「保存提供商」生效。`,
+            );
           }}
         />
       )}

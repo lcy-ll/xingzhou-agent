@@ -1452,7 +1452,7 @@
   flex-wrap: wrap;
 }
 .group-turn-actions button,
-.group-header-actions button,
+.group-head-actions button,
 .group-composer button {
   flex: none;
   white-space: nowrap;

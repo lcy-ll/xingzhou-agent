@@ -320,6 +320,7 @@ export function GroupChatView({
   const [draftImages, setDraftImages] = useState<DraftImage[]>([]);
   const [quoteTarget, setQuoteTarget] = useState<{ messageId: string; turnId?: string; speaker: string; excerpt: string } | null>(null);
   const [sending, setSending] = useState(false);
+  const [resolvingTurnId, setResolvingTurnId] = useState<string | null>(null);
   const [localError, setLocalError] = useState('');
   const [mention, setMention] = useState<MentionState | null>(null);
   const [replyMenuOpen, setReplyMenuOpen] = useState(false);
@@ -347,6 +348,17 @@ export function GroupChatView({
     if (group.running) return true;
     return messages.some((message) => (message.turns || []).some((turn) => ['queued', 'running', 'waiting'].includes(turn.status)));
   }, [group.running, messages]);
+
+  // 审批提交中禁止重复点击，避免在轮询刷新前连续发送审批决策。
+  const resolveTurnApproval = async (turn: GroupTurn, decision: 'allow_once' | 'deny') => {
+    if (resolvingTurnId) return;
+    setResolvingTurnId(turn.id);
+    try {
+      await onResolveApproval(turn, decision);
+    } finally {
+      setResolvingTurnId(null);
+    }
+  };
 
   // 当前可控制（暂停/继续/结束）的讨论消息：取最近一条尚未结束的讨论。
   const activeDiscussionMessage = useMemo(() => {
@@ -387,10 +399,10 @@ export function GroupChatView({
   const mentionItems = useMemo(() => {
     if (!mention) return [];
     const q = mention.query.toLowerCase();
-    const items: Array<{ key: string; label: string; sub: string; botId?: string; everyone?: boolean }> = [];
+    const items: Array<{ key: string; label: string; sub: string; botId?: string; everyone?: boolean; avatar?: GroupMember['avatar'] }> = [];
     for (const member of members) {
       if (!q || member.name.toLowerCase().includes(q)) {
-        items.push({ key: member.botId, label: member.name, sub: `@${member.name}`, botId: member.botId });
+        items.push({ key: member.botId, label: member.name, sub: `@${member.name}`, botId: member.botId, avatar: member.avatar });
       }
     }
     if (!q || 'everyone'.includes(q) || '所有'.includes(mention.query) || '全部'.includes(mention.query)) {
@@ -991,10 +1003,20 @@ export function GroupChatView({
                                   等待确认：{turn.pendingApproval.target || turn.pendingApproval.action || turn.pendingApproval.tool}
                                 </span>
                                 <div className="group-approval-actions">
-                                  <button type="button" className="btn-primary sm" onClick={() => void onResolveApproval(turn, 'allow_once')}>
-                                    允许一次
+                                  <button
+                                    type="button"
+                                    className="btn-primary sm"
+                                    disabled={resolvingTurnId === turn.id}
+                                    onClick={() => void resolveTurnApproval(turn, 'allow_once')}
+                                  >
+                                    {resolvingTurnId === turn.id ? '提交中…' : '允许一次'}
                                   </button>
-                                  <button type="button" className="btn-ghost sm" onClick={() => void onResolveApproval(turn, 'deny')}>
+                                  <button
+                                    type="button"
+                                    className="btn-ghost sm"
+                                    disabled={resolvingTurnId === turn.id}
+                                    onClick={() => void resolveTurnApproval(turn, 'deny')}
+                                  >
                                     拒绝
                                   </button>
                                 </div>
@@ -1149,6 +1171,8 @@ export function GroupChatView({
                 >
                   {item.everyone ? (
                     <span className="group-avatar av-4">@</span>
+                  ) : item.avatar ? (
+                    <BotAvatarBadge avatar={item.avatar} name={item.label} size={22} />
                   ) : (
                     <CrewAvatar botId={item.botId || item.key} size={22} title={item.label} />
                   )}
@@ -1237,7 +1261,11 @@ export function GroupChatView({
                       className={`group-reply-option ${group.replyMode.kind === 'bot' && group.replyMode.botId === member.botId ? 'chosen' : ''}`}
                       onClick={() => void chooseReplyMode({ kind: 'bot', botId: member.botId })}
                     >
-                      <CrewAvatar botId={member.botId} size={20} title={member.name} />
+                      {member.avatar ? (
+                        <BotAvatarBadge avatar={member.avatar} name={member.name} size={20} />
+                      ) : (
+                        <CrewAvatar botId={member.botId} size={20} title={member.name} />
+                      )}
                       <span>{member.name}</span>
                       {group.replyMode.kind === 'bot' && group.replyMode.botId === member.botId && <span className="group-check">✓</span>}
                     </button>

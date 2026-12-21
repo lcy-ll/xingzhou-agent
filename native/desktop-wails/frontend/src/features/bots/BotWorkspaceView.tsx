@@ -738,6 +738,8 @@ export function BotWorkspaceView({
         clearStreamBuffer();
         setStreamingText('');
         setLiveTool(null);
+        // 对话结束说明本轮审批（若曾挂起）已失效，清理残留审批卡片，避免点击已失效的审批。
+        setApprovalRequest(null);
         const entry = data.entry as ThreadEntry | undefined;
         if (entry && entry.seq) {
           setEntries((prev) => (prev.some((e) => e.seq === entry.seq) ? prev : [...prev, entry]));
@@ -751,6 +753,7 @@ export function BotWorkspaceView({
         clearStreamBuffer();
         setStreamingText('');
         setLiveTool(null);
+        setApprovalRequest(null);
         setChatError(String(data.error || '生成失败'));
         const entry = data.entry as ThreadEntry | undefined;
         if (entry && entry.seq) {

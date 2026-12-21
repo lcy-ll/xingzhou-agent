@@ -697,8 +697,8 @@ function SidebarView({
                         const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                         setMenu({
                           kind: 'bot',
-                          x: Math.min(rect.left, window.innerWidth - 220),
-                          y: rect.bottom + 4,
+                          x: Math.max(8, Math.min(rect.left, window.innerWidth - 220)),
+                          y: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 260)),
                           bot,
                         });
                       }}

@@ -140,6 +140,7 @@ export function App() {
       : groups.groups.find((group) => group.id === groups.activeGroupId) || null
     : null;
   const groupActive = Boolean(botsEnabled && groups.activeGroupId && activeGroup);
+  const chatViewActive = activeView.kind === 'chat' && !groupActive;
   const activeProjectId = engine.activeProject?.id || engine.activeChat?.projectId || null;
   const observedProjectId = botsEnabled ? botsProjectId || activeProjectId : null;
   const teamHistory = useProjectTeams(observedProjectId, engine.watchBotTask);
@@ -269,6 +270,8 @@ export function App() {
   // 与顶栏终端按钮/快捷键联动：⌘J 或自定义事件切换工作台终端标签。
   useEffect(() => {
     const toggleTerminal = () => {
+      // 右侧工作台只服务于主聊天视图；在 Bot/工作流等页面按 ⌘J 不打开，避免挤占画面。
+      if (!chatViewActive) return;
       setWorkbenchOpen((open) => {
         if (open && workbenchTab === 'terminal') return false;
         setWorkbenchTab('terminal');
@@ -285,19 +288,25 @@ export function App() {
     };
     const onQuery = () => {
       window.dispatchEvent(
-        new CustomEvent('xz:terminal-state', { detail: { open: workbenchOpen && workbenchTab === 'terminal' } }),
+        new CustomEvent('xz:terminal-state', {
+          detail: { open: chatViewActive && workbenchOpen && workbenchTab === 'terminal' },
+        }),
       );
     };
     const onState = () => {
       window.dispatchEvent(
-        new CustomEvent('xz:terminal-state', { detail: { open: workbenchOpen && workbenchTab === 'terminal' } }),
+        new CustomEvent('xz:terminal-state', {
+          detail: { open: chatViewActive && workbenchOpen && workbenchTab === 'terminal' },
+        }),
       );
     };
     window.addEventListener('xz:toggle-terminal', toggleTerminal);
     window.addEventListener('xz:terminal-query', onQuery);
     window.addEventListener('keydown', onKeyDown);
     window.dispatchEvent(
-      new CustomEvent('xz:terminal-state', { detail: { open: workbenchOpen && workbenchTab === 'terminal' } }),
+      new CustomEvent('xz:terminal-state', {
+        detail: { open: chatViewActive && workbenchOpen && workbenchTab === 'terminal' },
+      }),
     );
     window.addEventListener('focus', onState);
     return () => {
@@ -306,7 +315,7 @@ export function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('focus', onState);
     };
-  }, [workbenchOpen, workbenchTab]);
+  }, [workbenchOpen, workbenchTab, chatViewActive]);
 
   // 全局 macOS 快捷键：⌘N 新聊天、⌘F 搜索、⌘, 设置、⌘J 终端
   useEffect(() => {
@@ -416,10 +425,11 @@ export function App() {
   const activeReviewResult =
     (activeReviewTaskId ? engine.resultsByTask[activeReviewTaskId] : null) || engine.latestResult || null;
 
-  const reviewOpen = workbenchOpen && workbenchTab === 'changes';
-  const sideAskOpen = workbenchOpen && workbenchTab === 'ask';
-  const insightsOpen = workbenchOpen && workbenchTab === 'insights';
-  const hasRightDrawer = workbenchOpen;
+  // 右侧工作台仅跟随主聊天视图，切换 Bot / 工作流 / 群聊等页面时自动收起，避免四栏挤压。
+  const reviewOpen = chatViewActive && workbenchOpen && workbenchTab === 'changes';
+  const sideAskOpen = chatViewActive && workbenchOpen && workbenchTab === 'ask';
+  const insightsOpen = chatViewActive && workbenchOpen && workbenchTab === 'insights';
+  const hasRightDrawer = chatViewActive && workbenchOpen;
   const editableChatId = engine.hello?.capabilities.fileEditor ? engine.activeChatId : null;
 
   const activeRightRaw = workbenchWidth;
@@ -974,13 +984,13 @@ export function App() {
         tab={workbenchTab}
         onSelectTab={(tab) => setWorkbenchTab(tab)}
         onClose={() => setWorkbenchOpen(false)}
-        hidden={!workbenchOpen}
+        hidden={!hasRightDrawer}
         badges={{
           changes: activeReviewResult?.files?.length || undefined,
           ask: engine.sideMessages.length || undefined,
         }}
       >
-        {workbenchOpen && workbenchTab === 'changes' && (
+        {hasRightDrawer && workbenchTab === 'changes' && (
           <ReviewDrawer
             result={activeReviewResult}
             focus={reviewFocus}
@@ -997,7 +1007,7 @@ export function App() {
           />
         )}
 
-        {workbenchOpen && workbenchTab === 'files' && (
+        {hasRightDrawer && workbenchTab === 'files' && (
           <Suspense fallback={null}>
             <FileTreePanel
               project={engine.activeProject}
@@ -1012,7 +1022,7 @@ export function App() {
           </Suspense>
         )}
 
-        {workbenchOpen && workbenchTab === 'artifacts' && (
+        {hasRightDrawer && workbenchTab === 'artifacts' && (
           <Suspense fallback={null}>
             <ArtifactsPanel
               chatId={engine.activeChatId}
@@ -1025,7 +1035,7 @@ export function App() {
           </Suspense>
         )}
 
-        {workbenchOpen && workbenchTab === 'git' && (
+        {hasRightDrawer && workbenchTab === 'git' && (
           engine.activeProject ? (
             <Suspense fallback={null}>
               <GitWorkspace project={engine.activeProject} onWorktree={engine.openWorktree} embedded />
@@ -1042,14 +1052,14 @@ export function App() {
           <Suspense fallback={null}>
             <TerminalDock
               embedded
-              active={workbenchOpen && workbenchTab === 'terminal'}
+              active={hasRightDrawer && workbenchTab === 'terminal'}
               projectPath={engine.activeProject?.path || ''}
               contextReady={engine.bootstrapped}
             />
           </Suspense>
         )}
 
-        {workbenchOpen && workbenchTab === 'ask' && (
+        {hasRightDrawer && workbenchTab === 'ask' && (
           <SideAskDrawer
             canSend={Boolean(engine.connected && engine.hello?.capabilities.chatSend)}
             isRunning={engine.sideIsRunning}
@@ -1067,7 +1077,7 @@ export function App() {
           />
         )}
 
-        {workbenchOpen && workbenchTab === 'insights' && (
+        {hasRightDrawer && workbenchTab === 'insights' && (
           <Suspense fallback={null}>
             <ContextInsightsDrawer
               chatId={engine.activeChatId}
@@ -1078,7 +1088,7 @@ export function App() {
           </Suspense>
         )}
 
-        {workbenchOpen && workbenchTab === 'preview' && (
+        {hasRightDrawer && workbenchTab === 'preview' && (
           <Suspense fallback={null}>
             <ComputerPreviewPanel />
           </Suspense>
@@ -1221,6 +1231,11 @@ export function App() {
             </div>
           </section>
         </div>
+      )}
+      {editor && (
+        <Suspense fallback={null}>
+          <FileEditor target={editor} onClose={() => setEditor(null)} />
+        </Suspense>
       )}
       <ComputerPip active={computerActive} status={computerStatus} />
     </div>

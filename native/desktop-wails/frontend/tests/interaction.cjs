@@ -830,6 +830,19 @@ async function test() {
   w.localStorage.removeItem('xingzhou.bots.alwaysAllowTools');
   console.log('bot approval card actions OK');
 
+  // 对话结束/出错时若审批事件没有先行 resolved，也应清理残留的审批卡片。
+  bus['engine:event'](JSON.stringify({
+    type: 'bot.approval_required',
+    data: { botId: 'nb1', chatId: 'dc1', sessionId: 'ms1', approvalId: 'aprv-done', tool: 'browser_control', action: '点击网页' },
+  }));
+  await wait();
+  assert(q('.bot-approval-card'), '审批请求应显示审批卡片');
+  bus['engine:event'](JSON.stringify({ type: 'bot.chat.done', data: { botId: 'nb1', chatId: 'dc1' } }));
+  await wait(150);
+  assert.equal(q('.bot-approval-bar'), null, '对话结束时应收起残留审批卡片');
+  bus['engine:event'](JSON.stringify({ type: 'bot.approval_resolved', data: { botId: 'nb1', chatId: 'dc1', approvalId: 'aprv-done', status: 'cancelled' } }));
+  await wait();
+
   // 无审批 ID 的升级事件仅作系统记录，不显示审批条；历史中仍 pending 的审批切回对话时应恢复审批条。
   bus['engine:event'](JSON.stringify({
     type: 'bot.approval_required',

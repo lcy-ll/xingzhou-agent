@@ -104,8 +104,9 @@ export function WorkflowsPage({
   useEffect(() => {
     if (!incomingBlueprintId) return;
     const found = localWorkflows.find((w) => w.id === incomingBlueprintId);
-    onBlueprintConsumed?.();
+    // 列表尚未同步完成时先保留目标 ID，等 workflows 到达后再进入蓝图；命中后才消费。
     if (!found) return;
+    onBlueprintConsumed?.();
     setLaunchWorkflow(found);
     setMode('launch');
   }, [incomingBlueprintId, localWorkflows, onBlueprintConsumed]);
@@ -113,8 +114,8 @@ export function WorkflowsPage({
   useEffect(() => {
     if (!incomingEditId) return;
     const found = localWorkflows.find((w) => w.id === incomingEditId);
-    onEditConsumed?.();
     if (!found) return;
+    onEditConsumed?.();
     openEditor(found, null);
   }, [incomingEditId, localWorkflows, onEditConsumed, openEditor]);
 

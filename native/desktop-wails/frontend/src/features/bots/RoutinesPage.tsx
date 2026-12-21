@@ -1091,7 +1091,7 @@ export function RoutinesPage({
                     <small>已指派给 Bot 的定时任务，会话权限模式将锁定为遵循 Bot 的权限范围上限。</small>
                   </div>
                   <div className="rt-row-control">
-                    <select className="wb-select" aria-label="会话权限模式" value="inherit" onChange={() => undefined}>
+                    <select className="wb-select" aria-label="会话权限模式" value="inherit" disabled>
                       <option value="inherit">由已绑定 Bot 接管</option>
                     </select>
                   </div>

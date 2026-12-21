@@ -537,26 +537,30 @@ export function WorkflowEditor({ workflow, draft, models = [], onCreate, onSaved
   }, [definition]);
 
   // 画布快捷键：Delete/Backspace 删除选中节点，⌘/Ctrl+Z 撤销，⇧⌘/Ctrl+Z 重做。
+  // 用 ref 持有最新回调，键盘监听只绑定一次，避免每次输入/切换节点都重复解绑重绑。
+  const shortcutsRef = useRef({ tab, selectedStep, undo, redo, deleteSelectedStep });
+  shortcutsRef.current = { tab, selectedStep, undo, redo, deleteSelectedStep };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const typing = Boolean(target?.closest('input, textarea, select, [contenteditable="true"]'));
       if (typing) return;
+      const latest = shortcutsRef.current;
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key.toLowerCase() === 'z') {
         event.preventDefault();
-        if (event.shiftKey) redo();
-        else undo();
+        if (event.shiftKey) latest.redo();
+        else latest.undo();
         return;
       }
-      if ((event.key === 'Delete' || event.key === 'Backspace') && tab === 'canvas' && selectedStep) {
+      if ((event.key === 'Delete' || event.key === 'Backspace') && latest.tab === 'canvas' && latest.selectedStep) {
         event.preventDefault();
-        deleteSelectedStep();
+        latest.deleteSelectedStep();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, []);
 
   const orderedModes = (['auto', 'input', 'collab', 'review'] as WorkflowStepMode[]).map(
     (m) => [m, STEP_MODE_LABEL[m]] as [WorkflowStepMode, string],

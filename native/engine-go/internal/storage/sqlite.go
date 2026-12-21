@@ -154,6 +154,10 @@ func (db *DB) initialize() error {
 	if err := ensureColumn(tx, "sessions", "external_agent_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return fmt.Errorf("迁移会话外部 Agent 列失败: %w", err)
 	}
+	// Bot 对话支持单独指定模型（空值表示跟随 Bot 默认模型）。
+	if err := ensureColumn(tx, "bot_chats", "model", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("迁移 Bot 对话模型列失败: %w", err)
+	}
 	// 把旧版以 model:<模型ID> 记录 agent_id 的 Bot 迁移到规范 Agent 标识（Gemini.app 单独成为独立 Agent）。
 	if _, err := tx.Exec(`UPDATE bots SET agent_id='gemini-app' WHERE model='gemini-app' AND (agent_id='' OR agent_id='gemini' OR agent_id LIKE 'model:%')`); err != nil {
 		return fmt.Errorf("迁移 Gemini.app Bot 标识失败: %w", err)

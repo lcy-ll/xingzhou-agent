@@ -212,9 +212,9 @@ func (s *ChatService) resolveChat(botID, chatID string) (Bot, BotChat, error) {
 	var chat BotChat
 	err = s.db.WithSQL(func(conn *sql.DB) error {
 		var arch int
-		err := conn.QueryRow(`SELECT id, bot_id, kind, session_id, title, archived, level, created_at, updated_at
+		err := conn.QueryRow(`SELECT id, bot_id, kind, session_id, title, archived, level, model, created_at, updated_at
 			FROM bot_chats WHERE id=? AND bot_id=?`, chatID, bot.ID).
-			Scan(&chat.ID, &chat.BotID, &chat.Kind, &chat.SessionID, &chat.Title, &arch, &chat.Level, &chat.CreatedAt, &chat.UpdatedAt)
+			Scan(&chat.ID, &chat.BotID, &chat.Kind, &chat.SessionID, &chat.Title, &arch, &chat.Level, &chat.Model, &chat.CreatedAt, &chat.UpdatedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrChatNotFound
 		}
@@ -351,6 +351,40 @@ func (s *ChatService) touchChat(chatID string) {
 
 // Send 向 Bot 指定对话追加用户消息并启动异步流式执行（同一对话同时仅允许 1 个活跃运行）。
 // images 为可选图片附件（每张含 MediaType 与 Base64），最多 4 张、单张不超过 3 MiB，仅视觉模型可用。
+// SetChatModel 设置单个 Bot 对话后续消息使用的模型；空字符串表示恢复跟随 Bot 默认模型。
+func (s *ChatService) SetChatModel(botID, chatID, modelID string) (BotChat, error) {
+	bot, chat, err := s.resolveChat(botID, chatID)
+	if err != nil {
+		return BotChat{}, err
+	}
+	modelID = strings.TrimSpace(modelID)
+	now := nowISO()
+	sessionModel := modelID
+	if sessionModel == "" {
+		sessionModel = strings.TrimSpace(bot.Model)
+	}
+	err = s.db.WithSQL(func(conn *sql.DB) error {
+		tx, err := conn.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(`UPDATE bot_chats SET model=?, updated_at=? WHERE id=? AND bot_id=?`, modelID, now, chat.ID, bot.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE sessions SET model=?, updated_at=? WHERE id=?`, sessionModel, now, chat.SessionID); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
+	if err != nil {
+		return BotChat{}, err
+	}
+	chat.Model = modelID
+	chat.UpdatedAt = now
+	return chat, nil
+}
+
 func (s *ChatService) Send(botID, chatID, text string, images ...task.ImageInput) (ChatSendResult, error) {
 	text = strings.TrimSpace(text)
 	if text == "" && len(images) == 0 {
@@ -370,7 +404,11 @@ func (s *ChatService) Send(botID, chatID, text string, images ...task.ImageInput
 	if err != nil {
 		return ChatSendResult{}, err
 	}
-	if len(metas) > 0 && !s.modelSupportsImage(bot) {
+	chatModel := strings.TrimSpace(chat.Model)
+	if chatModel == "" {
+		chatModel = strings.TrimSpace(bot.Model)
+	}
+	if len(metas) > 0 && !s.modelSupportsImageID(bot.AgentID, chatModel) {
 		return ChatSendResult{}, fmt.Errorf("%w：请为该 Bot 选择支持视觉的模型，或去掉图片只发送文字", ErrImageUnsupported)
 	}
 
@@ -681,6 +719,10 @@ func (s *ChatService) executeChat(ctx context.Context, bot Bot, chat BotChat) {
 		}
 	}
 	modelID := s.pickModel(bot)
+	// 单个对话单独切换过模型时优先使用该对话的模型；定时任务等显式覆盖仍拥有最高优先级。
+	if override := strings.TrimSpace(chat.Model); override != "" {
+		modelID = override
+	}
 	if override := strings.TrimSpace(opts.ModelID); override != "" {
 		modelID = override
 	}

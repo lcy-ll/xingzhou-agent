@@ -99,6 +99,7 @@ type BotChat struct {
 	Title     string `json:"title"`
 	Archived  bool   `json:"archived"`
 	Level     string `json:"level"`
+	Model     string `json:"model,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt"`
 }
@@ -552,7 +553,7 @@ func (s *Store) ListChats(botID string) ([]BotChat, error) {
 	}
 	var out []BotChat
 	err := s.db.WithSQL(func(conn *sql.DB) error {
-		rows, err := conn.Query(`SELECT id, bot_id, kind, session_id, title, archived, level, created_at, updated_at
+		rows, err := conn.Query(`SELECT id, bot_id, kind, session_id, title, archived, level, model, created_at, updated_at
 			FROM bot_chats WHERE bot_id=? ORDER BY CASE WHEN kind='main' THEN 0 ELSE 1 END, updated_at DESC`, botID)
 		if err != nil {
 			return err
@@ -561,7 +562,7 @@ func (s *Store) ListChats(botID string) ([]BotChat, error) {
 		for rows.Next() {
 			var c BotChat
 			var arch int
-			if err := rows.Scan(&c.ID, &c.BotID, &c.Kind, &c.SessionID, &c.Title, &arch, &c.Level, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			if err := rows.Scan(&c.ID, &c.BotID, &c.Kind, &c.SessionID, &c.Title, &arch, &c.Level, &c.Model, &c.CreatedAt, &c.UpdatedAt); err != nil {
 				return err
 			}
 			c.Archived = arch != 0

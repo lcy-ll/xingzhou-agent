@@ -78,6 +78,7 @@ var schemaV2Statements = []string{
 		title TEXT NOT NULL DEFAULT '',
 		archived INTEGER NOT NULL DEFAULT 0,
 		level TEXT NOT NULL DEFAULT 'read',
+		model TEXT NOT NULL DEFAULT '',
 		start_json TEXT,
 		channel_json TEXT,
 		created_at TEXT NOT NULL,

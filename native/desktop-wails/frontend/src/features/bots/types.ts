@@ -130,6 +130,8 @@ export interface BotChatRecord {
   title: string;
   archived: boolean;
   level: BotChatLevel;
+  /** 单个对话单独指定的模型；为空表示跟随 Bot 默认模型。 */
+  model?: string;
   createdAt: string;
   updatedAt: string;
 }

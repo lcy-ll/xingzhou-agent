@@ -226,7 +226,7 @@
 | `bots.list` / `bots.get` / `bots.create` / `bots.update` / `bots.setAvatar` / `bots.delete` / `agents.list` | Bot 定义（`agentId`、`model`、`grants`、`chatLevel`、`paused` 等）、头像与可用 Agent 目录。 |
 | `bots.chats.list` / `bots.chats.create` / `bots.chat.rename` / `bots.chat.archive` / `bots.chat.delete` | Bot 对话管理；主对话（`kind:main`）不可归档或删除，删除会取消运行中的任务并清理消息、图片与工作区。 |
 | `bots.files.list`（`dir` 可选）/ `bots.files.read`（`path`） | 列出或读取 Bot 私有工作区（`<档案>/bot-workspaces/<botId>`）内文件；拒绝越界路径、敏感文件与符号链接。 |
-| `bot.chat.history` / `bot.chat.send` / `bot.chat.cancel` / `bot.chat.image` / `bot.approval.respond` | 历史与异步流式发送（`bot.chat.delta/tool/done/error/work_result`）；审批决策 `allow`/`deny`，挂起审批 10 分钟超时自动拒绝；`chatLevel=ask` 表示逐次审批。 |
+| `bot.chat.history` / `bot.chat.send` / `bot.chat.cancel` / `bot.chat.image` / `bot.approval.respond` | 历史与异步流式发送（`bot.chat.delta/tool/done/error/work_result`）；审批决策 `allow`/`deny`，挂起审批 10 分钟超时自动拒绝；`chatLevel=ask` 表示逐次审批。`bots.chat.setModel` 为单个对话指定后续消息使用的模型（空字符串恢复跟随 Bot 默认模型）。 |
 | `bots.memory.list` / `bots.memory.add` / `bots.memory.delete`、`projects.meta.list` / `projects.meta.upsert` | 记忆条目与项目元数据（图标、分组、脚本、模型覆盖、置顶/归档等）。 |
 | `workflows.list/create/update/delete/validate/plan`、`workflows.settings.get/save`、`workflows.tasks.*`、`workflows.approve` | 工作流定义、模型自动规划（同步调用，外壳超时 3 分钟）、任务启动/查询/取消/恢复/人工决策与报告。 |
 | `routines.list/upsert/delete/next/run` | 定时任务（cron、间隔、once）；引擎后台每 30 秒调度。`schedule.*` 为旧每日任务接口，客户端已不再轮询 `schedule.due`。 |

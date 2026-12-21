@@ -648,6 +648,8 @@ export function App() {
             pendingApprovalChatIds={botStore.approvalChats[activeView.botId] || []}
             listChats={botStore.listBotChats}
             createChat={botStore.createBotChat}
+            setChatModel={botStore.setBotChatModel}
+            models={engine.models}
             renameChat={botStore.renameBotChat}
             setChatArchived={botStore.setBotChatArchived}
             deleteChat={botStore.deleteBotChat}

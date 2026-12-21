@@ -114,6 +114,55 @@ func TestBotChatOrderAndRestartRecovery(t *testing.T) {
 	}
 }
 
+func TestSetChatModelPersistsAndAppliesToNextRun(t *testing.T) {
+	runner := &stubCapRunner{
+		reply:  "ok",
+		models: []task.Model{{ID: "model-a", Name: "模型 A"}, {ID: "model-b", Name: "模型 B"}},
+	}
+	st, cs := openCapTestEnv(t, runner)
+	bot, err := st.Create(CreateInput{Handle: "modelbot", Name: "模型切换", Model: "model-a"})
+	if err != nil {
+		t.Fatalf("create bot: %v", err)
+	}
+	updated, err := cs.SetChatModel(bot.ID, bot.DefaultChatID, "model-b")
+	if err != nil || updated.Model != "model-b" {
+		t.Fatalf("设置对话模型失败: model=%q err=%v", updated.Model, err)
+	}
+	chats, err := st.ListChats(bot.ID)
+	if err != nil {
+		t.Fatalf("list chats: %v", err)
+	}
+	found := false
+	for _, c := range chats {
+		if c.ID == bot.DefaultChatID {
+			found = true
+			if c.Model != "model-b" {
+				t.Fatalf("对话列表应返回覆盖后的模型，实际 %q", c.Model)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("未找到默认对话")
+	}
+	if _, err := cs.Send(bot.ID, bot.DefaultChatID, "第一条"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	cs.Wait()
+	if runner.lastIn.ModelID != "model-b" {
+		t.Fatalf("下一条消息应使用对话覆盖模型 model-b，实际 %q", runner.lastIn.ModelID)
+	}
+	if _, err := cs.SetChatModel(bot.ID, bot.DefaultChatID, ""); err != nil {
+		t.Fatalf("清除对话模型: %v", err)
+	}
+	if _, err := cs.Send(bot.ID, bot.DefaultChatID, "第二条"); err != nil {
+		t.Fatalf("send 2: %v", err)
+	}
+	cs.Wait()
+	if runner.lastIn.ModelID != "model-a" {
+		t.Fatalf("清除覆盖后应跟随 Bot 默认模型 model-a，实际 %q", runner.lastIn.ModelID)
+	}
+}
+
 // 2) start_work 授权校验：未授权与 read 级别拒绝，project/folder/computer 级别 write/commands/full 放行。
 func TestCheckWorkGrantDenyAndAllow(t *testing.T) {
 	base := t.TempDir()

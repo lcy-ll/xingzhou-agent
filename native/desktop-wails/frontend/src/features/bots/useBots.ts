@@ -376,6 +376,14 @@ export function useBots(connected: boolean, notificationsEnabled = true) {
     [call],
   );
 
+  const setBotChatModel = useCallback(
+    async (botId: string, chatId: string, modelId: string): Promise<BotChatRecord> => {
+      const updated = await call<BotChatRecord>('bots.chat.setModel', { botId, chatId, modelId });
+      return updated;
+    },
+    [call],
+  );
+
   const sendBotChat = useCallback(
     async (botId: string, chatId: string, text: string, images: DraftImage[] = []): Promise<ChatSendResult> => {
       setBotRuntimeStatus(botId, 'running');
@@ -562,6 +570,7 @@ export function useBots(connected: boolean, notificationsEnabled = true) {
     readBotFile,
     listBotWork,
     getBotChatHistory,
+    setBotChatModel,
     sendBotChat,
     loadBotImage,
     cancelBotChat,

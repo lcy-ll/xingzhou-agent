@@ -42,6 +42,7 @@ var allowedEngineMethods = map[string]struct{}{
 	"bots.chat.archive":        {},
 	"bots.chat.delete":         {},
 	"bots.chat.rename":         {},
+	"bots.chat.setModel":       {},
 	"bots.chats.create":        {},
 	"bots.chats.list":          {},
 	"bots.create":              {},

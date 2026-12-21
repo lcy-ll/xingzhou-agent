@@ -38,6 +38,7 @@ const teams = [];
 const localCLIs = [];
 const detectedCLI = { kind: 'codex', name: 'Codex CLI', executable: '/fixture/bin/codex' };
 const customModel = { id: 'local:custom', name: '自定义模型' };
+const altNativeModel = { id: 'local:alt', name: '备用模型', supportsImage: false };
 const fixtures = {
   'chat.list': { items: [chat] },
   'chat.get': chat,
@@ -67,7 +68,7 @@ w.go = {
           localCLIs.push(engine);
           return reply(engine);
         }
-        if (name === 'model.list') return reply([customModel, ...localCLIs.flatMap((engine) => engine.models.map((model) => ({
+        if (name === 'model.list') return reply([customModel, altNativeModel, ...localCLIs.flatMap((engine) => engine.models.map((model) => ({
           ...model, id: `cli:${engine.id}:${model.id}`, cliEngineId: engine.id, cliCanReview: true,
         })))]);
         if (name === 'bot.create') {
@@ -84,7 +85,7 @@ w.go = {
           const oneShotCaps = { persistent: false, resume: false, planOnly: false, approvals: false, images: false, toolEvents: false, usage: false, steering: false };
           const cliCaps = { persistent: true, resume: true, planOnly: true, approvals: true, images: false, toolEvents: true, usage: false, steering: true };
           return reply([
-            { id: 'native', kind: 'native', name: '行舟内置', available: true, models: [customModel], capabilities: nativeCaps },
+            { id: 'native', kind: 'native', name: '行舟内置', available: true, models: [customModel, altNativeModel], capabilities: nativeCaps },
             { id: 'gemini-app', kind: 'gemini-app', name: 'Gemini.app', available: true,
               models: [{ id: 'gemini-app', name: 'Gemini.app', supportsImage: false, geminiDock: true }], capabilities: oneShotCaps },
             ...localCLIs.map((engine) => ({
@@ -162,6 +163,10 @@ w.go = {
         if (name === 'bots.chat.delete') {
           botChatAdminRequests.push({ method: 'bots.chat.delete', ...params });
           return reply({ deleted: true, chatId: params.chatId });
+        }
+        if (name === 'bots.chat.setModel') {
+          botChatAdminRequests.push({ method: 'bots.chat.setModel', ...params });
+          return reply({ id: params.chatId, botId: params.botId, kind: params.chatId === 'dc1' ? 'main' : 'user', sessionId: 's', title: params.chatId === 'dc1' ? '主对话' : '第二个对话', archived: false, level: 'read', model: params.modelId, createdAt: '2026-01-02', updatedAt: '2026-01-04' });
         }
         if (name === 'bots.files.list') {
           if (!params.dir) return reply([{ name: 'docs', kind: 'directory' }]);
@@ -761,6 +766,24 @@ async function test() {
   q('.bot-perm-row').click();
   await wait(200);
   console.log('bot composer permission popover OK');
+
+  // Bot 模型切换：输入区右侧显示当前模型，点击展开可用模型，选择后调用 bots.chat.setModel 并更新显示。
+  const botModelBtn = q('.bot-model-btn');
+  assert(botModelBtn, 'Bot 输入区右侧应提供模型切换按钮');
+  assert(botModelBtn.textContent.includes('自定义模型'), '模型按钮应显示当前生效模型');
+  botModelBtn.click();
+  await wait();
+  assert(q('.bot-model-popover'), '点击模型按钮应展开模型列表');
+  const botModelRows = Array.from(w.document.querySelectorAll('.bot-model-row'));
+  assert(botModelRows.some((r) => r.textContent.includes('备用模型')), '模型列表应包含当前 Agent 的可用模型');
+  assert(q('.bot-model-row.chosen')?.textContent.includes('自定义模型'), '当前模型应有选中标记');
+  botModelRows.find((r) => r.textContent.includes('备用模型')).click();
+  await wait(200);
+  const botModelReq = botChatAdminRequests.find((r) => r.method === 'bots.chat.setModel');
+  assert(botModelReq && botModelReq.modelId === 'local:alt' && botModelReq.botId === 'nb1', '选择模型应调用 bots.chat.setModel');
+  assert.equal(q('.bot-model-popover'), null, '选择后模型列表应收起');
+  assert(q('.bot-model-btn')?.textContent.includes('备用模型'), '切换后模型按钮应显示新模型');
+  console.log('bot composer model switch OK');
 
   // Bot 审批卡片：bot.approval_required 事件出现审批条，点击「允许本次」回传决策并收起卡片。
   // Wails 外壳把引擎事件序列化为 JSON 字符串转发，测试按真实形态发送字符串。

@@ -258,6 +258,20 @@ func (s *Server) dispatchV2(req request) (any, bool, error) {
 		}
 		res, err := s.stores.BotChat.Send(p.BotID, p.ChatID, p.Text, p.Images...)
 		return res, true, mapBotErr(err)
+	case "bots.chat.setModel":
+		p, err := params[struct {
+			BotID   string `json:"botId"`
+			ChatID  string `json:"chatId"`
+			ModelID string `json:"modelId"`
+		}](req)
+		if err != nil {
+			return nil, true, err
+		}
+		if s.stores == nil || s.stores.BotChat == nil {
+			return nil, true, &task.Error{Code: "unsupported", Message: "当前模式不支持 Bot 主对话。"}
+		}
+		res, err := s.stores.BotChat.SetChatModel(p.BotID, p.ChatID, p.ModelID)
+		return res, true, mapBotErr(err)
 	case "bot.chat.image":
 		p, err := params[struct {
 			BotID   string `json:"botId"`

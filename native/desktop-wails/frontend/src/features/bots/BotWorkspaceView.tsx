@@ -39,7 +39,7 @@ import {
 import { filesToDraftImages } from '../../draftImages';
 import { formatBytes, plainExcerpt } from '../../format';
 import { TurnNav, type TurnMarker } from '../../components/TurnNav';
-import type { DraftImage } from '../../types';
+import type { DraftImage, ModelInfo } from '../../types';
 import type { GroupInfo } from '../group-chat/types';
 import {
   addAlwaysAllowTool,
@@ -83,6 +83,10 @@ interface Props {
   pendingApprovalChatIds?: string[];
   listChats: (botId: string) => Promise<BotChatRecord[]>;
   createChat: (botId: string, title: string) => Promise<BotChatRecord>;
+  /** 切换当前对话使用的模型（空字符串恢复跟随 Bot 默认模型）。 */
+  setChatModel?: (botId: string, chatId: string, modelId: string) => Promise<BotChatRecord>;
+  /** 引擎可用模型列表，用于 Bot 输入区的模型切换菜单。 */
+  models?: ModelInfo[];
   renameChat?: (botId: string, chatId: string, title: string) => Promise<BotChatRecord>;
   setChatArchived?: (botId: string, chatId: string, archived: boolean) => Promise<BotChatRecord>;
   deleteChat?: (botId: string, chatId: string) => Promise<void>;
@@ -401,6 +405,8 @@ export function BotWorkspaceView({
   pendingApprovalChatIds = [],
   listChats,
   createChat,
+  setChatModel,
+  models = [],
   renameChat,
   setChatArchived,
   deleteChat,
@@ -456,6 +462,9 @@ export function BotWorkspaceView({
   const [chatLevelNotice, setChatLevelNotice] = useState('');
   const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [permPos, setPermPos] = useState<{ left: number; bottom: number } | null>(null);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [modelSaving, setModelSaving] = useState(false);
+  const modelAnchorRef = useRef<HTMLDivElement | null>(null);
   const [permError, setPermError] = useState('');
   const permAnchorRef = useRef<HTMLDivElement | null>(null);
   const [draft, setDraft] = useState('');
@@ -847,8 +856,59 @@ export function BotWorkspaceView({
   }, [entries.length, streamingText, liveTool, turnMarkers]);
 
   const activeChat = chats.find((c) => c.id === (activeChatId || bot.defaultChatId));
-  // 引擎以 Bot 的默认对话权限为准（旧对话的 level 快照可能过期），界面统一归一化为三档显示。
+  // 引擎以 Bot 的默认对话权限为准（旧对话的 level 快照可能过期），界面统一归一化为四档显示。
   const activeChatLevel: BotChatMode = normalizeBotChatMode(bot.chatLevel || activeChat?.level || 'read');
+
+  // Bot 当前 Agent 可用的模型列表（与新建/编辑 Bot 页的分组规则一致）。
+  const botModels = useMemo(() => {
+    const agentId = (bot.agentId || '').trim();
+    if (agentId === 'gemini-app' || agentId === 'gemini') return models.filter((m) => m.geminiDock);
+    if (agentId.startsWith('cli:')) {
+      const engineId = agentId.slice(4);
+      return models.filter((m) => m.cliEngineId === engineId);
+    }
+    return models.filter((m) => !m.cliEngineId && !m.geminiDock);
+  }, [models, bot.agentId]);
+
+  // 当前对话生效模型：对话单独指定优先，否则跟随 Bot 设置；都为空时取该 Agent 首个可用模型。
+  const currentModelId = (activeChat?.model || bot.model || botModels[0]?.id || '').trim();
+  const currentModelLabel =
+    botModels.find((m) => m.id === currentModelId)?.name || currentModelId || '默认模型';
+
+  const handleModelChange = async (modelId: string) => {
+    setModelMenuOpen(false);
+    if (!setChatModel || !currentChatId || !modelId || modelSaving) return;
+    if (modelId === currentModelId && activeChat?.model) return;
+    setModelSaving(true);
+    setChatError('');
+    try {
+      const updated = await setChatModel(bot.id, currentChatId, modelId);
+      setChats((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : '切换模型失败');
+    } finally {
+      setModelSaving(false);
+    }
+  };
+
+  // 模型菜单：点击外部或 Esc 关闭。
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (modelAnchorRef.current && !modelAnchorRef.current.contains(event.target as Node)) {
+        setModelMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setModelMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [modelMenuOpen]);
   const statusKey = bot.paused
     ? 'paused'
     : approvalRequest
@@ -2011,7 +2071,57 @@ export function BotWorkspaceView({
                   )}
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div className="bot-composer-right">
+                <div className="bot-model-anchor" ref={modelAnchorRef}>
+                  <button
+                    type="button"
+                    className="bot-model-btn"
+                    aria-haspopup="menu"
+                    aria-expanded={modelMenuOpen}
+                    title={`切换模型（当前：${currentModelLabel}）`}
+                    disabled={modelSaving}
+                    onClick={() => setModelMenuOpen((v) => !v)}
+                  >
+                    <span className="bot-model-dot" aria-hidden="true" />
+                    <span className="bot-model-name">{currentModelLabel}</span>
+                    <IconChevronDown className="ico chevron" />
+                  </button>
+                  {modelMenuOpen && (
+                    <div className="popover-card bot-model-popover" role="menu" aria-label="切换模型">
+                      <div className="bot-model-head">
+                        <span>选择模型</span>
+                        <small>下一条消息起生效</small>
+                      </div>
+                      <div className="bot-model-list">
+                        {botModels.length === 0 && <span className="bot-model-empty">当前 Agent 暂无可用模型</span>}
+                        {botModels.map((m) => {
+                          const chosen = m.id === currentModelId;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={chosen}
+                              className={`bot-model-row${chosen ? ' chosen' : ''}`}
+                              onClick={() => void handleModelChange(m.id)}
+                            >
+                              <span className="bot-model-row-main">
+                                <strong>{m.name || m.id}</strong>
+                                {m.id !== m.name && <small>{m.id}</small>}
+                              </span>
+                              {m.supportsImage && <span className="bot-model-tag">视觉</span>}
+                              {chosen && (
+                                <span className="bot-model-check" aria-hidden="true">
+                                  ✓
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
                 {running ? (
                   <button
                     type="button"

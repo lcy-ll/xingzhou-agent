@@ -2,14 +2,18 @@
 
 .bot-ws-body {
   display: flex;
+  align-items: stretch;
+  min-width: 0;
 }
 
 .bot-ws-main {
   flex: 1 1 auto;
+  min-width: 0;
 }
 
 .bot-ws-side {
   flex: 0 0 auto;
+  min-width: 0;
   width: 360px;
   max-width: 62%;
 }

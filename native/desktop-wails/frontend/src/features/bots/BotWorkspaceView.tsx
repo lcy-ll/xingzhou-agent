@@ -21,6 +21,8 @@ import {
   IconCompass,
   IconCopy,
   IconEdit,
+  IconEye,
+  IconEyeOff,
   IconFile,
   IconFolder,
   IconFolderOpen,
@@ -243,6 +245,16 @@ function workStatusLabel(status: string): string {
 }
 
 const MAX_BOT_IMAGES = 4;
+const BOT_SHOW_PROCESS_KEY = 'xingzhou.bots.showProcess';
+
+/** 读取「显示执行过程与审批记录」开关（默认显示，用户可关闭并记住选择）。 */
+function readShowProcess(): boolean {
+  try {
+    return window.localStorage.getItem(BOT_SHOW_PROCESS_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
 
 // Bot 历史对话中的用户图片缩略图：按需通过 bot.chat.image 读取，点击可放大查看。
 function BotImageThumb({
@@ -449,6 +461,7 @@ export function BotWorkspaceView({
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [showProcess, setShowProcess] = useState<boolean>(readShowProcess);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyTick, setHistoryTick] = useState(0);
   const [running, setRunning] = useState(false);
@@ -1362,16 +1375,29 @@ export function BotWorkspaceView({
   }
   type DisplayItem =
     | { kind: 'entry'; entry: ThreadEntry }
-    | { kind: 'notice-group'; key: string; items: ThreadEntry[] };
+    | { kind: 'notice-group'; key: string; items: ThreadEntry[] }
+    | { kind: 'process-group'; key: string; items: ThreadEntry[] };
   const displayItems: DisplayItem[] = [];
   let noticeBucket: ThreadEntry[] = [];
+  let toolBucket: ThreadEntry[] = [];
   const flushNotices = () => {
     if (noticeBucket.length === 0) return;
     const items = collapseApprovalPairs(noticeBucket);
     displayItems.push({ kind: 'notice-group', key: `notices-${noticeBucket[0].seq}`, items });
     noticeBucket = [];
   };
+  const flushTools = () => {
+    if (toolBucket.length === 0) return;
+    displayItems.push({ kind: 'process-group', key: `process-${toolBucket[0].seq}`, items: toolBucket });
+    toolBucket = [];
+  };
   for (const entry of visibleEntries) {
+    if (entry.kind === 'tool') {
+      flushNotices();
+      toolBucket.push(entry);
+      continue;
+    }
+    flushTools();
     if (isProcessNotice(entry) && !isUnresolvedPendingApproval(entry, resolvedApprovalIds)) {
       noticeBucket.push(entry);
       continue;
@@ -1379,6 +1405,7 @@ export function BotWorkspaceView({
     flushNotices();
     displayItems.push({ kind: 'entry', entry });
   }
+  flushTools();
   flushNotices();
   const selectedWork = selectedWorkId ? works.find((w) => w.id === selectedWorkId) || null : null;
   const currentChatId = activeChatId || bot.defaultChatId || '';
@@ -1418,6 +1445,39 @@ export function BotWorkspaceView({
     }
     setActiveTurnId(turnId);
   };
+
+  // 切换并记住是否展示执行过程与审批记录（关闭后隐藏工具活动行和折叠记录，只保留对话正文与待审批卡片）。
+  const toggleShowProcess = () => {
+    setShowProcess((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(BOT_SHOW_PROCESS_KEY, next ? '1' : '0');
+      } catch {
+        // 忽略受限存储错误
+      }
+      return next;
+    });
+  };
+
+  const renderToolLine = (entry: ThreadEntry) => {
+    const p = entry.payload || {};
+    const toolName = String(p.name || '工具');
+    const toolDetail = String(p.detail || '');
+    const failed = p.status === 'failed';
+    return (
+      <div key={entry.seq} className={`bot-tool-line${failed ? ' failed' : ''}`}>
+        <IconTerminal className="ico sm" />
+        <span className="bot-tool-line-verb">{botToolActionLabel(toolName)}</span>
+        {toolDetail && (
+          <span className="bot-tool-line-detail" title={toolDetail}>
+            {toolDetail}
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  const visibleDisplayItems = showProcess ? displayItems : displayItems.filter((item) => item.kind === 'entry');
 
   return (
     <div className={`bot-ws-shell${sideOpen ? '' : ' no-side'}`}>
@@ -1518,6 +1578,17 @@ export function BotWorkspaceView({
             })
           )}
           <span className="bot-chats-strip-spacer" />
+          <button
+            type="button"
+            className={`bot-process-toggle${showProcess ? '' : ' off'}`}
+            aria-pressed={showProcess}
+            title={showProcess ? '隐藏执行过程与审批记录' : '显示执行过程与审批记录'}
+            aria-label={showProcess ? '隐藏执行过程与审批记录' : '显示执行过程与审批记录'}
+            onClick={toggleShowProcess}
+          >
+            {showProcess ? <IconEye className="ico sm" /> : <IconEyeOff className="ico sm" />}
+            <span>过程</span>
+          </button>
           <button
             type="button"
             className={`bot-all-chats-btn${allChatsOpen ? ' active' : ''}`}
@@ -1679,7 +1750,27 @@ export function BotWorkspaceView({
               </div>
             ) : (
               <div className="bot-chat-list">
-                {displayItems.map((item) => {
+                {visibleDisplayItems.map((item) => {
+                  if (item.kind === 'process-group') {
+                    const verbs: string[] = [];
+                    for (const toolEntry of item.items) {
+                      const label = botToolActionLabel(String((toolEntry.payload || {}).name || '工具'));
+                      if (!verbs.includes(label)) verbs.push(label);
+                    }
+                    const brief = verbs.slice(0, 4).join(' · ') + (verbs.length > 4 ? ' …' : '');
+                    return (
+                      <details key={item.key} className="bot-process-group">
+                        <summary className="bot-process-summary">
+                          <IconTerminal className="ico sm bot-process-ico" />
+                          <span className="bot-process-title">执行过程</span>
+                          <span className="bot-process-count">{item.items.length} 步</span>
+                          {brief && <span className="bot-process-brief">{brief}</span>}
+                          <IconChevronDown className="ico sm bot-notice-chevron" />
+                        </summary>
+                        <div className="bot-process-list">{item.items.map((entry) => renderToolLine(entry))}</div>
+                      </details>
+                    );
+                  }
                   if (item.kind === 'notice-group') {
                     const summary = summarizeApprovalNotices(item.items);
                     return (
@@ -1776,20 +1867,7 @@ export function BotWorkspaceView({
                     );
                   }
                   if (entry.kind === 'tool') {
-                    const toolName = String(p.name || '工具');
-                    const toolDetail = String(p.detail || '');
-                    const failed = p.status === 'failed';
-                    return (
-                      <div key={entry.seq} className={`bot-entry bot-tool-line${failed ? ' failed' : ''}`}>
-                        <IconTerminal className="ico sm" />
-                        <span className="bot-tool-line-verb">{botToolActionLabel(toolName)}</span>
-                        {toolDetail && (
-                          <span className="bot-tool-line-detail" title={toolDetail}>
-                            {toolDetail}
-                          </span>
-                        )}
-                      </div>
-                    );
+                    return renderToolLine(entry);
                   }
                   if (entry.kind === 'work_result') {
                     const workId = String(p.workId || '');
@@ -1853,7 +1931,7 @@ export function BotWorkspaceView({
                           <MarkdownView text={streamingText} streaming />
                         </div>
                       )}
-                      {liveTool ? (
+                      {liveTool && showProcess ? (
                         <div className="bot-stream-status" role="status">
                           <span className="bot-tool-line-ico" aria-hidden="true">
                             <IconTerminal className="ico sm" />
@@ -1864,7 +1942,7 @@ export function BotWorkspaceView({
                       ) : (
                         <div className="bot-stream-status" role="status">
                           <span className="bot-stream-spinner" aria-hidden="true" />
-                          <span>{elapsedSec > 0 ? `${elapsedSec} 秒 · 处理中` : '正在思考…'}</span>
+                          <span>{elapsedSec > 0 ? `${elapsedSec} 秒 · 处理中` : liveTool ? '处理中' : '正在思考…'}</span>
                         </div>
                       )}
                     </div>

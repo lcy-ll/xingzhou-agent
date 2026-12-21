@@ -978,6 +978,7 @@ async function test() {
   console.log('bot approval history restore OK');
   // Bot 左侧轮次导航：按用户提问生成锚点，悬停预览摘要，点击切换当前轮次。
   w.__botHistoryEntries = [
+    { seq: 20, kind: 'system', createdAt: '2026-12-21T02:00:50Z', payload: { approvalResolved: true, approvalId: 'aprv-x', status: 'allowed', allowed: true, tool: 'read_file', text: '人工已允许本次（read_file）' } },
     { seq: 21, kind: 'user', createdAt: '2026-12-21T02:01:00Z', payload: { text: '第一个问题' } },
     { seq: 22, kind: 'tool', createdAt: '2026-12-21T02:01:02Z', payload: { name: 'read_file', status: 'completed', detail: '/tmp/demo.go' } },
     { seq: 23, kind: 'assistant', createdAt: '2026-12-21T02:01:05Z', payload: { text: '第一个回答' } },
@@ -1002,6 +1003,23 @@ async function test() {
   assert(toolLine?.textContent.includes('读取了') && toolLine.textContent.includes('/tmp/demo.go'), '历史工具调用应显示为单行活动行');
   assert.equal(q('.bot-chat-list .bot-entry-assistant .bot-entry-head'), null, '助手输出不应再显示头像名称表头卡片');
   assert.equal(q('.bot-chat-list .bot-entry-user-time'), null, '用户消息不再单独显示时间文本');
+  // 执行过程与审批记录默认折叠，可通过对话条「过程」开关整体关闭/恢复。
+  const processGroup = q('.bot-chat-list .bot-process-group');
+  assert(processGroup, '工具调用应聚合为执行过程折叠组');
+  assert(!processGroup.hasAttribute('open'), '执行过程默认应折叠');
+  assert(processGroup.querySelector('.bot-process-summary')?.textContent.includes('执行过程'), '折叠组摘要应标明执行过程');
+  assert(processGroup.querySelector('.bot-process-summary')?.textContent.includes('1 步'), '折叠组摘要应显示步骤数');
+  assert(q('.bot-chat-list .bot-notice-group'), '审批记录应保持折叠组展示');
+  const processToggle = q('.bot-process-toggle');
+  assert(processToggle && processToggle.getAttribute('aria-pressed') === 'true', '对话条应提供执行过程开关');
+  processToggle.click();
+  await wait();
+  assert.equal(q('.bot-chat-list .bot-process-group'), null, '关闭过程开关后应隐藏执行过程组');
+  assert.equal(q('.bot-chat-list .bot-notice-group'), null, '关闭过程开关后应隐藏审批记录组');
+  assert(q('.bot-process-toggle')?.getAttribute('aria-pressed') === 'false', '过程开关应切换为关闭态');
+  q('.bot-process-toggle').click();
+  await wait();
+  assert(q('.bot-chat-list .bot-process-group'), '再次打开过程开关应恢复显示');
   w.__botHistoryEntries = [];
   console.log('bot turn navigation OK');
   Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('第二个对话'))?.click();

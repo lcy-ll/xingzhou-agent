@@ -2216,3 +2216,104 @@ details.bot-notice-group {
   font-size: 12px;
   color: var(--dimmer);
 }
+
+/* 执行过程折叠组与「过程」显隐开关 */
+details.bot-process-group {
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.bot-process-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  color: var(--dim);
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.bot-process-summary::-webkit-details-marker {
+  display: none;
+}
+
+.bot-process-summary:hover {
+  background: var(--hover);
+}
+
+.bot-process-ico {
+  flex: none;
+  color: var(--dimmer);
+}
+
+.bot-process-title {
+  flex: none;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.bot-process-count {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.bot-process-brief {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--dimmer);
+}
+
+.bot-process-group[open] .bot-notice-chevron {
+  transform: rotate(180deg);
+}
+
+.bot-process-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 10px 9px;
+  border-top: 1px solid var(--line);
+}
+
+.bot-process-list .bot-tool-line {
+  padding: 3px 4px;
+}
+
+.bot-process-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.bot-process-toggle:hover {
+  background: var(--active);
+  color: var(--text);
+}
+
+.bot-process-toggle.off {
+  opacity: 0.65;
+}

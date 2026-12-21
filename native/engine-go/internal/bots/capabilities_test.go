@@ -356,6 +356,82 @@ func TestApproverAutoApproveAndEscalation(t *testing.T) {
 	}
 }
 
+func TestWorkspaceChatLevelAutoApprovesWritesButEscalatesCommands(t *testing.T) {
+	st, cs := openCapTestEnv(t, &stubCapRunner{reply: "ok"})
+	projDir := t.TempDir()
+	bot, err := st.Create(CreateInput{
+		Handle:    "wsbot",
+		Name:      "工作区访问",
+		ChatLevel: "workspace",
+		Grants:    []Grant{{Kind: "project", Target: projDir, Level: "commands"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs.SetEventSink(func(ev task.Event) {})
+	approver := cs.BuildApprover(bot, bot.MainSessionID, bot.DefaultChatID, projDir, false)
+
+	ok, err := approver(context.Background(), task.ApprovalRequest{
+		Tool: "write_file", Action: "写入文件", Target: projDir + "/main.go", Category: "file_write",
+	})
+	if err != nil || !ok {
+		t.Fatalf("工作区访问下授权内写文件应自动放行: ok=%v err=%v", ok, err)
+	}
+	ok, err = approver(context.Background(), task.ApprovalRequest{
+		Tool: "run_command", Action: "运行命令", Target: "go test ./...", Category: "command",
+	})
+	if ok || err == nil {
+		t.Fatalf("工作区访问下执行命令应升级人工确认: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestFullChatLevelAutoApprovesDangerousInGrantOperations(t *testing.T) {
+	st, cs := openCapTestEnv(t, &stubCapRunner{reply: "ok"})
+	projDir := t.TempDir()
+	otherDir := t.TempDir()
+	bot, err := st.Create(CreateInput{
+		Handle:    "fullbot",
+		Name:      "完全访问",
+		ChatLevel: "full",
+		Grants:    []Grant{{Kind: "project", Target: projDir, Level: "commands"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs.SetEventSink(func(ev task.Event) {})
+	approver := cs.BuildApprover(bot, bot.MainSessionID, bot.DefaultChatID, projDir, false)
+
+	// 授权范围内、非 NoCache 的危险命令（如 rm -rf）在完全访问下应自动放行。
+	ok, err := approver(context.Background(), task.ApprovalRequest{
+		Tool: "run_command", Action: "删除构建目录", Target: "rm -rf build", Category: "command",
+	})
+	if err != nil || !ok {
+		t.Fatalf("完全访问下授权内危险命令应自动放行: ok=%v err=%v", ok, err)
+	}
+
+	// 越权目录里的危险写入仍必须升级审批，不能被完全访问越过授权边界。
+	ok, err = approver(context.Background(), task.ApprovalRequest{
+		Tool: "write_file", Action: "删除文件", Target: otherDir + "/x.go", Detail: "delete_file", Category: "file_write",
+	})
+	if ok || err == nil {
+		t.Fatalf("完全访问下越权写入仍应升级审批: ok=%v err=%v", ok, err)
+	}
+
+	// 标记 NoCache 的敏感读取与电脑操控始终要人工确认。
+	ok, err = approver(context.Background(), task.ApprovalRequest{
+		Tool: "read_file", Action: "访问敏感文件或目录", Target: projDir + "/.env", Category: "sensitive_read", NoCache: true,
+	})
+	if ok || err == nil {
+		t.Fatalf("完全访问下敏感文件读取仍应升级审批: ok=%v err=%v", ok, err)
+	}
+	ok, err = approver(context.Background(), task.ApprovalRequest{
+		Tool: "desktop_action", Action: "操控桌面", Target: "click", Category: "desktop_control", NoCache: true,
+	})
+	if ok || err == nil {
+		t.Fatalf("完全访问下电脑操控仍应升级审批: ok=%v err=%v", ok, err)
+	}
+}
+
 func TestInteractiveApprovalWaitsForDecision(t *testing.T) {
 	st, cs := openCapTestEnv(t, &stubCapRunner{reply: "ok"})
 	projDir := t.TempDir()

@@ -1607,3 +1607,126 @@ details.bot-notice-group {
   left: auto;
   right: 16px;
 }
+
+
+/* ========================================================================== */
+/* 权限模式弹层：紧凑四档样式（图标 + 名称，单行、选中打勾、完全访问红字警示）     */
+/* ========================================================================== */
+
+.bot-perm-popover {
+  width: 320px;
+  padding: 12px 10px 10px;
+  gap: 4px;
+}
+
+.bot-perm-head {
+  align-items: center;
+  padding: 0 4px 6px;
+}
+
+.bot-perm-head span {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dim);
+}
+
+.bot-perm-head small {
+  font-size: 11px;
+  color: var(--dimmer);
+  white-space: nowrap;
+}
+
+.bot-perm-list {
+  gap: 1px;
+}
+
+.bot-perm-row {
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 8px;
+}
+
+.bot-perm-row:hover,
+.bot-perm-row.chosen {
+  background: var(--hover);
+  border: none;
+}
+
+.bot-perm-row-icon {
+  width: 18px;
+  height: 18px;
+  margin-top: 0;
+  color: var(--dim);
+}
+
+.bot-perm-row.chosen .bot-perm-row-icon {
+  color: var(--text);
+}
+
+.bot-perm-row-main {
+  flex-direction: row;
+  align-items: center;
+}
+
+.bot-perm-row-main strong {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.bot-perm-row-side {
+  margin-top: 0;
+  font-size: 11.5px;
+  color: var(--dimmer);
+}
+
+.bot-perm-check {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.bot-perm-row-side kbd {
+  min-width: 14px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: 11.5px var(--mono, ui-monospace, 'SF Mono', Menlo, monospace);
+  color: var(--dimmer);
+  text-align: right;
+}
+
+.bot-perm-divider {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--line);
+}
+
+.bot-perm-row.danger .bot-perm-row-icon,
+.bot-perm-row.danger strong {
+  color: var(--red, #ff7b72);
+}
+
+.bot-perm-row.danger.chosen {
+  background: color-mix(in srgb, var(--red, #ff7b72) 10%, transparent);
+}
+
+.bot-perm-row.danger.chosen .bot-perm-row-icon {
+  color: var(--red, #ff7b72);
+}
+
+.bot-perm-row.danger .bot-perm-check {
+  color: var(--text);
+}
+
+.bot-perm-foot {
+  margin-top: 4px;
+  padding: 10px 4px 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--dim);
+  border-top: 1px solid var(--line);
+}

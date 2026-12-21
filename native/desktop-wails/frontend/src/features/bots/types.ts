@@ -24,13 +24,13 @@ export interface AgentDescriptor {
 
 export type LocalGrantLevel = 'read' | 'write' | 'commands' | 'full';
 /** 对话权限：在授权级别之外增加 ask —— 每次写文件/执行命令前都先人工审批。 */
-export type BotChatLevel = LocalGrantLevel | 'ask';
+export type BotChatLevel = LocalGrantLevel | 'ask' | 'workspace';
 
 /**
  * Bot 对话权限在界面中只暴露三档：引擎里 write / commands / full 对对话权限没有行为差异
  * （实际操作范围由 Bot 的授权条目决定），真实行为只有只读、逐次审批、按授权自动批准三种。
  */
-export type BotChatMode = 'read' | 'ask' | 'commands';
+export type BotChatMode = 'read' | 'workspace' | 'commands' | 'full';
 
 export interface BotChatModeOption {
   id: BotChatMode;
@@ -39,17 +39,20 @@ export interface BotChatModeOption {
 }
 
 export const BOT_CHAT_MODES: BotChatModeOption[] = [
-  { id: 'read', label: '只读', hint: '只查看和分析，不改文件也不执行命令' },
-  { id: 'ask', label: '逐次审批', hint: '每次改文件或执行命令前都先停下来等你确认' },
-  { id: 'commands', label: '自动批准', hint: '授权范围内的文件修改与命令自动放行，越权、高风险与 SSH 仍需你审批' },
+  { id: 'read', label: '只读', hint: '只读查看与分析，不修改文件也不执行命令' },
+  { id: 'workspace', label: '工作区访问', hint: '可读写授权目录里的文件，执行命令与越权操作需你确认' },
+  { id: 'commands', label: '自动审查', hint: '安全操作自动放行，危险命令、敏感读取等风险操作升级审批' },
+  { id: 'full', label: '完全访问', hint: '授权范围内所有操作直接执行，不再逐项弹出审批' },
 ];
 
-/** 兼容旧数据：write / full 与 commands 在引擎里行为一致，统一显示为「自动批准」。 */
+/** 兼容旧数据：write / ask 归为工作区访问，commands 归为自动审查，full 保留为完全访问。 */
 export function normalizeBotChatMode(level?: string | null): BotChatMode {
   const v = String(level || '').trim().toLowerCase();
   if (v === 'read') return 'read';
-  if (v === 'ask') return 'ask';
-  return 'commands';
+  if (v === 'workspace' || v === 'write' || v === 'ask') return 'workspace';
+  if (v === 'full') return 'full';
+  if (v === 'commands') return 'commands';
+  return 'read';
 }
 
 export function botChatModeOption(level?: string | null): BotChatModeOption {
@@ -396,6 +399,7 @@ export const GRANT_LEVEL_LABELS: Record<LocalGrantLevel | SSHGrantLevel | BotCha
   read: '只读',
   write: '读写文件',
   commands: '读写 + 命令',
+  workspace: '工作区访问',
   full: '完全访问',
   exec: '可执行',
   ask: '逐次审批',

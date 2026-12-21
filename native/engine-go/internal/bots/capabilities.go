@@ -807,6 +807,11 @@ func (s *ChatService) BuildApprover(
 			return false, nil
 		}
 
+		chatLevel := strings.ToLower(strings.TrimSpace(bot.ChatLevel))
+		fullAccess := chatLevel == "full"
+		// 工作区访问（兼容旧值 write）：授权内可自动改文件，但执行命令一律先人工确认。
+		workspaceOnly := chatLevel == "workspace" || chatLevel == "write" 
+
 		autoApprove := func(note string) (bool, error) {
 			// 「逐次审批」模式：即使操作在 Bot 授权范围内，也不自动放行，改为挂起等待人工确认。
 			if strings.EqualFold(strings.TrimSpace(bot.ChatLevel), "ask") {
@@ -823,7 +828,11 @@ func (s *ChatService) BuildApprover(
 		}
 
 		if dangerous, reason := isDangerousApproval(req); dangerous {
-			return escalate(reason, true)
+			// 「完全访问」模式：授权范围内的普通危险操作（如删除、强制推送）仍继续走下方授权校验并自动放行；
+			// SSH、敏感文件、电脑/浏览器操控等标记 NoCache 的操作始终需要人工审批，不被完全访问绕过。
+			if !(fullAccess && !req.NoCache) {
+				return escalate(reason, true)
+			}
 		}
 
 		toolLower := strings.ToLower(strings.TrimSpace(req.Tool))
@@ -869,7 +878,7 @@ func (s *ChatService) BuildApprover(
 			return autoApprove("授权项目内文件写入")
 		}
 
-		// 命令执行：必须具备 commands 或 full 授权
+		// 命令执行：必须具备 commands 或 full 授权；工作区访问模式下即使有授权也先询问。
 		if catLower == "command" || toolLower == "run_command" {
 			checkPath := strings.TrimSpace(projectPath)
 			if checkPath == "" {
@@ -878,6 +887,9 @@ func (s *ChatService) BuildApprover(
 			_, level, err := CheckWorkGrant(bot, checkPath)
 			if err != nil || (level != "commands" && level != "full") {
 				return escalate("Bot 缺少 commands/full 命令执行授权", true)
+			}
+			if workspaceOnly {
+				return escalate("当前为工作区访问模式，执行命令前需要你确认", true)
 			}
 			return autoApprove("授权范围内普通命令执行")
 		}

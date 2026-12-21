@@ -679,49 +679,74 @@ async function test() {
   assert(q('.bot-ws-side')?.textContent.includes('已暂停运行'), '保存后设置页应显示暂停状态');
   console.log('bot edit page OK');
 
-  // 默认对话权限切到「逐次审批」：保存到 Bot，设置页提示并保持选择。
+  // 默认对话权限切到「工作区访问」：保存到 Bot，设置页提示并保持选择。
   const wsPermSelect = q('#bot-chat-level');
   assert(wsPermSelect, '设置页应提供默认对话权限切换');
-  wsPermSelect.value = 'ask';
+  assert.deepEqual(
+    Array.from(wsPermSelect.options).map((o) => o.value),
+    ['read', 'workspace', 'commands', 'full'],
+    '设置页权限下拉应提供只读/工作区访问/自动审查/完全访问四档',
+  );
+  wsPermSelect.value = 'workspace';
   wsPermSelect.dispatchEvent(new w.Event('change', { bubbles: true }));
   await wait(200);
-  const wsPermReq = botUpdateRequests.find((r) => r.chatLevel === 'ask');
-  assert(wsPermReq, '切换逐次审批应调用 bots.update');
-  assert(String(q('.bot-chat-level-notice')?.textContent || '').includes('逐次审批'), '切换后应提示已切换为逐次审批');
-  assert(q('#bot-chat-level')?.value === 'ask', '权限下拉应保持逐次审批');
-  console.log('bot ask mode OK');
+  const wsPermReq = botUpdateRequests.find((r) => r.chatLevel === 'workspace');
+  assert(wsPermReq, '切换工作区访问应调用 bots.update');
+  assert(String(q('.bot-chat-level-notice')?.textContent || '').includes('工作区访问'), '切换后应提示已切换为工作区访问');
+  assert(q('#bot-chat-level')?.value === 'workspace', '权限下拉应保持工作区访问');
+  console.log('bot workspace mode OK');
 
-  // Bot 输入区权限模式胶囊与弹层：只保留三档真实有差异的模式，支持点击与数字键切换。
+  // Bot 输入区权限模式胶囊与弹层：四档紧凑样式（选中的打勾，其余显示编号，完全访问红字警示）。
   assert(q('.sb-bot-chat-row.active .sb-bot-chat-ico'), '侧栏当前对话行应显示对话图标');
   const permPill = q('.bot-perm-pill');
   assert(permPill, 'Bot 输入区应提供权限模式胶囊');
-  assert(permPill.textContent.includes('逐次审批'), '权限胶囊应显示当前对话权限');
+  assert(permPill.textContent.includes('工作区访问'), '权限胶囊应显示当前对话权限');
   permPill.click();
   await wait();
   assert(q('.bot-perm-popover'), '点击权限胶囊应展开权限模式弹层');
   const permRows = Array.from(w.document.querySelectorAll('.bot-perm-row'));
   assert.deepEqual(
     permRows.map((r) => r.querySelector('strong')?.textContent),
-    ['只读', '逐次审批', '自动批准'],
-    '权限弹层应只列出三档模式',
+    ['只读', '工作区访问', '自动审查', '完全访问'],
+    '权限弹层应列出四档模式',
   );
-  assert(q('.bot-perm-head')?.textContent.includes('1–3'), '弹层提示应说明按 1–3 切换');
-  assert.equal(q('.bot-perm-row.chosen strong')?.textContent, '逐次审批', '当前生效模式应有选中标记');
-  assert(q('.bot-perm-foot')?.textContent.includes('每次改文件或执行命令前都先停下来等你确认'), '弹层底部应说明当前模式含义');
+  assert(q('.bot-perm-head')?.textContent.includes('⇧→ 切换模式'), '弹层标题栏应提示 ⇧→ 切换模式');
+  assert(q('.bot-perm-divider'), '完全访问前应有分隔线');
+  assert(q('.bot-perm-row.danger strong')?.textContent === '完全访问', '完全访问行应使用警示样式');
+  assert.equal(q('.bot-perm-row.chosen strong')?.textContent, '工作区访问', '当前生效模式应有选中标记');
+  assert(q('.bot-perm-row:not(.chosen) kbd'), '未选中的模式应显示数字快捷键');
+  assert(!q('.bot-perm-row.chosen kbd'), '选中的模式只显示勾选标记');
+  assert(q('.bot-perm-foot')?.textContent.includes('可读写授权目录里的文件'), '弹层底部应说明当前模式含义');
   w.dispatchEvent(new w.KeyboardEvent('keydown', { key: '1', bubbles: true }));
   await wait(200);
   assert.equal(q('.bot-perm-popover'), null, '用数字键切换后弹层应收起');
   assert(botUpdateRequests.some((r) => r.chatLevel === 'read'), '按 1 应切换到只读模式');
   assert(q('.bot-perm-pill')?.textContent.includes('只读'), '切换后权限胶囊应更新为只读');
   assert(q('.bot-perm-notice')?.textContent.includes('只读'), '切换后输入区应给出提示');
+  // ⇧→ 循环切换：只读的下一档为工作区访问。
+  q('.bot-perm-pill').click();
+  await wait();
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+  await wait(200);
+  assert(botUpdateRequests.filter((r) => r.chatLevel === 'workspace').length >= 2, '按 ⇧→ 应切换到下一档工作区访问');
+  assert(q('.bot-perm-pill')?.textContent.includes('工作区访问'), '⇧→ 切换后胶囊应更新为工作区访问');
   q('.bot-perm-pill').click();
   await wait();
   Array.from(w.document.querySelectorAll('.bot-perm-row'))
-    .find((r) => r.querySelector('strong')?.textContent === '自动批准')
+    .find((r) => r.querySelector('strong')?.textContent === '自动审查')
     .click();
   await wait(200);
-  assert(botUpdateRequests.some((r) => r.chatLevel === 'commands'), '点击自动批准应切换为按授权自动放行');
-  assert(q('#bot-chat-level')?.value === 'commands', '设置页默认对话权限下拉应同步为自动批准');
+  assert(botUpdateRequests.some((r) => r.chatLevel === 'commands'), '点击自动审查应切换为安全操作自动放行');
+  assert(q('#bot-chat-level')?.value === 'commands', '设置页默认对话权限下拉应同步为自动审查');
+  q('.bot-perm-pill').click();
+  await wait();
+  Array.from(w.document.querySelectorAll('.bot-perm-row'))
+    .find((r) => r.querySelector('strong')?.textContent === '完全访问')
+    .click();
+  await wait(200);
+  assert(botUpdateRequests.some((r) => r.chatLevel === 'full'), '点击完全访问应切换为完全访问模式');
+  assert(q('.bot-perm-pill')?.classList.contains('full-access'), '完全访问模式胶囊应有警示样式');
+  assert(q('.bot-perm-pill')?.textContent.includes('完全访问'), '切换后胶囊应显示完全访问');
   q('.bot-perm-pill').click();
   await wait();
   w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

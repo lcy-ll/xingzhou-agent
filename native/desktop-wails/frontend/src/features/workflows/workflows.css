@@ -408,6 +408,21 @@
 }
 
 /* 执行蓝图与节点配置 */
+/* 工作流蓝图与编辑器使用更宽的版心，给流程图画布留出足够操作空间。 */
+.wf-page-wide {
+  padding: 24px 28px 48px;
+}
+
+.wf-page-wide-inner {
+  max-width: 1360px;
+}
+
+@media (max-width: 900px) {
+  .wf-page-wide {
+    padding: 20px 16px 40px;
+  }
+}
+
 .wf-blueprint-head {
   display: flex;
   align-items: center;
@@ -474,10 +489,14 @@
 
 .wf-blueprint-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 330px;
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 18px;
   align-items: start;
   margin-top: 12px;
+}
+
+.wf-blueprint-canvas {
+  min-width: 0;
 }
 
 @media (max-width: 1100px) {
@@ -722,6 +741,15 @@
 
 .wf-canvas.panning {
   cursor: grabbing;
+}
+
+/* 全屏查看流程图：脱离页面版心铺满窗口，Esc 或再次点击按钮退出。 */
+.wf-canvas.expanded {
+  position: fixed;
+  inset: 16px;
+  height: auto !important;
+  z-index: 9500;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.42);
 }
 
 .wf-canvas-stage {
@@ -1093,7 +1121,8 @@
   color: var(--text);
 }
 
-.wf-canvas-tools .wf-canvas-fit {
+.wf-canvas-tools .wf-canvas-fit,
+.wf-canvas-tools .wf-canvas-expand {
   width: auto;
   padding: 0 9px;
   border-radius: 999px;

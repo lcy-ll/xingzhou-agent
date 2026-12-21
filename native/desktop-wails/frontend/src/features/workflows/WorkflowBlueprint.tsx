@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ModelInfo, ProjectRecord } from '../../types';
 import type { WorkflowRecord, WorkflowTaskRecord } from '../bots/types';
 import { approveWorkflow, startWorkflowTaskWithConfig, validateWorkflow } from './api';
-import { WorkflowCanvas } from './WorkflowCanvas';
+import { WorkflowCanvas, useWorkflowCanvasHeight } from './WorkflowCanvas';
 import {
   PERMISSION_HINT,
   PERMISSION_LABEL,
@@ -46,6 +46,7 @@ export function WorkflowBlueprint({ workflow, projects, models, onBack, onEdit, 
   const [busy, setBusy] = useState(false);
   const [approving, setApproving] = useState(false);
   const [error, setError] = useState('');
+  const canvasHeight = useWorkflowCanvasHeight(540, 760, 0.68);
 
   const needsApproval = !workflow.approvedHash || workflow.approvedHash !== workflow.hash;
 
@@ -171,8 +172,8 @@ export function WorkflowBlueprint({ workflow, projects, models, onBack, onEdit, 
   };
 
   return (
-    <div className="wb-page">
-      <div className="wb-page-inner">
+    <div className="wb-page wf-page-wide">
+      <div className="wb-page-inner wf-page-wide-inner">
         <div className="wf-blueprint-head">
           <button type="button" className="wb-btn-ghost" onClick={onBack}>
             ← 返回工作流库
@@ -307,7 +308,7 @@ export function WorkflowBlueprint({ workflow, projects, models, onBack, onEdit, 
                 definition={definition}
                 selectedStepId={selectedStep}
                 onSelectStep={setSelectedStep}
-                height={480}
+                height={canvasHeight}
                 stepInfo={(step) => {
                   const pin = pinOf(step.id);
                   const pinModel = pin.modelId || step.model || '';

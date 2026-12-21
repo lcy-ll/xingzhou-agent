@@ -323,8 +323,8 @@ export function WorkflowsPage({
 
   if (mode === 'editor') {
     return (
-      <div className="wb-page">
-        <div className="wb-page-inner">
+      <div className="wb-page wf-page-wide">
+        <div className="wb-page-inner wf-page-wide-inner">
           <WorkflowEditor
             key={editing?.id || `draft-${draftNonce}`}
             workflow={editing}

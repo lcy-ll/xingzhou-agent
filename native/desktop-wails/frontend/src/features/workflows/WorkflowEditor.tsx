@@ -5,7 +5,7 @@ import type { ModelInfo } from '../../types';
 import type { WorkflowRecord } from '../bots/types';
 import { approveWorkflow, planWorkflow, updateWorkflow, validateWorkflow } from './api';
 import { serializeWorkflowYaml, WORKFLOW_TEMPLATES } from './templates';
-import { WorkflowCanvas, type WorkflowCanvasStepInfo } from './WorkflowCanvas';
+import { WorkflowCanvas, useWorkflowCanvasHeight, type WorkflowCanvasStepInfo } from './WorkflowCanvas';
 import type { WorkflowDefinition, WorkflowHandIn, WorkflowOutcome, WorkflowStep, WorkflowStepMode } from './types';
 import { HAND_IN_LABEL, PERMISSION_LABEL, STEP_MODE_LABEL } from './types';
 
@@ -52,6 +52,7 @@ export function WorkflowEditor({ workflow, draft, models = [], onCreate, onSaved
   const [refineText, setRefineText] = useState('');
   const [refining, setRefining] = useState(false);
   const [refineNotice, setRefineNotice] = useState('');
+  const canvasHeight = useWorkflowCanvasHeight(560, 760, 0.68);
 
   const validate = useCallback(async (raw: string): Promise<WorkflowDefinition | null> => {
     if (!raw.trim()) {
@@ -502,7 +503,7 @@ export function WorkflowEditor({ workflow, draft, models = [], onCreate, onSaved
                     selectedStepId={selectedStepId}
                     onSelectStep={setSelectedStepId}
                     stepInfo={stepInfo}
-                    height={520}
+                    height={canvasHeight}
                     toolbarExtra={
                       <button type="button" className="wf-canvas-add-btn" onClick={handleAddStep}>
                         ＋ 添加步骤
@@ -941,7 +942,7 @@ export function WorkflowEditor({ workflow, draft, models = [], onCreate, onSaved
                     <h2 className="wb-section-title">实时画布预览</h2>
                     <span className="wb-section-sub">{definition.steps.length} 步</span>
                   </div>
-                  <WorkflowCanvas definition={definition} stepInfo={stepInfo} height={420} />
+                  <WorkflowCanvas definition={definition} stepInfo={stepInfo} height={480} />
                 </section>
               ) : (
                 <div className="wb-empty">修正 YAML 校验错误后会在这里实时渲染步骤流程图。</div>

@@ -22,6 +22,22 @@ interface Props {
   toolbarExtra?: ReactNode;
 }
 
+/** 画布高度：按窗口高度自适应，保证流程图在小屏不局促、大屏更舒展。 */
+export function useWorkflowCanvasHeight(min = 520, max = 760, ratio = 0.68): number {
+  const compute = () => {
+    if (typeof window === 'undefined') return min;
+    return Math.round(Math.max(min, Math.min(max, window.innerHeight * ratio)));
+  };
+  const [height, setHeight] = useState(compute);
+  useEffect(() => {
+    const onResize = () => setHeight(compute());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [min, max, ratio]);
+  return height;
+}
+
 const NODE_W = 246;
 const NODE_H = 108;
 const GAP_X = 48;
@@ -299,6 +315,8 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
   const viewRef = useRef(view);
   viewRef.current = view;
   const [panning, setPanning] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const interactedRef = useRef(false);
   const dragRef = useRef<{ px: number; py: number; vx: number; vy: number } | null>(null);
   const [innerSelected, setInnerSelected] = useState<string | null>(null);
   const activeStepId = selectedStepId !== undefined ? selectedStepId : innerSelected;
@@ -309,11 +327,12 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
     const rect = el.getBoundingClientRect();
     const w = rect.width || 800;
     const h = rect.height || height;
-    const scale = Math.max(0.4, Math.min(1, Math.min((w - 28) / layout.width, (h - 28) / layout.height)));
+    interactedRef.current = false;
+    const scale = Math.max(0.4, Math.min(1.15, Math.min((w - 32) / layout.width, (h - 32) / layout.height)));
     setView({
       scale,
       x: (w - layout.width * scale) / 2,
-      y: Math.max(12, (h - layout.height * scale) / 2),
+      y: Math.max(14, (h - layout.height * scale) / 2),
     });
   }, [layout.width, layout.height, height]);
 
@@ -321,21 +340,33 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
     fitView();
   }, [fitView]);
 
-  // 容器尺寸首次可用时（布局尚未完成）再适配一次。
+  // 容器尺寸变化时（首次布局完成、窗口缩放、全屏切换）自动重新适配，用户手动缩放/平移后不再打扰。
   useEffect(() => {
     const el = wrapRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    let settled = false;
     const observer = new ResizeObserver(() => {
-      if (settled) return;
-      if (el.getBoundingClientRect().width > 0) {
-        settled = true;
-        fitView();
-      }
+      if (interactedRef.current) return;
+      if (el.getBoundingClientRect().width > 0) fitView();
     });
     observer.observe(el);
     return () => observer.disconnect();
   }, [fitView]);
+
+  // 进入/退出全屏后容器尺寸变化，重新适配视图。
+  useEffect(() => {
+    const timer = window.setTimeout(() => fitView(), 0);
+    return () => window.clearTimeout(timer);
+  }, [expanded, fitView]);
+
+  // 全屏时按 Esc 退出。
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setExpanded(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expanded]);
 
   // 滚轮缩放以光标为中心；需要非 passive 监听才能阻止页面滚动。
   useEffect(() => {
@@ -346,6 +377,7 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
       const rect = el.getBoundingClientRect();
       const px = event.clientX - rect.left;
       const py = event.clientY - rect.top;
+      interactedRef.current = true;
       const current = viewRef.current;
       const factor = Math.exp(-event.deltaY * 0.0015);
       const nextScale = Math.min(1.8, Math.max(0.3, current.scale * factor));
@@ -361,6 +393,7 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
   }, []);
 
   const zoomBy = (factor: number) => {
+    interactedRef.current = true;
     const el = wrapRef.current;
     const rect = el?.getBoundingClientRect();
     const cx = (rect?.width || 800) / 2;
@@ -380,6 +413,7 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
     if (event.button !== 0) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('.wf-cv-node, .wf-cv-end, .wf-canvas-tools, .wf-canvas-top-tools')) return;
+    interactedRef.current = true;
     dragRef.current = { px: event.clientX, py: event.clientY, vx: viewRef.current.x, vy: viewRef.current.y };
     setPanning(true);
     try {
@@ -421,8 +455,9 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
   return (
     <div
       ref={wrapRef}
-      className={`wf-canvas${panning ? ' panning' : ''}`}
-      style={{ height }}
+      className={`wf-canvas${panning ? ' panning' : ''}${expanded ? ' expanded' : ''}`}
+      style={expanded ? undefined : { height }}
+      data-fullscreen={expanded ? 'true' : 'false'}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={endDrag}
@@ -568,6 +603,15 @@ export function WorkflowCanvas({ definition, selectedStepId, onSelectStep, stepI
         </button>
         <button type="button" className="wf-canvas-fit" title="适应画布" onClick={fitView}>
           适应
+        </button>
+        <button
+          type="button"
+          className="wf-canvas-expand"
+          aria-label={expanded ? '退出全屏' : '全屏查看'}
+          title={expanded ? '退出全屏（Esc）' : '全屏查看流程图'}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? '退出全屏' : '全屏'}
         </button>
       </div>
       <div className="wf-canvas-hint">拖动画布平移 · 滚轮缩放 · 点击节点查看</div>

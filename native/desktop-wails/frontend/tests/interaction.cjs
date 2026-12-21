@@ -2747,6 +2747,7 @@ steps:
   await wait(200);
   assert(q('.wf-blueprint-head')?.textContent.includes('权限与节点'), '应进入执行蓝图');
   assert(q('.wf-canvas'), '蓝图应显示图形画布');
+  assert(q('.wb-page-inner.wf-page-wide-inner'), '蓝图应使用加宽版心，给画布留出更大的操作空间');
   assert.equal(w.document.querySelectorAll('.wf-cv-node').length, 2, '蓝图应显示两个步骤节点');
   assert(q('.wf-blueprint-head').textContent.includes('2 步'), '蓝图头部应显示步数统计');
   assert.equal(w.document.querySelectorAll('.wf-cv-edge').length, 2, '画布应绘制两条流转连线');
@@ -2759,6 +2760,20 @@ steps:
   stepBNode.click();
   await wait();
   assert(q('.wf-bp-inspector')?.textContent.includes('第 2 步 · 步骤B'), '点击画布节点应切换检查器');
+  const expandBtn = Array.from(w.document.querySelectorAll('.wf-canvas-tools button')).find(
+    (b) => b.getAttribute('aria-label') === '全屏查看',
+  );
+  assert(expandBtn, '画布工具条应提供全屏查看按钮');
+  expandBtn.click();
+  await wait();
+  assert(q('.wf-canvas.expanded'), '点击全屏后画布应铺满窗口');
+  const exitExpandBtn = Array.from(w.document.querySelectorAll('.wf-canvas-tools button')).find(
+    (b) => b.getAttribute('aria-label') === '退出全屏',
+  );
+  assert(exitExpandBtn, '全屏后按钮应切换为退出全屏');
+  exitExpandBtn.click();
+  await wait();
+  assert(!q('.wf-canvas.expanded'), '退出全屏后画布应恢复内嵌显示');
   const zoomBefore = q('.wf-canvas-zoom')?.textContent;
   Array.from(w.document.querySelectorAll('.wf-canvas-tools button')).find((b) => b.getAttribute('aria-label') === '放大').click();
   await wait();

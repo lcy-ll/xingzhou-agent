@@ -2290,6 +2290,284 @@
   }
 }
 
+/* ========================================================================== */
+/* 聊天界面统一：普通聊天与 Bot 工作台共用同一套转录、输入区与审批视觉            */
+/* ========================================================================== */
+
+/* 消息流：统一版心、间距与用户气泡（对齐 Bot 简洁转录） */
+.thread-column {
+  max-width: 780px;
+  gap: 16px;
+}
+.user-bubble {
+  max-width: min(78%, 640px);
+  padding: 8px 14px;
+  border: none;
+  border-radius: 14px;
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: none;
+}
+:root[data-theme="light"] .user-bubble {
+  background: var(--raised);
+  border-color: transparent;
+}
+.user-text {
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.markdown-body {
+  line-height: 1.7;
+}
+
+/* 输入卡片：与 Bot 输入区同款尺寸、圆角、阴影与聚焦态 */
+.composer-card {
+  width: min(780px, 100%);
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+  gap: 6px;
+}
+.composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+}
+.composer-textarea {
+  min-height: 48px;
+  padding: 4px 4px 2px;
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.composer-foot {
+  padding-top: 0;
+  border-top: none;
+  gap: 8px;
+}
+
+/* 模式与工作流选择器：并入底栏左侧，改为与权限/模型按钮一致的紧凑胶囊 */
+.composer-plan-row {
+  padding: 0;
+  margin: 0;
+  border: none;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.composer-plan-mode {
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 12px;
+  gap: 5px;
+}
+.composer-plan-mode:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.composer-plan-row.active .composer-plan-mode {
+  background: var(--accent-soft);
+  border: none;
+  color: var(--accent);
+}
+.composer-plan-tag {
+  font-size: 11.5px;
+  color: var(--dimmer);
+  opacity: 1;
+}
+.composer-plan-chip {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+.composer-plan-model {
+  height: 26px;
+}
+
+/* 底栏按钮：与 Bot 输入区同款（+ / 权限 / 模型 / 发送） */
+.composer-plus-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--dim);
+}
+.composer-plus-btn:hover,
+.composer-plus-btn.active {
+  background: var(--hover);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+.composer-foot .permission-pill {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  gap: 5px;
+}
+.composer-ghost-btn {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 9px;
+  font-size: 12px;
+  gap: 6px;
+}
+.composer-model-anchor .composer-ghost-btn {
+  max-width: 220px;
+}
+.composer-foot .send-btn,
+.composer-foot .stop-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: none;
+}
+.composer-foot .send-btn {
+  background: var(--accent);
+  color: #ffffff;
+}
+.composer-foot .send-btn:hover:not(:disabled) {
+  background: var(--accent-strong);
+  box-shadow: none;
+}
+.composer-foot .stop-btn {
+  background: rgba(255, 123, 114, 0.14);
+  border: 1px solid rgba(255, 123, 114, 0.34);
+  color: #ffb6b0;
+}
+
+/* 模型弹层（复用 Bot 同款 .bot-model-* 分组样式）：搜索与底部管理入口适配 */
+.composer-model-popover .composer-model-search {
+  margin: 0;
+  flex: none;
+}
+.composer-model-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.composer-model-foot > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-model-manage {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.composer-model-manage:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+/* 审批卡片：与 Bot 审批卡片同款视觉，保留主聊天的预览与任务级授权按钮 */
+.composer-dock .approval-card {
+  max-width: 780px;
+  margin: 0 auto 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  gap: 8px;
+}
+.composer-dock .approval-card.is-no-cache {
+  border-color: var(--line-strong);
+}
+.composer-dock .approval-title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.composer-dock .approval-title .ico {
+  color: var(--accent);
+}
+.composer-dock .approval-tool-tag {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--raised);
+  color: var(--dim);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11px;
+}
+.composer-dock .approval-target {
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--text);
+}
+.composer-dock .approval-detail {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--dim);
+}
+.composer-dock .approval-actions {
+  gap: 7px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.composer-dock .approval-actions .btn-ghost.sm,
+.composer-dock .approval-actions .btn-outline.sm,
+.composer-dock .approval-actions .btn-primary.sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none;
+}
+.composer-dock .approval-actions .btn-ghost.sm {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--dim);
+}
+.composer-dock .approval-actions .btn-ghost.sm:hover {
+  border-color: color-mix(in srgb, var(--red) 55%, var(--line));
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+  color: var(--red);
+}
+.composer-dock .approval-actions .btn-outline.sm {
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.composer-dock .approval-actions .btn-outline.sm:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.composer-dock .approval-actions .btn-primary.sm {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--green);
+  font-weight: 600;
+}
+.composer-dock .approval-actions .btn-primary.sm:hover {
+  border-color: color-mix(in srgb, var(--green) 32%, transparent);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+}
+
 /* 容器窄化时保持输入区与消息区留白平衡 */
 @container center-pane (max-width: 600px) {
   .thread-scroll {

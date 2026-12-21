@@ -2469,3 +2469,13 @@ details.bot-process-group {
 .bot-process-toggle.off {
   opacity: 0.65;
 }
+
+/* 输入区发送/停止按钮：与普通聊天底栏按钮统一尺寸与圆角 */
+.bot-chat-pane .bot-composer-actions .wb-btn-accent.bot-send-btn,
+.bot-chat-pane .bot-composer-actions .wb-btn-ghost.bot-stop-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+}

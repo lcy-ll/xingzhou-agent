@@ -3014,6 +3014,7 @@ steps:
         window.__composerPlanCalls = [];
         window.__composerSendCalls = [];
         window.__composerStartCalls = [];
+        window.__composerModelPicks = [];
         const wfList = [{
           id: 'wf-1', name: '已批准流程', yaml: 'name: x', hash: 'h', approvedHash: 'h',
           enabled: true, source: 'local', createdAt: '', updatedAt: '',
@@ -3032,7 +3033,8 @@ steps:
           return React.createElement(Composer, {
             mode: 'core', canSend: true, isRunning: false, activeProject: null,
             models: [
-              { id: 'prov1:m1', name: '规划模型', supportsImage: false },
+              { id: 'prov1:m1', name: '规划模型', provider: 'lcy 本机', local: true, supportsImage: false },
+              { id: 'prov2:m2', name: '备用模型', provider: '云端服务', supportsImage: true },
               { id: 'cli:c1:m', name: 'CLI 模型', supportsImage: false, cliEngineId: 'c1' },
             ],
             activeModelId: 'prov1:m1', reasoningOverride: '',
@@ -3040,7 +3042,7 @@ steps:
             draftText: text, draftImages: [], composerContext: ctx, pendingInstructions: [], pendingApproval: null,
             activeTaskId: null, focusSeq: 0, onDraftTextChange: setText, onAddImages: () => {}, onRemoveImage: () => {},
             onComposerContextChange: setCtx, onUpdatePending: () => {}, onResolveApproval: () => {}, onSetFullAccess: () => {},
-            onListProjectFiles: async () => [], onSelectModel: () => {}, onSelectReasoning: () => {},
+            onListProjectFiles: async () => [], onSelectModel: (id) => window.__composerModelPicks.push(id), onSelectReasoning: () => {},
             onOpenSettings: () => {}, onOpenInsights: () => {}, onPlanWorkflow,
             workflows: wfList, onStartWorkflow, onOpenWorkflowBlueprint: () => {},
             onSteer: async () => {}, onSend: () => window.__composerSendCalls.push(ctx), onCancel: () => {}, onWarn: () => {},
@@ -3073,7 +3075,7 @@ steps:
   const planChips = Array.from(w.document.querySelectorAll('.composer-plan-chip'));
   assert.equal(planChips.length, 2, '自动规划模式应由你拍板与允许并行两个选项');
   const planModelOpts = Array.from(q('.composer-plan-model').options).map((o) => o.value);
-  assert.deepEqual(planModelOpts, ['prov1:m1'], '规划模型下拉只列内置模型');
+  assert.deepEqual(planModelOpts, ['prov1:m1', 'prov2:m2'], '规划模型下拉只列内置模型（不含 CLI）');
   const decisionChip = planChips.find((b) => b.textContent.includes('由你拍板'));
   const parallelPlanChip = planChips.find((b) => b.textContent.includes('允许并行'));
   assert.equal(decisionChip.getAttribute('aria-pressed'), 'true', '由你拍板默认开启');
@@ -3092,6 +3094,25 @@ steps:
   assert.equal(q('.composer-textarea').value, '', '生成后应清空输入框');
   assert.equal(q('.composer-plan-chip'), null, '生成后应退出自动规划模式');
   console.log('composer workflow plan mode OK');
+
+  // 普通聊天与 Bot 输入区统一：模式选择器并入底栏，模型按钮带状态圆点，模型弹层按本地/云端分组。
+  assert(q('.composer-foot .composer-plan-row'), '模式与工作流选择器应并入底栏左侧');
+  assert(q('.composer-model-btn .bot-model-dot'), '模型按钮应与 Bot 一致带状态圆点');
+  q('.composer-model-btn').click();
+  await wait();
+  assert(q('.composer-model-popover'), '点击模型按钮应展开分组模型弹层');
+  const chatModelTabs = Array.from(w.document.querySelectorAll('.composer-model-popover .bot-model-group-tab'));
+  assert(chatModelTabs.some((t) => t.textContent.includes('本地模型')) && chatModelTabs.some((t) => t.textContent.includes('云端模型')), '普通聊天模型弹层应列出本地模型/云端模型分组');
+  assert(q('.composer-model-popover .bot-model-row.chosen')?.textContent.includes('规划模型'), '当前模型应在弹层中标记为选中');
+  chatModelTabs.find((t) => t.textContent.includes('云端模型')).click();
+  await wait();
+  const altModelRow = Array.from(w.document.querySelectorAll('.composer-model-popover .bot-model-row')).find((r) => r.textContent.includes('备用模型'));
+  assert(altModelRow, '切换分组后应显示该分组模型');
+  altModelRow.click();
+  await wait();
+  assert.deepEqual(Array.from(w.__composerModelPicks), ['prov2:m2'], '点击模型应调用切换模型回调');
+  assert.equal(q('.composer-model-popover'), null, '选择后模型弹层应收起');
+  console.log('composer unified model popover OK');
 
   // 四级权限模式：只读 / 工作区访问 / 自动审查 / 完全访问；选择自动审查后发送携带 autoReview 上下文。
   q('.permission-pill').click();

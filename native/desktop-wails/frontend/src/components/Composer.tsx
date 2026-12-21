@@ -177,6 +177,9 @@ function ComposerView({
 
   const [openMenu, setOpenMenu] = useState<'tools' | 'permission' | 'model' | 'reasoning' | 'plan' | 'homeWorkflow' | 'homeProject' | null>(null);
   const [modelSearch, setModelSearch] = useState('');
+  const [modelGroupTitle, setModelGroupTitle] = useState('');
+  const [modelPos, setModelPos] = useState<{ left: number; bottom: number; width: number } | null>(null);
+  const modelAnchorRef = useRef<HTMLDivElement | null>(null);
   const [scenario, setScenario] = useState('reply');
   // 自动规划/工作流模式：把输入框内容交给规划接口或按已选工作流蓝图启动任务。
   const [planMode, setPlanMode] = useState(false);
@@ -325,6 +328,38 @@ function ComposerView({
     if (!kw) return models;
     return models.filter((m) => m.name.toLowerCase().includes(kw) || m.id.toLowerCase().includes(kw));
   }, [modelSearch, models]);
+
+  // 模型弹层与 Bot 工作台统一：按本地/云端来源分组展示。
+  const modelGroups = useMemo(() => {
+    const groups: { title: string; icon: string; tone: 'local' | 'cloud'; models: ModelInfo[] }[] = [];
+    const local = filteredModels.filter((m) => m.local);
+    const cloud = filteredModels.filter((m) => !m.local);
+    if (local.length > 0) groups.push({ title: '本地模型', icon: '本', tone: 'local', models: local });
+    if (cloud.length > 0) groups.push({ title: '云端模型', icon: '云', tone: 'cloud', models: cloud });
+    return groups;
+  }, [filteredModels]);
+  const activeModelGroup =
+    modelGroups.find((g) => g.title === modelGroupTitle) ||
+    modelGroups.find((g) => g.models.some((m) => m.id === activeModelId)) ||
+    modelGroups[0];
+
+  const openModelMenu = () => {
+    if (openMenu === 'model') {
+      setOpenMenu(null);
+      return;
+    }
+    const owner = modelGroups.find((g) => g.models.some((m) => m.id === activeModelId));
+    setModelGroupTitle(owner?.title || modelGroups[0]?.title || '');
+    const anchor = modelAnchorRef.current;
+    if (anchor) {
+      const rect = anchor.getBoundingClientRect();
+      const width = Math.min(modelGroups.length > 1 ? 488 : 300, window.innerWidth - 24);
+      const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
+      const bottom = Math.max(12, window.innerHeight - rect.top + 10);
+      setModelPos({ left, bottom, width });
+    }
+    setOpenMenu('model');
+  };
 
   // 拦截剪贴板图片粘贴，转换并追加到待发图片列表
   const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -517,173 +552,6 @@ function ComposerView({
                 </option>
               ))}
             </select>
-          </div>
-        )}
-
-        {/* 模式与工作流选择器：首页受控态仅在自动规划时显示；常规聊天态保持完整显示 */}
-        {((!isHomeControlled && (onPlanWorkflow || workflows.length > 0 || onStartWorkflow)) || (isHomeControlled && planMode)) && (
-          <div className={`composer-plan-row ${planMode || selectedWorkflow ? 'active' : ''}`}>
-            <div className="dropdown-anchor">
-              <button
-                type="button"
-                className="composer-plan-mode"
-                onClick={() => setOpenMenu((m) => (m === 'plan' ? null : 'plan'))}
-                title="选择对话、按需求自动规划流程，或使用已保存的工作流"
-              >
-                <IconCompass className="ico sm" />
-                <span>
-                  {selectedWorkflow
-                    ? `${selectedWorkflow.name} · 工作流`
-                    : planMode
-                      ? '按需求自动规划流程 · 自动规划'
-                      : '对话 · 普通模式'}
-                </span>
-                <IconChevronDown className="ico chevron" />
-              </button>
-              {openMenu === 'plan' && (
-                <div className="popover-card menu-popover up-left composer-plan-menu">
-                  <button
-                    type="button"
-                    className={`menu-row ${!planMode && !selectedWorkflow ? 'chosen' : ''}`}
-                    onClick={() => {
-                      setPlanMode(false);
-                      setSelectedWorkflowId('');
-                      setPlanError('');
-                      setOpenMenu(null);
-                    }}
-                  >
-                    <div className="menu-row-main">
-                      <span>对话</span>
-                      <small>直接发送消息给当前智能体</small>
-                    </div>
-                  </button>
-                  {onPlanWorkflow && (
-                    <button
-                      type="button"
-                      className={`menu-row ${planMode ? 'chosen' : ''}`}
-                      onClick={() => {
-                        setPlanMode(true);
-                        setSelectedWorkflowId('');
-                        setPlanError('');
-                        setOpenMenu(null);
-                      }}
-                    >
-                      <div className="menu-row-main">
-                        <span>按需求自动规划流程</span>
-                        <small>先出流程图确认，再按步骤执行；优先匹配现有工作流</small>
-                      </div>
-                    </button>
-                  )}
-                  {workflows.length > 0 && (
-                    <>
-                      <div className="menu-divider" />
-                      <div className="composer-plan-menu-head">我的工作流</div>
-                      {workflows.map((wf) => {
-                        const needsApproval = !wf.approvedHash || wf.approvedHash !== wf.hash;
-                        const blocked = !wf.enabled || needsApproval;
-                        return (
-                          <button
-                            key={wf.id}
-                            type="button"
-                            className={`menu-row ${selectedWorkflowId === wf.id ? 'chosen' : ''}`}
-                            disabled={blocked}
-                            onClick={() => {
-                              setSelectedWorkflowId(wf.id);
-                              setPlanMode(false);
-                              setPlanError('');
-                              setOpenMenu(null);
-                            }}
-                          >
-                            <div className="menu-row-main">
-                              <span>{wf.name}</span>
-                              <small>
-                                {!wf.enabled ? '已停用' : needsApproval ? '待批准，可先打开蓝图批准' : '已批准可直接启动'}
-                              </small>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-            {planMode && (
-              <>
-                <button
-                  type="button"
-                  className={`composer-plan-chip ${planHumanDecision ? 'on' : ''}`}
-                  aria-pressed={planHumanDecision}
-                  onClick={() => setPlanHumanDecision((v) => !v)}
-                  title="关键方案处插入由你拍板的人工确认节点"
-                >
-                  <IconShield className="ico xs" />
-                  <span>由你拍板</span>
-                </button>
-                <button
-                  type="button"
-                  className={`composer-plan-chip ${planAllowParallel ? 'on' : ''}`}
-                  aria-pressed={planAllowParallel}
-                  onClick={() => setPlanAllowParallel((v) => !v)}
-                  title="允许把步骤拆成并行分支"
-                >
-                  <span>允许并行</span>
-                </button>
-                <select
-                  className="composer-plan-model"
-                  aria-label="规划模型"
-                  value={planModelId}
-                  onChange={(e) => setPlanModelId(e.target.value)}
-                  disabled={nativeModels.length === 0}
-                >
-                  {nativeModels.length === 0 ? (
-                    <option value="">暂无内置模型</option>
-                  ) : (
-                    nativeModels.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name || m.id}
-                      </option>
-                    ))
-                  )}
-                </select>
-                <button
-                  type="button"
-                  className="composer-plan-close"
-                  aria-label="退出自动规划"
-                  onClick={() => {
-                    setPlanMode(false);
-                    setPlanError('');
-                  }}
-                >
-                  <IconClose className="ico xs" />
-                </button>
-              </>
-            )}
-            {selectedWorkflow && (
-              <>
-                <span className="composer-plan-tag">蓝图 · 按下方流程分步执行</span>
-                {onOpenWorkflowBlueprint && (
-                  <button
-                    type="button"
-                    className="composer-plan-chip on"
-                    onClick={() => onOpenWorkflowBlueprint(selectedWorkflow.id)}
-                  >
-                    查看蓝图
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="composer-plan-close"
-                  aria-label="退出工作流模式"
-                  onClick={() => {
-                    setSelectedWorkflowId('');
-                    setPlanError('');
-                  }}
-                >
-                  <IconClose className="ico xs" />
-                </button>
-              </>
-            )}
           </div>
         )}
 
@@ -954,28 +822,218 @@ function ComposerView({
               )}
             </div>
 
+          {/* 模式与工作流选择器：首页受控态仅在自动规划时显示；常规聊天态保持完整显示 */}
+          {((!isHomeControlled && (onPlanWorkflow || workflows.length > 0 || onStartWorkflow)) || (isHomeControlled && planMode)) && (
+            <div className={`composer-plan-row ${planMode || selectedWorkflow ? 'active' : ''}`}>
+              <div className="dropdown-anchor">
+                <button
+                  type="button"
+                  className="composer-plan-mode"
+                  onClick={() => setOpenMenu((m) => (m === 'plan' ? null : 'plan'))}
+                  title="选择对话、按需求自动规划流程，或使用已保存的工作流"
+                >
+                  <IconCompass className="ico sm" />
+                  <span>
+                    {selectedWorkflow
+                      ? `${selectedWorkflow.name} · 工作流`
+                      : planMode
+                        ? '按需求自动规划流程 · 自动规划'
+                        : '对话 · 普通模式'}
+                  </span>
+                  <IconChevronDown className="ico chevron" />
+                </button>
+                {openMenu === 'plan' && (
+                  <div className="popover-card menu-popover up-left composer-plan-menu">
+                    <button
+                      type="button"
+                      className={`menu-row ${!planMode && !selectedWorkflow ? 'chosen' : ''}`}
+                      onClick={() => {
+                        setPlanMode(false);
+                        setSelectedWorkflowId('');
+                        setPlanError('');
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <div className="menu-row-main">
+                        <span>对话</span>
+                        <small>直接发送消息给当前智能体</small>
+                      </div>
+                    </button>
+                    {onPlanWorkflow && (
+                      <button
+                        type="button"
+                        className={`menu-row ${planMode ? 'chosen' : ''}`}
+                        onClick={() => {
+                          setPlanMode(true);
+                          setSelectedWorkflowId('');
+                          setPlanError('');
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <div className="menu-row-main">
+                          <span>按需求自动规划流程</span>
+                          <small>先出流程图确认，再按步骤执行；优先匹配现有工作流</small>
+                        </div>
+                      </button>
+                    )}
+                    {workflows.length > 0 && (
+                      <>
+                        <div className="menu-divider" />
+                        <div className="composer-plan-menu-head">我的工作流</div>
+                        {workflows.map((wf) => {
+                          const needsApproval = !wf.approvedHash || wf.approvedHash !== wf.hash;
+                          const blocked = !wf.enabled || needsApproval;
+                          return (
+                            <button
+                              key={wf.id}
+                              type="button"
+                              className={`menu-row ${selectedWorkflowId === wf.id ? 'chosen' : ''}`}
+                              disabled={blocked}
+                              onClick={() => {
+                                setSelectedWorkflowId(wf.id);
+                                setPlanMode(false);
+                                setPlanError('');
+                                setOpenMenu(null);
+                              }}
+                            >
+                              <div className="menu-row-main">
+                                <span>{wf.name}</span>
+                                <small>
+                                  {!wf.enabled ? '已停用' : needsApproval ? '待批准，可先打开蓝图批准' : '已批准可直接启动'}
+                                </small>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+              {planMode && (
+                <>
+                  <button
+                    type="button"
+                    className={`composer-plan-chip ${planHumanDecision ? 'on' : ''}`}
+                    aria-pressed={planHumanDecision}
+                    onClick={() => setPlanHumanDecision((v) => !v)}
+                    title="关键方案处插入由你拍板的人工确认节点"
+                  >
+                    <IconShield className="ico xs" />
+                    <span>由你拍板</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`composer-plan-chip ${planAllowParallel ? 'on' : ''}`}
+                    aria-pressed={planAllowParallel}
+                    onClick={() => setPlanAllowParallel((v) => !v)}
+                    title="允许把步骤拆成并行分支"
+                  >
+                    <span>允许并行</span>
+                  </button>
+                  <select
+                    className="composer-plan-model"
+                    aria-label="规划模型"
+                    value={planModelId}
+                    onChange={(e) => setPlanModelId(e.target.value)}
+                    disabled={nativeModels.length === 0}
+                  >
+                    {nativeModels.length === 0 ? (
+                      <option value="">暂无内置模型</option>
+                    ) : (
+                      nativeModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name || m.id}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    className="composer-plan-close"
+                    aria-label="退出自动规划"
+                    onClick={() => {
+                      setPlanMode(false);
+                      setPlanError('');
+                    }}
+                  >
+                    <IconClose className="ico xs" />
+                  </button>
+                </>
+              )}
+              {selectedWorkflow && (
+                <>
+                  <span className="composer-plan-tag">蓝图 · 按下方流程分步执行</span>
+                  {onOpenWorkflowBlueprint && (
+                    <button
+                      type="button"
+                      className="composer-plan-chip on"
+                      onClick={() => onOpenWorkflowBlueprint(selectedWorkflow.id)}
+                    >
+                      查看蓝图
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="composer-plan-close"
+                    aria-label="退出工作流模式"
+                    onClick={() => {
+                      setSelectedWorkflowId('');
+                      setPlanError('');
+                    }}
+                  >
+                    <IconClose className="ico xs" />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+
           </div>
 
           <div className="composer-foot-right">
-            {/* 可搜索模型选择器 */}
-            <div className="dropdown-anchor composer-model-anchor">
+            {/* 模型选择器（与 Bot 工作台统一的分组弹层） */}
+            <div className="dropdown-anchor composer-model-anchor" ref={modelAnchorRef}>
               <button
                 type="button"
-                className="composer-ghost-btn"
-                onClick={() => setOpenMenu((m) => (m === 'model' ? null : 'model'))}
+                className="composer-ghost-btn composer-model-btn"
+                aria-haspopup="menu"
+                aria-expanded={openMenu === 'model'}
+                title={activeModel
+                  ? `切换模型（当前：${activeModel.name}${activeModel.geminiDock ? '，子代理' : activeModel.supportsImage ? '，支持视觉' : '，纯文本'}）`
+                  : '选择模型'}
+                onClick={openModelMenu}
               >
-                <span className="truncate-label">
-                  {activeModel
-                    ? `${activeModel.name}${activeModel.geminiDock ? '（子代理）' : activeModel.supportsImage ? '' : '（纯文本）'}`
-                    : '未配置模型'}
-                </span>
+                <span className="bot-model-dot" aria-hidden="true" />
+                <span className="truncate-label">{activeModel ? activeModel.name : '未配置模型'}</span>
                 <IconChevronDown className="ico chevron" />
               </button>
 
               {openMenu === 'model' && (
-                <div className="popover-card menu-popover up-right wide">
+                <div
+                  className={`popover-card bot-model-popover composer-model-popover${modelGroups.length > 1 ? ' grouped' : ''}`}
+                  role="menu"
+                  aria-label="切换模型"
+                  style={
+                    modelPos
+                      ? {
+                          position: 'fixed',
+                          left: modelPos.left,
+                          bottom: modelPos.bottom,
+                          top: 'auto',
+                          right: 'auto',
+                          width: modelPos.width,
+                        }
+                      : undefined
+                  }
+                >
+                  <div className="bot-model-head">
+                    <span>选择模型</span>
+                    <small>下一条消息起生效</small>
+                  </div>
                   {models.length > 4 && (
-                    <label className="popover-search">
+                    <label className="popover-search composer-model-search">
                       <IconSearch className="ico sm" />
                       <input
                         type="text"
@@ -986,44 +1044,77 @@ function ComposerView({
                       />
                     </label>
                   )}
-                  <div className="popover-scroll-list">
-                    {filteredModels.length === 0 ? (
-                      <div className="popover-empty">没有可用模型，请在设置中配置提供商</div>
-                    ) : (
-                      filteredModels.map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          className={`menu-row ${m.id === activeModelId ? 'chosen' : ''}`}
-                          onClick={() => {
-                            onSelectModel(m.id);
-                            setOpenMenu(null);
-                          }}
-                        >
-                          <div className="menu-row-main">
-                            <span>{m.name}</span>
-                            <small>
-                              {m.geminiDock
-                                ? '通过 Gemini.app 任务模式执行 · 纯文本'
-                                : `${m.supportsImage ? '支持视觉' : '纯文本'}${m.contextWindow ? ` · ${formatCompactTokens(m.contextWindow)}` : ''}`}
-                            </small>
-                          </div>
-                        </button>
-                      ))
+                  <div className="bot-model-body">
+                    {modelGroups.length > 1 && (
+                      <div className="bot-model-groups" role="tablist" aria-label="模型分组">
+                        {modelGroups.map((group) => {
+                          const active = activeModelGroup?.title === group.title;
+                          return (
+                            <button
+                              key={group.title}
+                              type="button"
+                              role="tab"
+                              aria-selected={active}
+                              className={`bot-model-group-tab tone-${group.tone}${active ? ' active' : ''}`}
+                              onClick={() => setModelGroupTitle(group.title)}
+                            >
+                              <span className="bot-model-group-icon" aria-hidden="true">{group.icon}</span>
+                              <span className="bot-model-group-name">{group.title}</span>
+                              <span className="bot-model-group-count">{group.models.length}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     )}
+                    <div className="bot-model-list" role={modelGroups.length > 1 ? 'tabpanel' : undefined}>
+                      {activeModelGroup ? (
+                        activeModelGroup.models.map((m) => {
+                          const chosen = m.id === activeModelId;
+                          const initial = (m.name || m.id || '?').trim().slice(0, 1).toUpperCase();
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={chosen}
+                              className={`bot-model-row${chosen ? ' chosen' : ''}`}
+                              title={m.id}
+                              onClick={() => {
+                                onSelectModel(m.id);
+                                setOpenMenu(null);
+                              }}
+                            >
+                              <span className={`bot-model-icon tone-${activeModelGroup.tone}`} aria-hidden="true">{initial}</span>
+                              <span className="bot-model-row-main">
+                                <strong>{m.name || m.id}</strong>
+                                <small>{m.provider || (m.geminiDock ? 'Gemini.app' : m.contextWindow ? formatCompactTokens(m.contextWindow) : m.id)}</small>
+                              </span>
+                              {m.local && <span className="bot-model-tag local">本地</span>}
+                              {m.supportsImage && <span className="bot-model-tag">视觉</span>}
+                              {chosen && (
+                                <span className="bot-model-check" aria-hidden="true">✓</span>
+                              )}
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <span className="bot-model-empty">没有可用模型，请在设置中配置提供商</span>
+                      )}
+                    </div>
                   </div>
-                  <div className="menu-divider" />
-                  <button
-                    type="button"
-                    className="menu-row accent"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onOpenSettings();
-                    }}
-                  >
-                    <IconSettings />
-                    <span>管理模型与提供商…</span>
-                  </button>
+                  <div className="bot-model-foot composer-model-foot">
+                    <span>切换后沿用当前对话历史</span>
+                    <button
+                      type="button"
+                      className="composer-model-manage"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenSettings();
+                      }}
+                    >
+                      管理模型…
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

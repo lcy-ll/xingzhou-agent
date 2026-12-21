@@ -2111,29 +2111,34 @@ details.bot-notice-group {
   position: absolute;
   right: 0;
   bottom: calc(100% + 10px);
-  width: 280px;
+  width: 300px;
   max-width: calc(100vw - 32px);
-  max-height: min(70vh, 420px);
-  overflow-y: auto;
+  max-height: min(72vh, 460px);
   padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  overflow: hidden;
   z-index: 70;
 }
 
+.bot-model-popover.grouped {
+  width: min(488px, calc(100vw - 32px));
+}
+
 .bot-model-head {
+  flex: none;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 4px 4px;
+  padding: 2px 6px 0;
 }
 
 .bot-model-head span {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--dim);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .bot-model-head small {
@@ -2142,43 +2147,162 @@ details.bot-notice-group {
   white-space: nowrap;
 }
 
-.bot-model-list {
+.bot-model-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.bot-model-groups {
+  flex: none;
+  width: 158px;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+  padding-right: 8px;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
 }
 
-.bot-model-group {
-  padding: 8px 9px 3px;
-  font-size: 11px;
+.bot-model-group-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.bot-model-group-tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.bot-model-group-tab.active {
+  background: var(--active);
+  color: var(--text);
   font-weight: 600;
-  color: var(--dimmer);
-  letter-spacing: 0.02em;
 }
 
-.bot-model-group:first-child {
-  padding-top: 2px;
+.bot-model-group-icon,
+.bot-model-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--dim);
+  font-weight: 700;
+}
+
+.bot-model-group-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  font-size: 10.5px;
+}
+
+.bot-model-group-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-model-group-count {
+  flex: none;
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--dimmer);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+  text-align: center;
+}
+
+.bot-model-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .bot-model-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
   padding: 8px 9px;
-  border: none;
-  border-radius: 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
   background: transparent;
   color: var(--text);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s ease;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 
-.bot-model-row:hover,
-.bot-model-row.chosen {
+.bot-model-row:hover {
   background: var(--hover);
+}
+
+.bot-model-row.chosen {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.bot-model-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+/* 分组与模型徽标色调：CLI 中性、本地橙色、云端蓝色、Gemini 紫色 */
+.tone-cli .bot-model-group-icon,
+.bot-model-icon.tone-cli {
+  color: var(--dim);
+  background: var(--raised);
+  border-color: var(--line);
+}
+
+.tone-local .bot-model-group-icon,
+.bot-model-icon.tone-local {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+.tone-cloud .bot-model-group-icon,
+.bot-model-icon.tone-cloud {
+  color: var(--info);
+  background: color-mix(in srgb, var(--info) 14%, transparent);
+  border-color: color-mix(in srgb, var(--info) 34%, transparent);
+}
+
+.tone-gemini .bot-model-group-icon,
+.bot-model-icon.tone-gemini {
+  color: var(--purple);
+  background: color-mix(in srgb, var(--purple) 14%, transparent);
+  border-color: color-mix(in srgb, var(--purple) 34%, transparent);
 }
 
 .bot-model-row-main {
@@ -2191,8 +2315,8 @@ details.bot-notice-group {
 
 .bot-model-row-main strong {
   font-size: 13px;
-  font-weight: 500;
-  line-height: 1.4;
+  font-weight: 600;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2223,13 +2347,24 @@ details.bot-notice-group {
 
 .bot-model-check {
   flex: none;
-  color: var(--text);
+  color: var(--accent);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
+}
+
+.bot-model-foot {
+  flex: none;
+  padding: 8px 6px 1px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--dimmer);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .bot-model-empty {
-  padding: 10px 8px;
+  padding: 12px 8px;
   font-size: 12px;
   color: var(--dimmer);
 }

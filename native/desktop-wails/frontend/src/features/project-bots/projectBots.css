@@ -905,7 +905,7 @@
 }
 
 .bot-error { margin: 4px 0 0; color: var(--red); font-size: 12px; overflow-wrap: anywhere; }
-.bot-model-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.project-bot-model-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 .bot-cli-settings { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); }
 .bot-cli-actions { display: flex; align-items: center; gap: 8px; }
 .danger-text { color: var(--red) !important; }

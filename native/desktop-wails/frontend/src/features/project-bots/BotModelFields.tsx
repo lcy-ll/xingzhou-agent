@@ -166,7 +166,7 @@ export function BotModelFields({ projectId, models, modelId, selectModel, openSe
           {error && <p className="bot-error" role="alert">{error}</p>}
         </fieldset>
       ) : (
-        <div className="bot-model-row">
+        <div className="project-bot-model-row">
           <label>模型
             <select value={modelId} onChange={(event) => selectModel(event.target.value)}>
               {!choices.length && <option value="">暂无已配置模型</option>}

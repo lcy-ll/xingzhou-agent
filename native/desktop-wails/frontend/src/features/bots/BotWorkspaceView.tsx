@@ -76,6 +76,17 @@ import {
   type ThreadEntry,
 } from './types';
 
+/** 模型来源分组色调：CLI 引擎、本机本地模型、云端模型、Gemini.app。 */
+type ModelGroupTone = 'cli' | 'local' | 'cloud' | 'gemini';
+
+/** 模型选择弹层中的来源分组。 */
+interface ModelGroup {
+  title: string;
+  icon: string;
+  tone: ModelGroupTone;
+  models: ModelInfo[];
+}
+
 interface Props {
   bot: BotRecord;
   initialTab?: BotRightTab;
@@ -477,6 +488,8 @@ export function BotWorkspaceView({
   const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [permPos, setPermPos] = useState<{ left: number; bottom: number } | null>(null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [modelGroupTitle, setModelGroupTitle] = useState('');
+  const [modelPos, setModelPos] = useState<{ left: number; bottom: number; width: number } | null>(null);
   const [modelSaving, setModelSaving] = useState(false);
   const modelAnchorRef = useRef<HTMLDivElement | null>(null);
   const [permError, setPermError] = useState('');
@@ -895,24 +908,62 @@ export function BotWorkspaceView({
     const seen = new Set(agentModels.map((m) => m.id));
     return [...agentModels, ...nativeModels.filter((m) => !seen.has(m.id))];
   }, [isCliAgent, agentModels, nativeModels]);
-  // CLI Agent 的模型弹层按来源分组：当前 CLI 模型 / 本地模型 / 云端模型。
-  const modelSections = useMemo(() => {
-    if (!isCliAgent) return [] as { title: string; models: ModelInfo[] }[];
-    const sections: { title: string; models: ModelInfo[] }[] = [];
-    if (agentModels.length > 0) {
-      sections.push({ title: agentModels[0].provider || '当前 Agent', models: agentModels });
+  // 模型弹层按来源分组：CLI 引擎 / 本地模型 / 云端模型（native Agent 按本地/云端分组）。
+  const modelGroups = useMemo(() => {
+    const groups: ModelGroup[] = [];
+    const agentId = (bot.agentId || '').trim();
+    if (isCliAgent) {
+      if (agentModels.length > 0) {
+        const cliName = agentModels[0].provider || '当前 Agent';
+        groups.push({ title: cliName, icon: cliName.slice(0, 1).toUpperCase(), tone: 'cli', models: agentModels });
+      }
+      const local = nativeModels.filter((m) => m.local);
+      const cloud = nativeModels.filter((m) => !m.local);
+      if (local.length > 0) groups.push({ title: '本地模型', icon: '本', tone: 'local', models: local });
+      if (cloud.length > 0) groups.push({ title: '云端模型', icon: '云', tone: 'cloud', models: cloud });
+      return groups;
     }
-    const local = nativeModels.filter((m) => m.local);
-    const cloud = nativeModels.filter((m) => !m.local);
-    if (local.length > 0) sections.push({ title: '本地模型', models: local });
-    if (cloud.length > 0) sections.push({ title: '云端模型', models: cloud });
-    return sections;
-  }, [isCliAgent, agentModels, nativeModels]);
+    if (agentId === 'gemini-app' || agentId === 'gemini') {
+      if (agentModels.length > 0) {
+        groups.push({ title: 'Gemini.app', icon: 'G', tone: 'gemini', models: agentModels });
+      }
+      return groups;
+    }
+    const local = agentModels.filter((m) => m.local);
+    const cloud = agentModels.filter((m) => !m.local);
+    if (local.length > 0) groups.push({ title: '本地模型', icon: '本', tone: 'local', models: local });
+    if (cloud.length > 0) groups.push({ title: '云端模型', icon: '云', tone: 'cloud', models: cloud });
+    return groups;
+  }, [isCliAgent, agentModels, nativeModels, bot.agentId]);
 
   // 当前对话生效模型：对话单独指定优先，否则跟随 Bot 设置；都为空时取该 Agent 首个可用模型。
   const currentModelId = (activeChat?.model || bot.model || botModels[0]?.id || '').trim();
   const currentModelLabel =
     botModels.find((m) => m.id === currentModelId)?.name || currentModelId || '默认模型';
+  // 弹层当前展示的分组：优先用户刚点选的，其次当前模型所在分组，最后首个分组。
+  const activeModelGroup =
+    modelGroups.find((g) => g.title === modelGroupTitle) ||
+    modelGroups.find((g) => g.models.some((m) => m.id === currentModelId)) ||
+    modelGroups[0];
+
+  const openModelMenu = () => {
+    if (modelMenuOpen) {
+      setModelMenuOpen(false);
+      return;
+    }
+    const owner = modelGroups.find((g) => g.models.some((m) => m.id === currentModelId));
+    setModelGroupTitle(owner?.title || modelGroups[0]?.title || '');
+    // 弹层使用 fixed 定位并限制在视口内：小窗口或右侧面板展开导致主区域变窄时，也不会被侧栏遮挡。
+    const anchor = modelAnchorRef.current;
+    if (anchor) {
+      const rect = anchor.getBoundingClientRect();
+      const width = Math.min(modelGroups.length > 1 ? 488 : 300, window.innerWidth - 24);
+      const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
+      const bottom = Math.max(12, window.innerHeight - rect.top + 10);
+      setModelPos({ left, bottom, width });
+    }
+    setModelMenuOpen(true);
+  };
 
   const handleModelChange = async (modelId: string) => {
     setModelMenuOpen(false);
@@ -930,8 +981,9 @@ export function BotWorkspaceView({
     }
   };
 
-  const renderModelRow = (m: ModelInfo) => {
+  const renderModelRow = (m: ModelInfo, tone: ModelGroupTone) => {
     const chosen = m.id === currentModelId;
+    const initial = (m.name || m.id || '?').trim().slice(0, 1).toUpperCase();
     return (
       <button
         key={m.id}
@@ -939,11 +991,15 @@ export function BotWorkspaceView({
         role="menuitemradio"
         aria-checked={chosen}
         className={`bot-model-row${chosen ? ' chosen' : ''}`}
+        title={m.id}
         onClick={() => void handleModelChange(m.id)}
       >
+        <span className={`bot-model-icon tone-${tone}`} aria-hidden="true">
+          {initial}
+        </span>
         <span className="bot-model-row-main">
           <strong>{m.name || m.id}</strong>
-          {m.id !== m.name && <small>{m.id}</small>}
+          <small>{m.provider || m.id}</small>
         </span>
         {m.local && <span className="bot-model-tag local">本地</span>}
         {m.supportsImage && <span className="bot-model-tag">视觉</span>}
@@ -2225,35 +2281,71 @@ export function BotWorkspaceView({
                     aria-expanded={modelMenuOpen}
                     title={`切换模型（当前：${currentModelLabel}）`}
                     disabled={modelSaving}
-                    onClick={() => setModelMenuOpen((v) => !v)}
+                    onClick={openModelMenu}
                   >
                     <span className="bot-model-dot" aria-hidden="true" />
                     <span className="bot-model-name">{currentModelLabel}</span>
                     <IconChevronDown className="ico chevron" />
                   </button>
                   {modelMenuOpen && (
-                    <div className="popover-card bot-model-popover" role="menu" aria-label="切换模型">
+                    <div
+                      className={`popover-card bot-model-popover${modelGroups.length > 1 ? ' grouped' : ''}`}
+                      role="menu"
+                      aria-label="切换模型"
+                      style={
+                        modelPos
+                          ? {
+                              position: 'fixed',
+                              left: modelPos.left,
+                              bottom: modelPos.bottom,
+                              top: 'auto',
+                              right: 'auto',
+                              width: modelPos.width,
+                            }
+                          : undefined
+                      }
+                    >
                       <div className="bot-model-head">
                         <span>选择模型</span>
                         <small>下一条消息起生效</small>
                       </div>
-                      <div className="bot-model-list">
-                        {modelSections.length > 0 ? (
-                          modelSections.map((section) => (
-                            <Fragment key={section.title}>
-                              <div className="bot-model-group">{section.title}</div>
-                              {section.models.map(renderModelRow)}
-                            </Fragment>
-                          ))
-                        ) : (
-                          <>
-                            {botModels.length === 0 && (
-                              <span className="bot-model-empty">当前 Agent 暂无可用模型</span>
-                            )}
-                            {botModels.map(renderModelRow)}
-                          </>
+                      <div className="bot-model-body">
+                        {modelGroups.length > 1 && (
+                          <div className="bot-model-groups" role="tablist" aria-label="模型分组">
+                            {modelGroups.map((group) => {
+                              const active = activeModelGroup?.title === group.title;
+                              return (
+                                <button
+                                  key={group.title}
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={active}
+                                  className={`bot-model-group-tab tone-${group.tone}${active ? ' active' : ''}`}
+                                  onClick={() => setModelGroupTitle(group.title)}
+                                >
+                                  <span className="bot-model-group-icon" aria-hidden="true">
+                                    {group.icon}
+                                  </span>
+                                  <span className="bot-model-group-name">{group.title}</span>
+                                  <span className="bot-model-group-count">{group.models.length}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
                         )}
+                        <div className="bot-model-list" role={modelGroups.length > 1 ? 'tabpanel' : undefined}>
+                          {activeModelGroup ? (
+                            activeModelGroup.models.length > 0 ? (
+                              activeModelGroup.models.map((m) => renderModelRow(m, activeModelGroup.tone))
+                            ) : (
+                              <span className="bot-model-empty">该分组暂无可用模型</span>
+                            )
+                          ) : (
+                            <span className="bot-model-empty">当前 Agent 暂无可用模型</span>
+                          )}
+                        </div>
                       </div>
+                      <div className="bot-model-foot">切换后沿用当前对话历史，下一条消息起生效</div>
                     </div>
                   )}
                 </div>

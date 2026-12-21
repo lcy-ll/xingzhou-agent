@@ -48,6 +48,7 @@ import {
   removeAlwaysAllowTool,
 } from './approvalAlways';
 import { BotAvatarBadge } from './BotAvatarBadge';
+import { deriveChatTitle, shouldAutoTitleChat } from './chatTitle';
 import './botImages.css';
 import './botWorkbench.css';
 import {
@@ -928,7 +929,7 @@ export function BotWorkspaceView({
   const handleNewChat = async () => {
     setChatError('');
     try {
-      const created = await createChat(bot.id, `对话 ${chats.length + 1}`);
+      const created = await createChat(bot.id, '新对话');
       setChats((prev) => [...prev, created]);
       selectChat(created.id);
     } catch (err) {
@@ -1140,6 +1141,21 @@ export function BotWorkspaceView({
       setRunning(true);
       if (res.userEntry && res.userEntry.seq) {
         setEntries((prev) => (prev.some((e) => e.seq === res.userEntry.seq) ? prev : [...prev, res.userEntry]));
+      }
+      // 首条消息后把默认标题（新对话 / 对话 N）自动改成精简的消息摘要；主对话与手动改过的标题不动。
+      const targetChatRecord = chats.find((c) => c.id === targetChatId) || null;
+      if (renameChat && shouldAutoTitleChat(targetChatRecord)) {
+        const firstUserEntry = entries.find((e) => e.kind === 'user');
+        const sourceText = String(firstUserEntry?.payload?.text || text || '').trim();
+        const autoTitle = deriveChatTitle(sourceText);
+        if (autoTitle) {
+          try {
+            const renamed = await renameChat(bot.id, targetChatId, autoTitle);
+            setChats((prev) => prev.map((c) => (c.id === renamed.id ? renamed : c)));
+          } catch {
+            // 自动命名失败不影响消息发送
+          }
+        }
       }
     } catch (err) {
       setChatError(err instanceof Error ? err.message : '发送失败');

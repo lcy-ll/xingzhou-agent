@@ -152,6 +152,10 @@ w.go = {
           botRequests.push({ method: 'bot.chat.cancel', ...params });
           return reply({ botId: params.botId, chatId: params.chatId, cancelled: w.__botCancelResult !== false });
         }
+        if (name === 'bot.chat.send') {
+          botChatAdminRequests.push({ method: 'bot.chat.send', ...params });
+          return reply({ botId: params.botId, chatId: params.chatId, sessionId: 's', userEntry: { sessionId: 's', seq: 50, kind: 'user', payload: { text: params.text }, createdAt: '2026-12-21T15:00:00Z' }, status: 'running' });
+        }
         if (name === 'bots.chat.rename') {
           botChatAdminRequests.push({ method: 'bots.chat.rename', ...params });
           return reply({ id: params.chatId, botId: params.botId, kind: params.chatId === 'dc1' ? 'main' : 'user', sessionId: 's', title: params.title, archived: false, level: 'read', createdAt: '2026-01-02', updatedAt: '2026-01-04' });
@@ -785,6 +789,34 @@ async function test() {
   assert(q('.bot-model-btn')?.textContent.includes('备用模型'), '切换后模型按钮应显示新模型');
   console.log('bot composer model switch OK');
 
+  // 首条消息自动命名：解除暂停 → 新建对话默认「新对话」→ 发送首条消息后标题变为精简摘要并同步到对话条。
+  const botResumeBtn = Array.from(w.document.querySelectorAll('.bot-paused-banner button')).find((b) => b.textContent.includes('恢复运行'));
+  assert(botResumeBtn, '暂停横幅应提供恢复运行按钮');
+  botResumeBtn.click();
+  await wait(200);
+  w.__botHistoryEntries = [];
+  q('.bot-head-newchat').click();
+  await wait(250);
+  assert(q('.bot-ws-chat-pill.active')?.textContent.includes('新对话'), '新建对话默认标题应为新对话');
+  await setText(q('.bot-composer-input'), '请帮我设计一个可以每天去 github 上检索增加星最多的项目方案');
+  q('.bot-send-btn').click();
+  await wait(300);
+  const autoRenameReq = botChatAdminRequests.find((r) => r.method === 'bots.chat.rename' && r.chatId === 'new-chat');
+  assert(autoRenameReq, '发送首条消息后应自动重命名默认标题的会话');
+  assert(autoRenameReq.title.includes('设计') && !autoRenameReq.title.startsWith('请') && [...autoRenameReq.title].length <= 20, `自动标题应精简且来自消息内容，实际 ${autoRenameReq.title}`);
+  assert(q('.bot-ws-chat-pill.active')?.textContent.includes(autoRenameReq.title), '对话条应显示自动命名后的标题');
+  bus['engine:event'](JSON.stringify({ type: 'bot.chat.done', data: { botId: 'nb1', chatId: 'new-chat', sessionId: 's', status: 'completed' } }));
+  await wait(120);
+  // 切回主对话并重新暂停 Bot，避免影响后续基于当前对话与暂停态的断言。
+  Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('主对话'))?.click();
+  await wait(200);
+  Array.from(w.document.querySelectorAll('.bot-ws-side-tabs button')).find((b) => b.textContent.trim() === '设置')?.click();
+  await wait(150);
+  await press('.bot-ws-side button', '暂停 Bot');
+  await wait(150);
+  assert(q('.bot-paused-banner')?.textContent.includes('该 Bot 已暂停'), '测试结束后应恢复暂停态');
+  console.log('bot chat auto title OK');
+
   // Bot 审批卡片：bot.approval_required 事件出现审批条，点击「允许本次」回传决策并收起卡片。
   // Wails 外壳把引擎事件序列化为 JSON 字符串转发，测试按真实形态发送字符串。
   bus['engine:event'](JSON.stringify({
@@ -1014,7 +1046,7 @@ async function test() {
   await setText(q('.bot-chat-dialog input'), '改过的对话');
   await press('.bot-chat-dialog button', '保存');
   await wait(160);
-  const wsRenameReq = botChatAdminRequests.find((r) => r.method === 'bots.chat.rename');
+  const wsRenameReq = botChatAdminRequests.filter((r) => r.method === 'bots.chat.rename' && r.chatId === 'dc1').pop();
   assert(wsRenameReq, '保存重命名应调用 bots.chat.rename');
   assert.equal(wsRenameReq.title, '改过的对话');
   assert.equal(wsRenameReq.chatId, 'dc1');
@@ -3665,6 +3697,30 @@ steps:
     '未绑定项目时不应混入项目内会话',
   );
   console.log('new chat home recent scope OK');
+
+  // 会话标题精简函数：只对默认占位标题生效，去掉口头前缀并控制长度。
+  const titleHarness = await esbuild.build({
+    stdin: {
+      contents: `import { deriveChatTitle, shouldAutoTitleChat } from './src/features/bots/chatTitle'; window.__chatTitle = { deriveChatTitle, shouldAutoTitleChat };`,
+      resolveDir: front,
+      loader: 'ts',
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(titleHarness.outputFiles[0].text);
+  const { deriveChatTitle, shouldAutoTitleChat } = w.__chatTitle;
+  assert.equal(shouldAutoTitleChat({ kind: 'user', title: '对话 4' }), true, '默认占位标题应自动命名');
+  assert.equal(shouldAutoTitleChat({ kind: 'user', title: '新对话' }), true, '新对话标题应自动命名');
+  assert.equal(shouldAutoTitleChat({ kind: 'user', title: '改过的对话' }), false, '手动改过的标题不应被覆盖');
+  assert.equal(shouldAutoTitleChat({ kind: 'main', title: '主对话' }), false, '主对话不应自动改名');
+  assert.equal(deriveChatTitle('请帮我修复登录页面的按钮样式问题'), '修复登录页面的按钮样式问题', '应去掉口头前缀并保留精简标题');
+  assert.equal(deriveChatTitle(''), '', '空消息不生成标题');
+  const longTitle = deriveChatTitle('请帮我设计一个可以每天去 github 上检索增加星最多的项目方案');
+  assert([...longTitle].length <= 20 && longTitle.includes('设计') && !longTitle.startsWith('请'), `长消息标题应精简，实际 ${longTitle}`);
+  console.log('bot chat title helper OK');
 }
 test()
   .then(() => process.exit(0))

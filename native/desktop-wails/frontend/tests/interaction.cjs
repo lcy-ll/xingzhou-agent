@@ -798,6 +798,14 @@ async function test() {
   Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('第二个对话'))?.click();
   await wait(160);
   assert.equal(q('.bot-approval-bar'), null, '已解决的审批不应恢复审批条');
+  const noticeGroup = q('.bot-notice-group');
+  assert(noticeGroup, '已解决的审批记录应聚合为折叠组');
+  assert(!noticeGroup.hasAttribute('open'), '审批记录默认应折叠，不逐条占满对话区');
+  assert(noticeGroup.querySelector('.bot-notice-summary')?.textContent.includes('审批与授权记录'), '折叠组摘要应标明记录类型');
+  assert(noticeGroup.querySelector('.bot-notice-summary')?.textContent.includes('已拦截 1'), '折叠组摘要应统计已拦截数量');
+  const noticeRows = Array.from(noticeGroup.querySelectorAll('.bot-notice-row'));
+  assert.equal(noticeRows.length, 1, '同一审批的等待与结果应合并为一条结果记录');
+  assert(noticeRows[0].textContent.includes('人工已拒绝'), '展开后的明细应保留审批结果');
   w.__botHistoryEntries = [];
   console.log('bot approval history restore OK');
   // 运行中的对话：字符串事件应驱动流式输出，点击停止后应立即退出运行态并恢复发送按钮。
@@ -806,6 +814,9 @@ async function test() {
   stopMainPill.click();
   await wait(180);
   assert(q('.bot-stop-btn'), '运行中的对话应显示停止按钮');
+  assert(q('.bot-run-bar'), '运行中的对话应在输入区上方显示运行状态条');
+  assert(q('.bot-run-bar')?.textContent.includes('正在运行'), '运行状态条应提示 Bot 正在运行');
+  assert(q('.bot-run-stop'), '运行状态条应提供停止按钮');
   bus['engine:event'](JSON.stringify({
     type: 'bot.chat.delta',
     data: { botId: 'nb1', chatId: 'dc1', sessionId: 's', text: '正在定位浏览器窗口…' },
@@ -819,6 +830,7 @@ async function test() {
   assert.equal(stopCalls.length, cancelsBeforeStop + 1, '点击停止应调用 bot.chat.cancel');
   assert.equal(stopCalls[stopCalls.length - 1].chatId, 'dc1', '停止应针对当前对话');
   assert.equal(q('.bot-stop-btn'), null, '取消成功后应立即退出运行态并恢复发送按钮');
+  assert.equal(q('.bot-run-bar'), null, '取消后运行状态条应消失');
   assert(!q('.bot-chat-pane')?.textContent.includes('正在定位浏览器窗口'), '取消后应清空未保存的流式输出');
   w.__botRunning = false;
   w.__botHistoryEntries = [];

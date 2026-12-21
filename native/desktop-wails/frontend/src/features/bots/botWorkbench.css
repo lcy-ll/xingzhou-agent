@@ -1013,3 +1013,172 @@
   height: 13px;
   color: var(--accent);
 }
+
+/* ========================================================================== */
+/* 审批与授权记录折叠组 + 运行状态条（对齐紧凑的过程记录展示）                  */
+/* ========================================================================== */
+
+details.bot-notice-group {
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.bot-notice-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  color: var(--dim);
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.bot-notice-summary::-webkit-details-marker {
+  display: none;
+}
+
+.bot-notice-summary:hover {
+  background: var(--hover);
+}
+
+.bot-notice-ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--status-done, #34c759);
+}
+
+.bot-notice-ico.warn {
+  color: var(--status-needs, #f59e0b);
+}
+
+.bot-notice-title {
+  flex: none;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.bot-notice-count {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.bot-notice-brief {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--dimmer);
+}
+
+.bot-notice-chevron {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--dimmer);
+  transition: transform 0.15s ease;
+}
+
+.bot-notice-group[open] .bot-notice-chevron {
+  transform: rotate(180deg);
+}
+
+.bot-notice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px 8px;
+  border-top: 1px solid var(--line);
+}
+
+.bot-notice-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+
+.bot-notice-row:hover {
+  background: var(--hover);
+}
+
+.bot-notice-row-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--status-done, #34c759);
+}
+
+.bot-notice-row.warn .bot-notice-row-dot {
+  background: var(--status-needs, #f59e0b);
+}
+
+.bot-notice-row-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.bot-notice-row-time {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--dimmer);
+  font-variant-numeric: tabular-nums;
+}
+
+.bot-run-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 16px 8px;
+  padding: 7px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.bot-run-title {
+  flex: none;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.bot-run-activity {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-run-stop {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}

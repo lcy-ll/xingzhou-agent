@@ -154,6 +154,60 @@ function botPermIcon(mode: BotChatLevel) {
   return <IconShield className="ico sm" />;
 }
 
+/** 审批与授权过程记录：这些系统条目默认聚合折叠，避免每个操作都刷满对话区。 */
+function isProcessNotice(entry: ThreadEntry): boolean {
+  if (entry.kind !== 'system') return false;
+  const p = entry.payload || {};
+  if (p.error) return false;
+  if (p.autoApproved || p.approvalRequired || p.approvalResolved || p.approvalBlocked) return true;
+  const text = String(p.text || '');
+  return /^(已按 Bot 授权自动批准|已按定时任务额外可读文件夹自动批准|等待人工审批|人工已允许本次|人工已拒绝|审批已取消|审批超时未处理|已按当前权限拦截|已拦截并升级审批)/.test(text);
+}
+
+function isUnresolvedPendingApproval(entry: ThreadEntry, resolvedIds: Set<string>): boolean {
+  const p = entry.payload || {};
+  return Boolean(
+    p.approvalRequired &&
+      p.status === 'pending' &&
+      typeof p.approvalId === 'string' &&
+      p.approvalId &&
+      !resolvedIds.has(p.approvalId),
+  );
+}
+
+/** 同一 approvalId 的「等待审批」与「已处理」只保留结果条目，避免展开后成对重复。 */
+function collapseApprovalPairs(items: ThreadEntry[]): ThreadEntry[] {
+  const resolvedIds = new Set<string>();
+  for (const entry of items) {
+    const p = entry.payload || {};
+    if (p.approvalResolved && typeof p.approvalId === 'string' && p.approvalId) resolvedIds.add(p.approvalId);
+  }
+  return items.filter((entry) => {
+    const p = entry.payload || {};
+    return !(p.approvalRequired && typeof p.approvalId === 'string' && p.approvalId && resolvedIds.has(p.approvalId));
+  });
+}
+
+function summarizeApprovalNotices(items: ThreadEntry[]) {
+  let allowed = 0;
+  let auto = 0;
+  let blocked = 0;
+  let other = 0;
+  for (const entry of items) {
+    const p = entry.payload || {};
+    if (p.autoApproved) auto += 1;
+    else if (p.approvalResolved && (p.allowed || p.status === 'allowed')) allowed += 1;
+    else if (p.approvalBlocked || (p.approvalResolved && (p.status === 'denied' || p.status === 'timeout'))) blocked += 1;
+    else other += 1;
+  }
+  const parts: string[] = [];
+  if (allowed > 0) parts.push(`已允许 ${allowed}`);
+  if (auto > 0) parts.push(`自动放行 ${auto}`);
+  if (blocked > 0) parts.push(`已拦截 ${blocked}`);
+  if (other > 0) parts.push(`其他 ${other}`);
+  return { allowed, auto, blocked, other, brief: parts.join(' · ') };
+}
+
 const MEMORY_KIND_LABEL: Record<string, string> = {
   fact: '事实',
   preference: '偏好',
@@ -1114,6 +1168,32 @@ export function BotWorkspaceView({
 
   // 工具调用记录只在引擎内部留痕，不展示在对话线程中。
   const visibleEntries = entries.filter((entry) => entry.kind !== 'tool');
+  // 连续的过程类系统消息（审批、自动放行、权限拦截）聚合为一组，默认折叠展示。
+  const resolvedApprovalIds = new Set<string>();
+  for (const entry of entries) {
+    const p = entry.payload || {};
+    if (p.approvalResolved && typeof p.approvalId === 'string' && p.approvalId) resolvedApprovalIds.add(p.approvalId);
+  }
+  type DisplayItem =
+    | { kind: 'entry'; entry: ThreadEntry }
+    | { kind: 'notice-group'; key: string; items: ThreadEntry[] };
+  const displayItems: DisplayItem[] = [];
+  let noticeBucket: ThreadEntry[] = [];
+  const flushNotices = () => {
+    if (noticeBucket.length === 0) return;
+    const items = collapseApprovalPairs(noticeBucket);
+    displayItems.push({ kind: 'notice-group', key: `notices-${noticeBucket[0].seq}`, items });
+    noticeBucket = [];
+  };
+  for (const entry of visibleEntries) {
+    if (isProcessNotice(entry) && !isUnresolvedPendingApproval(entry, resolvedApprovalIds)) {
+      noticeBucket.push(entry);
+      continue;
+    }
+    flushNotices();
+    displayItems.push({ kind: 'entry', entry });
+  }
+  flushNotices();
   const selectedWork = selectedWorkId ? works.find((w) => w.id === selectedWorkId) || null : null;
   const currentChatId = activeChatId || bot.defaultChatId || '';
   const pendingElsewhere = (pendingApprovalChatIds || []).filter((id) => id && id !== currentChatId);
@@ -1366,7 +1446,47 @@ export function BotWorkspaceView({
               </div>
             ) : (
               <div className="bot-chat-list">
-                {visibleEntries.map((entry) => {
+                {displayItems.map((item) => {
+                  if (item.kind === 'notice-group') {
+                    const summary = summarizeApprovalNotices(item.items);
+                    return (
+                      <details key={item.key} className="bot-notice-group">
+                        <summary className="bot-notice-summary">
+                          <span className={`bot-notice-ico${summary.blocked > 0 ? ' warn' : ''}`} aria-hidden="true">
+                            {summary.blocked > 0 ? (
+                              <IconShieldAlert className="ico sm" />
+                            ) : (
+                              <IconShield className="ico sm" />
+                            )}
+                          </span>
+                          <span className="bot-notice-title">审批与授权记录</span>
+                          <span className="bot-notice-count">{item.items.length} 条</span>
+                          {summary.brief && <span className="bot-notice-brief">{summary.brief}</span>}
+                          <IconChevronDown className="ico sm bot-notice-chevron" />
+                        </summary>
+                        <div className="bot-notice-list">
+                          {item.items.map((entry) => {
+                            const p = entry.payload || {};
+                            const warn = Boolean(
+                              p.approvalBlocked ||
+                                (p.approvalResolved && !(p.allowed || p.status === 'allowed')) ||
+                                p.status === 'cancelled',
+                            );
+                            return (
+                              <div key={entry.seq} className={`bot-notice-row${warn ? ' warn' : ''}`}>
+                                <span className="bot-notice-row-dot" aria-hidden="true" />
+                                <span className="bot-notice-row-text">
+                                  {String(p.error || p.text || '系统消息')}
+                                </span>
+                                <span className="bot-notice-row-time">{formatEntryClock(entry.createdAt)}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </details>
+                    );
+                  }
+                  const entry = item.entry;
                   const p = entry.payload || {};
                   if (entry.kind === 'user') {
                     const entryImages = (Array.isArray(p.images) ? p.images : []).filter(
@@ -1564,6 +1684,20 @@ export function BotWorkspaceView({
             <p className="wb-error bot-chat-error" role="alert">
               {chatError}
             </p>
+          )}
+
+          {running && (
+            <div className="bot-run-bar" role="status">
+              <span className="status-dot running" aria-hidden="true" />
+              <span className="bot-run-title">{bot.name} 正在运行</span>
+              <span className="bot-run-activity">
+                {liveTool ? `正在调用 ${liveTool.name}` : '正在思考'}
+                {liveTool?.detail ? ` · ${liveTool.detail}` : ''}
+              </span>
+              <button type="button" className="wb-btn-ghost bot-run-stop" onClick={() => void handleCancel()}>
+                停止
+              </button>
+            </div>
           )}
 
           <div className="bot-composer">

@@ -357,7 +357,7 @@ export function WorkflowsPage({
 
   return (
     <div className="wb-page">
-      <div className="wb-page-inner">
+      <div className="wb-page-inner wf-library-inner">
         <header className="wb-page-head">
           <div>
             <h1>工作流</h1>

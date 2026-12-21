@@ -2482,6 +2482,8 @@ steps:
   w.eval(plannerHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
   await wait(250);
   assert(q('.wf-planner'), '工作流页应显示自动规划卡片');
+  assert(q('.wb-page-inner.wf-library-inner'), '工作流库应使用更宽的版心，避免操作按钮在窄列里被挤压换行');
+  assert(q('.wb-page-head > .wf-toolbar'), '工作流页头应把操作按钮收进独立工具条');
   const plannerModels = Array.from(q('.wf-planner-model select').options).map((o) => o.value);
   assert.deepEqual(plannerModels, ['prov1:m1'], `规划模型只列内置模型，实际 ${plannerModels.join(',')}`);
   const parallelChip = Array.from(w.document.querySelectorAll('.wf-opt-chip')).find((b) => b.textContent.includes('允许并行'));

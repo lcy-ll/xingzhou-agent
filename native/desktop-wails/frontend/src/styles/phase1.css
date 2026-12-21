@@ -502,6 +502,26 @@
   border-bottom: 1px solid var(--line);
 }
 
+/* 标题区吃掉剩余宽度允许换行，右侧操作区保持自然宽度且按钮不竖排。 */
+.wb-page-head > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wb-page-head > :last-child {
+  flex: 0 0 auto;
+}
+
+.wb-page-head p {
+  max-width: 68ch;
+}
+
+@media (max-width: 720px) {
+  .wb-page-head {
+    flex-wrap: wrap;
+  }
+}
+
 .wb-page-head h1 {
   margin: 0;
   font-size: 18px;
@@ -532,6 +552,16 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wb-section-head > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wb-section-head > :last-child {
+  flex: 0 0 auto;
 }
 
 .wb-section-title {

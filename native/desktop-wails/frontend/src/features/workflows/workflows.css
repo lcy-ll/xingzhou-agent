@@ -312,7 +312,7 @@
   flex: none;
   display: flex;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: flex-end;
 }
@@ -346,6 +346,7 @@
 }
 
 .wf-planner-title {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -353,9 +354,10 @@
 }
 
 .wf-planner-chips {
+  flex: none;
   display: flex;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .wf-opt-chip {
@@ -417,6 +419,31 @@
 
 .wf-page-wide-inner {
   max-width: 1360px;
+}
+
+/* 工作流库页面使用较宽版心，避免卡片与操作按钮在 780px 窄列里被挤压换行。 */
+.wf-library-inner {
+  max-width: 1120px;
+}
+
+.wb-page-head .wf-toolbar,
+.wb-section-head .wf-toolbar {
+  flex: none;
+  flex-wrap: nowrap;
+}
+
+@media (max-width: 760px) {
+  .wb-page-head .wf-toolbar,
+  .wb-section-head .wf-toolbar {
+    flex-wrap: wrap;
+  }
+  .wf-card-actions {
+    flex-wrap: wrap;
+  }
+  .wf-planner-chips,
+  .wf-filter-pills {
+    flex-wrap: wrap;
+  }
 }
 
 @media (max-width: 900px) {
@@ -1507,9 +1534,10 @@
 
 /* 任务状态筛选胶囊 */
 .wf-filter-pills {
+  flex: none;
   display: inline-flex;
   gap: 4px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .wf-filter-pills button {

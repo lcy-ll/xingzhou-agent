@@ -740,12 +740,19 @@ async function test() {
   await wait();
   assert(q('.bot-approval-bar'), '从侧栏待审批入口跳转后审批条仍应显示');
   assert(q('.bot-approval-bar').textContent.includes('write_file'), '审批卡片应显示工具名');
+  assert(q('.bot-approval-card .bot-approval-head')?.textContent.includes('想要使用工具'), '审批卡片标题应为「Bot 想要使用工具」');
   assert(q('.bot-approval-bar').textContent.includes('等待你确认'), '审批卡片应显示等待你确认标记');
   assert(q('.bot-approval-bar').textContent.includes('动作：越界写入'), '审批卡片应显示动作');
   assert(q('.bot-approval-bar').textContent.includes('目标：/tmp/outside/x.go'), '审批卡片应显示目标');
   assert(q('.bot-approval-bar').textContent.includes('目标路径超出 Bot 写权限范围'), '审批卡片应显示升级原因');
   assert(q('.bot-approval-bar').textContent.includes('10 分钟内'), '审批卡片应提示超时自动拒绝');
-  await press('.bot-approval-bar button', '允许本次');
+  assert(q('.bot-approval-dismiss')?.textContent.includes('不作回答，直接关闭'), '审批卡片应提供直接关闭入口');
+  assert(q('.bot-approval-deny')?.textContent.includes('Esc'), '拒绝按钮应标注 Esc 快捷键');
+  assert(q('.bot-approval-always')?.textContent.includes('始终允许'), '审批卡片应提供始终允许操作');
+  const allowOnceBtn = Array.from(w.document.querySelectorAll('.bot-approval-bar button')).find((b) => b.textContent.includes('允许一次'));
+  assert(allowOnceBtn && !allowOnceBtn.disabled, '允许一次');
+  allowOnceBtn.click();
+  await wait();
   assert.equal(approvalResponses.length, 1);
   assert.deepEqual([approvalResponses[0].botId, approvalResponses[0].approvalId, approvalResponses[0].decision], ['nb1', 'aprv1', 'allow']);
   await wait();
@@ -760,6 +767,59 @@ async function test() {
   await wait();
   assert.equal(q('.bot-approval-bar'), null, '审批解决事件应自动收起卡片');
   console.log('bot approval bar OK');
+
+  // 审批卡片：直接关闭仅收起卡片；Esc 拒绝；始终允许记住工具并自动放行同一工具的后续审批。
+  bus['engine:event'](JSON.stringify({
+    type: 'bot.approval_required',
+    data: {
+      botId: 'nb1', chatId: 'dc1', sessionId: 'ms1', approvalId: 'aprv-close',
+      tool: 'browser_control', action: '点击网页', target: 'https://www.openai.com', reason: '该操作已标记为禁止自动放行',
+    },
+  }));
+  await wait();
+  assert(q('.bot-approval-card'), '应显示审批卡片');
+  assert(q('.bot-approval-card').textContent.includes('允许「新 Bot 改」运行工具'), '审批卡片应以一句话说明请求');
+  q('.bot-approval-dismiss').click();
+  await wait();
+  assert.equal(q('.bot-approval-bar'), null, '不作回答应直接关闭审批卡片');
+  assert(q('.sb-needs-you'), '直接关闭后侧栏仍应保留待审批入口');
+  bus['engine:event'](JSON.stringify({ type: 'bot.approval_resolved', data: { botId: 'nb1', chatId: 'dc1', approvalId: 'aprv-close', status: 'cancelled' } }));
+  await wait();
+  assert.equal(q('.sb-needs-you'), null, '审批结束后应清除侧栏待审批入口');
+
+  bus['engine:event'](JSON.stringify({
+    type: 'bot.approval_required',
+    data: { botId: 'nb1', chatId: 'dc1', sessionId: 'ms1', approvalId: 'aprv-esc', tool: 'browser_control', action: '点击网页' },
+  }));
+  await wait();
+  assert(q('.bot-approval-card'), '应按 Esc 拒绝前显示审批卡片');
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await wait(150);
+  assert(approvalResponses.some((r) => r.approvalId === 'aprv-esc' && r.decision === 'deny'), '按 Esc 应拒绝当前审批');
+  assert.equal(q('.bot-approval-bar'), null, '拒绝后应收起审批卡片');
+
+  bus['engine:event'](JSON.stringify({
+    type: 'bot.approval_required',
+    data: { botId: 'nb1', chatId: 'dc1', sessionId: 'ms1', approvalId: 'aprv-always', tool: 'browser_control', action: '点击网页' },
+  }));
+  await wait();
+  const alwaysAllowBtn = Array.from(w.document.querySelectorAll('.bot-approval-card button')).find((b) => b.textContent.includes('始终允许'));
+  assert(alwaysAllowBtn && !alwaysAllowBtn.disabled, 'browser_control 应支持始终允许');
+  alwaysAllowBtn.click();
+  await wait(150);
+  assert(approvalResponses.some((r) => r.approvalId === 'aprv-always' && r.decision === 'allow'), '始终允许应允许本次操作');
+  assert(String(w.localStorage.getItem('xingzhou.bots.alwaysAllowTools') || '').includes('browser_control'), '始终允许应记住该工具');
+  bus['engine:event'](JSON.stringify({
+    type: 'bot.approval_required',
+    data: { botId: 'nb1', chatId: 'dc1', sessionId: 'ms1', approvalId: 'aprv-auto', tool: 'browser_control', action: '点击网页' },
+  }));
+  await wait(180);
+  assert(approvalResponses.some((r) => r.approvalId === 'aprv-auto' && r.decision === 'allow'), '始终允许后同一工具的审批应自动放行');
+  assert.equal(q('.bot-approval-bar'), null, '自动放行的审批不应显示卡片');
+  assert.equal(q('.sb-needs-you'), null, '自动放行的审批不应留在待审批列表');
+  w.localStorage.removeItem('xingzhou.bots.alwaysAllowTools');
+  console.log('bot approval card actions OK');
+
   // 无审批 ID 的升级事件仅作系统记录，不显示审批条；历史中仍 pending 的审批切回对话时应恢复审批条。
   bus['engine:event'](JSON.stringify({
     type: 'bot.approval_required',

@@ -36,6 +36,12 @@ import { filesToDraftImages } from '../../draftImages';
 import { formatBytes } from '../../format';
 import type { DraftImage } from '../../types';
 import type { GroupInfo } from '../group-chat/types';
+import {
+  addAlwaysAllowTool,
+  canAlwaysAllowTool,
+  readAlwaysAllowTools,
+  removeAlwaysAllowTool,
+} from './approvalAlways';
 import { BotAvatarBadge } from './BotAvatarBadge';
 import './botImages.css';
 import './botWorkbench.css';
@@ -396,6 +402,8 @@ export function BotWorkspaceView({
   const [chatError, setChatError] = useState('');
   const [approvalRequest, setApprovalRequest] = useState<PendingApprovalView | null>(null);
   const [approvalBusy, setApprovalBusy] = useState(false);
+  const [dismissedApprovalId, setDismissedApprovalId] = useState<string | null>(null);
+  const [alwaysAllowTools, setAlwaysAllowTools] = useState<string[]>(() => readAlwaysAllowTools(bot.id));
   const [savingChatLevel, setSavingChatLevel] = useState(false);
   const [chatLevelNotice, setChatLevelNotice] = useState('');
   const [permMenuOpen, setPermMenuOpen] = useState(false);
@@ -1025,13 +1033,16 @@ export function BotWorkspaceView({
     }
   };
 
-  const handleApproval = async (decision: 'allow' | 'deny') => {
+  const handleApproval = async (decision: 'allow' | 'deny', rememberTool = false) => {
     const pending = approvalRequest;
     if (!pending || approvalBusy) return;
     setChatError('');
     setApprovalBusy(true);
     try {
       await resolveApproval(bot.id, pending.approvalId, decision);
+      if (decision === 'allow' && rememberTool && canAlwaysAllowTool(pending.tool)) {
+        setAlwaysAllowTools(addAlwaysAllowTool(bot.id, pending.tool));
+      }
       setApprovalRequest((prev) => (prev && prev.approvalId === pending.approvalId ? null : prev));
     } catch (err) {
       setChatError(err instanceof Error ? err.message : '提交审批决策失败');
@@ -1039,6 +1050,19 @@ export function BotWorkspaceView({
       setApprovalBusy(false);
     }
   };
+
+  // 审批卡片可见时按 Esc 直接拒绝（权限弹层打开时让权限弹层先处理 Esc）。
+  useEffect(() => {
+    if (!approvalRequest || approvalRequest.approvalId === dismissedApprovalId || permMenuOpen || approvalBusy) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      void handleApproval('deny');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approvalRequest, dismissedApprovalId, permMenuOpen, approvalBusy]);
 
   // 切换 Bot 默认对话权限（含「逐次审批」模式），并把已有对话的权限快照同步到新级别。
   const handleChatLevelChange = async (next: BotChatLevel) => {
@@ -1165,6 +1189,16 @@ export function BotWorkspaceView({
       setSettingsNotice(err instanceof Error ? err.message : '删除失败');
     }
   };
+
+  // 切换 Bot、切换对话或出现新审批时恢复被「直接关闭」的审批卡片。
+  useEffect(() => {
+    setAlwaysAllowTools(readAlwaysAllowTools(bot.id));
+    setDismissedApprovalId(null);
+  }, [bot.id, activeChatId]);
+
+  useEffect(() => {
+    setDismissedApprovalId((cur) => (cur && cur !== approvalRequest?.approvalId ? null : cur));
+  }, [approvalRequest?.approvalId]);
 
   // 工具调用记录只在引擎内部留痕，不展示在对话线程中。
   const visibleEntries = entries.filter((entry) => entry.kind !== 'tool');
@@ -1638,44 +1672,72 @@ export function BotWorkspaceView({
             </div>
           )}
 
-          {approvalRequest && (
-            <div className="bot-approval-bar" role="alert" aria-live="assertive">
-              <IconShieldAlert className="ico bot-approval-icon" />
-              <div className="bot-approval-info">
-                <div className="bot-approval-title">
-                  <strong>需要你审批：{approvalRequest.tool}</strong>
-                  <span className="bot-approval-badge">等待你确认</span>
-                </div>
-                {(approvalRequest.action || approvalRequest.target) && (
-                  <div className="bot-approval-meta">
-                    {approvalRequest.action && <span>动作：{approvalRequest.action}</span>}
-                    {approvalRequest.target && <span>目标：{approvalRequest.target}</span>}
-                  </div>
-                )}
-                {approvalRequest.reason && (
-                  <small className="bot-approval-reason">原因：{approvalRequest.reason}</small>
-                )}
-                <small className="bot-approval-hint">
-                  允许后本次操作继续执行；拒绝或 10 分钟内未处理会自动拒绝，Bot 不会执行该操作。
-                </small>
+          {approvalRequest && approvalRequest.approvalId !== dismissedApprovalId && (
+            <div className="bot-approval-bar bot-approval-card" role="alert" aria-live="assertive">
+              <div className="bot-approval-head">
+                <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={20} />
+                <strong>{bot.name} 想要使用工具</strong>
+                <span className="bot-approval-badge">等待你确认</span>
               </div>
-              <div className="bot-approval-actions">
+              <div className="bot-approval-action-row">
+                <IconShield className="ico sm" />
+                <span className="bot-approval-action-name">{approvalRequest.action || approvalRequest.tool}</span>
+                {approvalRequest.action && <code className="bot-approval-tool-code">{approvalRequest.tool}</code>}
+              </div>
+              <p className="bot-approval-ask">
+                允许「{bot.name}」运行工具 <code>{approvalRequest.tool}</code> 吗？
+              </p>
+              {(approvalRequest.action || approvalRequest.target || approvalRequest.reason) && (
+                <div className="bot-approval-meta">
+                  {approvalRequest.action && <span>动作：{approvalRequest.action}</span>}
+                  {approvalRequest.target && <span>目标：{approvalRequest.target}</span>}
+                  {approvalRequest.reason && <span>原因：{approvalRequest.reason}</span>}
+                </div>
+              )}
+              <span className="bot-approval-hint">10 分钟内未处理会自动拒绝，Bot 不会执行该操作</span>
+              <div className="bot-approval-foot">
                 <button
                   type="button"
-                  className="wb-btn-ghost bot-approval-deny"
-                  disabled={approvalBusy}
-                  onClick={() => void handleApproval('deny')}
+                  className="bot-approval-dismiss"
+                  onClick={() => setDismissedApprovalId(approvalRequest.approvalId)}
                 >
-                  拒绝
+                  不作回答，直接关闭
                 </button>
-                <button
-                  type="button"
-                  className="wb-btn-ink bot-approval-allow"
-                  disabled={approvalBusy}
-                  onClick={() => void handleApproval('allow')}
-                >
-                  {approvalBusy ? '提交中…' : '允许本次'}
-                </button>
+                <div className="bot-approval-actions">
+                  <button
+                    type="button"
+                    className="bot-approval-deny"
+                    disabled={approvalBusy}
+                    onClick={() => void handleApproval('deny')}
+                  >
+                    <IconClose className="ico sm" />
+                    <span>拒绝</span>
+                    <kbd>Esc</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    className="bot-approval-allow"
+                    disabled={approvalBusy}
+                    onClick={() => void handleApproval('allow')}
+                  >
+                    <span className="bot-approval-btn-ico" aria-hidden="true">✓</span>
+                    <span>{approvalBusy ? '提交中…' : '允许一次'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="bot-approval-always"
+                    disabled={approvalBusy || !canAlwaysAllowTool(approvalRequest.tool)}
+                    title={
+                      canAlwaysAllowTool(approvalRequest.tool)
+                        ? '始终允许此工具：后续该工具的审批自动放行（可在右侧设置中移除）'
+                        : 'SSH 操作不支持始终允许'
+                    }
+                    onClick={() => void handleApproval('allow', true)}
+                  >
+                    <span className="bot-approval-btn-ico" aria-hidden="true">✓</span>
+                    <span>始终允许</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -2306,6 +2368,30 @@ export function BotWorkspaceView({
                     </small>
                     {chatLevelNotice && <small className="bot-chat-level-notice">{chatLevelNotice}</small>}
                   </div>
+
+                  {alwaysAllowTools.length > 0 && (
+                    <div className="wb-field">
+                      <span className="wb-label">始终允许的工具（{alwaysAllowTools.length}）</span>
+                      <div className="bot-always-tools">
+                        {alwaysAllowTools.map((tool) => (
+                          <span key={tool} className="bot-always-tool">
+                            <code>{tool}</code>
+                            <button
+                              type="button"
+                              aria-label={`移除始终允许 ${tool}`}
+                              title="移除后恢复逐项确认"
+                              onClick={() => setAlwaysAllowTools(removeAlwaysAllowTool(bot.id, tool))}
+                            >
+                              <IconClose className="ico sm" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                      <small className="bot-chat-level-hint">
+                        这些工具再次请求审批时会自动允许；移除后恢复逐项确认。SSH 操作始终需要人工确认。
+                      </small>
+                    </div>
+                  )}
 
                   <div className="wb-field">
                     <span className="wb-label">授权（{bot.grants.length}）</span>

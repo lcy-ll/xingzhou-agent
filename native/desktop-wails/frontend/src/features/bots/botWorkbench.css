@@ -1182,3 +1182,248 @@ details.bot-notice-group {
   font-size: 11.5px;
   white-space: nowrap;
 }
+
+/* ========================================================================== */
+/* 审批卡片：按「想要使用工具」卡片重做（标题 / 动作 / 说明 / 底部操作）          */
+/* ========================================================================== */
+
+.bot-approval-bar.bot-approval-card {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 8px;
+  margin: 0 16px 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+
+.bot-approval-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bot-approval-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.bot-approval-head .bot-approval-badge {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  animation: none;
+}
+
+.bot-approval-action-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.bot-approval-action-row > .ico {
+  flex: none;
+  color: var(--accent);
+}
+
+.bot-approval-action-name {
+  font-weight: 600;
+}
+
+.bot-approval-tool-code,
+.bot-approval-ask code {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--raised);
+  color: var(--dim);
+  font-family: var(--mono, ui-monospace, 'SF Mono', Menlo, monospace);
+  font-size: 11.5px;
+}
+
+.bot-approval-ask {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--dim);
+}
+
+.bot-approval-card .bot-approval-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+
+.bot-approval-card .bot-approval-hint {
+  display: block;
+  font-size: 11px;
+  color: var(--dimmer);
+  line-height: 1.5;
+}
+
+.bot-approval-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.bot-approval-dismiss {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bot-approval-dismiss:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.bot-approval-card .bot-approval-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: nowrap;
+  margin-left: auto;
+}
+
+.bot-approval-deny,
+.bot-approval-allow,
+.bot-approval-always {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.bot-approval-deny {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--dim);
+}
+
+.bot-approval-deny:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--status-needs, #ef4444) 55%, var(--line));
+  background: color-mix(in srgb, var(--status-needs, #ef4444) 10%, transparent);
+  color: var(--status-needs, #ef4444);
+}
+
+.bot-approval-deny kbd {
+  padding: 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--dimmer);
+  font: 10px var(--mono, ui-monospace, monospace);
+}
+
+.bot-approval-allow {
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.bot-approval-allow:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.bot-approval-always {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--status-done, #22c55e);
+  font-weight: 600;
+}
+
+.bot-approval-always:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--status-done, #22c55e) 32%, transparent);
+  background: color-mix(in srgb, var(--status-done, #22c55e) 12%, transparent);
+}
+
+.bot-approval-btn-ico {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.bot-approval-deny:disabled,
+.bot-approval-allow:disabled,
+.bot-approval-always:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 设置面板：始终允许的工具名单 */
+.bot-always-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bot-always-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.bot-always-tool code {
+  font-family: var(--mono, ui-monospace, 'SF Mono', Menlo, monospace);
+  font-size: 11px;
+}
+
+.bot-always-tool button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.bot-always-tool button:hover {
+  background: var(--hover);
+  color: var(--text);
+}

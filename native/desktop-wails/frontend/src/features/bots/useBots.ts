@@ -26,6 +26,7 @@ import type {
   WorkflowTaskRecord,
 } from './types';
 import type { DraftImage } from '../../types';
+import { isAlwaysAllowedTool } from './approvalAlways';
 
 export function useBots(connected: boolean) {
   const [bots, setBots] = useState<BotRecord[]>([]);
@@ -204,12 +205,19 @@ export function useBots(connected: boolean) {
         const approvalId = String(ev.data?.approvalId || '');
         if (approvalId) {
           const chatId = String(ev.data?.chatId || '');
+          const tool = String(ev.data?.tool || '');
+          // 用户此前对该工具选择过「始终允许」：直接放行，不弹审批卡片也不发系统通知。
+          if (tool && isAlwaysAllowedTool(botId, tool)) {
+            void resolveBotApproval(botId, approvalId, 'allow').catch(() => {
+              // 自动放行失败时保持安静，原审批仍会在超时后拒绝。
+            });
+            return;
+          }
           approvalMapRef.current.set(approvalId, { botId, chatId });
           syncApprovalChats();
           setBotRuntimeStatus(botId, 'needs_you');
           const botName = botsRef.current.find((b) => b.id === botId)?.name || 'Bot';
           const action = String(ev.data?.action || '');
-          const tool = String(ev.data?.tool || '');
           void notifyNative(`${botName} 等待你审批`, action || tool || '有一项操作需要你确认');
         }
       } else if (ev.type === 'bot.approval_resolved') {

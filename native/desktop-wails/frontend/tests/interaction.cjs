@@ -924,9 +924,10 @@ async function test() {
   // Bot 左侧轮次导航：按用户提问生成锚点，悬停预览摘要，点击切换当前轮次。
   w.__botHistoryEntries = [
     { seq: 21, kind: 'user', createdAt: '2026-12-21T02:01:00Z', payload: { text: '第一个问题' } },
-    { seq: 22, kind: 'assistant', createdAt: '2026-12-21T02:01:05Z', payload: { text: '第一个回答' } },
-    { seq: 23, kind: 'user', createdAt: '2026-12-21T02:02:00Z', payload: { text: '第二个问题' } },
-    { seq: 24, kind: 'assistant', createdAt: '2026-12-21T02:02:05Z', payload: { text: '第二个回答' } },
+    { seq: 22, kind: 'tool', createdAt: '2026-12-21T02:01:02Z', payload: { name: 'read_file', status: 'completed', detail: '/tmp/demo.go' } },
+    { seq: 23, kind: 'assistant', createdAt: '2026-12-21T02:01:05Z', payload: { text: '第一个回答' } },
+    { seq: 24, kind: 'user', createdAt: '2026-12-21T02:02:00Z', payload: { text: '第二个问题' } },
+    { seq: 25, kind: 'assistant', createdAt: '2026-12-21T02:02:05Z', payload: { text: '第二个回答' } },
   ];
   Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('主对话'))?.click();
   await wait(200);
@@ -941,6 +942,11 @@ async function test() {
   botMarkers[0].click();
   await wait();
   assert(botMarkers[0].classList.contains('current'), '点击轮次锚点后应高亮对应轮次');
+  // 消息转录：工具调用以单行活动行展示；助手输出为无卡片正文，用户消息不显示时间。
+  const toolLine = q('.bot-chat-list .bot-tool-line');
+  assert(toolLine?.textContent.includes('读取了') && toolLine.textContent.includes('/tmp/demo.go'), '历史工具调用应显示为单行活动行');
+  assert.equal(q('.bot-chat-list .bot-entry-assistant .bot-entry-head'), null, '助手输出不应再显示头像名称表头卡片');
+  assert.equal(q('.bot-chat-list .bot-entry-user-time'), null, '用户消息不再单独显示时间文本');
   w.__botHistoryEntries = [];
   console.log('bot turn navigation OK');
   Array.from(w.document.querySelectorAll('.bot-ws-chat-pill')).find((b) => b.textContent.includes('第二个对话'))?.click();

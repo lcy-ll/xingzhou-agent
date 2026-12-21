@@ -333,6 +333,28 @@ function formatEntryClock(iso?: string): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** 将工具名映射为简洁的中文动作短语，供对话内工具活动行使用。 */
+function botToolActionLabel(name: string): string {
+  const lower = name.trim().toLowerCase();
+  if (['read_file', 'list_dir', 'read_image', 'preview_screenshot'].includes(lower)) return '读取了';
+  if (['grep_search', 'find_files', 'explore_codebase', 'web_search'].includes(lower)) return '搜索了';
+  if (['write_file', 'edit_file', 'apply_patch'].includes(lower)) return '修改了';
+  if (lower === 'run_command') return '执行了';
+  if (['git_status', 'git_diff'].includes(lower)) return '查看了';
+  return `调用了 ${name || '工具'}`;
+}
+
+/** 工具执行中的动作短语（正在读取 / 正在执行 / 正在调用 xxx）。 */
+function botToolRunningLabel(name: string): string {
+  const lower = name.trim().toLowerCase();
+  if (['read_file', 'list_dir', 'read_image', 'preview_screenshot'].includes(lower)) return '正在读取';
+  if (['grep_search', 'find_files', 'explore_codebase', 'web_search'].includes(lower)) return '正在搜索';
+  if (['write_file', 'edit_file', 'apply_patch'].includes(lower)) return '正在修改';
+  if (lower === 'run_command') return '正在执行';
+  if (['git_status', 'git_diff'].includes(lower)) return '正在查看';
+  return `正在调用 ${name || '工具'}`;
+}
+
 /** 从 Bot 对话记录中提取每轮提问与最后一条回复摘要，用于左侧轮次导航条。 */
 function extractBotTurnMarkers(entries: ThreadEntry[]): TurnMarker[] {
   const visible = entries.filter((entry) => entry.kind !== 'tool');
@@ -419,6 +441,7 @@ export function BotWorkspaceView({
   const [menuError, setMenuError] = useState('');
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyTick, setHistoryTick] = useState(0);
   const [running, setRunning] = useState(false);
@@ -459,6 +482,7 @@ export function BotWorkspaceView({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  const runningSinceRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isComposingRef = useRef(false);
   const allChatsRef = useRef<HTMLDivElement>(null);
@@ -796,6 +820,23 @@ export function BotWorkspaceView({
     stickToBottomRef.current = true;
     setActiveTurnId(null);
   }, [bot.id, activeChatId]);
+
+  // 运行期间按秒计时，用于输出区底部的处理中状态行
+  useEffect(() => {
+    if (!running) {
+      runningSinceRef.current = null;
+      setElapsedSec(0);
+      return;
+    }
+    if (runningSinceRef.current === null) runningSinceRef.current = Date.now();
+    const update = () => {
+      const since = runningSinceRef.current ?? Date.now();
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - since) / 1000)));
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [running]);
 
   // 自动滚动至最新消息；用户上翻查看历史时保持当前位置
   useEffect(() => {
@@ -1235,8 +1276,8 @@ export function BotWorkspaceView({
     setDismissedApprovalId((cur) => (cur && cur !== approvalRequest?.approvalId ? null : cur));
   }, [approvalRequest?.approvalId]);
 
-  // 工具调用记录只在引擎内部留痕，不展示在对话线程中。
-  const visibleEntries = entries.filter((entry) => entry.kind !== 'tool');
+  // 工具调用记录以对话内紧凑活动行展示（与助手回复同列），不再单独做成卡片。
+  const visibleEntries = entries;
   // 连续的过程类系统消息（审批、自动放行、权限拦截）聚合为一组，默认折叠展示。
   const resolvedApprovalIds = new Set<string>();
   for (const entry of entries) {
@@ -1611,8 +1652,10 @@ export function BotWorkspaceView({
                     );
                     return (
                       <div key={entry.seq} className="bot-entry bot-entry-user" data-bot-turn-id={entry.seq}>
-                        <span className="bot-entry-time bot-entry-user-time">{formatEntryClock(entry.createdAt)}</span>
-                        <div className={`bot-bubble-user ${entryImages.length > 0 && !String(p.text || '').trim() ? 'has-only-images' : ''}`}>
+                        <div
+                          className={`bot-bubble-user ${entryImages.length > 0 && !String(p.text || '').trim() ? 'has-only-images' : ''}`}
+                          title={formatEntryClock(entry.createdAt)}
+                        >
                           {entryImages.length > 0 && (
                             <div className="bot-user-images">
                               {entryImages.map((meta) => (
@@ -1634,33 +1677,43 @@ export function BotWorkspaceView({
                   if (entry.kind === 'assistant') {
                     return (
                       <div key={entry.seq} className="bot-entry bot-entry-assistant">
-                        <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={24} />
                         <div className="bot-bubble-assistant">
-                          <div className="bot-entry-head">
-                            <strong>{bot.name}</strong>
-                            {Boolean(p.partial) && <span className="bot-entry-badge">已停止（部分输出）</span>}
-                            <span className="bot-entry-time">{formatEntryClock(entry.createdAt)}</span>
-                            <span className="bot-entry-actions">
-                              <button
-                                type="button"
-                                className="bot-entry-action-btn"
-                                title="复制回复"
-                                aria-label="复制回复"
-                                onClick={() => void copyText(String(p.text || ''), '回复')}
-                              >
-                                <IconCopy className="ico sm" />
-                              </button>
-                            </span>
-                          </div>
+                          {Boolean(p.partial) && (
+                            <div className="bot-entry-note">已停止（部分输出） · {formatEntryClock(entry.createdAt)}</div>
+                          )}
                           <div className="bot-entry-md">
                             <MarkdownView text={String(p.text || '')} />
                           </div>
+                          <span className="bot-entry-actions">
+                            <button
+                              type="button"
+                              className="bot-entry-action-btn"
+                              title="复制回复"
+                              aria-label="复制回复"
+                              onClick={() => void copyText(String(p.text || ''), '回复')}
+                            >
+                              <IconCopy className="ico sm" />
+                            </button>
+                          </span>
                         </div>
                       </div>
                     );
                   }
                   if (entry.kind === 'tool') {
-                    return null;
+                    const toolName = String(p.name || '工具');
+                    const toolDetail = String(p.detail || '');
+                    const failed = p.status === 'failed';
+                    return (
+                      <div key={entry.seq} className={`bot-entry bot-tool-line${failed ? ' failed' : ''}`}>
+                        <IconTerminal className="ico sm" />
+                        <span className="bot-tool-line-verb">{botToolActionLabel(toolName)}</span>
+                        {toolDetail && (
+                          <span className="bot-tool-line-detail" title={toolDetail}>
+                            {toolDetail}
+                          </span>
+                        )}
+                      </div>
+                    );
                   }
                   if (entry.kind === 'work_result') {
                     const workId = String(p.workId || '');
@@ -1717,22 +1770,27 @@ export function BotWorkspaceView({
                 })}
 
                 {(running || streamingText || liveTool) && (
-                  <div className="bot-entry bot-entry-assistant">
-                    <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={24} />
+                  <div className="bot-entry bot-entry-assistant bot-entry-streaming">
                     <div className="bot-bubble-assistant is-streaming">
-                      <div className="bot-entry-head">
-                        <strong>{bot.name}</strong>
-                        <span className="bot-entry-badge">
-                          {liveTool ? `正在调用 ${liveTool.name}…` : '正在思考…'}
-                        </span>
-                      </div>
-                      {streamingText ? (
+                      {streamingText && (
                         <div className="bot-entry-md">
                           <MarkdownView text={streamingText} streaming />
                         </div>
-                      ) : liveTool?.detail ? (
-                        <div className="bot-thinking-line">{liveTool.detail}</div>
-                      ) : null}
+                      )}
+                      {liveTool ? (
+                        <div className="bot-stream-status" role="status">
+                          <span className="bot-tool-line-ico" aria-hidden="true">
+                            <IconTerminal className="ico sm" />
+                          </span>
+                          <span className="bot-tool-line-verb">{botToolRunningLabel(liveTool.name)}</span>
+                          {liveTool.detail && <span className="bot-tool-line-detail">{liveTool.detail}</span>}
+                        </div>
+                      ) : (
+                        <div className="bot-stream-status" role="status">
+                          <span className="bot-stream-spinner" aria-hidden="true" />
+                          <span>{elapsedSec > 0 ? `${elapsedSec} 秒 · 处理中` : '正在思考…'}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

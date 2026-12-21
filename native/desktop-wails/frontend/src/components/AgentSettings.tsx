@@ -41,10 +41,12 @@ interface AgentSettingsProps {
   onDirtyChange?: (dirty: boolean) => void;
   /** 设置弹窗持有，注册“保存当前草稿”的方法，点击「完成」或关闭前调用。 */
   saveRef?: MutableRefObject<(() => Promise<boolean>) | null>;
+  /** 当前标签页是否可见；隐藏时暂停窗口聚焦自动重检，避免后台重复请求权限。 */
+  active?: boolean;
 }
 
 /** 智能体设置页组件。 */
-export function AgentSettings({ onRestartEngine, onDirtyChange, saveRef }: AgentSettingsProps = {}) {
+export function AgentSettings({ onRestartEngine, onDirtyChange, saveRef, active = true }: AgentSettingsProps = {}) {
   const [config, setConfig] = useState<Config>();
   const configRef = useRef<Config | null>(null);
   const savedSnapshotRef = useRef('');
@@ -116,8 +118,9 @@ export function AgentSettings({ onRestartEngine, onDirtyChange, saveRef }: Agent
     }
   }, []);
 
-  // 从系统设置勾选授权返回行舟时自动重新检测，避免面板停留在旧状态。
+  // 从系统设置勾选授权返回行舟时自动重新检测，避免面板停留在旧状态；隐藏时暂停监听。
   useEffect(() => {
+    if (!active) return;
     const refreshOnReturn = () => {
       void refreshPermissions(false);
     };
@@ -130,7 +133,7 @@ export function AgentSettings({ onRestartEngine, onDirtyChange, saveRef }: Agent
       window.removeEventListener('focus', refreshOnReturn);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [refreshPermissions]);
+  }, [active, refreshPermissions]);
 
   // 重启引擎以刷新 macOS 对子进程的权限缓存，然后重新读取授权状态。
   async function restartEngineForPermissions() {
@@ -151,6 +154,7 @@ export function AgentSettings({ onRestartEngine, onDirtyChange, saveRef }: Agent
   useEffect(() => {
     engineCall<Config>('agent.get')
       .then((c) => {
+        if (!c || typeof c !== 'object') throw new Error('引擎未返回智能体设置');
         const loaded: Config = {
           ...c,
           servers: (c.servers || []).map((s) => ({ ...s, args: s.args || [] })),
@@ -160,10 +164,10 @@ export function AgentSettings({ onRestartEngine, onDirtyChange, saveRef }: Agent
         savedSnapshotRef.current = JSON.stringify(loaded);
         setConfig(loaded);
       })
-      .catch((e) => setStatus(String(e)));
+      .catch((e) => setStatus(e instanceof Error ? e.message : '读取智能体设置失败'));
     engineCall<ModelInfo[]>('model.list')
-      .then(setModels)
-      .catch((e) => setStatus(String(e)));
+      .then((list) => setModels(Array.isArray(list) ? list : []))
+      .catch((e) => setStatus(e instanceof Error ? e.message : '读取模型列表失败'));
     void refreshPermissions(false);
   }, [refreshPermissions]);
 

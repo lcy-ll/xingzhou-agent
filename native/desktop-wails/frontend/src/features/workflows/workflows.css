@@ -413,16 +413,16 @@
 
 /* 执行蓝图与节点配置 */
 /* 工作流蓝图与编辑器使用更宽的版心，给流程图画布留出足够操作空间。 */
-.wf-page-wide {
+.wb-page.wf-page-wide {
   padding: 24px 28px 48px;
 }
 
-.wf-page-wide-inner {
+.wb-page-inner.wf-page-wide-inner {
   max-width: 1360px;
 }
 
 /* 工作流库页面使用较宽版心，避免卡片与操作按钮在 780px 窄列里被挤压换行。 */
-.wf-library-inner {
+.wb-page-inner.wf-library-inner {
   max-width: 1120px;
 }
 
@@ -447,7 +447,7 @@
 }
 
 @media (max-width: 900px) {
-  .wf-page-wide {
+  .wb-page.wf-page-wide {
     padding: 20px 16px 40px;
   }
 }
@@ -1513,7 +1513,8 @@
   color: var(--dimmer);
 }
 
-.wf-search-input {
+.wb-input.wf-search-input {
+  flex: 0 1 220px;
   width: 220px;
   max-width: 100%;
   padding-top: 5px;
@@ -2412,4 +2413,36 @@
     border-right: none;
     border-bottom: 1px solid var(--line);
   }
+}
+
+
+/* 工作流任务页头：标题保底宽度避免被徽标与按钮挤成逐字竖排，路径徽标单行截断。 */
+.wf-task-head {
+  align-items: center;
+  row-gap: 6px;
+}
+
+.wf-task-head > .wf-task-title {
+  flex: 1 1 220px;
+  min-width: 160px;
+  font-size: 15px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.wf-task-head > .wf-badge,
+.wf-task-head > .wf-chip {
+  flex: none;
+  white-space: nowrap;
+}
+
+.wf-task-head .wf-badge.wf-mono {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
 }

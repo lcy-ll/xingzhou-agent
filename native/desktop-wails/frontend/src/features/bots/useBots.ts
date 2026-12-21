@@ -130,11 +130,14 @@ export function useBots(connected: boolean) {
     void refreshBotChats();
   }, [connected, bots, refreshBotChats]);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (opts?: { resetApprovals?: boolean }) => {
     if (!connected) return;
-    // 引擎重启或重新连接后，内存中的审批等待已失效，清空旧待办避免出现无法操作的审批入口。
-    approvalMapRef.current.clear();
-    syncApprovalChats();
+    // 仅在首次连接/重新连接（引擎重启）时清空旧审批；普通数据刷新不能抹掉仍在等待的审批入口。
+    const resetApprovals = opts?.resetApprovals === true;
+    if (resetApprovals) {
+      approvalMapRef.current.clear();
+      syncApprovalChats();
+    }
     setLoading(true);
     try {
       const results = await Promise.allSettled([
@@ -156,8 +159,9 @@ export function useBots(connected: boolean) {
         const prevStatus = new Map(prev.map((b) => [b.id, b.runtimeStatus]));
         return nextBots.map((b) => {
           const prev = prevStatus.get(b.id);
-          // 重新连接后旧审批等待已失效，遗留的 needs_you 复位为 idle，避免出现无法处理的「需要你」状态点。
-          return { ...b, runtimeStatus: b.runtimeStatus || (prev === 'needs_you' ? 'idle' : prev) };
+          // 重新连接后旧审批等待已失效，遗留的 needs_you 复位为 idle；普通刷新保留当前状态。
+          const fallback = resetApprovals && prev === 'needs_you' ? 'idle' : prev;
+          return { ...b, runtimeStatus: b.runtimeStatus || fallback };
         });
       });
       setAgents(Array.isArray(value(7, [])) ? value<AgentDescriptor[]>(7, []) : []);
@@ -172,9 +176,17 @@ export function useBots(connected: boolean) {
     }
   }, [connected, fail, syncApprovalChats]);
 
+  // 仅在连接从断开恢复（或首次连接）时重置旧审批状态；组件内其它 reload 调用保留待审批入口。
+  const wasConnectedRef = useRef(false);
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    if (!connected) {
+      wasConnectedRef.current = false;
+      return;
+    }
+    const freshConnection = !wasConnectedRef.current;
+    wasConnectedRef.current = true;
+    void reload({ resetApprovals: freshConnection });
+  }, [connected, reload]);
 
   // 订阅引擎实时事件（bot.chat.* / bot.work.updated），并分发给工作台与侧栏。
   useEffect(() => {

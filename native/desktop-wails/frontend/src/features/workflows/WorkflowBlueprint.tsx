@@ -1,6 +1,6 @@
 /** 工作流执行蓝图：展示步骤、并行与人工确认，支持节点级模型/权限配置、执行设置并直接开始执行。 */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ModelInfo, ProjectRecord } from '../../types';
 import type { WorkflowRecord, WorkflowTaskRecord } from '../bots/types';
 import { approveWorkflow, startWorkflowTaskWithConfig, validateWorkflow } from './api';
@@ -41,6 +41,7 @@ export function WorkflowBlueprint({ workflow, projects, models, onBack, onEdit, 
   const [maxRounds, setMaxRounds] = useState('');
   const [maxDuration, setMaxDuration] = useState('');
   const [projectPath, setProjectPath] = useState(projects[0]?.path || '');
+  const projectTouchedRef = useRef(false);
   const [title, setTitle] = useState(workflow.name);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -71,6 +72,13 @@ export function WorkflowBlueprint({ workflow, projects, models, onBack, onEdit, 
   useEffect(() => {
     if (!sessionModel && models.length > 0) setSessionModel(models[0].id);
   }, [models, sessionModel]);
+
+  // 项目列表异步到达后回填默认目标项目；用户手动选择过（包括选择「不绑定项目」）后不再覆盖。
+  useEffect(() => {
+    if (projectTouchedRef.current || projectPath) return;
+    const first = projects[0]?.path;
+    if (first) setProjectPath(first);
+  }, [projects, projectPath]);
 
   const steps = definition?.steps || [];
   const agentCount = useMemo(
@@ -457,7 +465,10 @@ export function WorkflowBlueprint({ workflow, projects, models, onBack, onEdit, 
                 id="wf-bp-project"
                 className="wb-select"
                 value={projectPath}
-                onChange={(e) => setProjectPath(e.target.value)}
+                onChange={(e) => {
+                  projectTouchedRef.current = true;
+                  setProjectPath(e.target.value);
+                }}
               >
                 <option value="">不绑定项目（仅按流程说明执行）</option>
                 {projects.map((p) => (

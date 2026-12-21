@@ -623,6 +623,8 @@ async function test() {
   assert(q('.sb-bot-card')?.textContent.includes('个对话'), 'Bot 卡片应显示对话数量');
   assert(q('.sb-bot-card .sb-bot-chat-row')?.textContent.includes('主对话'), 'Bot 卡片应展开显示其对话列表');
   assert(q('.sb-bot-card .sb-bot-chat-row .sb-bot-chat-dot') || q('.sb-bot-card .sb-bot-chat-row .sb-bot-chat-ico'), '对话行应带状态点或当前对话图标');
+  assert(q('.sb-bot-card-meta .sb-bot-card-time'), 'Bot 卡片时间应位于次级信息行，避免挤占名称宽度');
+  assert(!q('.sb-bot-card-top .sb-bot-card-time'), 'Bot 名称行不应再放时间');
   const sectionLabels = Array.from(w.document.querySelectorAll('.sidebar-section-label')).map((el) => el.textContent.trim());
   assert(sectionLabels.includes('项目') && !sectionLabels.includes('Projects'), '侧栏项目区标题应为中文「项目」');
   assert(!w.document.body.textContent.includes('Projects'), '侧栏不应再出现英文 Projects');
@@ -2107,7 +2109,8 @@ async function test() {
         import { createRoot } from 'react-dom/client';
         import { SettingsModal } from './src/components/SettingsModal';
         import { DEFAULT_UI_PREFS } from './src/hooks/useEngine';
-        createRoot(document.getElementById('root')).render(
+        window.__settingsModalRoot = createRoot(document.getElementById('root'));
+        window.__settingsModalRoot.render(
           React.createElement(SettingsModal, {
             providerSettingsEnabled: false,
             uiPrefs: DEFAULT_UI_PREFS,
@@ -2136,12 +2139,22 @@ async function test() {
   autoCleanLabel.querySelector('input').click();
   await wait(100);
   assert(!w.__agentSets.some((p) => p.autoClean === true), '草稿改动在点击完成前不应提前保存');
+  // 切到其他标签再回到智能体，草稿不应丢失；停留在其他标签点完成也应自动保存。
+  Array.from(w.document.querySelectorAll('.settings-nav-item')).find((b) => b.textContent.includes('常规')).click();
+  await wait(150);
+  Array.from(w.document.querySelectorAll('.settings-nav-item')).find((b) => b.textContent.includes('智能体与工具')).click();
+  await wait(150);
+  const autoCleanAfterSwitch = Array.from(w.document.querySelectorAll('.settings-pane .mac-check')).find((l) => l.textContent.includes('启动时清理'));
+  assert(autoCleanAfterSwitch?.querySelector('input')?.checked, '切换设置标签后智能体草稿不应丢失');
+  Array.from(w.document.querySelectorAll('.settings-nav-item')).find((b) => b.textContent.includes('常规')).click();
+  await wait(100);
   const doneBtn = Array.from(w.document.querySelectorAll('button')).find((b) => b.textContent.trim() === '完成');
   assert(doneBtn, '设置弹窗应有完成按钮');
   doneBtn.click();
   await wait(220);
   assert(w.__agentSets.some((p) => p.autoClean === true), '点击完成前应自动保存智能体页未保存的草稿');
   assert.equal(w.__modalClosed, true, '保存完成后应关闭设置弹窗');
+  w.__settingsModalRoot.unmount();
   console.log('settings modal done saves agent draft OK');
 
   // 普通对话与侧边提问：向上翻阅较远时显示「回到最新消息」按钮，点击后回到底部并隐藏。
@@ -2672,6 +2685,67 @@ steps:
   assert(w.__wfCreateReqs[0].yaml.includes('id: design'));
   console.log('workflow planner generate and save OK');
 
+  // 新建工作流首次「保存并批准」：编辑器不应重挂载丢失状态，页头与提示应立刻切换为已批准并可立即启动。
+  w.document.getElementById('root').innerHTML = '';
+  w.__wfCreateNewReqs = [];
+  w.__wfApproveNewReqs = [];
+  const newDef = {
+    format: 2, name: '全新审批流程', description: '',
+    limits: { sendBack: 2, maxRounds: 50, maxDurationMinutes: 120, maxParallel: 1 },
+    steps: [{ id: 'step_1', name: '步骤一', mode: 'auto', prompt: '执行第一步', outcomes: [{ name: '完成', to: ['end'] }] }],
+  };
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'model.list') return reply([{ id: 'prov1:m1', name: '模型一', supportsImage: false }]);
+    if (name === 'workflows.validate') return reply({ valid: true, definition: newDef });
+    if (name === 'workflows.approve') {
+      w.__wfApproveNewReqs.push(params);
+      return reply({ id: params.id, name: '全新审批流程', yaml: 'name: 全新审批流程', hash: 'h-new', approvedHash: 'h-new', enabled: true, source: 'local', createdAt: '', updatedAt: '' });
+    }
+    if (name === 'workflows.tasks.list' || name === 'project.list') return reply([]);
+    return reply(undefined);
+  };
+  const approveHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { WorkflowsPage } from './src/features/workflows/WorkflowsPage';
+        const noop = async () => {};
+        createRoot(document.getElementById('root')).render(
+          React.createElement(WorkflowsPage, {
+            workflows: [], tasks: [], onDelete: noop,
+            onCreate: async (name, yaml) => {
+              window.__wfCreateNewReqs.push({ name, yaml });
+              return { id: 'wf-new', name, yaml, hash: 'h-new', approvedHash: '', enabled: true, source: 'local', createdAt: '', updatedAt: '' };
+            },
+          }),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(approveHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(250);
+  Array.from(w.document.querySelectorAll('.wb-page-head button')).find((b) => b.textContent.includes('新建工作流')).click();
+  await wait(250);
+  assert(q('.wf-studio'), '应进入全屏编辑器');
+  await press('.wf-editor-footer button', '保存并批准');
+  await wait(300);
+  assert.equal(w.__wfCreateNewReqs.length, 1, '应调用新建工作流');
+  assert.equal(w.__wfApproveNewReqs.length, 1, '应继续调用批准');
+  assert(q('.wf-studio')?.textContent.includes('已保存并批准'), '首次保存并批准后编辑器应显示成功提示');
+  assert(q('.wf-editor-footer button')?.textContent.includes('立即启动') || Array.from(w.document.querySelectorAll('.wf-editor-footer button')).some((b) => b.textContent.includes('立即启动')), '批准后应出现立即启动入口');
+  assert(!q('.wf-studio-head')?.textContent.includes('待批准'), '批准后页头不应仍显示待批准');
+  console.log('new workflow save and approve keeps editor state OK');
+
   // 主输入框自动规划模式：切换后输入描述并生成流程图，调用规划回调并携带并行/审查/模型开关。
   w.document.getElementById('root').innerHTML = '';
   w.go.main.App.EngineCall = async () => reply(undefined);
@@ -2973,6 +3047,10 @@ steps:
     ['auto_review', false, 'prov1:m1'],
     '执行设置应写入 permissionJson',
   );
+  // 启动后进入任务详情页：应稳定加载并显示页头，而不是被父级重渲染反复重置为加载中。
+  await wait(300);
+  assert(q('.wf-task-head .wf-task-title'), '启动后应进入任务详情页并显示任务标题');
+  assert(!w.document.body.textContent.includes('正在加载任务详情'), '任务详情不应卡在加载中');
   console.log('workflow blueprint node config and launch OK');
 
   // 设置 › 工作流：开关、并行上限、默认步骤智能体、Auto 候选池与保存。

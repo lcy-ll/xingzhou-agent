@@ -224,25 +224,33 @@ export function useGroups(enabled: boolean) {
     const groupId = activeRef.current;
     const current = detailRef.current;
     if (!groupId || !current) return;
-    const taskIds: string[] = [];
-    for (const message of current.messages) {
-      for (const turn of message.turns || []) {
-        if (turn.taskId && ['queued', 'running', 'waiting'].includes(turn.status)) {
-          taskIds.push(turn.taskId);
+    try {
+      const taskIds: string[] = [];
+      for (const message of current.messages) {
+        for (const turn of message.turns || []) {
+          if (turn.taskId && ['queued', 'running', 'waiting'].includes(turn.status)) {
+            taskIds.push(turn.taskId);
+          }
         }
       }
+      await Promise.all(taskIds.map((taskId) => engineCall('task.cancel', { taskId }).catch(() => undefined)));
+      await fetchDetail(groupId, true);
+      void reloadList();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
-    await Promise.all(taskIds.map((taskId) => engineCall('task.cancel', { taskId }).catch(() => undefined)));
-    await fetchDetail(groupId, true);
-    void reloadList();
   }, [fetchDetail, reloadList]);
 
   const resolveApproval = useCallback(
     async (turn: GroupTurn, decision: 'allow_once' | 'deny') => {
       const groupId = activeRef.current;
       if (!groupId || !turn.taskId || !turn.pendingApproval?.id) return;
-      await engineCall('task.approve', { taskId: turn.taskId, approvalId: turn.pendingApproval.id, decision });
-      await fetchDetail(groupId, true);
+      try {
+        await engineCall('task.approve', { taskId: turn.taskId, approvalId: turn.pendingApproval.id, decision });
+        await fetchDetail(groupId, true);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     },
     [fetchDetail],
   );
@@ -280,9 +288,13 @@ export function useGroups(enabled: boolean) {
     async (messageId: string, turnId: string, requireApproval: boolean): Promise<void> => {
       const groupId = activeRef.current;
       if (!groupId) return;
-      await engineCall<GroupMessage>('bot.group.retry', { groupId, messageId, turnId, requireApproval });
-      await fetchDetail(groupId, true);
-      void reloadList();
+      try {
+        await engineCall<GroupMessage>('bot.group.retry', { groupId, messageId, turnId, requireApproval });
+        await fetchDetail(groupId, true);
+        void reloadList();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     },
     [fetchDetail, reloadList],
   );

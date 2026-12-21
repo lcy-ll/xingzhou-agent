@@ -1753,3 +1753,48 @@
   background: var(--hover);
   color: var(--text);
 }
+
+
+/* 侧栏 Bot 卡片：名称独占首行，时间移至次级信息行；更多按钮悬停露出，不再挤占名称宽度。 */
+.sb-bot-card-head {
+  position: relative;
+  gap: 4px;
+  padding: 9px 6px 9px 9px;
+}
+
+.sb-bot-card-main {
+  gap: 8px;
+}
+
+.sb-bot-card-top {
+  gap: 5px;
+}
+
+.sb-bot-card-name {
+  flex: 1 1 auto;
+}
+
+.sb-bot-card-meta .sb-bot-card-time {
+  flex: none;
+  margin-left: auto;
+  font-size: 10.5px;
+}
+
+.sb-bot-card-head .sb-bot-card-more {
+  position: absolute;
+  top: 7px;
+  right: 30px;
+  width: 22px;
+  height: 22px;
+  opacity: 0;
+  pointer-events: none;
+  background: var(--surface);
+  z-index: 2;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.sb-bot-card:hover .sb-bot-card-more,
+.sb-bot-card-head .sb-bot-card-more:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}

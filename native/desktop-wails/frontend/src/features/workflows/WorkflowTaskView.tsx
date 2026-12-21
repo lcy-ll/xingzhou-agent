@@ -114,13 +114,16 @@ export function WorkflowTaskView({ taskId, onBack, onTaskUpdated, onRerun }: Pro
   const [confirmCancel, setConfirmCancel] = useState(false);
   const firstLoadRef = useRef(true);
   const inspectorRef = useRef<HTMLElement | null>(null);
+  // 父级传入的回调通常是内联箭头函数；用 ref 持有避免 refresh 身份变化触发重复重置。
+  const onTaskUpdatedRef = useRef(onTaskUpdated);
+  onTaskUpdatedRef.current = onTaskUpdated;
 
   const refresh = useCallback(async () => {
     try {
       const next = await getWorkflowTask(taskId);
       setDetail(next);
       setError('');
-      onTaskUpdated?.(next.task);
+      onTaskUpdatedRef.current?.(next.task);
       setSelectedRoundId((prev) => {
         if (firstLoadRef.current || !prev || !next.state.rounds.some((r) => r.id === prev)) {
           firstLoadRef.current = false;
@@ -133,7 +136,7 @@ export function WorkflowTaskView({ taskId, onBack, onTaskUpdated, onRerun }: Pro
     } finally {
       setLoading(false);
     }
-  }, [taskId, onTaskUpdated]);
+  }, [taskId]);
 
   useEffect(() => {
     firstLoadRef.current = true;
@@ -147,13 +150,12 @@ export function WorkflowTaskView({ taskId, onBack, onTaskUpdated, onRerun }: Pro
   }, [taskId, refresh]);
 
   // 运行中或等待人工处理时每 2 秒刷新一次状态与时间线。
+  const taskStatus = detail?.state.status;
   useEffect(() => {
-    if (!detail) return;
-    const active = detail.state.status === 'running' || detail.state.status === 'needs_you';
-    if (!active) return;
+    if (taskStatus !== 'running' && taskStatus !== 'needs_you') return;
     const timer = window.setInterval(() => void refresh(), 2000);
     return () => window.clearInterval(timer);
-  }, [detail, refresh]);
+  }, [taskStatus, refresh]);
 
   useEffect(() => {
     setGateNote('');
@@ -326,7 +328,7 @@ export function WorkflowTaskView({ taskId, onBack, onTaskUpdated, onRerun }: Pro
           <button type="button" className="wb-btn-ghost" onClick={onBack}>
             ← 返回任务列表
           </button>
-          <strong style={{ fontSize: 15, flex: 1, minWidth: 0 }}>{task.title || definition.name}</strong>
+          <strong className="wf-task-title">{task.title || definition.name}</strong>
           <span className={taskChipClass(state.status)}>{TASK_STATUS_LABEL[state.status] || state.status}</span>
           <span className="wf-badge">工作流 · {definition.name}</span>
           {task.projectPath && <span className="wf-badge wf-mono">{task.projectPath}</span>}

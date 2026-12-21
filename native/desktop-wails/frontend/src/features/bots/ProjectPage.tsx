@@ -21,9 +21,20 @@ interface Props {
   onUpsertMeta: (meta: ProjectMeta) => Promise<ProjectMeta>;
   /** 项目内生成的工作流草稿打开到工作流编辑器确认。 */
   onOpenWorkflowDraft?: (draft: { name: string; yaml: string }) => void;
+  /** 规划器命中已有工作流时，直接打开对应工作流的执行蓝图而不是另存新草稿。 */
+  onOpenWorkflowBlueprint?: (workflowId: string) => void;
   onSelectWorkflowTask?: (taskId: string) => void;
   onOpenBot?: (botId: string) => void;
   onOpenWorkSession?: (session: SessionRecord) => void;
+}
+
+/** 将 ISO 时间格式化为本地「YYYY-MM-DD HH:mm」，避免项目页直接暴露原始 UTC 字符串。 */
+function formatStamp(value?: string | null): string {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value.slice(0, 16).replace('T', ' ');
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 const EMPTY_META = (project: ProjectRecord): ProjectMeta => ({
@@ -72,6 +83,7 @@ export function ProjectPage({
   onRenameProject,
   onUpsertMeta,
   onOpenWorkflowDraft,
+  onOpenWorkflowBlueprint,
   onSelectWorkflowTask,
   onOpenBot,
   onOpenWorkSession,
@@ -99,10 +111,9 @@ export function ProjectPage({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
 
-  // 切换项目或元数据异步更新时重置表单，避免把上一个项目的配置写入当前项目。
-  useEffect(() => {
-    const m: ProjectMeta = meta || EMPTY_META(project);
-    setDraftName(m.name || project.name);
+  // 用当前项目元数据重置项目设置表单草稿（切换项目、异步更新或取消编辑时调用）。
+  const resetDraft = (m: ProjectMeta, projectName = project.name) => {
+    setDraftName(m.name || projectName);
     setDraftGroup(m.groupId || '');
     setDraftSort(m.sessionSort || 'updated_desc');
     setDraftWorktree(Boolean(m.worktreeDefault));
@@ -113,8 +124,18 @@ export function ProjectPage({
     setDraftFolders(m.folders || []);
     setDraftScripts(m.scripts || []);
     setDraftMcpNote(m.settings?.mcpNote || '');
+  };
+
+  // 切换项目或元数据异步更新时重置表单，避免把上一个项目的配置写入当前项目。
+  useEffect(() => {
+    const m: ProjectMeta = meta || EMPTY_META(project);
+    resetDraft(m);
+    setFolderInput('');
+    setScriptName('');
+    setScriptCmd('');
     setSaveError('');
     setNotice('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, project.name, meta]);
 
   const sortedChats = [...chats].sort((a, b) => {
@@ -203,7 +224,20 @@ export function ProjectPage({
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="wb-btn-ghost" onClick={() => setSettingsOpen((v) => !v)}>
+            <button
+              type="button"
+              className="wb-btn-ghost"
+              onClick={() => {
+                if (!settingsOpen) {
+                  resetDraft(currentMeta || EMPTY_META(project));
+                  setFolderInput('');
+                  setScriptName('');
+                  setScriptCmd('');
+                  setSaveError('');
+                }
+                setSettingsOpen((v) => !v);
+              }}
+            >
               {settingsOpen ? '收起设置' : '项目设置'}
             </button>
             <button type="button" className="wb-btn-ink" onClick={() => onNewChat(project.id)}>
@@ -405,7 +439,18 @@ export function ProjectPage({
             </div>
             {saveError && <p className="wb-error">{saveError}</p>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className="wb-btn-ghost" onClick={() => setSettingsOpen(false)}>
+              <button
+                type="button"
+                className="wb-btn-ghost"
+                onClick={() => {
+                  resetDraft(currentMeta || EMPTY_META(project));
+                  setFolderInput('');
+                  setScriptName('');
+                  setScriptCmd('');
+                  setSaveError('');
+                  setSettingsOpen(false);
+                }}
+              >
                 取消
               </button>
               <button type="button" className="wb-btn-ink" disabled={saving} onClick={() => void handleSaveMeta()}>
@@ -463,7 +508,7 @@ export function ProjectPage({
                       {c.title || '新聊天'}
                       {c.botModelId && <span className="sb-bot-tag">Bot</span>}
                     </strong>
-                    <small>{c.updatedAt}</small>
+                    <small>{formatStamp(c.updatedAt)}</small>
                   </div>
                 </div>
               ))}
@@ -477,9 +522,13 @@ export function ProjectPage({
               <WorkflowPlanner
                 compact
                 defaultModelId={currentMeta.settings?.modelOverride || models[0]?.id}
-                onGenerated={(result: WorkflowPlanResult) =>
-                  onOpenWorkflowDraft({ name: result.name, yaml: result.yaml })
-                }
+                onGenerated={(result: WorkflowPlanResult) => {
+                  if (result.decision === 'reuse' && result.matchedWorkflowId && onOpenWorkflowBlueprint) {
+                    onOpenWorkflowBlueprint(result.matchedWorkflowId);
+                    return;
+                  }
+                  onOpenWorkflowDraft?.({ name: result.name, yaml: result.yaml });
+                }}
               />
             )}
             {tasks.length === 0 ? (
@@ -497,7 +546,7 @@ export function ProjectPage({
                       <strong>{t.title}</strong>
                       <small>
                         {TASK_STATUS_LABEL[t.status] || t.status || '未知状态'}
-                        {t.updatedAt ? ` · ${t.updatedAt}` : ''}
+                        {t.updatedAt ? ` · ${formatStamp(t.updatedAt)}` : ''}
                       </small>
                     </div>
                   </div>

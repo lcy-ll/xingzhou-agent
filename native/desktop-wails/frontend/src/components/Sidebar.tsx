@@ -227,6 +227,8 @@ function SidebarView({
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const [searchCollapsedProjects, setSearchCollapsedProjects] = useState<Record<string, boolean>>({});
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const createMenuRef = useRef<HTMLElement>(null);
+  const [renameError, setRenameError] = useState('');
   const [groupsExpanded, setGroupsExpanded] = useState(true);
   // Bot 卡片默认展开显示其对话；这里记录被用户折叠的 Bot。
   const [collapsedBots, setCollapsedBots] = useState<Record<string, boolean>>({});
@@ -245,6 +247,29 @@ function SidebarView({
   const [botChatDeleteBusy, setBotChatDeleteBusy] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const lastExpandedChatRef = useRef<string | null>(null);
+
+  // 新建菜单：点击外部或按 Esc 自动收起，避免停留在展开态。
+  useEffect(() => {
+    if (!createMenuOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (createMenuRef.current && !createMenuRef.current.contains(event.target as Node)) {
+        setCreateMenuOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setCreateMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [createMenuOpen]);
+
+  useEffect(() => {
+    setRenameError('');
+  }, [renameTarget]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
@@ -471,7 +496,7 @@ function SidebarView({
 
       <div className="sidebar-actions">
         {onNavigate ? (
-          <nav className="sb-top-nav" aria-label="主导航">
+          <nav className="sb-top-nav" aria-label="主导航" ref={createMenuRef}>
             <button
               type="button"
               className="sb-nav-item"
@@ -646,7 +671,7 @@ function SidebarView({
                         })
                       }
                     >
-                      <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={36} />
+                      <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={32} />
                       <span className="sb-bot-card-info">
                         <span className="sb-bot-card-top">
                           <span className="sb-bot-card-name">{bot.name}</span>
@@ -654,12 +679,11 @@ function SidebarView({
                           {approvalChats[bot.id]?.length ? (
                             <span className="sb-bot-approval-flag">待审批</span>
                           ) : null}
-                          <span className="sb-bot-card-time">{rel}</span>
                         </span>
                         <span className="sb-bot-card-meta">
-                          <span>{BOT_STATUS_TEXT[st] || st}</span>
-                          <span className="sb-bot-card-sep">·</span>
                           <span>{chats.length} 个对话</span>
+                          <span className="sb-bot-card-sep">·</span>
+                          <span className="sb-bot-card-time">{rel}</span>
                         </span>
                       </span>
                     </button>
@@ -1468,16 +1492,23 @@ function SidebarView({
           <form
             className="mini-dialog"
             onMouseDown={(e) => e.stopPropagation()}
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
               const next = renameTarget.value.trim();
-              if (next) {
-                if (renameTarget.kind === 'chat') onRenameChat(renameTarget.id, next);
-                else if (renameTarget.kind === 'project') onRenameProject(renameTarget.id, next);
-                else if (renameTarget.kind === 'botchat') void onRenameBotChat?.(renameTarget.botId, renameTarget.id, next);
-                else onRenameGroup?.(renameTarget.id, next);
+              if (!next) {
+                setRenameError('名称不能为空。');
+                return;
               }
-              setRenameTarget(null);
+              setRenameError('');
+              try {
+                if (renameTarget.kind === 'chat') await Promise.resolve(onRenameChat(renameTarget.id, next) as unknown);
+                else if (renameTarget.kind === 'project') await Promise.resolve(onRenameProject(renameTarget.id, next) as unknown);
+                else if (renameTarget.kind === 'botchat') await onRenameBotChat?.(renameTarget.botId, renameTarget.id, next);
+                else await onRenameGroup?.(renameTarget.id, next);
+                setRenameTarget(null);
+              } catch (err) {
+                setRenameError(err instanceof Error ? err.message : '重命名失败');
+              }
             }}
           >
             <h3>
@@ -1496,6 +1527,7 @@ function SidebarView({
               value={renameTarget.value}
               onChange={(e) => setRenameTarget({ ...renameTarget, value: e.target.value })}
             />
+            {renameError && <p className="wb-error" role="alert">{renameError}</p>}
             <div className="mini-dialog-actions">
               <button type="button" className="btn-outline" onClick={() => setRenameTarget(null)}>
                 取消

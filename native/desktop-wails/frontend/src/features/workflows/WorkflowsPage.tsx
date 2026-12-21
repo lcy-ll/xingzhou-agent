@@ -75,7 +75,8 @@ export function WorkflowsPage({
   const [editing, setEditing] = useState<WorkflowRecord | null>(null);
   const [launchWorkflow, setLaunchWorkflow] = useState<WorkflowRecord | null>(null);
   const [editorDraft, setEditorDraft] = useState<{ name: string; yaml: string } | null>(null);
-  const [draftNonce, setDraftNonce] = useState(0);
+  // 每次从外部进入编辑器递增一次，仅用于决定编辑器是否需要重新挂载；保存/批准后 editing 变化不应导致重挂载。
+  const [editorNonce, setEditorNonce] = useState(0);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
@@ -85,6 +86,13 @@ export function WorkflowsPage({
   const [installingTplId, setInstallingTplId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [showTemplates, setShowTemplates] = useState(workflows.length === 0);
+
+  const openEditor = useCallback((wf: WorkflowRecord | null, draft: { name: string; yaml: string } | null) => {
+    setEditing(wf);
+    setEditorDraft(draft);
+    setEditorNonce((n) => n + 1);
+    setMode('editor');
+  }, []);
 
   useEffect(() => {
     setLocalWorkflows(workflows);
@@ -107,10 +115,8 @@ export function WorkflowsPage({
     const found = localWorkflows.find((w) => w.id === incomingEditId);
     onEditConsumed?.();
     if (!found) return;
-    setEditing(found);
-    setEditorDraft(null);
-    setMode('editor');
-  }, [incomingEditId, localWorkflows, onEditConsumed]);
+    openEditor(found, null);
+  }, [incomingEditId, localWorkflows, onEditConsumed, openEditor]);
 
   useEffect(() => {
     if (!incomingTaskId) return;
@@ -122,12 +128,9 @@ export function WorkflowsPage({
   // 外部带入的规划草稿直接进入编辑器；消费后通知父级清空，避免再次切回时重复打开。
   useEffect(() => {
     if (!incomingDraft) return;
-    setEditorDraft({ name: incomingDraft.name, yaml: incomingDraft.yaml });
-    setDraftNonce((n) => n + 1);
-    setEditing(null);
-    setMode('editor');
+    openEditor(null, { name: incomingDraft.name, yaml: incomingDraft.yaml });
     onDraftConsumed?.();
-  }, [incomingDraft, onDraftConsumed]);
+  }, [incomingDraft, onDraftConsumed, openEditor]);
 
   useEffect(() => {
     let alive = true;
@@ -200,13 +203,7 @@ export function WorkflowsPage({
   };
 
   const handleDuplicate = (wf: WorkflowRecord) => {
-    setEditorDraft({
-      name: `${wf.name}（副本）`,
-      yaml: wf.yaml,
-    });
-    setDraftNonce((n) => n + 1);
-    setEditing(null);
-    setMode('editor');
+    openEditor(null, { name: `${wf.name}（副本）`, yaml: wf.yaml });
   };
 
   const handleDelete = async (id: string) => {
@@ -301,10 +298,7 @@ export function WorkflowsPage({
           setMode('library');
           void refreshTasks();
         }}
-        onEdit={() => {
-          setEditing(launchWorkflow);
-          setMode('editor');
-        }}
+        onEdit={() => openEditor(launchWorkflow, null)}
         onApproved={(wf) => {
           upsertWorkflow(wf);
           setLaunchWorkflow(wf);
@@ -324,7 +318,7 @@ export function WorkflowsPage({
   if (mode === 'editor') {
     return (
       <WorkflowEditor
-        key={editing?.id || `draft-${draftNonce}`}
+        key={`editor-${editorNonce}`}
         workflow={editing}
         draft={editorDraft || undefined}
         models={models}
@@ -374,11 +368,7 @@ export function WorkflowsPage({
             <button
               type="button"
               className="wb-btn-ink"
-              onClick={() => {
-                setEditing(null);
-                setEditorDraft(null);
-                setMode('editor');
-              }}
+              onClick={() => openEditor(null, null)}
             >
               ＋ 新建工作流
             </button>
@@ -397,10 +387,7 @@ export function WorkflowsPage({
                 return;
               }
             }
-            setEditorDraft({ name: result.name, yaml: result.yaml });
-            setDraftNonce((n) => n + 1);
-            setEditing(null);
-            setMode('editor');
+            openEditor(null, { name: result.name, yaml: result.yaml });
           }}
         />
 
@@ -427,12 +414,7 @@ export function WorkflowsPage({
                       <button
                         type="button"
                         className="wb-btn-ghost"
-                        onClick={() => {
-                          setEditorDraft({ name: tpl.name, yaml: tpl.yaml });
-                          setDraftNonce((n) => n + 1);
-                          setEditing(null);
-                          setMode('editor');
-                        }}
+                        onClick={() => openEditor(null, { name: tpl.name, yaml: tpl.yaml })}
                       >
                         编排
                       </button>
@@ -511,10 +493,7 @@ export function WorkflowsPage({
                       <button
                         type="button"
                         className="wb-btn-ghost"
-                        onClick={() => {
-                          setEditing(wf);
-                          setMode('editor');
-                        }}
+                        onClick={() => openEditor(wf, null)}
                       >
                         编排
                       </button>

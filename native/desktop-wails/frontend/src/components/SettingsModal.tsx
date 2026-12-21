@@ -187,7 +187,7 @@ export function SettingsModal({
   // 关闭设置前保存智能体页未保存的改动（如电脑操控开关、MCP 草稿），保存失败则保持弹窗并显示错误。
   const closeSettings = useCallback(async () => {
     if (closingRef.current) return;
-    if (tab === 'agent' && agentDirty && agentSaveRef.current) {
+    if (agentDirty && agentSaveRef.current) {
       closingRef.current = true;
       setClosing(true);
       try {
@@ -200,7 +200,7 @@ export function SettingsModal({
       }
     }
     onClose();
-  }, [agentDirty, onClose, tab]);
+  }, [agentDirty, onClose]);
 
   useEffect(() => {
     const onEsc = (e: KeyboardEvent) => {
@@ -383,7 +383,10 @@ export function SettingsModal({
         enabled: searchEnabled,
         provider: searchProvider,
       });
-      applyConfig(updated, selectedId);
+      // 仅刷新搜索配置，避免覆盖提供商页正在编辑的名称/Base URL/API Key 草稿。
+      setConfig(updated);
+      setSearchEnabled(Boolean(updated.search?.enabled));
+      setSearchProvider(updated.search?.provider || 'bing');
       await onEngineConfigChanged();
       setStatus('ok', '搜索设置已保存。');
     } catch (err) {
@@ -496,13 +499,15 @@ export function SettingsModal({
           </header>
 
           <div className="settings-scroll">
-            {tab === 'agent' && (
+            {/* 智能体设置保持挂载：切换标签时保留 MCP/护栏草稿，关闭弹窗前统一保存。 */}
+            <div hidden={tab !== 'agent'}>
               <AgentSettings
+                active={tab === 'agent'}
                 onRestartEngine={onRestartEngine}
                 onDirtyChange={setAgentDirty}
                 saveRef={agentSaveRef}
               />
-            )}
+            </div>
             {tab === 'workflow' && <WorkflowSettingsPanel />}
             {tab === 'ssh' && <SshSettingsPanel onServersChanged={onSshServersChanged} />}
 

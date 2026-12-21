@@ -395,8 +395,8 @@ export function App() {
     selectGroup(groupId);
   }, [selectGroup]);
   const openNewGroup = useCallback(() => setGroupDialog({ mode: 'create' }), []);
-  const renameGroupFromSidebar = useCallback((groupId: string, name: string) => {
-    void groups.updateGroup(groupId, { name });
+  const renameGroupFromSidebar = useCallback(async (groupId: string, name: string) => {
+    await groups.updateGroup(groupId, { name });
   }, [groups.updateGroup]);
   const manageGroupFromSidebar = useCallback((group: GroupInfo) => setGroupDialog({ mode: 'edit', group }), []);
   const deleteGroupFromSidebar = useCallback((group: GroupInfo) => groups.deleteGroup(group.id), [groups.deleteGroup]);
@@ -729,6 +729,7 @@ export function App() {
                 onRenameProject={engine.renameProject}
                 onUpsertMeta={botStore.upsertProjectMeta}
                 onOpenWorkflowDraft={openWorkflowDraft}
+                onOpenWorkflowBlueprint={handleOpenWorkflowBlueprint}
                 onSelectWorkflowTask={handleSelectWorkflowTask}
                 onOpenBot={(botId) => setActiveView({ kind: 'bot', botId })}
                 onOpenWorkSession={handleSelectWorkSession}
@@ -862,11 +863,11 @@ export function App() {
             models={engine.composerModels}
             onSelectChat={selectChatFromSidebar}
             onSelectProject={(projectId) => {
-              if (engine.activeChatId) void engine.setChatProject(engine.activeChatId, projectId);
+              void engine.setActiveChatProject(projectId);
             }}
             onPickProject={() => {
               if (engine.activeChatId) void engine.pickAndAddProjectForChat(engine.activeChatId);
-              else void actions.addProject();
+              else void engine.pickAndAddProject();
             }}
             onEditWorkflow={handleEditWorkflow}
             onOpenWorkflowBlueprint={handleOpenWorkflowBlueprint}

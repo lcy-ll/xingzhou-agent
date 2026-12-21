@@ -1672,9 +1672,9 @@ export function BotWorkspaceView({
                         <div className="bot-entry-md">
                           <MarkdownView text={streamingText} streaming />
                         </div>
-                      ) : (
-                        <div className="bot-thinking-line">等待回复中…</div>
-                      )}
+                      ) : liveTool?.detail ? (
+                        <div className="bot-thinking-line">{liveTool.detail}</div>
+                      ) : null}
                     </div>
                   </div>
                 )}
@@ -1770,20 +1770,6 @@ export function BotWorkspaceView({
             <p className="wb-error bot-chat-error" role="alert">
               {chatError}
             </p>
-          )}
-
-          {running && (
-            <div className="bot-run-bar" role="status">
-              <span className="status-dot running" aria-hidden="true" />
-              <span className="bot-run-title">{bot.name} 正在运行</span>
-              <span className="bot-run-activity">
-                {liveTool ? `正在调用 ${liveTool.name}` : '正在思考'}
-                {liveTool?.detail ? ` · ${liveTool.detail}` : ''}
-              </span>
-              <button type="button" className="wb-btn-ghost bot-run-stop" onClick={() => void handleCancel()}>
-                停止
-              </button>
-            </div>
           )}
 
           <div className="bot-composer">

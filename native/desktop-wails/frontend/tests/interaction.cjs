@@ -926,9 +926,10 @@ async function test() {
   stopMainPill.click();
   await wait(180);
   assert(q('.bot-stop-btn'), '运行中的对话应显示停止按钮');
-  assert(q('.bot-run-bar'), '运行中的对话应在输入区上方显示运行状态条');
-  assert(q('.bot-run-bar')?.textContent.includes('正在运行'), '运行状态条应提示 Bot 正在运行');
-  assert(q('.bot-run-stop'), '运行状态条应提供停止按钮');
+  assert.equal(q('.bot-run-bar'), null, '运行状态只保留对话内的实时条目，不再额外显示重复的运行状态条');
+  assert(q('.bot-bubble-assistant.is-streaming'), '运行中的对话应在消息流内显示实时状态气泡');
+  assert(q('.bot-bubble-assistant.is-streaming')?.textContent.includes('正在思考'), '实时气泡应提示正在思考');
+  assert.equal(w.document.querySelectorAll('.bot-stop-btn').length, 1, '停止入口应只有一个');
   bus['engine:event'](JSON.stringify({
     type: 'bot.chat.delta',
     data: { botId: 'nb1', chatId: 'dc1', sessionId: 's', text: '正在定位浏览器窗口…' },
@@ -942,7 +943,7 @@ async function test() {
   assert.equal(stopCalls.length, cancelsBeforeStop + 1, '点击停止应调用 bot.chat.cancel');
   assert.equal(stopCalls[stopCalls.length - 1].chatId, 'dc1', '停止应针对当前对话');
   assert.equal(q('.bot-stop-btn'), null, '取消成功后应立即退出运行态并恢复发送按钮');
-  assert.equal(q('.bot-run-bar'), null, '取消后运行状态条应消失');
+  assert.equal(q('.bot-bubble-assistant.is-streaming'), null, '取消后实时状态气泡应消失');
   assert(!q('.bot-chat-pane')?.textContent.includes('正在定位浏览器窗口'), '取消后应清空未保存的流式输出');
   w.__botRunning = false;
   w.__botHistoryEntries = [];

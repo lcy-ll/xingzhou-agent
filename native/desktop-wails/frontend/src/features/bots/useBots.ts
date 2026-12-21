@@ -28,7 +28,7 @@ import type {
 import type { DraftImage } from '../../types';
 import { isAlwaysAllowedTool } from './approvalAlways';
 
-export function useBots(connected: boolean) {
+export function useBots(connected: boolean, notificationsEnabled = true) {
   const [bots, setBots] = useState<BotRecord[]>([]);
   const [agents, setAgents] = useState<AgentDescriptor[]>([]);
   const [botChats, setBotChats] = useState<Record<string, BotChatRecord[]>>({});
@@ -230,7 +230,11 @@ export function useBots(connected: boolean) {
           setBotRuntimeStatus(botId, 'needs_you');
           const botName = botsRef.current.find((b) => b.id === botId)?.name || 'Bot';
           const action = String(ev.data?.action || '');
-          void notifyNative(`${botName} 等待你审批`, action || tool || '有一项操作需要你确认');
+          // 与主聊天通知保持一致：仅在开启通知偏好且窗口不在前台时发系统通知；
+          // 审批卡片已在当前页面展示时不打扰，且避免原生外壳重复通知。
+          if (notificationsEnabled && (document.hidden || !document.hasFocus())) {
+            void notifyNative(`${botName} 等待你审批`, action || tool || '有一项操作需要你确认');
+          }
         }
       } else if (ev.type === 'bot.approval_resolved') {
         const approvalId = String(ev.data?.approvalId || '');
@@ -259,7 +263,7 @@ export function useBots(connected: boolean) {
     return () => {
       if (typeof off === 'function') off();
     };
-  }, [connected, reloadWorkSessions, refreshBotChats, setBotRuntimeStatus, syncApprovalChats, settleApproval]);
+  }, [connected, notificationsEnabled, reloadWorkSessions, refreshBotChats, setBotRuntimeStatus, syncApprovalChats, settleApproval]);
 
   const subscribeBotEvents = useCallback((listener: (ev: BotStreamEvent) => void) => {
     eventListenersRef.current.add(listener);

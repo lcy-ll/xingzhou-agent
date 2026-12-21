@@ -111,10 +111,9 @@ func (a *App) startup(ctx context.Context) {
 			a.appendEngineLog("引擎断开：" + reason)
 			runtime.EventsEmit(ctx, "engine:disconnected", reason)
 		},
+		// 系统通知统一由前端在「窗口不在前台且偏好开启」时经 Notify 发出；
+		// 外壳不直接监听事件发通知，避免前台、已自动放行或已关闭通知偏好时仍弹通知。
 		OnEvent: func(event json.RawMessage) {
-			if msg := notification(event, time.Now()); msg != "" {
-				notify(msg)
-			}
 			runtime.EventsEmit(ctx, "engine:event", string(event))
 		},
 		OnSubscriptionError: func(taskID string, errPayload json.RawMessage) {
@@ -325,7 +324,8 @@ func (a *App) SaveTextFile(defaultName, content string) (bool, error) {
 	return true, nil
 }
 
-// Notify 由前端请求发送系统通知（任务完成、等待审批或模型提问）；仅当偏好开启且应用不在前台时生效。
+// Notify 由前端在确认「通知偏好开启且应用不在前台」后请求发送系统通知（任务完成、等待审批或模型提问）；
+// 外壳不再自行监听引擎事件发通知，避免页面未展示审批或已自动放行时误弹、重复弹。
 func (a *App) Notify(title, body string) {
 	if strings.TrimSpace(title) == "" {
 		title = "行舟"

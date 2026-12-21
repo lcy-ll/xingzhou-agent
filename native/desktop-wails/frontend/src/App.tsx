@@ -114,7 +114,7 @@ function clamp(val: number, min: number, max: number): number {
 /** 行舟桌面端根组件，协调侧边栏、主对话区、右侧抽屉与各类弹窗。 */
 export function App() {
   const engine = useEngine();
-  const botStore = useBots(engine.connected);
+  const botStore = useBots(engine.connected, engine.uiPrefs.notifications !== false);
   const [activeView, setActiveView] = useState<ActiveView>({ kind: 'chat' });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);

@@ -3604,6 +3604,38 @@ steps:
   assert.equal(q('.git-empty'), null, '初始化成功后应移除引导态');
   assert(q('.workbench-panel-title small')?.textContent.includes('main'), '初始化后标题应显示新分支 main');
   console.log('git not-repository state OK');
+
+  // 新对话首页「接着上次继续」：只展示当前项目范围内的会话，不能混入其他项目或未绑定项目的聊天。
+  const recentHarness = await esbuild.build({
+    stdin: {
+      contents: `import { pickRecentChats } from './src/components/recentChats'; window.__pickRecentChats = pickRecentChats;`,
+      resolveDir: front,
+      loader: 'ts',
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(recentHarness.outputFiles[0].text);
+  const recentChatsFixture = [
+    { id: 'cur', projectId: 'p-a', title: '当前会话', updatedAt: '2026-12-21T10:00:00Z' },
+    { id: 'a1', projectId: 'p-a', title: '同项目旧会话', updatedAt: '2026-12-21T09:00:00Z' },
+    { id: 'b1', projectId: 'p-b', title: '别的项目会话', updatedAt: '2026-12-21T11:00:00Z' },
+    { id: 'n1', title: '未绑定项目会话', updatedAt: '2026-12-21T12:00:00Z' },
+    { id: 'archived', projectId: 'p-a', archived: true, updatedAt: '2026-12-21T13:00:00Z' },
+  ];
+  assert.deepEqual(
+    Array.from(w.__pickRecentChats(recentChatsFixture, 'cur', { id: 'p-a', name: 'test', path: '/tmp/test' })).map((c) => c.id),
+    ['a1'],
+    '选择项目后「接着上次继续」只能显示该项目的会话',
+  );
+  assert.deepEqual(
+    Array.from(w.__pickRecentChats(recentChatsFixture, 'cur', null)).map((c) => c.id),
+    ['n1'],
+    '未绑定项目时不应混入项目内会话',
+  );
+  console.log('new chat home recent scope OK');
 }
 test()
   .then(() => process.exit(0))

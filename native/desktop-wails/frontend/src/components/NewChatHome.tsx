@@ -13,6 +13,7 @@ import {
   type WorkflowStepPin,
 } from '../features/workflows/types';
 import { Composer, type ComposerProps } from './Composer';
+import { pickRecentChats } from './recentChats';
 import { IconChat, IconExternal, IconSliders } from './Icons';
 import '../features/workflows/workflows.css';
 import '../styles/new-chat-home.css';
@@ -144,15 +145,11 @@ export function NewChatHome({
     setApproveError('');
   }, [selectedWorkflowId]);
 
-  // 「接着上次继续」：优先展示当前项目下最近的非空会话，否则展示全局最近会话，最多 4 条。
-  const recentChats = useMemo(() => {
-    const candidates = chats.filter((c) => !c.archived && c.id !== activeChatId && !c.botModelId);
-    const inProj = activeProject ? candidates.filter((c) => c.projectId === activeProject.id) : [];
-    const list = inProj.length > 0 ? inProj : candidates;
-    return [...list]
-      .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || ''))
-      .slice(0, 4);
-  }, [chats, activeChatId, activeProject]);
+  // 「接着上次继续」：只展示当前项目范围内的最近会话，最多 4 条（不混入其他项目的聊天）。
+  const recentChats = useMemo(
+    () => pickRecentChats(chats, activeChatId, activeProject),
+    [chats, activeChatId, activeProject],
+  );
 
   const steps = definition?.steps || [];
   const agentCount = useMemo(

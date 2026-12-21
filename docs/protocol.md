@@ -1,6 +1,6 @@
 # 本机协议 v1
 
-当前桌面端（Wails 外壳 + Go 引擎）通过 stdio JSON Lines 使用本机协议 v1，请求方法、事件、错误码与样例以 [native/contracts/README.md](../native/contracts/README.md) 为准。旧版 v0 TypeScript 契约与 Electron 相关说明已废弃。
+当前桌面端（Wails 外壳 + Go 引擎）通过 stdio JSON Lines 使用本机协议 v1，请求方法、事件、错误码与样例以 [native/contracts/README.md](../native/contracts/README.md) 为准。
 
 ## 传输与握手
 

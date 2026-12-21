@@ -1,6 +1,6 @@
 # 仓库协作约定
 
-本项目现行架构为 **Go 独立引擎 + Wails（WKWebView）+ React/TypeScript**（旧版 Electron 与 PySide6 已移除）。开发前先读 [native/AGENTS.md](native/AGENTS.md) 与[现行桌面架构和验收状态](docs/native-desktop.md)。
+本项目现行架构为 **Go 独立引擎 + Wails（WKWebView）+ React/TypeScript**。开发前先读 [native/AGENTS.md](native/AGENTS.md) 与[现行桌面架构和验收状态](docs/native-desktop.md)。
 
 ## 默认验证
 

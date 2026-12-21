@@ -1,6 +1,6 @@
 # 行舟现行桌面架构和验收状态
 
-当前桌面端是 **Go + Wails + React/TypeScript**，macOS 由 Wails 使用系统 WKWebView 展示前端。独立 Go 引擎负责模型、搜索、SQLite、本地 API Key 文件、任务执行和撤销。PySide6 已在 `0ba5c06` 移除，旧方案保留为历史记录。新版继续使用独立档案，从空档案启用，用户原有项目可重新选择路径。[Wails 桌面端说明](../native/desktop-wails/README.md)
+当前桌面端是 **Go + Wails + React/TypeScript**，macOS 由 Wails 使用系统 WKWebView 展示前端。独立 Go 引擎负责模型、搜索、SQLite、本地 API Key 文件、任务执行和撤销。新版使用独立档案，从空档案启用，用户原有项目可重新选择路径。[Wails 桌面端说明](../native/desktop-wails/README.md)
 
 ## 架构与入口
 

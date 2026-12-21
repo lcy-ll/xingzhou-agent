@@ -830,15 +830,6 @@
   flex-wrap: wrap;
 }
 
-.bot-composer-model {
-  max-width: 190px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11.5px;
-  color: var(--dim);
-}
-
 .bot-perm-anchor {
   position: relative;
   flex: none;
@@ -1003,7 +994,7 @@
   margin: 0;
   padding: 0 2px 1px;
   font-size: 11.5px;
-  color: var(--status-done, var(--accent));
+  color: var(--danger, #d9534f);
 }
 
 /* 侧栏对话列表：当前对话使用对话图标，对齐同类 Bot 工作台的列表样式。 */
@@ -1887,4 +1878,31 @@ details.bot-notice-group {
 
 .center-pane.bot-ws-host .bot-ws-side-body {
   padding: 4px 14px 14px;
+}
+
+
+/* ========================================================================== */
+/* Bot 输入区与提示条居中对齐消息列宽度，不再横跨整个对话卡片                    */
+/* ========================================================================== */
+
+.bot-chat-pane .bot-composer {
+  width: min(780px, calc(100% - 32px));
+  margin: 0 auto 12px;
+}
+
+.bot-chat-pane > .bot-perm-notice,
+.bot-chat-pane > .bot-chat-error,
+.bot-chat-pane > .bot-other-approval,
+.bot-chat-pane > .bot-approval-card {
+  width: min(780px, calc(100% - 32px));
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.bot-chat-pane > .bot-approval-card {
+  margin-bottom: 10px;
+}
+
+.bot-chat-pane > .bot-perm-notice {
+  padding: 0 4px 2px;
 }

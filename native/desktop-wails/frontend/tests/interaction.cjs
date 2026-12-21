@@ -725,7 +725,8 @@ async function test() {
   assert.equal(q('.bot-perm-popover'), null, '用数字键切换后弹层应收起');
   assert(botUpdateRequests.some((r) => r.chatLevel === 'read'), '按 1 应切换到只读模式');
   assert(q('.bot-perm-pill')?.textContent.includes('只读'), '切换后权限胶囊应更新为只读');
-  assert(q('.bot-perm-notice')?.textContent.includes('只读'), '切换后输入区应给出提示');
+  assert.equal(q('.bot-perm-notice'), null, '切换权限成功后输入区不应再弹出提示条');
+  assert.equal(q('.bot-composer-model'), null, '输入区不再显示模型/会话标识文本');
   // ⇧→ 循环切换：只读的下一档为工作区访问。
   q('.bot-perm-pill').click();
   await wait();

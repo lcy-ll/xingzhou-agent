@@ -407,9 +407,8 @@ export function BotWorkspaceView({
   const [chatLevelNotice, setChatLevelNotice] = useState('');
   const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [permPos, setPermPos] = useState<{ left: number; bottom: number } | null>(null);
-  const [permNotice, setPermNotice] = useState('');
+  const [permError, setPermError] = useState('');
   const permAnchorRef = useRef<HTMLDivElement | null>(null);
-  const permNoticeTimerRef = useRef<number | null>(null);
   const [draft, setDraft] = useState('');
   const [draftImages, setDraftImages] = useState<DraftImage[]>([]);
   const [sending, setSending] = useState(false);
@@ -1073,20 +1072,15 @@ export function BotWorkspaceView({
     if (savingChatLevel || next === activeChatLevel) return;
     setSavingChatLevel(true);
     setChatLevelNotice('');
+    setPermError('');
     try {
       await onUpdateBot({ id: bot.id, chatLevel: next });
       setChats((prev) => prev.map((c) => ({ ...c, level: next })));
       setChatLevelNotice(`默认对话权限已切换为「${botChatModeLabel(next)}」。`);
-      setPermNotice(`当前对话权限已切换为「${botChatModeLabel(next)}」`);
-      if (permNoticeTimerRef.current !== null) window.clearTimeout(permNoticeTimerRef.current);
-      permNoticeTimerRef.current = window.setTimeout(() => {
-        setPermNotice('');
-        permNoticeTimerRef.current = null;
-      }, 3200);
     } catch (err) {
       const message = err instanceof Error ? err.message : '切换对话权限失败';
       setChatLevelNotice(message);
-      setPermNotice(message);
+      setPermError(message);
     } finally {
       setSavingChatLevel(false);
     }
@@ -1150,13 +1144,6 @@ export function BotWorkspaceView({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [permMenuOpen]);
-
-  useEffect(
-    () => () => {
-      if (permNoticeTimerRef.current !== null) window.clearTimeout(permNoticeTimerRef.current);
-    },
-    [],
-  );
 
   const handleComposerKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (isComposingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
@@ -1894,9 +1881,6 @@ export function BotWorkspaceView({
                     </div>
                   )}
                 </div>
-                <span className="bot-composer-model" title={`当前模型：${bot.model || '默认模型'}`}>
-                  {bot.model || '默认模型'}
-                </span>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
                 {running ? (
@@ -1921,9 +1905,9 @@ export function BotWorkspaceView({
                 )}
               </div>
             </div>
-            {permNotice && (
-              <p className="bot-perm-notice" role="status">
-                {permNotice}
+            {permError && (
+              <p className="bot-perm-notice" role="alert">
+                {permError}
               </p>
             )}
           </div>

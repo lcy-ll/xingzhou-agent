@@ -1,6 +1,6 @@
 /** 设置 › 工作流：功能开关、并行步骤上限、默认步骤智能体、Auto 候选池与自定义模型档位。 */
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { engineCall } from '../bridge';
 import type { ModelInfo } from '../types';
 
@@ -24,7 +24,14 @@ const DEFAULT_PREFS: WorkflowPrefs = {
   customModels: [],
 };
 
-export function WorkflowSettingsPanel() {
+interface WorkflowSettingsPanelProps {
+  /** 未保存改动状态变化通知（供设置弹窗在关闭前保存）。 */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** 设置弹窗持有，注册「保存当前草稿」的方法，点击「完成」或关闭前调用。 */
+  saveRef?: MutableRefObject<(() => Promise<boolean>) | null>;
+}
+
+export function WorkflowSettingsPanel({ onDirtyChange, saveRef }: WorkflowSettingsPanelProps = {}) {
   const [prefs, setPrefs] = useState<WorkflowPrefs>(DEFAULT_PREFS);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -32,6 +39,8 @@ export function WorkflowSettingsPanel() {
   const [status, setStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [newTierModel, setNewTierModel] = useState('');
   const [newTier, setNewTier] = useState('balanced');
+  const prefsRef = useRef<WorkflowPrefs>(DEFAULT_PREFS);
+  const savedSnapshotRef = useRef('');
 
   useEffect(() => {
     let alive = true;
@@ -40,9 +49,11 @@ export function WorkflowSettingsPanel() {
       engineCall<ModelInfo[]>('model.list'),
     ]).then(([prefRes, modelRes]) => {
       if (!alive) return;
-      if (prefRes.status === 'fulfilled' && prefRes.value) {
-        setPrefs({ ...DEFAULT_PREFS, ...prefRes.value });
-      }
+      const merged =
+        prefRes.status === 'fulfilled' && prefRes.value ? { ...DEFAULT_PREFS, ...prefRes.value } : DEFAULT_PREFS;
+      savedSnapshotRef.current = JSON.stringify(merged);
+      prefsRef.current = merged;
+      setPrefs(merged);
       if (modelRes.status === 'fulfilled' && Array.isArray(modelRes.value)) {
         setModels(modelRes.value);
       }
@@ -52,6 +63,48 @@ export function WorkflowSettingsPanel() {
       alive = false;
     };
   }, []);
+
+  // 保持草稿 ref 与 state 同步，供关闭设置前保存最新值；并通知弹窗是否存在未保存改动。
+  useEffect(() => {
+    prefsRef.current = prefs;
+  }, [prefs]);
+
+  useEffect(() => {
+    if (loading) return;
+    onDirtyChange?.(JSON.stringify(prefs) !== savedSnapshotRef.current);
+  }, [prefs, loading, onDirtyChange]);
+
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+
+  const persistPrefs = useCallback(async (next: WorkflowPrefs): Promise<boolean> => {
+    setSaving(true);
+    try {
+      const saved = await engineCall<WorkflowPrefs>('workflow.settings.save', { ...next });
+      const merged = { ...DEFAULT_PREFS, ...(saved || next) };
+      savedSnapshotRef.current = JSON.stringify(merged);
+      prefsRef.current = merged;
+      setPrefs(merged);
+      setStatus({ kind: 'ok', text: '工作流设置已保存' });
+      return true;
+    } catch (err) {
+      setStatus({ kind: 'err', text: err instanceof Error ? err.message : '保存失败' });
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!saveRef) return;
+    saveRef.current = async () => {
+      if (loading) return true;
+      if (JSON.stringify(prefsRef.current) === savedSnapshotRef.current) return true;
+      return persistPrefs(prefsRef.current);
+    };
+    return () => {
+      saveRef.current = null;
+    };
+  }, [saveRef, loading, persistPrefs]);
 
   const nativeModels = models.filter((m) => !m.cliEngineId && !m.geminiDock);
 
@@ -63,17 +116,8 @@ export function WorkflowSettingsPanel() {
   };
 
   const handleSave = async () => {
-    setSaving(true);
     setStatus(null);
-    try {
-      const saved = await engineCall<WorkflowPrefs>('workflow.settings.save', { ...prefs });
-      setPrefs({ ...DEFAULT_PREFS, ...saved });
-      setStatus({ kind: 'ok', text: '工作流设置已保存' });
-    } catch (err) {
-      setStatus({ kind: 'err', text: err instanceof Error ? err.message : '保存失败' });
-    } finally {
-      setSaving(false);
-    }
+    await persistPrefs(prefsRef.current);
   };
 
   if (loading) {

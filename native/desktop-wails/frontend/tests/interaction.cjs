@@ -2157,6 +2157,71 @@ async function test() {
   w.__settingsModalRoot.unmount();
   console.log('settings modal done saves agent draft OK');
 
+  // 设置弹窗「完成」：工作流设置草稿切标签后保留，并在停留在其他标签时也会自动保存。
+  w.document.getElementById('root').innerHTML = '';
+  w.__wfSettingsSaves = [];
+  w.__wfModalClosed = false;
+  w.go.main.App.EngineCall = async (name, raw) => {
+    const params = raw ? JSON.parse(raw) : {};
+    if (name === 'workflow.settings.get') {
+      return reply({ enabled: true, suggestInChat: true, maxWorkingSteps: 6, defaultStepMode: 'session', defaultStepModel: '', autoPool: [], customModels: [] });
+    }
+    if (name === 'workflow.settings.save') {
+      w.__wfSettingsSaves.push(params);
+      return reply(params);
+    }
+    if (name === 'model.list') return reply([]);
+    if (name === 'agent.get') return reply({ autoClean: false, servers: [], blockedApps: [] });
+    if (name === 'computer.permissions') return reply({ permissions: { supported: false, accessibility: false, screenRecording: false }, defaultBlockedApps: [] });
+    return reply(undefined);
+  };
+  const wfModalHarness = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { SettingsModal } from './src/components/SettingsModal';
+        import { DEFAULT_UI_PREFS } from './src/hooks/useEngine';
+        window.__wfSettingsModalRoot = createRoot(document.getElementById('root'));
+        window.__wfSettingsModalRoot.render(
+          React.createElement(SettingsModal, {
+            providerSettingsEnabled: false,
+            uiPrefs: DEFAULT_UI_PREFS,
+            onUpdateUiPrefs: () => {},
+            onEngineConfigChanged: async () => {},
+            onClose: () => { window.__wfModalClosed = true; },
+          }),
+        );
+      `,
+      resolveDir: front,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    outdir: 'out',
+    jsx: 'automatic',
+    loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  w.eval(wfModalHarness.outputFiles.find((f) => f.path.endsWith('.js')).text);
+  await wait(250);
+  Array.from(w.document.querySelectorAll('.settings-nav-item')).find((b) => b.textContent.includes('工作流')).click();
+  await wait(220);
+  const wfEnabledCheckbox = q('input[aria-label="启用工作流功能"]');
+  assert(wfEnabledCheckbox, '工作流设置页应显示启用开关');
+  wfEnabledCheckbox.click();
+  await wait(120);
+  assert.equal(w.__wfSettingsSaves.length, 0, '工作流设置草稿改动在点击完成前不应提前保存');
+  Array.from(w.document.querySelectorAll('.settings-nav-item')).find((b) => b.textContent.includes('常规')).click();
+  await wait(120);
+  Array.from(w.document.querySelectorAll('button')).find((b) => b.textContent.trim() === '完成').click();
+  await wait(250);
+  assert.equal(w.__wfSettingsSaves.length, 1, '关闭设置前应保存工作流设置草稿');
+  assert.equal(w.__wfSettingsSaves[0].enabled, false, '应保存切换后的启用状态');
+  assert.equal(w.__wfModalClosed, true, '保存完成后应关闭设置弹窗');
+  w.__wfSettingsModalRoot.unmount();
+  console.log('settings modal done saves workflow draft OK');
+
   // 普通对话与侧边提问：向上翻阅较远时显示「回到最新消息」按钮，点击后回到底部并隐藏。
   w.document.getElementById('root').innerHTML = '';
   w.go.main.App.EngineCall = async () => reply(undefined);

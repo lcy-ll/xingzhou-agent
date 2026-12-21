@@ -87,7 +87,9 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(providerSettingsEnabled ? 'providers' : 'general');
   const [agentDirty, setAgentDirty] = useState(false);
+  const [workflowDirty, setWorkflowDirty] = useState(false);
   const agentSaveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const workflowSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const closingRef = useRef(false);
   const [closing, setClosing] = useState(false);
   const [config, setConfig] = useState<EngineConfig | null>(null);
@@ -184,23 +186,31 @@ export function SettingsModal({
     };
   }, [applyConfig, providerSettingsEnabled]);
 
-  // 关闭设置前保存智能体页未保存的改动（如电脑操控开关、MCP 草稿），保存失败则保持弹窗并显示错误。
+  // 关闭设置前保存智能体与工作流页未保存的改动，任一保存失败则保持弹窗并显示错误。
   const closeSettings = useCallback(async () => {
     if (closingRef.current) return;
-    if (agentDirty && agentSaveRef.current) {
-      closingRef.current = true;
-      setClosing(true);
-      try {
-        const ok = await agentSaveRef.current();
+    const pendingSaves: (() => Promise<boolean>)[] = [];
+    if (agentDirty && agentSaveRef.current) pendingSaves.push(agentSaveRef.current);
+    if (workflowDirty && workflowSaveRef.current) pendingSaves.push(workflowSaveRef.current);
+    if (pendingSaves.length === 0) {
+      onClose();
+      return;
+    }
+    closingRef.current = true;
+    setClosing(true);
+    try {
+      for (const save of pendingSaves) {
+        const ok = await save();
         if (!ok) return;
-        setAgentDirty(false);
-      } finally {
-        closingRef.current = false;
-        setClosing(false);
       }
+      setAgentDirty(false);
+      setWorkflowDirty(false);
+    } finally {
+      closingRef.current = false;
+      setClosing(false);
     }
     onClose();
-  }, [agentDirty, onClose]);
+  }, [agentDirty, workflowDirty, onClose]);
 
   useEffect(() => {
     const onEsc = (e: KeyboardEvent) => {
@@ -508,7 +518,10 @@ export function SettingsModal({
                 saveRef={agentSaveRef}
               />
             </div>
-            {tab === 'workflow' && <WorkflowSettingsPanel />}
+            {/* 工作流设置同样保持挂载：切换标签保留草稿，关闭弹窗前统一保存。 */}
+            <div hidden={tab !== 'workflow'}>
+              <WorkflowSettingsPanel onDirtyChange={setWorkflowDirty} saveRef={workflowSaveRef} />
+            </div>
             {tab === 'ssh' && <SshSettingsPanel onServersChanged={onSshServersChanged} />}
 
             {tab === 'providers' && (

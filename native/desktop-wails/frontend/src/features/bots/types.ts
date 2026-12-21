@@ -25,6 +25,41 @@ export interface AgentDescriptor {
 export type LocalGrantLevel = 'read' | 'write' | 'commands' | 'full';
 /** 对话权限：在授权级别之外增加 ask —— 每次写文件/执行命令前都先人工审批。 */
 export type BotChatLevel = LocalGrantLevel | 'ask';
+
+/**
+ * Bot 对话权限在界面中只暴露三档：引擎里 write / commands / full 对对话权限没有行为差异
+ * （实际操作范围由 Bot 的授权条目决定），真实行为只有只读、逐次审批、按授权自动批准三种。
+ */
+export type BotChatMode = 'read' | 'ask' | 'commands';
+
+export interface BotChatModeOption {
+  id: BotChatMode;
+  label: string;
+  hint: string;
+}
+
+export const BOT_CHAT_MODES: BotChatModeOption[] = [
+  { id: 'read', label: '只读', hint: '只查看和分析，不改文件也不执行命令' },
+  { id: 'ask', label: '逐次审批', hint: '每次改文件或执行命令前都先停下来等你确认' },
+  { id: 'commands', label: '自动批准', hint: '授权范围内的文件修改与命令自动放行，越权、高风险与 SSH 仍需你审批' },
+];
+
+/** 兼容旧数据：write / full 与 commands 在引擎里行为一致，统一显示为「自动批准」。 */
+export function normalizeBotChatMode(level?: string | null): BotChatMode {
+  const v = String(level || '').trim().toLowerCase();
+  if (v === 'read') return 'read';
+  if (v === 'ask') return 'ask';
+  return 'commands';
+}
+
+export function botChatModeOption(level?: string | null): BotChatModeOption {
+  const id = normalizeBotChatMode(level);
+  return BOT_CHAT_MODES.find((m) => m.id === id) || BOT_CHAT_MODES[0];
+}
+
+export function botChatModeLabel(level?: string | null): string {
+  return botChatModeOption(level).label;
+}
 export type SSHGrantLevel = 'read' | 'exec';
 
 export type GrantKind = 'project' | 'folder' | 'computer' | 'ssh' | 'mcp_tool';

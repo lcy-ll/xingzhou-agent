@@ -49,9 +49,13 @@ import { BotAvatarBadge } from './BotAvatarBadge';
 import './botImages.css';
 import './botWorkbench.css';
 import {
+  BOT_CHAT_MODES,
+  botChatModeLabel,
+  botChatModeOption,
   GRANT_LEVEL_LABELS,
+  normalizeBotChatMode,
   type BotChatImageMeta,
-  type BotChatLevel,
+  type BotChatMode,
   type BotChatRecord,
   type BotFileEntry,
   type BotMemoryRecord,
@@ -147,19 +151,9 @@ const MEMORY_KIND_OPTIONS: { value: BotMemoryRecord['kind']; label: string }[] =
 ];
 
 /** Bot 对话权限模式：顺序与快捷键编号一致，样式对齐权限模式弹层。 */
-const BOT_PERM_MODES: { id: BotChatLevel; label: string; hint: string; danger?: boolean }[] = [
-  { id: 'read', label: '只读', hint: '分析、只读查看，不修改文件也不执行命令' },
-  { id: 'write', label: '读写文件', hint: '可读取和修改授权目录里的文件，不执行命令' },
-  { id: 'commands', label: '读写 + 命令', hint: '可在授权目录里改文件并运行授权范围内的命令' },
-  { id: 'ask', label: '逐次审批', hint: '每个操作前都先停下来等你确认，适合敏感任务' },
-  { id: 'full', label: '完全访问', hint: '授权范围内所有操作直接执行，不再弹出审批', danger: true },
-];
-
-function botPermIcon(mode: BotChatLevel) {
+function botPermIcon(mode: BotChatMode) {
   if (mode === 'read') return <IconCompass className="ico sm" />;
-  if (mode === 'write') return <IconEdit className="ico sm" />;
   if (mode === 'commands') return <IconTerminal className="ico sm" />;
-  if (mode === 'full') return <IconShieldAlert className="ico sm" />;
   return <IconShield className="ico sm" />;
 }
 
@@ -775,7 +769,8 @@ export function BotWorkspaceView({
   }, [entries.length, streamingText, liveTool]);
 
   const activeChat = chats.find((c) => c.id === (activeChatId || bot.defaultChatId));
-  const activeChatLevel = activeChat?.level || bot.chatLevel || 'read';
+  // 引擎以 Bot 的默认对话权限为准（旧对话的 level 快照可能过期），界面统一归一化为三档显示。
+  const activeChatLevel: BotChatMode = normalizeBotChatMode(bot.chatLevel || activeChat?.level || 'read');
   const statusKey = bot.paused
     ? 'paused'
     : approvalRequest
@@ -1070,8 +1065,8 @@ export function BotWorkspaceView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [approvalRequest, dismissedApprovalId, permMenuOpen, approvalBusy]);
 
-  // 切换 Bot 默认对话权限（含「逐次审批」模式），并把已有对话的权限快照同步到新级别。
-  const handleChatLevelChange = async (next: BotChatLevel) => {
+  // 切换 Bot 默认对话权限（只读 / 逐次审批 / 自动批准），并把已有对话的权限快照同步到新级别。
+  const handleChatLevelChange = async (next: BotChatMode) => {
     setPermMenuOpen(false);
     if (savingChatLevel || next === activeChatLevel) return;
     setSavingChatLevel(true);
@@ -1079,8 +1074,8 @@ export function BotWorkspaceView({
     try {
       await onUpdateBot({ id: bot.id, chatLevel: next });
       setChats((prev) => prev.map((c) => ({ ...c, level: next })));
-      setChatLevelNotice(`默认对话权限已切换为「${GRANT_LEVEL_LABELS[next]}」。`);
-      setPermNotice(`当前对话权限已切换为「${GRANT_LEVEL_LABELS[next]}」`);
+      setChatLevelNotice(`默认对话权限已切换为「${botChatModeLabel(next)}」。`);
+      setPermNotice(`当前对话权限已切换为「${botChatModeLabel(next)}」`);
       if (permNoticeTimerRef.current !== null) window.clearTimeout(permNoticeTimerRef.current);
       permNoticeTimerRef.current = window.setTimeout(() => {
         setPermNotice('');
@@ -1127,10 +1122,10 @@ export function BotWorkspaceView({
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const idx = Number(event.key);
-      if (idx >= 1 && idx <= BOT_PERM_MODES.length) {
+      if (idx >= 1 && idx <= BOT_CHAT_MODES.length) {
         event.preventDefault();
         setPermMenuOpen(false);
-        void handleChatLevelChange(BOT_PERM_MODES[idx - 1].id);
+        void handleChatLevelChange(BOT_CHAT_MODES[idx - 1].id);
       }
     };
     const onResize = () => setPermMenuOpen(false);
@@ -1844,14 +1839,14 @@ export function BotWorkspaceView({
                 <div className="bot-perm-anchor" ref={permAnchorRef}>
                   <button
                     type="button"
-                    className={`permission-pill bot-perm-pill${activeChatLevel === 'full' ? ' full-access' : ''}${activeChatLevel === 'ask' ? ' auto-review' : ''}`}
+                    className={`permission-pill bot-perm-pill${activeChatLevel === 'ask' ? ' auto-review' : ''}`}
                     aria-haspopup="menu"
                     aria-expanded={permMenuOpen}
-                    title={`当前权限模式：${GRANT_LEVEL_LABELS[activeChatLevel]}，点击切换`}
+                    title={`当前权限模式：${botChatModeLabel(activeChatLevel)}，点击切换`}
                     onClick={togglePermMenu}
                   >
                     {botPermIcon(activeChatLevel)}
-                    <span>{GRANT_LEVEL_LABELS[activeChatLevel]}</span>
+                    <span>{botChatModeLabel(activeChatLevel)}</span>
                     <IconChevronDown className="ico chevron" />
                   </button>
                   {permMenuOpen && (
@@ -1863,10 +1858,10 @@ export function BotWorkspaceView({
                     >
                       <div className="bot-perm-head">
                         <span>权限模式</span>
-                        <small>点击或按 1–5 切换</small>
+                        <small>点击或按 1–{BOT_CHAT_MODES.length} 切换</small>
                       </div>
                       <div className="bot-perm-list">
-                        {BOT_PERM_MODES.map((opt, idx) => {
+                        {BOT_CHAT_MODES.map((opt, idx) => {
                           const chosen = activeChatLevel === opt.id;
                           return (
                             <button
@@ -1874,7 +1869,7 @@ export function BotWorkspaceView({
                               type="button"
                               role="menuitemradio"
                               aria-checked={chosen}
-                              className={`bot-perm-row${chosen ? ' chosen' : ''}${opt.danger ? ' danger' : ''}`}
+                              className={`bot-perm-row${chosen ? ' chosen' : ''}`}
                               onClick={() => void handleChatLevelChange(opt.id)}
                             >
                               <span className="bot-perm-row-icon">{botPermIcon(opt.id)}</span>
@@ -1896,7 +1891,7 @@ export function BotWorkspaceView({
                       </div>
                       <p className="bot-perm-foot">
                         此模式决定 Bot 在授权目录里的操作：
-                        {BOT_PERM_MODES.find((m) => m.id === activeChatLevel)?.hint || '跟随 Bot 设置'}。
+                        {botChatModeOption(activeChatLevel).hint}。
                       </p>
                     </div>
                   )}
@@ -2300,7 +2295,7 @@ export function BotWorkspaceView({
                       <div className="wb-list-card-main">
                         <strong>@{bot.handle}</strong>
                         <small>{bot.paused ? '已暂停，不会响应任何触发' : '运行中，可在对话、项目与群聊里触发'}</small>
-                        <small>模型：{bot.model || '默认'} · 默认对话权限：{GRANT_LEVEL_LABELS[bot.chatLevel || 'read']}</small>
+                        <small>模型：{bot.model || '默认'} · 默认对话权限：{botChatModeLabel(bot.chatLevel)}</small>
                       </div>
                       <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={34} />
                     </div>
@@ -2355,7 +2350,7 @@ export function BotWorkspaceView({
                           {bot.agentId || '未指定 Agent'}
                           {bot.model ? ` · ${bot.model}` : ''}
                         </small>
-                        <small>默认对话权限：{GRANT_LEVEL_LABELS[bot.chatLevel || 'read']}</small>
+                        <small>默认对话权限：{botChatModeLabel(bot.chatLevel)}</small>
                       </div>
                       <BotAvatarBadge avatar={bot.avatar} name={bot.name} size={34} />
                     </div>
@@ -2369,20 +2364,22 @@ export function BotWorkspaceView({
                     <select
                       id="bot-chat-level"
                       className="wb-select"
-                      value={bot.chatLevel || 'read'}
+                      value={activeChatLevel}
                       disabled={savingChatLevel}
-                      onChange={(e) => void handleChatLevelChange(e.target.value as BotChatLevel)}
+                      onChange={(e) => void handleChatLevelChange(e.target.value as BotChatMode)}
                     >
-                      <option value="read">只读（只读文件，不执行命令）</option>
-                      <option value="write">读写文件</option>
-                      <option value="commands">读写 + 命令</option>
-                      <option value="full">完全访问</option>
-                      <option value="ask">逐次审批（每次写文件或执行命令前先问你）</option>
+                      {BOT_CHAT_MODES.map((mode) => (
+                        <option key={mode.id} value={mode.id}>
+                          {mode.label} — {mode.hint}
+                        </option>
+                      ))}
                     </select>
                     <small className="bot-chat-level-hint">
-                      {bot.chatLevel === 'ask'
-                        ? '逐次审批：即使操作在授权范围内，Bot 每次写文件或执行命令前都会停下来等你点「允许本次」或「拒绝」。'
-                        : '授权范围内的写文件与普通命令会自动放行；越权、敏感读取、危险命令与 SSH 仍会弹出审批条。切到「逐次审批」可让每一步操作都先经你确认。'}
+                      {activeChatLevel === 'ask'
+                        ? '逐次审批：即使操作在授权范围内，Bot 每次写文件或执行命令前都会停下来等你点「允许一次」或「拒绝」。'
+                        : activeChatLevel === 'read'
+                          ? '只读：只查看与分析，不修改文件也不执行命令。'
+                          : '自动批准：Bot 授权范围内的文件修改与命令会自动放行；越权、敏感读取、危险命令与 SSH 仍会弹出审批条。'}
                     </small>
                     {chatLevelNotice && <small className="bot-chat-level-notice">{chatLevelNotice}</small>}
                   </div>

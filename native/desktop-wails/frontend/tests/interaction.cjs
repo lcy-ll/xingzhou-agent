@@ -691,7 +691,7 @@ async function test() {
   assert(q('#bot-chat-level')?.value === 'ask', '权限下拉应保持逐次审批');
   console.log('bot ask mode OK');
 
-  // Bot 输入区权限模式胶囊与弹层：显示当前模式，展开五档选项，支持点击与数字键切换。
+  // Bot 输入区权限模式胶囊与弹层：只保留三档真实有差异的模式，支持点击与数字键切换。
   assert(q('.sb-bot-chat-row.active .sb-bot-chat-ico'), '侧栏当前对话行应显示对话图标');
   const permPill = q('.bot-perm-pill');
   assert(permPill, 'Bot 输入区应提供权限模式胶囊');
@@ -702,11 +702,12 @@ async function test() {
   const permRows = Array.from(w.document.querySelectorAll('.bot-perm-row'));
   assert.deepEqual(
     permRows.map((r) => r.querySelector('strong')?.textContent),
-    ['只读', '读写文件', '读写 + 命令', '逐次审批', '完全访问'],
-    '权限弹层应列出五档模式',
+    ['只读', '逐次审批', '自动批准'],
+    '权限弹层应只列出三档模式',
   );
+  assert(q('.bot-perm-head')?.textContent.includes('1–3'), '弹层提示应说明按 1–3 切换');
   assert.equal(q('.bot-perm-row.chosen strong')?.textContent, '逐次审批', '当前生效模式应有选中标记');
-  assert(q('.bot-perm-foot')?.textContent.includes('每个操作前都先停下来等你确认'), '弹层底部应说明当前模式含义');
+  assert(q('.bot-perm-foot')?.textContent.includes('每次改文件或执行命令前都先停下来等你确认'), '弹层底部应说明当前模式含义');
   w.dispatchEvent(new w.KeyboardEvent('keydown', { key: '1', bubbles: true }));
   await wait(200);
   assert.equal(q('.bot-perm-popover'), null, '用数字键切换后弹层应收起');
@@ -716,11 +717,11 @@ async function test() {
   q('.bot-perm-pill').click();
   await wait();
   Array.from(w.document.querySelectorAll('.bot-perm-row'))
-    .find((r) => r.querySelector('strong')?.textContent === '完全访问')
+    .find((r) => r.querySelector('strong')?.textContent === '自动批准')
     .click();
   await wait(200);
-  assert(botUpdateRequests.some((r) => r.chatLevel === 'full'), '点击完全访问应切换权限');
-  assert(q('.bot-perm-pill')?.classList.contains('full-access'), '完全访问模式胶囊应有警示样式');
+  assert(botUpdateRequests.some((r) => r.chatLevel === 'commands'), '点击自动批准应切换为按授权自动放行');
+  assert(q('#bot-chat-level')?.value === 'commands', '设置页默认对话权限下拉应同步为自动批准');
   q('.bot-perm-pill').click();
   await wait();
   w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

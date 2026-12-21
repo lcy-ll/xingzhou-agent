@@ -12,8 +12,10 @@ import {
   type RoleTemplate,
 } from './botPresets';
 import {
+  BOT_CHAT_MODES,
   BOT_HANDLE_REGEX,
   GRANT_LEVEL_LABELS,
+  normalizeBotChatMode,
   MAX_BOT_NAME_LEN,
   MAX_ROLE_MD_LEN,
   type AgentCapabilities,
@@ -24,7 +26,7 @@ import {
   type BotLimits,
   type BotRecord,
   type BotUpdateInput,
-  type BotChatLevel,
+  type BotChatMode,
   type LocalGrantLevel,
   type SSHGrantLevel,
   type SSHServerRecord,
@@ -305,7 +307,7 @@ function BotFormPage({
   }, [sshServers, newSshId]);
 
   // 编辑模式额外字段：默认权限、限额、协作策略与运行状态。
-  const [chatLevel, setChatLevel] = useState<BotChatLevel>(bot?.chatLevel || 'read');
+  const [chatLevel, setChatLevel] = useState<BotChatMode>(() => normalizeBotChatMode(bot?.chatLevel || 'read'));
   const [limitInputs, setLimitInputs] = useState<Record<keyof BotLimits, string>>({
     maxConcurrent: limitToInput(bot?.limits?.maxConcurrent),
     maxDaily: limitToInput(bot?.limits?.maxDaily),
@@ -873,19 +875,21 @@ function BotFormPage({
                 id="nb-chat-level"
                 className="wb-select"
                 value={chatLevel}
-                onChange={(e) => setChatLevel(e.target.value as BotChatLevel)}
+                onChange={(e) => setChatLevel(e.target.value as BotChatMode)}
               >
-                <option value="read">只读（只读文件，不执行命令）</option>
-                <option value="write">读写文件</option>
-                <option value="commands">读写 + 命令</option>
-                <option value="full">完全访问</option>
-                <option value="ask">逐次审批（每次写文件或执行命令前先询问你）</option>
+                {BOT_CHAT_MODES.map((mode) => (
+                  <option key={mode.id} value={mode.id}>
+                    {mode.label} — {mode.hint}
+                  </option>
+                ))}
               </select>
-              {chatLevel === 'ask' && (
-                <small style={{ color: 'var(--dimmer)', lineHeight: 1.5 }}>
-                  逐次审批模式：即使操作在授权范围内，Bot 每次写入文件或执行命令前都会停下来等你点「允许本次」或「拒绝」。
-                </small>
-              )}
+              <small style={{ color: 'var(--dimmer)', lineHeight: 1.5 }}>
+                {chatLevel === 'ask'
+                  ? '逐次审批模式：即使操作在授权范围内，Bot 每次写入文件或执行命令前都会停下来等你点「允许一次」或「拒绝」。'
+                  : chatLevel === 'read'
+                    ? '只读模式：只查看与分析，不修改文件也不执行命令。'
+                    : '自动批准模式：授权范围内的文件修改与命令自动放行，越权、高风险操作与 SSH 仍需你审批。'}
+              </small>
             </div>
           )}
 
